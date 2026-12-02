@@ -1,7 +1,7 @@
 # Nodalix cursor sources
 
 The maintained artwork and cursor builder are centralized in
-[Nodalix icon theme](https://github.com/getnodalia/nodalix-icon-theme/tree/main/cursors/nodalix).
+[Nodalix icon theme](https://github.com/danielmigueltejedor/nodalix-icon-theme/tree/main/cursors/nodalix).
 Both Nodalix icon and cursor packages pin the same repository revision and
 verify the source archive SHA-256.
 
