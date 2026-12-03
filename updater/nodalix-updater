@@ -380,10 +380,15 @@ def asset_download_url(asset: dict) -> str:
     return browser_url or api_url
 
 
-def request(url: str, accept: str = "application/vnd.github+json", attempts: int = 3) -> tuple[bytes, dict[str, str]]:
+def request(
+    url: str,
+    accept: str = "application/vnd.github+json",
+    attempts: int = 3,
+    authorize: bool = True,
+) -> tuple[bytes, dict[str, str]]:
     headers = {"User-Agent": UA, "Accept": accept, "X-GitHub-Api-Version": "2022-11-28"}
     token = os.environ.get("GITHUB_TOKEN")
-    if token:
+    if token and authorize:
         headers["Authorization"] = f"Bearer {token}"
     last_error: Exception | None = None
     opener = github_opener()
@@ -419,7 +424,139 @@ def next_link(headers: dict[str, str]) -> str | None:
     return None
 
 
-def list_releases(repository: str) -> list[dict]:
+WEB_SITE = "https://github.com"
+WEB_RAW = "https://raw.githubusercontent.com"
+WEB_REPOSITORY = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+WEB_TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
+WEB_PAGE_LIMIT = 2 * 1024 * 1024
+WEB_ASSET_LIMIT = 200
+ATOM_NS = "{http://www.w3.org/2005/Atom}"
+
+
+def web_assets(html: str, repository: str, tag: str) -> list[dict]:
+    """The files of a release in the page ``releases/expanded_assets/<tag>``, as the API lists them."""
+
+    needle = f'href="/{repository}/releases/download/{tag}/'
+    starts = [m.start() for m in re.finditer(re.escape(needle), html)]
+    files: list[dict] = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(html)
+        path = html[start + len(needle):end].split('"', 1)[0]
+        name = urllib.parse.unquote(path)
+        plain = (
+            name
+            and len(name) <= 255
+            and not any(char in name for char in '/\\&<>"?#')
+            and not any(ord(char) < 32 or ord(char) == 127 for char in name)
+            and all(33 <= ord(char) < 127 for char in path)
+        )
+        if not plain or any(item["name"] == name for item in files):
+            continue
+        item = {"name": name, "browser_download_url": f"{WEB_SITE}/{repository}/releases/download/{tag}/{path}"}
+        digest = re.search(r"sha256:([0-9a-fA-F]{64})", html[start:end])
+        if digest:
+            item["digest"] = "sha256:" + digest.group(1).lower()
+        files.append(item)
+        if len(files) >= WEB_ASSET_LIMIT:
+            break
+    return files
+
+
+def web_release_entries(repository: str) -> list[dict]:
+    """The published releases from ``releases.atom``, newest first, without their files.
+
+    A pre-release is told by its version, which is also how the update channel judges it.
+    """
+
+    from xml.etree import ElementTree
+
+    raw, _headers = request(f"{WEB_SITE}/{repository}/releases.atom", "application/atom+xml", authorize=False)
+    if len(raw) > WEB_PAGE_LIMIT:
+        raise NetworkError("GitHub releases feed is too large")
+    try:
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError as error:
+        raise NetworkError("GitHub releases feed is invalid") from error
+    if root.tag != f"{ATOM_NS}feed":
+        raise NetworkError("GitHub releases feed is invalid")
+    prefix = f"/{repository}/releases/tag/".lower()
+    entries: list[dict] = []
+    for entry in root.findall(f"{ATOM_NS}entry"):
+        link = entry.find(f"{ATOM_NS}link")
+        href = link.get("href", "") if link is not None else ""
+        parsed = urllib.parse.urlparse(href)
+        if parsed.scheme != "https" or parsed.hostname != "github.com" or not parsed.path.lower().startswith(prefix):
+            continue
+        tag = urllib.parse.unquote(parsed.path[len(prefix):])
+        if not WEB_TAG.match(tag):
+            continue
+        title = entry.findtext(f"{ATOM_NS}title") or tag
+        entries.append({
+            "tag_name": tag,
+            "name": title,
+            "draft": False,
+            "prerelease": False,
+            "published_at": entry.findtext(f"{ATOM_NS}updated"),
+            "html_url": f"{WEB_SITE}/{repository}/releases/tag/{tag}",
+            "body": "",
+            "assets": [],
+        })
+    return entries
+
+
+def fill_web_release(repository: str, release: dict) -> None:
+    """Add the files and the notes to the release that will be installed from."""
+
+    tag = release["tag_name"]
+    raw, _headers = request(
+        f"{WEB_SITE}/{repository}/releases/expanded_assets/{tag}", "text/html", authorize=False
+    )
+    if len(raw) > WEB_PAGE_LIMIT:
+        raise NetworkError("GitHub release page is too large")
+    html = raw.decode("utf-8", errors="replace")
+    # Neither packages nor source archives: not the page this reads (GitHub changed it, or sent a
+    # sign-in page). Say so and let the API answer.
+    if "/releases/download/" not in html and "/archive/refs/tags/" not in html:
+        raise NetworkError("GitHub release page is not the one expected")
+    release["assets"] = web_assets(html, repository, tag)
+    version = release_tag_version(release)
+    if version:
+        try:
+            notes, _headers = request(
+                f"{WEB_RAW}/{repository}/{tag}/docs/release-notes/v{version}.md", "text/plain", authorize=False
+            )
+            release["body"] = notes.decode("utf-8", errors="replace")[:WEB_PAGE_LIMIT]
+        except (FileNotFoundError, NetworkError):
+            pass
+
+
+def list_releases_web(repository: str, channel: str) -> list[dict]:
+    """The releases from GitHub's web pages, which have no hourly request limit.
+
+    Only the release that ``channel`` would pick gets its files and notes: that is the one read.
+    """
+
+    if not WEB_REPOSITORY.match(repository):
+        raise NetworkError("invalid repository name")
+    releases = web_release_entries(repository)
+    chosen = select_release(releases, channel)
+    if chosen is not None:
+        fill_web_release(repository, chosen)
+    return releases
+
+
+def list_releases(repository: str, channel: str = "stable") -> list[dict]:
+    """The published releases. GitHub's REST API answers 60 anonymous requests an hour per IP
+    address, which a household with a few Nodalix machines spends without trying, so the pages are
+    read first and the API only answers when they cannot be read."""
+
+    try:
+        return list_releases_web(repository, channel)
+    except (NetworkError, FileNotFoundError, ValueError, KeyError):
+        return list_releases_api(repository)
+
+
+def list_releases_api(repository: str) -> list[dict]:
     url = f"https://api.github.com/repos/{repository}/releases?per_page=100"
     releases: list[dict] = []
     while url:
@@ -608,7 +745,7 @@ def release_info(config: dict) -> dict:
     local = current_version()
     info = base_info(config, local)
     try:
-        releases = list_releases(config["repository"])
+        releases = list_releases(config["repository"], config["channel"])
     except NetworkError as error:
         info.update(status="network_error", error=str(error), latest_version=local)
         return info

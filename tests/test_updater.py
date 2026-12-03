@@ -8,6 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlparse
+
+
+def is_api(url: str) -> bool:
+    """Whether ``url`` is a request to GitHub's REST API (by host, not by substring)."""
+    return urlparse(url).hostname == "api.github.com"
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -786,6 +792,117 @@ class PacmanTransactionTests(unittest.TestCase):
             conflicts[0]["owner"],
             "some-other-package",
         )
+
+
+class WebReleaseTests(unittest.TestCase):
+    """The release list comes from GitHub's web pages, which have no hourly request limit."""
+
+    REPO = "owner/repo"
+    DIGEST = "cd" * 32
+
+    @staticmethod
+    def feed(*tags: str) -> bytes:
+        entries = "".join(
+            f'<entry><updated>2026-12-0{n + 1}T10:00:00Z</updated>'
+            f'<link rel="alternate" type="text/html" href="https://github.com/owner/repo/releases/tag/{tag}"/>'
+            f"<title>Nodalix {tag}</title></entry>"
+            for n, tag in enumerate(tags)
+        )
+        return f'<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'.encode()
+
+    def page(self, tag: str) -> bytes:
+        base = f"/owner/repo/releases/download/{tag}"
+        return (
+            f'<a href="{base}/nodalix-manifest.json">nodalix-manifest.json</a><span>sha256:{self.DIGEST}</span>'
+            f'<a href="{base}/nodalix-manifest.json.minisig">sig</a>'
+            f'<a href="/owner/repo/archive/refs/tags/{tag}.zip">src</a>'
+        ).encode()
+
+    def fake_request(self, calls: list[str], feed: bytes, pages: dict[str, bytes]):
+        def fake(url: str, accept: str = "", attempts: int = 3, authorize: bool = True):
+            calls.append(url)
+            self.assertFalse(authorize, "a token is never sent to the web pages")
+            if url.endswith("/releases.atom"):
+                return feed, {}
+            for tag, body in pages.items():
+                if url.endswith(f"/releases/expanded_assets/{tag}"):
+                    return body, {}
+            if "/docs/release-notes/" in url:
+                return b"## Notes\n", {}
+            raise FileNotFoundError(url)
+
+        return fake
+
+    def test_the_chosen_release_gets_its_files_without_the_api(self) -> None:
+        calls: list[str] = []
+        fake = self.fake_request(calls, self.feed("v0.3.0", "v0.2.9"), {"v0.3.0": self.page("v0.3.0")})
+        with mock.patch.object(UPDATER, "request", side_effect=fake):
+            releases = UPDATER.list_releases(self.REPO, "stable")
+        self.assertFalse([url for url in calls if is_api(url)])
+        chosen = UPDATER.select_release(releases, "stable")
+        self.assertEqual(chosen["tag_name"], "v0.3.0")
+        assets = UPDATER.assets_by_name(chosen)
+        self.assertEqual(
+            assets["nodalix-manifest.json"]["browser_download_url"],
+            "https://github.com/owner/repo/releases/download/v0.3.0/nodalix-manifest.json",
+        )
+        self.assertEqual(assets["nodalix-manifest.json"]["digest"], f"sha256:{self.DIGEST}")
+        self.assertEqual(chosen["body"], "## Notes\n")
+        self.assertEqual(chosen["html_url"], "https://github.com/owner/repo/releases/tag/v0.3.0")
+        # The release that was not chosen is not read.
+        self.assertFalse([url for url in calls if url.endswith("expanded_assets/v0.2.9")])
+
+    def test_the_stable_channel_skips_a_pre_release(self) -> None:
+        calls: list[str] = []
+        pages = {"v0.3.0": self.page("v0.3.0"), "v0.4.0-beta.1": self.page("v0.4.0-beta.1")}
+        fake = self.fake_request(calls, self.feed("v0.4.0-beta.1", "v0.3.0"), pages)
+        with mock.patch.object(UPDATER, "request", side_effect=fake):
+            stable = UPDATER.select_release(UPDATER.list_releases(self.REPO, "stable"), "stable")
+            beta = UPDATER.select_release(UPDATER.list_releases(self.REPO, "beta"), "beta")
+        self.assertEqual(stable["tag_name"], "v0.3.0")
+        self.assertEqual(beta["tag_name"], "v0.4.0-beta.1")
+
+    def test_a_page_that_is_not_the_release_falls_back_to_the_api(self) -> None:
+        calls: list[str] = []
+        fake = self.fake_request(calls, self.feed("v0.3.0"), {"v0.3.0": b"<html>sign in</html>"})
+        api = [{"tag_name": "v9.9.9", "draft": False, "prerelease": False, "assets": []}]
+
+        def routed(url: str, *args, **kwargs):
+            if is_api(url):
+                calls.append(url)
+                return json.dumps(api).encode(), {}
+            return fake(url, *args, **kwargs)
+
+        with mock.patch.object(UPDATER, "request", side_effect=routed):
+            releases = UPDATER.list_releases(self.REPO, "stable")
+        self.assertEqual(releases[0]["tag_name"], "v9.9.9")
+        self.assertEqual(len([url for url in calls if is_api(url)]), 1)
+
+    def test_a_feed_that_is_not_a_feed_falls_back_to_the_api(self) -> None:
+        def routed(url: str, *args, **kwargs):
+            if is_api(url):
+                return b"[]", {}
+            return b"<html>not a feed</html>", {}
+
+        with mock.patch.object(UPDATER, "request", side_effect=routed):
+            self.assertEqual(UPDATER.list_releases(self.REPO, "stable"), [])
+
+    def test_feed_links_that_are_not_releases_of_the_repository_are_ignored(self) -> None:
+        feed = (
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            '<entry><link href="https://evil.example/owner/repo/releases/tag/v1.0.0"/></entry>'
+            '<entry><link href="https://github.com/other/repo/releases/tag/v1.0.0"/></entry>'
+            '<entry><link href="https://github.com/owner/repo/releases/tag/v1%2F..%2Fx"/></entry>'
+            '<entry><link href="https://github.com/owner/repo/releases/tag/v0.3.0"/></entry>'
+            "</feed>"
+        ).encode()
+        with mock.patch.object(UPDATER, "request", return_value=(feed, {})):
+            entries = UPDATER.web_release_entries(self.REPO)
+        self.assertEqual([entry["tag_name"] for entry in entries], ["v0.3.0"])
+
+    def test_a_bad_repository_name_is_refused(self) -> None:
+        with self.assertRaises(UPDATER.NetworkError):
+            UPDATER.list_releases_web("owner/repo/../x", "stable")
 
 
 if __name__ == "__main__":
