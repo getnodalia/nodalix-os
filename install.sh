@@ -26,11 +26,53 @@ work=$(mktemp -d -t nodalix-install.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 
 say "Buscando la versión más reciente de Nodalix ($channel)…"
-curl -fsSL --proto '=https' --proto-redir '=https' -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/$repo/releases?per_page=30" \
-    -o "$work/releases.json"
+# The REST API answers only 60 anonymous requests an hour per IP address, which a shared network
+# spends without trying, so the releases are read from GitHub's own pages first (they have no such
+# limit) and the API is only the fallback.
+release_tag=""
+manifest_url=""
+if curl -fsSL --proto '=https' --proto-redir '=https' \
+    "https://github.com/$repo/releases.atom" -o "$work/releases.atom"; then
+    tags=$(python3 - "$repo" "$channel" "$work/releases.atom" <<'PY' || true
+import pathlib, re, sys
+import urllib.parse
+from xml.etree import ElementTree
 
-selection=$(python3 - "$channel" "$work/releases.json" <<'PY'
+repo, channel, path = sys.argv[1:4]
+if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo):
+    raise SystemExit(1)
+root = ElementTree.fromstring(pathlib.Path(path).read_bytes())
+prefix = f"/{repo}/releases/tag/".lower()
+for entry in root.findall("{http://www.w3.org/2005/Atom}entry"):
+    link = entry.find("{http://www.w3.org/2005/Atom}link")
+    parsed = urllib.parse.urlparse(link.get("href", "") if link is not None else "")
+    if parsed.scheme != "https" or parsed.hostname != "github.com" or not parsed.path.lower().startswith(prefix):
+        continue
+    tag = urllib.parse.unquote(parsed.path[len(prefix):])
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}", tag):
+        continue
+    # The feed does not say which releases are pre-releases: their version does.
+    if channel == "stable" and "-" in tag:
+        continue
+    print(tag)
+PY
+)
+    for tag in $tags; do
+        url="https://github.com/$repo/releases/download/$tag/nodalix-manifest.json"
+        if curl -fsILo /dev/null --proto '=https' --proto-redir '=https' "$url"; then
+            release_tag=$tag
+            manifest_url=$url
+            break
+        fi
+    done
+fi
+
+if [[ -z "$release_tag" ]]; then
+    curl -fsSL --proto '=https' --proto-redir '=https' -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/$repo/releases?per_page=30" \
+        -o "$work/releases.json"
+
+    selection=$(python3 - "$channel" "$work/releases.json" <<'PY'
 import json, pathlib, sys
 
 channel = sys.argv[1]
@@ -45,10 +87,11 @@ for release in releases:
 else:
     raise SystemExit("No compatible Nodalix release with a manifest was found")
 PY
-) || die "No se encontró una versión compatible."
+    ) || die "No se encontró una versión compatible."
 
-release_tag=${selection%%$'\t'*}
-manifest_url=${selection#*$'\t'}
+    release_tag=${selection%%$'\t'*}
+    manifest_url=${selection#*$'\t'}
+fi
 say "Descargando Nodalix $release_tag…"
 curl -fsSL --proto '=https' --proto-redir '=https' "$manifest_url" -o "$work/nodalix-manifest.json"
 

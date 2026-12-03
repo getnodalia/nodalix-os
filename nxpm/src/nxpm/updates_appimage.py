@@ -9,13 +9,13 @@ reconstruct them.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
 from nxpm.errors import NxpmError
+from nxpm.github_releases import release_payload
 
 _GITHUB = re.compile(
     r"^gh-releases-zsync\|([A-Za-z0-9._-]+)\|([A-Za-z0-9._-]+)\|([A-Za-z0-9._-]+)\|([A-Za-z0-9._*+-]+)$"
@@ -90,16 +90,8 @@ def _release_endpoint(release: str) -> str:
 
 
 def _download_release_asset(owner: str, repo: str, release: str, pattern: str, destination: Path, opener) -> str:
-    endpoint = _release_endpoint(release)
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{owner}/{repo}/{endpoint}",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "NXPM/0.1"},
-    )
-    try:
-        with opener.open(request, timeout=30) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError) as exc:
-        raise NxpmError("failed", "The GitHub release could not be read.") from exc
+    _release_endpoint(release)  # refuses channels NXPM does not follow
+    payload = release_payload(f"{owner}/{repo}", release, opener)
     matches = []
     for asset in payload.get("assets") or []:
         if not isinstance(asset, dict):

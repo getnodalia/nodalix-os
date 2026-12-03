@@ -38,6 +38,7 @@ from nxpm.applications import (
     write_desktop,
 )
 from nxpm.errors import NxpmError
+from nxpm.github_releases import release_payload
 from nxpm.model import Package
 from nxpm.updates_appimage import (
     _https_asset,
@@ -397,19 +398,7 @@ def _slug(package_id: str) -> str:
 def _latest_release(entry: dict, opener) -> dict | None:
     """The newest stable release: its version, AppImage URL and checksum URL."""
 
-    import urllib.request
-
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{entry['repo']}/releases/latest",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "NXPM/0.1"},
-    )
-    try:
-        with opener.open(request, timeout=30) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError) as exc:
-        raise NxpmError("failed", "The Nodalia release could not be read from GitHub.") from exc
-    if not isinstance(payload, dict):
-        raise NxpmError("failed", "GitHub answered with something NXPM does not understand.")
+    payload = release_payload(entry["repo"], "latest", opener, assets=entry["kind"] != "nodalix-apps")
     version = release_version(str(payload.get("tag_name") or ""))
     if entry["kind"] == "nodalix-apps":
         return {"version": version, "sums_url": "", "name": "", "url": "", "size": 0} if version else None
