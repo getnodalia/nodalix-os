@@ -8,6 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlparse
+
+
+def is_api(url: str) -> bool:
+    """Whether ``url`` is a request to GitHub's REST API (by host, not by substring)."""
+    return urlparse(url).hostname == "api.github.com"
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -832,7 +838,7 @@ class WebReleaseTests(unittest.TestCase):
         fake = self.fake_request(calls, self.feed("v0.3.0", "v0.2.9"), {"v0.3.0": self.page("v0.3.0")})
         with mock.patch.object(UPDATER, "request", side_effect=fake):
             releases = UPDATER.list_releases(self.REPO, "stable")
-        self.assertFalse([url for url in calls if "api.github.com" in url])
+        self.assertFalse([url for url in calls if is_api(url)])
         chosen = UPDATER.select_release(releases, "stable")
         self.assertEqual(chosen["tag_name"], "v0.3.0")
         assets = UPDATER.assets_by_name(chosen)
@@ -862,7 +868,7 @@ class WebReleaseTests(unittest.TestCase):
         api = [{"tag_name": "v9.9.9", "draft": False, "prerelease": False, "assets": []}]
 
         def routed(url: str, *args, **kwargs):
-            if "api.github.com" in url:
+            if is_api(url):
                 calls.append(url)
                 return json.dumps(api).encode(), {}
             return fake(url, *args, **kwargs)
@@ -870,11 +876,11 @@ class WebReleaseTests(unittest.TestCase):
         with mock.patch.object(UPDATER, "request", side_effect=routed):
             releases = UPDATER.list_releases(self.REPO, "stable")
         self.assertEqual(releases[0]["tag_name"], "v9.9.9")
-        self.assertEqual(len([url for url in calls if "api.github.com" in url]), 1)
+        self.assertEqual(len([url for url in calls if is_api(url)]), 1)
 
     def test_a_feed_that_is_not_a_feed_falls_back_to_the_api(self) -> None:
         def routed(url: str, *args, **kwargs):
-            if "api.github.com" in url:
+            if is_api(url):
                 return b"[]", {}
             return b"<html>not a feed</html>", {}
 

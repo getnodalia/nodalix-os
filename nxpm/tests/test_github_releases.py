@@ -1,9 +1,17 @@
 """A release is read from GitHub's web pages first, which have no hourly request limit."""
 
+from urllib.parse import urlparse
+
 import pytest
 
 from nxpm.errors import NxpmError
 from nxpm.github_releases import parse_assets, release_payload
+
+
+def is_api(url):
+    """Whether ``url`` is a request to GitHub's REST API (by host, not by substring)."""
+    return urlparse(url).hostname == "api.github.com"
+
 
 DIGEST = "ab" * 32
 PAGE = (
@@ -43,11 +51,11 @@ class Site:
     def open(self, request, timeout=30):
         url = request.full_url
         self.calls.append(url)
-        if url.endswith("/releases/latest") and "api.github.com" not in url:
+        if url.endswith("/releases/latest") and not is_api(url):
             return Response(b"<html>big page</html>", self.latest)
         if "/releases/expanded_assets/" in url:
             return Response(self.page.encode())
-        if "api.github.com" in url:
+        if is_api(url):
             return Response(
                 b'{"tag_name": "v9.9.9", "assets": [{"name": "A.AppImage",'
                 b' "browser_download_url": "https://github.com/getnodalia/brujula/releases/download/v9.9.9/A.AppImage"}]}'
@@ -55,7 +63,7 @@ class Site:
         raise OSError("not found")
 
     def api_calls(self):
-        return [url for url in self.calls if "api.github.com" in url]
+        return [url for url in self.calls if is_api(url)]
 
 
 def test_latest_release_comes_from_the_pages_without_the_api():
