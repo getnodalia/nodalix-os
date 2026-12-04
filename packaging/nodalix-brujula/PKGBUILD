@@ -3,9 +3,9 @@
 # browser package version is not tied to the Nodalix OS VERSION.
 # Standalone build and signed publication: .github/workflows/brujula-package.yml.
 pkgname=nodalix-brujula
-pkgver=0.10.0
+pkgver=0.10.2
 pkgrel=1
-_brujula_commit=0d0b908c9b01c978ebed6e556519bbcc6d64d97e
+_brujula_commit=dba9f3f57a371d1b3e6650593438769438a14d77
 pkgdesc='Brújula: the default web browser of Nodalix OS (WebKit, vertical tabs, ad blocker, passwords)'
 arch=('x86_64')
 url='https://github.com/getnodalia/brujula'
