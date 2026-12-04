@@ -122,7 +122,7 @@ def choose_icon(identifier, entry, index, roots, home, legacy):
             and not any(path.is_relative_to(root) for root in managed)):
         return index.get(legacy_icon_name(path, legacy))
     themed = next((index[name] for name in names if name in index), None)
-    return themed or official_craft_icon(identifier, entry, roots)
+    return themed or official_app_icon(identifier, entry, roots)
 
 
 def legacy_icon_name(path, legacy):
@@ -153,12 +153,12 @@ def replace_icon(text, icon):
     return ''.join(lines)
 
 
-def official_craft_icon(identifier, entry, roots):
-    """Resolve Craft's supplied icon even when the Flatpak icon cache is stale."""
+def official_app_icon(identifier, entry, roots):
+    """Resolve a Nodalia app's supplied icon even when the icon cache is stale."""
     expected = identifier.removesuffix('.desktop')
-    if not (expected.startswith(('ai.storyteller.', 'com.storytold.', 'io.tangencylabs.'))
-            or entry.get('X-ArtCraft-App','').lower()=='true'
-            or set(entry.get('Categories','').split(';')) & {'ArtCraft','X-ArtCraft'}):
+    if not (expected.startswith('dev.danielmiguelt.')
+            or entry.get('X-Nodalia-App','').lower()=='true'
+            or set(entry.get('Categories','').split(';')) & {'Nodalia','X-Nodalia'}):
         return None
     if entry.get('Icon') != expected:
         return None  # An explicit personal icon remains authoritative.

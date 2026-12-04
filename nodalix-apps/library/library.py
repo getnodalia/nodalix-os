@@ -80,15 +80,7 @@ def desktop_app(ident):
 
 
 def command(app):
-    # The existing Craft wrapper stores the original Exec separately.
-    text = app.get_commandline() or ''
-    if 'craft-native-launch' in text or 'craft-gnome-launch' in text:
-        for base in (Path(os.environ.get('XDG_STATE_HOME', HOME/'.local/state'))/'nodalix-craft-gnome', DATA/'nodalix/craft-gnome', STATE.parent/'craft-gnome'):
-            entries = read_json(base/'launchers.json').get('entries', {})
-            for entry in entries.values():
-                if entry.get('appid') == app.get_id().removesuffix('.desktop') and entry.get('section') == 'Desktop Entry':
-                    return entry.get('exec', text)
-    return text
+    return app.get_commandline() or ''
 
 
 def appimage_path(app):

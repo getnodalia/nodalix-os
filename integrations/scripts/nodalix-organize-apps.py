@@ -6,13 +6,15 @@ import json
 import os
 
 FOLDERS = {
-    'nodalix-craft':'ArtCraft', 'engineering':'Ingeniería', 'internet':'Internet',
+    'nodalia':'Nodalia', 'engineering':'Ingeniería', 'internet':'Internet',
     'office':'Oficina', 'multimedia':'Multimedia', 'development':'Desarrollo',
     'games':'Juegos', 'science':'Ciencia y educación', 'settings':'Ajustes',
     'hardware':'Hardware', 'administration':'Administración',
     'utilities':'Utilidades', 'other':'Otros',
 }
-CRAFT_PUBLISHERS = ('ai.storyteller.', 'com.storytold.', 'io.tangencylabs.')
+NODALIA_PUBLISHERS = ('dev.danielmiguelt.',)
+# Folders earlier releases created: retired so they do not linger as personal ones.
+LEGACY_FOLDERS = {'nodalix', 'nodalix-craft'}
 # GNOME ships these folders in its schema defaults. Nodalix's own folders
 # replace them, so they are retired unless the user renamed one.
 GNOME_STOCK_FOLDERS = {
@@ -21,7 +23,7 @@ GNOME_STOCK_FOLDERS = {
     'YaST':'suse-yast.directory', 'Pardus':'X-Pardus-Apps.directory',
 }
 ENGINEERING_PATTERNS = ('matlab','simulink','octave','paraview','opencad','freecad',
-    'openscad','gmsh','salome','ansys','comsol','openfoam','cadcraft','solidcraft')
+    'openscad','gmsh','salome','ansys','comsol','openfoam','forja','torno','vortia','circuito','abaco')
 
 
 def read_entry(path):
@@ -33,14 +35,14 @@ def read_entry(path):
     except (OSError,UnicodeError,configparser.Error):return None
 
 
-def is_craft(desktop_id,entry):
+def is_nodalia(desktop_id,entry):
     categories=set(filter(None,entry.get('Categories','').split(';')))
     identity=desktop_id.casefold()
-    # Publisher namespaces and suite metadata cover new tools without a fixed
-    # product-name list. An unrelated game containing "craft" stays a game.
-    return bool(identity.startswith(CRAFT_PUBLISHERS)
-            or entry.get('X-ArtCraft-App','').lower()=='true'
-            or categories & {'ArtCraft','X-ArtCraft'})
+    # The publisher namespace and suite metadata cover new apps without a fixed
+    # product-name list.
+    return bool(identity.startswith(NODALIA_PUBLISHERS)
+            or entry.get('X-Nodalia-App','').lower()=='true'
+            or categories & {'Nodalia','X-Nodalia'})
 
 
 def classify(desktop_id,entry):
@@ -101,13 +103,13 @@ def organize(home=None,directories=None):
     entries=collect(directories or app_directories(home))
     settings=Gio.Settings.new('org.gnome.desktop.app-folders')
     current=list(settings.get_strv('folder-children'))
-    managed=set(FOLDERS)|{'nodalix'}
+    managed=set(FOLDERS)|LEGACY_FOLDERS
     folders={folder:Gio.Settings.new_with_path('org.gnome.desktop.app-folders.folder',
         '/org/gnome/desktop/app-folders/folders/'+folder+'/') for folder in current}
     stock={folder for folder in current
         if GNOME_STOCK_FOLDERS.get(folder)==folders[folder].get_string('name')}
     custom=[folder for folder in current if folder not in managed|stock]
-    # Ordinary apps already in a personal folder stay there. ArtCraft suite
+    # Ordinary apps already in a personal folder stay there. Nodalia suite
     # membership is additional to an app's purpose and any personal folders.
     reserved=set()
     for folder in custom:
@@ -119,9 +121,9 @@ def organize(home=None,directories=None):
             if app not in excluded and categories.intersection(entry.get('Categories','').split(';')))
     groups={folder:[] for folder in FOLDERS}
     for app,entry in entries.items():
-        craft=is_craft(app,entry)
-        if craft:groups['nodalix-craft'].append(app)
-        if app not in reserved or craft:groups[classify(app,entry)].append(app)
+        suite=is_nodalia(app,entry)
+        if suite:groups['nodalia'].append(app)
+        if app not in reserved or suite:groups[classify(app,entry)].append(app)
     groups={key:sorted(set(apps)) for key,apps in groups.items() if apps}
     snapshot={folder:{key:prefs.get_value(key).unpack() for key in ('name','translate','apps','categories','excluded-apps')}
         for folder,prefs in folders.items()}

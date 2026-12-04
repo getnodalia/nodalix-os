@@ -9,7 +9,7 @@ import subprocess
 
 
 UNITS = ('steam-auto-gamemode.service', 'steam-desktop-sync.service',
-         'steam-desktop-sync.timer', 'nodalix-craft-gnome.service',
+         'steam-desktop-sync.timer', 'nodalix-craft-gnome.service',  # an old local prototype
          'nodalix-app-organizer.service','nodalix-app-organizer.path')
 
 

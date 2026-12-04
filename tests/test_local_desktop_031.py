@@ -22,7 +22,6 @@ def load(name, path):
 
 STEAM = load('steam_sync', 'integrations/scripts/steam-desktop-sync.py')
 MODE = load('auto_gamemode', 'integrations/scripts/steam-auto-gamemode.py')
-CRAFT = load('craft_frames', 'integrations/scripts/craft_gnome.py')
 MIGRATION = load('user_031', 'gnome/migration/user-031.py')
 
 
@@ -107,28 +106,6 @@ class SteamTests(unittest.TestCase):
             self.assertIsNone(MODE.game_info(proc))
             (proc / 'maps').write_text('000-111 r-xp 000 00:00 0 /games/Test/Game.exe\n')
             self.assertEqual(MODE.game_info(proc), ('7', 'Game.exe'))
-
-
-class CraftTests(unittest.TestCase):
-    def test_file_arguments_remain_arguments(self):
-        entry = {'exec': 'flatpak run ai.storyteller.pdfcraft %F', 'name': 'PDFCraft'}
-        args = ['/tmp/file with spaces.pdf', '/tmp/$(command).pdf']
-        self.assertEqual(CRAFT.command_for(entry, args),
-                         ['flatpak', 'run', 'ai.storyteller.pdfcraft', *args])
-
-    def test_old_wrapper_adopts_system_path_without_recursive_target(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            entry = root / 'ai.storyteller.photocraft.desktop'
-            key = CRAFT.desktop_key(entry, entry.stem, 'Desktop Entry')
-            state = {'entries': {key: {'exec': 'photocraft %F'}}}
-            entry.write_text('[Desktop Entry]\nStartupNotify=false\nExec="' +
-                             str(CRAFT.LEGACY_WRAPPER) + '" "' + key + '" %F\n')
-            with mock.patch.object(CRAFT, 'BASE', root / 'state'):
-                self.assertTrue(CRAFT.reconcile_desktop(entry, state))
-                self.assertIn('/usr/bin/craft-gnome-launch', entry.read_text())
-                self.assertEqual(state['entries'][key]['exec'], 'photocraft %F')
-                self.assertFalse(CRAFT.reconcile_desktop(entry, state))
 
 
 class MigrationTests(unittest.TestCase):
