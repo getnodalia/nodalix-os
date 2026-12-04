@@ -117,11 +117,11 @@ class Organization(unittest.TestCase):
         sync=lambda: icons.synchronize(self.home,[],[self.home/'themes'])
         sync(); icon.unlink(); sync(); self.assertEqual(target.read_text(),original)
 
-    def test_current_and_future_craft_icons_use_supplied_assets(self):
+    def test_current_and_future_nodalia_icons_use_supplied_assets(self):
         apps=self.home/'.local/share/applications';apps.mkdir(parents=True)
         images=self.home/'.local/share/icons/hicolor/128x128/apps';images.mkdir(parents=True)
-        names=['ai.storyteller.texturecraft','ai.storyteller.craft-anything',
-               'ai.storyteller.figcraft','io.tangencylabs.solidcraft','com.storytold.future-tool']
+        names=['dev.danielmiguelt.Torno','dev.danielmiguelt.Codigo',
+               'dev.danielmiguelt.Trama','dev.danielmiguelt.Forja','dev.danielmiguelt.FutureTool']
         for name in names:
             (images/(name+'.png')).write_bytes(b'official icon')
             (apps/(name+'.desktop')).write_text('[Desktop Entry]\nType=Application\nName='+name+
@@ -137,11 +137,11 @@ class Organization(unittest.TestCase):
         custom=apps/(names[0]+'.desktop');text=custom.read_text().replace('Icon='+chosen[custom.name],'Icon=/personal/my-icon.svg');custom.write_text(text)
         sync();self.assertEqual(custom.read_text(),text)
 
-    def test_packaged_craft_artwork_precedes_old_theme_and_official_fallback(self):
+    def test_packaged_nodalia_artwork_precedes_old_theme_and_official_fallback(self):
         system = self.home / 'system'
         packaged = system / 'icons/Nodalix-Icons/apps/scalable'
         packaged.mkdir(parents=True)
-        identifier = 'ai.storyteller.figcraft'
+        identifier = 'dev.danielmiguelt.Trama'
         expected = packaged / (identifier + '.svg')
         expected.write_text('<svg>nodalix</svg>')
         # Older Colloid installs remain searchable but must not win.
@@ -158,7 +158,7 @@ class Organization(unittest.TestCase):
         apps = self.home / '.local/share/applications'
         apps.mkdir(parents=True)
         entry = apps / (identifier + '.desktop')
-        entry.write_text('[Desktop Entry]\nType=Application\nName=FigCraft\nExec=figcraft %F\nIcon=' + identifier + '\n')
+        entry.write_text('[Desktop Entry]\nType=Application\nName=Trama\nExec=trama %F\nIcon=' + identifier + '\n')
         sync = lambda: icons.synchronize(self.home, [system], [self.home / 'themes'])
         self.assertEqual(sync()[entry.name], str(expected))
         # An icon added later to the repository needs no OS-side app list.

@@ -75,14 +75,13 @@ class CompleteReleaseTests(unittest.TestCase):
         self.assertNotIn('live_wallpaper_target', tool)
         self.assertIn('nodalix-wallpapers', tool)
 
-    def test_craft_and_icloud_are_portable_system_integrations(self):
+    def test_nodalia_apps_and_icloud_are_portable_system_integrations(self):
         package = (ROOT / 'packaging/nodalix-integrations/PKGBUILD').read_text()
         self.assertIn('organize-apps', package)
         self.assertIn('icloud-renovar', package)
         self.assertIn('icloud-apple-official.svg', package)
         organizer = (ROOT / 'integrations/scripts/nodalix-organize-apps.py').read_text()
-        self.assertIn('ai.storyteller', organizer)
-        self.assertIn('io.tangencylabs.', organizer)
+        self.assertIn('dev.danielmiguelt.', organizer)
         desktop = (ROOT / 'integrations/assets/com.nodalix.iCloudAccess.desktop').read_text()
         self.assertIn('Icon=icloud-apple-official', desktop)
         self.assertNotIn('/home/daniel', desktop)
