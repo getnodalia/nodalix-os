@@ -141,6 +141,36 @@ pub fn provider_of(accounts: &[Account], home: &Path, path: &Path) -> Option<Pro
     ]
     .into_iter()
     .find(|p| name == p.title().to_lowercase())
+    .or_else(|| provider_named(&name))
+}
+
+/// The service a mount's folder name speaks of, for a mount that Settings does not list and that
+/// was named by hand ("iCloud", "Google Drive - work", "dropbox-2").
+fn provider_named(name: &str) -> Option<Provider> {
+    let name = name.to_lowercase();
+    let has = |word: &str| name.contains(word);
+    if has("icloud") {
+        Some(Provider::Iclouddrive)
+    } else if has("onedrive") {
+        Some(Provider::Onedrive)
+    } else if has("dropbox") {
+        Some(Provider::Dropbox)
+    } else if has("drive") || has("gdrive") || has("google") {
+        Some(Provider::Drive)
+    } else {
+        None
+    }
+}
+
+/// The icon of the icon-less cloud: anything in the cloud folder that no service claims.
+pub const GENERIC_ICON: &str = "nodalix-cloud-symbolic";
+
+/// The icon for a place in the cloud: its service's, or a plain cloud for something in the cloud
+/// folder that no service claims. `None` for a place outside it.
+pub fn icon_of(accounts: &[Account], home: &Path, path: &Path) -> Option<&'static str> {
+    provider_of(accounts, home, path)
+        .map(Provider::icon)
+        .or_else(|| path.starts_with(home.join(FOLDER)).then_some(GENERIC_ICON))
 }
 
 /// Whether `path` is a mount point, going by the text of `/proc/self/mountinfo`.
@@ -241,6 +271,26 @@ mod tests {
         assert_eq!(of("/home/u/Nube/onedrive/x"), Some(Provider::Onedrive));
         assert_eq!(of("/home/u/Documents"), None);
         assert_eq!(of("/home/u/Nube/Other"), None);
+        // A mount named by hand is still known by what its name says.
+        assert_eq!(of("/home/u/Nube/iCloud/Docs"), Some(Provider::Iclouddrive));
+        assert_eq!(
+            of("/home/u/Nube/Google Drive - work"),
+            Some(Provider::Drive)
+        );
+        assert_eq!(of("/home/u/Nube/dropbox-2"), Some(Provider::Dropbox));
+    }
+
+    #[test]
+    fn anything_in_the_cloud_folder_gets_a_cloud_and_nothing_else_does() {
+        let home = Path::new("/home/u");
+        let icon = |p: &str| icon_of(&[], home, Path::new(p));
+        assert_eq!(icon("/home/u/Nube/Other/x"), Some(GENERIC_ICON));
+        assert_eq!(
+            icon("/home/u/Nube/iCloud"),
+            Some("nodalix-cloud-icloud-symbolic")
+        );
+        assert_eq!(icon("/home/u/Documents"), None);
+        assert_eq!(icon("/home/u/Nubes"), None);
     }
 
     #[test]
