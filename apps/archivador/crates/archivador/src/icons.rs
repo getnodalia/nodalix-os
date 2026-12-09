@@ -88,6 +88,14 @@ struct Own {
 }
 
 fn own(entry: &Entry) -> Own {
+    // Asking about a file in the cloud reaches the server when the mount has not got it yet, and
+    // this runs on the main thread for every row that comes into view.
+    if crate::is_remote(&entry.path) {
+        return Own {
+            icon: None,
+            color: None,
+        };
+    }
     let attributes = format!("{CUSTOM_ICON},{FOLDER_COLOR}");
     let Ok(info) = gio::File::for_path(&entry.path).query_info(
         &attributes,
@@ -120,13 +128,7 @@ fn own(entry: &Entry) -> Own {
 /// Places on the network and in the cloud are not looked into: listing one could take a while
 /// and the icon is drawn on the main thread.
 fn holds_something(path: &std::path::Path) -> bool {
-    let home = glib::home_dir();
-    let remote = [
-        glib::user_runtime_dir().join("gvfs"),
-        home.join("Nube"),
-        home.join("Cloud"),
-    ];
-    if remote.iter().any(|dir| path.starts_with(dir)) {
+    if crate::is_remote(path) {
         return false;
     }
     let Ok(children) = std::fs::read_dir(path) else {
