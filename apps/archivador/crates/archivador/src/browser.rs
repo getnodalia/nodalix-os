@@ -181,6 +181,13 @@ fn is_virtual(path: &Path) -> bool {
     is_trash(path) || is_recent(path)
 }
 
+/// Whether `path` is a folder, without asking a server: a place in the cloud or on the network is
+/// taken to be one (reading it says so if it is not), because looking at it on the thread that
+/// draws the window waits as long as the network does, and for ever when a mount went away.
+fn is_folder(path: &Path) -> bool {
+    is_virtual(path) || crate::is_remote(path) || path.is_dir()
+}
+
 fn bookmarks_file() -> PathBuf {
     glib::user_config_dir().join("gtk-3.0").join("bookmarks")
 }
@@ -691,7 +698,7 @@ impl Browser {
                 None => PathBuf::from(&typed),
             };
             this.path_stack.set_visible_child_name("bar");
-            if path.is_dir() {
+            if is_folder(&path) {
                 this.navigate(path);
                 this.focus_files();
             } else if path.exists() {
@@ -1692,7 +1699,7 @@ impl Browser {
     }
 
     pub fn navigate(self: &Rc<Self>, path: PathBuf) {
-        if !is_virtual(&path) && !path.is_dir() {
+        if !is_folder(&path) {
             self.toast(&fmt("Can't open {}", &path.display().to_string()));
             return;
         }
@@ -2277,7 +2284,7 @@ impl Browser {
         // The folders the user pinned.
         let pinned: Vec<Bookmark> = load_bookmarks()
             .into_iter()
-            .filter(|b| b.path.is_dir())
+            .filter(|b| is_folder(&b.path))
             .collect();
         if !pinned.is_empty() {
             self.sidebar.append(&Self::heading(tr("Favorites")));
@@ -2738,7 +2745,7 @@ impl Browser {
             // Not onto itself or into itself, and a move into the folder it is in does nothing.
             .filter(|p| !target.starts_with(p) && (copy || p.parent() != Some(target.as_path())))
             .collect();
-        if paths.is_empty() || !target.is_dir() {
+        if paths.is_empty() || !(crate::is_remote(&target) || target.is_dir()) {
             return false;
         }
         let mode = if copy { Mode::Copy } else { Mode::Cut };
