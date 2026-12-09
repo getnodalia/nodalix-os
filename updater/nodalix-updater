@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import sys
 import time
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -886,8 +887,16 @@ def download_to(url: str, destination: Path) -> None:
                         print(f"\rDescargando {destination.name}: {done * 100 // total:3d}%", end="", flush=True)
             if total:
                 print()
+            # A connection that closes early ends read() without an error: a short file would be
+            # taken for the package and fail its checksum later with a misleading message.
+            if total and done != total:
+                raise NetworkError(f"download of {destination.name} ended at {done} of {total} bytes")
         os.replace(temporary, destination)
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as error:
+    except NetworkError:
+        temporary.unlink(missing_ok=True)
+        destination.unlink(missing_ok=True)
+        raise
+    except (urllib.error.URLError, urllib.error.HTTPError, http.client.HTTPException, TimeoutError, OSError) as error:
         temporary.unlink(missing_ok=True)
         destination.unlink(missing_ok=True)
         raise NetworkError(f"could not download {destination.name}: {error}") from error

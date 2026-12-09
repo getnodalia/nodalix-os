@@ -905,5 +905,45 @@ class WebReleaseTests(unittest.TestCase):
             UPDATER.list_releases_web("owner/repo/../x", "stable")
 
 
+class DownloadTests(unittest.TestCase):
+    class Response:
+        def __init__(self, body: bytes, length: int) -> None:
+            self.body, self.headers = body, {"Content-Length": str(length)}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+        def read(self, size: int) -> bytes:
+            body, self.body = self.body, b""
+            return body
+
+    def download(self, body: bytes, length: int) -> Path:
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(directory, ignore_errors=True))
+        destination = directory / "pkg.pkg.tar.zst"
+        opener = mock.Mock()
+        opener.open.return_value = self.Response(body, length)
+        with mock.patch.object(UPDATER, "github_opener", return_value=opener):
+            UPDATER.download_to("https://example.invalid/pkg", destination)
+        return destination
+
+    def test_a_complete_download_is_kept(self) -> None:
+        self.assertEqual(self.download(b"abcd", 4).read_bytes(), b"abcd")
+
+    def test_a_download_cut_short_is_a_network_error_and_leaves_nothing(self) -> None:
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(directory, ignore_errors=True))
+        destination = directory / "pkg.pkg.tar.zst"
+        opener = mock.Mock()
+        opener.open.return_value = self.Response(b"ab", 4)
+        with mock.patch.object(UPDATER, "github_opener", return_value=opener):
+            with self.assertRaises(UPDATER.NetworkError):
+                UPDATER.download_to("https://example.invalid/pkg", destination)
+        self.assertEqual(list(directory.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
