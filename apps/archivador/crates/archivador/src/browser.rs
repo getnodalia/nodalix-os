@@ -2290,8 +2290,8 @@ impl Browser {
             self.sidebar.append(&Self::heading(tr("Favorites")));
         }
         for bookmark in &pinned {
-            let icon = cloud::provider_of(&accounts, &crate::home(), &bookmark.path)
-                .map_or("starred-symbolic", cloud::Provider::icon);
+            let icon = cloud::icon_of(&accounts, &crate::home(), &bookmark.path)
+                .unwrap_or("starred-symbolic");
             let (row, _) =
                 self.sidebar_row(&bookmark.label, icon, &bookmark.path.to_string_lossy());
             self.add_unpin(&row, &bookmark.path);
