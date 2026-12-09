@@ -1,5 +1,5 @@
 pkgname=nodalix-updater
-pkgver=0.6.4
+pkgver=0.7.0
 pkgrel=1
 pkgdesc="Nodalix GitHub Releases update service"
 arch=('any')
