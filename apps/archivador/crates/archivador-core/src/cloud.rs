@@ -192,6 +192,15 @@ pub fn remote_mounts(mountinfo: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether `path` is somewhere whose files live on another machine: inside one of `mounts` (see
+/// [`remote_mounts`]), in the cloud folder, or in GVfs' folder. Reading a folder there takes as
+/// long as the network does, so it must not be done on the thread that draws the window.
+pub fn is_remote(mounts: &[PathBuf], home: &Path, gvfs: &Path, path: &Path) -> bool {
+    path.starts_with(home.join(FOLDER))
+        || path.starts_with(gvfs)
+        || mounts.iter().any(|mount| path.starts_with(mount))
+}
+
 /// The kernel writes a space, a tab, a newline and a backslash in a path as `\040`, `\011`,
 /// `\012` and `\134`.
 fn unescape(text: &str) -> String {
@@ -299,6 +308,19 @@ mod tests {
             ]
         );
         assert!(remote_mounts("").is_empty());
+    }
+
+    #[test]
+    fn a_place_on_the_network_is_remote() {
+        let home = Path::new("/home/u");
+        let gvfs = Path::new("/run/user/1000/gvfs");
+        let mounts = [PathBuf::from("/mnt/nas")];
+        let remote = |p: &str| is_remote(&mounts, home, gvfs, Path::new(p));
+        assert!(remote("/home/u/Nube/iCloud Drive/Documents"));
+        assert!(remote("/mnt/nas/films"));
+        assert!(remote("/run/user/1000/gvfs/sftp:host=x"));
+        assert!(!remote("/home/u/Documents"));
+        assert!(!remote("/mnt/nas2"));
     }
 
     #[test]

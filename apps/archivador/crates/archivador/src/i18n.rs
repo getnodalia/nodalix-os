@@ -26,6 +26,8 @@ const ES: &[(&str, &str)] = &[
     ("Green", "Verde"),
     ("Graphite", "Grafito"),
     ("No recent files", "No hay archivos recientes"),
+    ("Loading…", "Cargando…"),
+    ("Can't read this folder", "No se puede leer esta carpeta"),
     ("Loading recent files…", "Cargando archivos recientes…"),
     (
         "Can't read the recent files",

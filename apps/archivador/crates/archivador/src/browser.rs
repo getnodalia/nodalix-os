@@ -55,6 +55,8 @@ struct State {
     error: Option<String>,
     /// The place is being read off the main thread and nothing is there to show yet.
     loading: bool,
+    /// The remote folder that `entries` were read from, to keep them while it is read again.
+    entries_of: Option<PathBuf>,
 }
 
 /// One segment of the path bar: the arrow before it, the button, and where it leads.
@@ -418,6 +420,7 @@ impl Browser {
                 select: Vec::new(),
                 error: None,
                 loading: false,
+                entries_of: None,
             }),
             monitor: RefCell::new(None),
             reload_queued: Cell::new(false),
@@ -1766,8 +1769,16 @@ impl Browser {
     fn read(self: &Rc<Self>, dir: &Path) {
         // Whatever reading of the recent files is still running is for a place we may have left.
         self.recent_reads.set(self.recent_reads.get() + 1);
+        let remote = !is_virtual(dir) && crate::is_remote(dir);
+        if !remote {
+            self.state.borrow_mut().entries_of = None;
+        }
         if is_recent(dir) {
             self.read_recent();
+            return;
+        }
+        if remote {
+            self.read_remote(dir);
             return;
         }
         let result = if is_trash(dir) {
@@ -1790,6 +1801,64 @@ impl Browser {
             }
         }
         self.repopulate();
+    }
+
+    /// Reads a folder in the cloud or on the network off the main thread: a listing there is a
+    /// round trip to a server (iCloud's takes seconds), and the window must keep answering, and
+    /// say that it is loading, meanwhile.
+    fn read_remote(self: &Rc<Self>, dir: &Path) {
+        let read = self.recent_reads.get();
+        {
+            let mut state = self.state.borrow_mut();
+            state.error = None;
+            // A folder that is read again (after a change) keeps showing what it had; only an
+            // empty window says that it is loading. Another place's files are not this one's.
+            if state.entries_of.as_deref() != Some(dir) {
+                state.entries.clear();
+            }
+            state.loading = state.entries.is_empty();
+        }
+        if self.state.borrow().loading {
+            // Showing the empty page would take what was to be selected once the files are there.
+            let select = std::mem::take(&mut self.state.borrow_mut().select);
+            self.repopulate();
+            self.state.borrow_mut().select = select;
+        }
+        let (this, dir) = (self.weak(), dir.to_path_buf());
+        glib::spawn_future_local(async move {
+            let Some(browser) = this.upgrade() else {
+                return;
+            };
+            browser.working(true);
+            let place = dir.clone();
+            let entries = gio::spawn_blocking(move || entry::read_dir(&place)).await;
+            browser.working(false);
+            if browser.recent_reads.get() != read || browser.current_dir() != dir {
+                return;
+            }
+            {
+                let mut state = browser.state.borrow_mut();
+                state.loading = false;
+                match entries {
+                    Ok(Ok(entries)) => {
+                        state.entries = entries;
+                        state.entries_of = Some(dir);
+                        state.error = None;
+                    }
+                    Ok(Err(error)) => {
+                        state.entries.clear();
+                        state.entries_of = None;
+                        state.error = Some(error.to_string());
+                    }
+                    Err(_) => {
+                        state.entries.clear();
+                        state.entries_of = None;
+                        state.error = Some(tr("Can't read this folder").to_owned());
+                    }
+                }
+            }
+            browser.repopulate();
+        });
     }
 
     /// Reads the recent files off the main thread. The list can hold thousands and each file that
@@ -1947,7 +2016,9 @@ impl Browser {
         let plain_empty =
             view == View::Columns && error.is_none() && !searching && !is_virtual(&dir);
         if shown.is_empty() && !plain_empty {
-            let (icon, title, description) = if let Some(error) = error {
+            let (icon, title, description) = if loading && !is_recent(&dir) {
+                ("folder-symbolic", tr("Loading…"), String::new())
+            } else if let Some(error) = error {
                 ("dialog-error-symbolic", tr("Can't open this folder"), error)
             } else if searching {
                 (

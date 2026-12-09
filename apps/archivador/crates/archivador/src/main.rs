@@ -105,6 +105,36 @@ pub fn home() -> PathBuf {
     glib::home_dir()
 }
 
+/// Whether `path` is on another machine (the cloud, a network share, SSH, GVfs): looking at a
+/// file there takes as long as the network does. The mount table is read again after a few
+/// seconds, so a drive that was just connected is noticed and the list is not read for every file.
+pub fn is_remote(path: &std::path::Path) -> bool {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static MOUNTS: RefCell<Option<(Instant, Vec<PathBuf>)>> = const { RefCell::new(None) };
+    }
+    let mounts = MOUNTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        match &*cache {
+            Some((read, mounts)) if read.elapsed() < Duration::from_secs(5) => mounts.clone(),
+            _ => {
+                let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+                    .map(|info| archivador_core::cloud::remote_mounts(&info))
+                    .unwrap_or_default();
+                *cache = Some((Instant::now(), mounts.clone()));
+                mounts
+            }
+        }
+    });
+    archivador_core::cloud::is_remote(
+        &mounts,
+        &home(),
+        &glib::user_runtime_dir().join("gvfs"),
+        path,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
