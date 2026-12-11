@@ -152,7 +152,7 @@
       "id": "brujula",
       "name": "Brújula web browser",
       "package": "nodalix-brujula",
-      "version": "0.10.3",
+      "version": "0.11.0",
       "required": true,
       "restart": "none"
     },
