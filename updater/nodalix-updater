@@ -1122,7 +1122,7 @@ def transaction_replacements(packages: list[str]) -> set[str]:
     # Only exact package names declared by the verified candidate archives.
     return {name for package in packages for key in ("conflict", "replaces")
             for value in package_metadata(package).get(key, [])
-            for name in [re.split(r"[<>=]", value, 1)[0]]
+            for name in [re.split(r"[<>=]", value, maxsplit=1)[0]]
             if PACKAGE_PATTERN.fullmatch(name)}
 
 
@@ -1132,11 +1132,11 @@ def prepare_gnome_dependencies(packages: list[str], target_version: str) -> None
     metadata = [package_metadata(package) for package in packages]
     if not any("nodalix-gnome" in row.get("pkgname", []) for row in metadata):
         return
-    provided = {re.split(r"[<>=]", value, 1)[0]
+    provided = {re.split(r"[<>=]", value, maxsplit=1)[0]
                 for row in metadata for key in ("pkgname", "provides")
                 for value in row.get(key, [])}
     dependencies = sorted({value for row in metadata for value in row.get("depend", [])
-                           if re.split(r"[<>=]", value, 1)[0] not in provided})
+                           if re.split(r"[<>=]", value, maxsplit=1)[0] not in provided})
     for dependency in dependencies:
         if not re.fullmatch(r"[a-z0-9@._+-]+(?:[<>=]+[a-zA-Z0-9:._+~-]+)?", dependency):
             raise ManifestError("Dependencia no válida en el paquete candidato")
