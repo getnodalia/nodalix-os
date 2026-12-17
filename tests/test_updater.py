@@ -945,5 +945,28 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(list(directory.iterdir()), [])
 
 
+class DeprecatedCallTests(unittest.TestCase):
+    """Python 3.13 deprecates passing maxsplit/count positionally to re.split/sub/subn."""
+
+    POSITIONAL_LIMIT = {"split": 2, "sub": 3, "subn": 3}
+
+    def test_no_positional_regex_limit_in_updater_sources(self) -> None:
+        import ast
+        sources = [path for path in (ROOT / "updater").rglob("*")
+                   if path.is_file() and "vendor" not in path.relative_to(ROOT / "updater").parts
+                   and (path.suffix == ".py" or
+                        path.read_bytes().startswith(b"#!/usr/bin/env python"))]
+        self.assertTrue(sources)
+        offenders = []
+        for path in sources:
+            for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"
+                        and node.func.attr in self.POSITIONAL_LIMIT
+                        and len(node.args) > self.POSITIONAL_LIMIT[node.func.attr]):
+                    offenders.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(offenders, [])
+
+
 if __name__ == "__main__":
     unittest.main()
