@@ -952,9 +952,10 @@ class DeprecatedCallTests(unittest.TestCase):
 
     def test_no_positional_regex_limit_in_updater_sources(self) -> None:
         import ast
-        sources = [path for path in (ROOT / "updater").iterdir()
-                   if path.is_file() and (path.suffix == ".py" or
-                      path.read_bytes().startswith(b"#!/usr/bin/env python"))]
+        sources = [path for path in (ROOT / "updater").rglob("*")
+                   if path.is_file() and "vendor" not in path.relative_to(ROOT / "updater").parts
+                   and (path.suffix == ".py" or
+                        path.read_bytes().startswith(b"#!/usr/bin/env python"))]
         self.assertTrue(sources)
         offenders = []
         for path in sources:
