@@ -61,6 +61,10 @@ name = "calculadora-core"
 version = "0.7.0"
 
 [[package]]
+name = "capturas-core"
+version = "0.7.0"
+
+[[package]]
 name = "cfg-expr"
 version = "0.20.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -501,6 +505,15 @@ name = "nodalix-monitor"
 version = "0.7.0"
 dependencies = [
  "monitor-core",
+ "nodalia-gtk",
+ "nodalix-ui",
+]
+
+[[package]]
+name = "nodalix-screenshot"
+version = "0.7.0"
+dependencies = [
+ "capturas-core",
  "nodalia-gtk",
  "nodalix-ui",
 ]

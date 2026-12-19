@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot
+Name[es]=Capturas
+Comment=Take pictures of the screen, an area or a window
+Comment[es]=Haz capturas de la pantalla, de una zona o de una ventana
+Exec=nodalix-screenshot
+Icon=accessories-screenshot
+Terminal=false
+Categories=Utility;GTK;
+Keywords=screenshot;screen;capture;print;captura;pantalla;
+StartupNotify=true
+StartupWMClass=os.nodalix.Screenshot
+Actions=screen;area;
+
+[Desktop Action screen]
+Name=Entire screen
+Name[es]=Toda la pantalla
+Exec=nodalix-screenshot --screen
+
+[Desktop Action area]
+Name=Area or window
+Name[es]=Zona o ventana
+Exec=nodalix-screenshot --area
