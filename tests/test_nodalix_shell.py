@@ -1,6 +1,7 @@
 """Native Nodalix Shell overlay tests (does not modify the host)."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -44,6 +45,14 @@ def fixture(path: Path, version: str = "51.1") -> None:
         "            const uuid = info.get_name();\n"
         "            const existing = this.lookup(uuid);\n"
         "        return extensions.filter(item => !disabledExtensions.includes(item));\n")
+    sass = path / "data/theme/gnome-shell-sass"
+    sass.mkdir(parents=True, exist_ok=True)
+    for entry, anchor, _ in MODULE.THEME_ENTRIES:
+        (path / "data/theme" / entry).write_text(
+            "$variant: 'dark';\n" + anchor + '@import "gnome-shell-sass/_common";\n')
+    (sass / "_common.scss").write_text(
+        "$base_border_radius: 8px;   // radii on all elements\n"
+        "$modal_radius: $base_border_radius * 2;\n$alert_radius: 18px;\n")
     (path / "js/js-resources.gresource.xml").write_text(
         "<gresources>\n  <gresource prefix=\"/org/gnome/shell\">\n"
         "    <file>ui/main.js</file>\n"
@@ -57,6 +66,45 @@ class NativeShellOverlayTests(unittest.TestCase):
         self.source = Path(self.temp.name)
         self.overlay = ROOT / "gnome/nodalix-shell"
         fixture(self.source)
+
+    def test_ndl_theme_replaces_colours_and_radii_of_the_shell_stylesheet(self):
+        MODULE.prepare(self.source, self.overlay)
+        theme = self.source / "data/theme"
+        sass = theme / "gnome-shell-sass"
+        for name in MODULE.THEME_FILES:
+            self.assertEqual((sass / f"_{name}").read_bytes(), (self.overlay / "theme" / name).read_bytes())
+        for entry, anchor, partial in MODULE.THEME_ENTRIES:
+            text = (theme / entry).read_text()
+            self.assertNotIn(anchor, text)
+            self.assertIn(f'@import "gnome-shell-sass/_{partial}";', text)
+            # The radii must be defined before _common reads them.
+            self.assertLess(text.index("_ndl-metrics"), text.index("_common"))
+        common = (sass / "_common.scss").read_text()
+        for variable in ("ndl_radius_control", "ndl_radius_popup", "ndl_radius_dialog"):
+            self.assertIn(f"${variable};", common)
+        self.assertNotIn("8px", common)
+
+    def test_ndl_theme_partials_match_their_recorded_checksums_and_define_what_is_read(self):
+        theme = self.overlay / "theme"
+        for line in (theme / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split("  ")
+            self.assertEqual(hashlib.sha256((theme / name).read_bytes()).hexdigest(), digest, name)
+        self.assertEqual({line.split("  ")[1] for line in (theme / "SHA256SUMS").read_text().splitlines()},
+                         set(MODULE.THEME_FILES))
+        metrics = (theme / "ndl-metrics.scss").read_text()
+        for variable in ("ndl_radius_control", "ndl_radius_popup", "ndl_radius_dialog"):
+            self.assertIn(f"${variable}:", metrics)
+        for name in MODULE.THEME_FILES[:3]:
+            text = (theme / name).read_text()
+            for variable in ("bg_color", "fg_color", "panel_bg_color", "hover_bg_color", "system_base_color"):
+                self.assertIn(f"${variable}:", text, name)
+        self.assertIn("$hc_mix_factor:", (theme / "ndl-colors-dark-hc.scss").read_text())
+
+    def test_ndl_theme_anchors_fail_closed_when_gnome_changes(self):
+        (self.source / "data/theme/gnome-shell-sass/_common.scss").write_text("$base_border_radius: 9px;\n")
+        with self.assertRaises(ValueError):
+            MODULE.prepare(self.source, self.overlay)
+        self.assertFalse((self.source / "data/theme/gnome-shell-sass/_ndl-metrics.scss").exists())
 
     def test_native_phone_link_is_bundled_and_legacy_settings_are_preserved(self):
         MODULE.prepare(self.source, self.overlay)
