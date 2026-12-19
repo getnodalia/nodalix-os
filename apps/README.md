@@ -12,6 +12,7 @@ no libadwaita), so that every core app looks and behaves the same.
 | Terminal | `terminal/` | Console, GNOME Terminal |
 | Preview (Vista) | `vista/` | Sushi, Loupe, Papers |
 | Calculator | `calculadora/` | GNOME Calculator |
+| Text Editor | `editor/` | GNOME Text Editor, gedit |
 
 `crates/nodalix-ui` is what they share. One Cargo workspace (this directory) holds them all, so
 there is one lock file and one NDL revision: `nodalia-gtk` is pinned to an exact commit in
@@ -26,6 +27,7 @@ cargo run -p nodalix-settings
 cargo run -p nodalix-archivador
 cargo run -p nodalix-terminal   # also needs VTE
 cargo run -p nodalix-calculator
+cargo run -p nodalix-editor -- file.txt   # also needs GtkSourceView
 cargo run -p nodalix-vista -- file.pdf   # also needs Poppler and GtkSourceView
 ```
 

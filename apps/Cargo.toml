@@ -2,7 +2,7 @@
 # one build of GTK's Rust bindings.
 [workspace]
 resolver = "2"
-members = ["crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*"]
+members = ["crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*"]
 
 [workspace.package]
 version = "0.7.0"
@@ -18,6 +18,7 @@ monitor-core = { path = "monitor/crates/monitor-core" }
 terminal-core = { path = "terminal/crates/terminal-core" }
 vista-core = { path = "vista/crates/vista-core" }
 calculadora-core = { path = "calculadora/crates/calculadora-core" }
+editor-core = { path = "editor/crates/editor-core" }
 sourceview5 = "0.11"
 poppler-rs = "0.26"
 vte4 = { version = "0.10", features = ["v0_70"] }

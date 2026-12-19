@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Name[es]=Editor de texto
+Comment=Edit plain text and code
+Comment[es]=Edita texto y código
+Exec=nodalix-editor %U
+Icon=os.nodalix.Editor
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/x-log;application/json;application/xml;application/x-shellscript;text/x-python;text/x-csrc;text/x-rust;
+Keywords=text;editor;code;notes;
+StartupNotify=true

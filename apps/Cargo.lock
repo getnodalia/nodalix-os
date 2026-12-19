@@ -71,6 +71,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "editor-core"
+version = "0.7.0"
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -480,6 +484,16 @@ dependencies = [
  "calculadora-core",
  "nodalia-gtk",
  "nodalix-ui",
+]
+
+[[package]]
+name = "nodalix-editor"
+version = "0.7.0"
+dependencies = [
+ "editor-core",
+ "nodalia-gtk",
+ "nodalix-ui",
+ "sourceview5",
 ]
 
 [[package]]
