@@ -3,13 +3,15 @@
 //! `ffi` re-export in two small `unsafe` blocks; everything else is safe.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ndl::gtk::{gio, glib, prelude::FileExt};
 use nodalia_gtk as ndl;
 use poppler::ffi;
 use poppler::prelude::*;
 use vista_core::pdfgeom::{quad_points, Rect};
+
+use crate::fsutil::{finish, temp_for};
 
 use glib::translate::*;
 
@@ -167,35 +169,17 @@ pub fn existing(page: &poppler::Page) -> Vec<Existing> {
         .collect()
 }
 
-/// Where a file is written before it replaces `dest`: next to it, so that the rename stays on
-/// one file system and is atomic.
-pub fn temp_for(dest: &Path) -> PathBuf {
-    let name = dest.file_name().map_or_else(
-        || "document".to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
-    dest.with_file_name(format!(".{name}.vista-{}.tmp", std::process::id()))
-}
-
 /// Writes the document, with its changes, to `dest`. The file is written beside it and renamed
 /// into place, so a failure half way leaves the old one as it was, and the mode of the old one
 /// is kept. Poppler reads the original lazily, which is why it is never written over directly.
 pub fn save(document: &poppler::Document, dest: &Path) -> Result<(), String> {
     let temp = temp_for(dest);
-    let result = write(document, dest, &temp);
-    if result.is_err() {
+    let uri = gio::File::for_path(&temp).uri();
+    if let Err(e) = document.save(&uri) {
         let _ = fs::remove_file(&temp);
+        return Err(e.message().to_string());
     }
-    result
-}
-
-fn write(document: &poppler::Document, dest: &Path, temp: &Path) -> Result<(), String> {
-    let uri = gio::File::for_path(temp).uri();
-    document.save(&uri).map_err(|e| e.message().to_string())?;
-    if let Ok(meta) = fs::metadata(dest) {
-        fs::set_permissions(temp, meta.permissions()).map_err(|e| e.to_string())?;
-    }
-    fs::rename(temp, dest).map_err(|e| e.to_string())
+    finish(&temp, dest)
 }
 
 #[cfg(test)]
@@ -308,14 +292,5 @@ trailer<</Root 1 0 R/Size 6>>\n\
         let file = dir.join("sample.pdf");
         assert!(save(&doc, &file).is_err());
         assert!(!temp_for(&file).exists());
-    }
-
-    #[test]
-    fn the_temporary_file_is_beside_the_destination() {
-        let t = temp_for(Path::new("/a/b/report.pdf"));
-        assert_eq!(t.parent(), Some(Path::new("/a/b")));
-        assert!(t
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(".report.pdf.")));
     }
 }

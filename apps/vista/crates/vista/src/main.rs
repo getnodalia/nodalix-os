@@ -2,6 +2,7 @@
 //! opens with the space bar.
 
 mod card;
+mod fsutil;
 mod i18n;
 mod image;
 mod markup;
@@ -9,6 +10,7 @@ mod media;
 mod pdf;
 mod pdf_find;
 mod pdf_select;
+mod photo;
 mod prefs;
 mod text;
 mod thumbs;

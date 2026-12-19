@@ -22,3 +22,4 @@
 }
 .vista-text { padding: 6px 0; }
 .vista-card-detail { color: var(--ndl-color-text-secondary); }
+.vista-photo-bar { background-color: var(--ndl-color-surface); border-bottom: 1px solid var(--ndl-color-border-subtle); }

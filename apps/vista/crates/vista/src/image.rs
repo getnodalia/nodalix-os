@@ -1,6 +1,7 @@
-//! Photos and pictures: fit to the window, zoom, drag to pan.
+//! Photos and pictures: fit to the window, zoom, drag to pan. The picture can be swapped for an
+//! edited one, and the view says where it is drawn so that tools can work on it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ndl::gtk::{self, gdk, glib, prelude::*};
@@ -13,9 +14,11 @@ const MAX: f64 = 32.0;
 pub struct ImageView {
     pub widget: gtk::ScrolledWindow,
     picture: gtk::Picture,
-    size: (i32, i32),
+    size: Cell<(i32, i32)>,
     /// `None` fits the window; otherwise the multiple of the picture's own size.
     zoom: Cell<Option<f64>>,
+    /// Told when the picture moves on the screen (zoomed, scrolled, swapped).
+    moved: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl ImageView {
@@ -32,12 +35,83 @@ impl ImageView {
         let this = Rc::new(Self {
             widget,
             picture,
-            size: (texture.width().max(1), texture.height().max(1)),
+            size: Cell::new((texture.width().max(1), texture.height().max(1))),
             zoom: Cell::new(None),
+            moved: RefCell::new(None),
         });
         this.apply();
         this.controls();
+        for adjustment in [this.widget.hadjustment(), this.widget.vadjustment()] {
+            let weak = Rc::downgrade(&this);
+            adjustment.connect_value_changed(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.tell();
+                }
+            });
+        }
         this
+    }
+
+    /// Calls `run` whenever the picture moves on the screen.
+    pub fn connect_moved(&self, run: impl Fn() + 'static) {
+        *self.moved.borrow_mut() = Some(Box::new(run));
+    }
+
+    fn tell(&self) {
+        if let Some(run) = &*self.moved.borrow() {
+            run();
+        }
+    }
+
+    /// Shows another picture (an edited one) in place of this one, at the same zoom.
+    pub fn set_texture(&self, texture: &gdk::Texture) {
+        self.size
+            .set((texture.width().max(1), texture.height().max(1)));
+        self.picture.set_paintable(Some(texture));
+        self.apply();
+    }
+
+    /// What is showing.
+    pub fn paintable(&self) -> Option<gdk::Paintable> {
+        self.picture.paintable()
+    }
+
+    /// Shows a stand-in for the picture (a smaller copy, say) without changing its size.
+    pub fn show_preview(&self, texture: &gdk::Texture) {
+        self.picture.set_paintable(Some(texture));
+    }
+
+    /// The picture's size in pixels.
+    pub fn size(&self) -> (i32, i32) {
+        self.size.get()
+    }
+
+    /// How the picture sits in the view: the pixels a picture pixel takes, and where the picture's
+    /// top left corner is, in the view's own coordinates.
+    pub fn geometry(&self) -> (f64, f64, f64) {
+        let (iw, ih) = self.size.get();
+        let (w, h) = (
+            f64::from(self.widget.width()),
+            f64::from(self.widget.height()),
+        );
+        // Fitting fills the view, small pictures too, so the scale is not held to 1.
+        let scale = self
+            .zoom
+            .get()
+            .unwrap_or_else(|| (w / f64::from(iw)).min(h / f64::from(ih)));
+        let (pw, ph) = (f64::from(iw) * scale, f64::from(ih) * scale);
+        let place = |view: f64, picture: f64, adjustment: gtk::Adjustment| {
+            if picture <= view {
+                (view - picture) / 2.0
+            } else {
+                -adjustment.value()
+            }
+        };
+        (
+            scale,
+            place(w, pw, self.widget.hadjustment()),
+            place(h, ph, self.widget.vadjustment()),
+        )
     }
 
     fn controls(self: &Rc<Self>) {
@@ -122,9 +196,8 @@ impl ImageView {
                 f64::from(self.widget.width().max(1)),
                 f64::from(self.widget.height().max(1)),
             );
-            (w / f64::from(self.size.0))
-                .min(h / f64::from(self.size.1))
-                .min(1.0)
+            let (iw, ih) = self.size.get();
+            (w / f64::from(iw)).min(h / f64::from(ih)).min(1.0)
         })
     }
 
@@ -182,13 +255,15 @@ impl ImageView {
                 self.picture.set_vexpand(false);
                 self.picture.set_halign(gtk::Align::Center);
                 self.picture.set_valign(gtk::Align::Center);
+                let (iw, ih) = self.size.get();
                 self.picture.set_size_request(
-                    (f64::from(self.size.0) * zoom).round().max(1.0) as i32,
-                    (f64::from(self.size.1) * zoom).round().max(1.0) as i32,
+                    (f64::from(iw) * zoom).round().max(1.0) as i32,
+                    (f64::from(ih) * zoom).round().max(1.0) as i32,
                 );
                 self.widget
                     .set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
             }
         }
+        self.tell();
     }
 }

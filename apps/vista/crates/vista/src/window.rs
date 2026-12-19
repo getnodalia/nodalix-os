@@ -12,9 +12,9 @@ use vista_core::{classify, text as core_text, Kind, Playlist};
 
 use crate::card::{self, Details};
 use crate::i18n::tr;
-use crate::image::ImageView;
 use crate::media::Player;
 use crate::pdf::{self, Opened, PdfView};
+use crate::photo::Photo;
 use crate::{prefs, ICON};
 
 /// What to do once the question about unsaved marks is answered.
@@ -23,7 +23,7 @@ type Then = RefCell<Option<Box<dyn FnOnce(&Rc<VistaWindow>)>>>;
 /// What the window shows now, kept so that zoom keys reach it and a sound can be stopped.
 enum Current {
     None,
-    Image(Rc<ImageView>),
+    Image(Rc<Photo>),
     Pdf(Rc<PdfView>),
     Media(Player),
 }
@@ -39,6 +39,8 @@ pub struct VistaWindow {
     /// Sidebar, find and note: only for PDFs.
     pdf_buttons: gtk::Box,
     note_toggle: gtk::ToggleButton,
+    /// Shows the toolbar for changing a picture: only for pictures.
+    edit_toggle: gtk::ToggleButton,
     /// Set once the window may close without asking about unsaved marks.
     closing: Cell<bool>,
     playlist: RefCell<Option<Playlist>>,
@@ -66,6 +68,7 @@ impl VistaWindow {
             zoom_buttons: gtk::Box::new(gtk::Orientation::Horizontal, 0),
             pdf_buttons: gtk::Box::new(gtk::Orientation::Horizontal, 0),
             note_toggle: gtk::ToggleButton::new(),
+            edit_toggle: gtk::ToggleButton::with_label(tr("Edit")),
             closing: Cell::new(false),
             playlist: RefCell::new(None),
             current: RefCell::new(Current::None),
@@ -92,6 +95,7 @@ impl VistaWindow {
         arrows.append(&self.next);
         header.pack_start(&arrows);
         self.pdf_tools(&header);
+        self.photo_tools(&header);
         header.set_title_widget(Some(&self.title));
 
         let menu_button = gtk::MenuButton::new();
@@ -129,6 +133,11 @@ impl VistaWindow {
             tr("Undo"),
             "win.undo",
             "edit-undo-symbolic",
+        ));
+        edit.append_item(&ndl::menu_item(
+            tr("Redo"),
+            "win.redo",
+            "edit-redo-symbolic",
         ));
         edit.append_item(&ndl::menu_item(
             tr("Copy"),
@@ -252,10 +261,17 @@ impl VistaWindow {
         self.action("undo", |t| {
             if let Some(v) = t.pdf() {
                 v.undo();
+            } else if let Some(p) = t.photo() {
+                p.undo();
+            }
+        });
+        self.action("redo", |t| {
+            if let Some(p) = t.photo() {
+                p.redo();
             }
         });
         self.action("save", |t| t.save(None));
-        self.action("save-as", |t| t.save_as());
+        self.action("save-as", |t| t.save_as(None));
         self.action("shortcuts", |t| prefs::shortcuts(&t.window));
         self.action("about", |t| prefs::about(&t.window));
         self.update_buttons();
@@ -286,6 +302,8 @@ impl VistaWindow {
             match key {
                 gdk::Key::f | gdk::Key::F if ctrl => run("find"),
                 gdk::Key::s | gdk::Key::S if ctrl => run(if shift { "save-as" } else { "save" }),
+                gdk::Key::z | gdk::Key::Z if ctrl && shift => run("redo"),
+                gdk::Key::y | gdk::Key::Y if ctrl => run("redo"),
                 gdk::Key::z | gdk::Key::Z if ctrl => run("undo"),
                 gdk::Key::c | gdk::Key::C
                     if ctrl && this.pdf().is_some_and(|v| v.has_selection()) =>
@@ -486,11 +504,14 @@ impl VistaWindow {
             player.stop();
         }
         let is_pdf = matches!(current, Current::Pdf(_));
+        let is_image = matches!(current, Current::Image(_));
         *self.current.borrow_mut() = current;
         self.zoom_buttons.set_visible(zoomable.is_some());
         self.pdf_buttons.set_visible(is_pdf);
         self.note_toggle.set_active(false);
-        self.update_pdf_actions();
+        self.edit_toggle.set_active(false);
+        self.edit_toggle.set_visible(is_image);
+        self.update_actions();
     }
 
     fn show(self: &Rc<Self>) {
@@ -598,9 +619,16 @@ impl VistaWindow {
                 }
                 match decoded {
                     Ok(Ok(texture)) => {
-                        let view = ImageView::new(&texture);
+                        let view = Photo::new(&texture);
                         self.place(view.widget.upcast_ref());
-                        self.set_current(Current::Image(view), Some(()));
+                        self.set_current(Current::Image(view.clone()), Some(()));
+                        let weak = self.weak();
+                        view.connect_changed(move || {
+                            if let Some(this) = weak.upgrade() {
+                                this.photo_changed();
+                            }
+                        });
+                        self.photo_changed();
                     }
                     _ => self.card(details(Some("Can't show this file"), None), &path),
                 }
@@ -761,12 +789,60 @@ impl VistaWindow {
         }
     }
 
+    fn photo(&self) -> Option<Rc<Photo>> {
+        match &*self.current.borrow() {
+            Current::Image(photo) => Some(photo.clone()),
+            _ => None,
+        }
+    }
+
+    /// There are changes that are not saved, to a PDF or to a picture.
     fn modified(&self) -> bool {
-        self.pdf().is_some_and(|v| v.is_modified())
+        self.pdf().is_some_and(|v| v.is_modified()) || self.photo().is_some_and(|p| p.is_modified())
+    }
+
+    /// The buttons that are only for pictures, in the header.
+    fn photo_tools(self: &Rc<Self>, header: &ndl::HeaderBar) {
+        self.edit_toggle.set_tooltip_text(Some(tr("Edit")));
+        self.edit_toggle.set_visible(false);
+        let weak = self.weak();
+        self.edit_toggle.connect_toggled(move |button| {
+            if let Some(photo) = weak.upgrade().and_then(|t| t.photo()) {
+                photo.set_editing(button.is_active());
+            }
+        });
+        header.pack_end(&self.edit_toggle);
+    }
+
+    fn photo_changed(&self) {
+        if let Some(photo) = self.photo() {
+            let (w, h) = photo.size();
+            let edited = if photo.is_modified() {
+                format!(" · {}", tr("Edited"))
+            } else {
+                String::new()
+            };
+            let (at, len) = self
+                .playlist
+                .borrow()
+                .as_ref()
+                .map_or((0, 0), Playlist::position);
+            let place = if len > 1 {
+                format!("{at} {} {len} · ", tr("of"))
+            } else {
+                String::new()
+            };
+            self.title
+                .set_subtitle(&format!("{place}{w} × {h}{edited}"));
+        }
+        self.update_actions();
     }
 
     /// True while words are being typed in the find bar or a note.
     fn typing(&self) -> bool {
+        if self.photo().is_some_and(|p| p.is_typing()) {
+            return true;
+        }
         let Some(view) = self.pdf() else {
             return false;
         };
@@ -780,11 +856,11 @@ impl VistaWindow {
             self.pdf_subtitle(&view);
             self.note_toggle.set_active(view.note_mode());
         }
-        self.update_pdf_actions();
+        self.update_actions();
     }
 
-    fn update_pdf_actions(&self) {
-        let view = self.pdf();
+    fn update_actions(&self) {
+        let (view, photo) = (self.pdf(), self.photo());
         let enable = |name: &str, on: bool| {
             if let Some(a) = self
                 .window
@@ -796,15 +872,39 @@ impl VistaWindow {
         };
         enable("find", view.is_some());
         enable("sidebar", view.is_some());
-        enable("save-as", view.is_some());
-        enable("save", view.as_ref().is_some_and(|v| v.is_modified()));
-        enable("undo", view.as_ref().is_some_and(|v| v.can_undo()));
+        enable("save-as", view.is_some() || photo.is_some());
+        enable("save", self.modified());
+        enable(
+            "undo",
+            view.as_ref().is_some_and(|v| v.can_undo())
+                || photo.as_ref().is_some_and(|p| p.can_undo()),
+        );
+        enable("redo", photo.as_ref().is_some_and(|p| p.can_redo()));
         enable("copy", view.as_ref().is_some_and(|v| v.has_selection()));
     }
 
-    /// Writes the marks into the file. `then` runs once they are written.
+    /// Writes the changes into the file. `then` runs once they are written.
     fn save(self: &Rc<Self>, then: Option<Box<dyn FnOnce()>>) {
-        let (Some(view), Some(path)) = (self.pdf(), self.current_path()) else {
+        let Some(path) = self.current_path() else {
+            return;
+        };
+        if let Some(photo) = self.photo() {
+            // A picture in a format that cannot be written is saved as another file.
+            if !Photo::can_write(&path) {
+                self.save_as(then);
+                return;
+            }
+            match photo.save_to(&path) {
+                Ok(()) => {
+                    if let Some(then) = then {
+                        then();
+                    }
+                }
+                Err(reason) => self.notice(tr("Can't save this file"), &reason),
+            }
+            return;
+        }
+        let Some(view) = self.pdf() else {
             return;
         };
         match view.save_to(&path) {
@@ -818,30 +918,50 @@ impl VistaWindow {
         }
     }
 
-    fn save_as(self: &Rc<Self>) {
-        let Some(view) = self.pdf() else {
+    /// Writes a copy under a name the person picks. `then` runs once it is written; without it
+    /// the window moves on to the copy.
+    fn save_as(self: &Rc<Self>, then: Option<Box<dyn FnOnce()>>) {
+        let (view, photo) = (self.pdf(), self.photo());
+        if view.is_none() && photo.is_none() {
             return;
-        };
+        }
         let dialog = gtk::FileDialog::new();
         dialog.set_title(tr("Save as…"));
         if let Some(path) = self.current_path() {
-            if let Some(name) = path.file_name() {
-                dialog.set_initial_name(Some(&name.to_string_lossy()));
+            let mut name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if photo.is_some() && !Photo::can_write(&path) {
+                name = format!(
+                    "{}.png",
+                    path.file_stem()
+                        .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+                );
             }
-            dialog.set_initial_file(Some(&gio::File::for_path(&path)));
+            dialog.set_initial_name(Some(&name));
+            if let Some(folder) = path.parent() {
+                dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
+            }
         }
+        let then = RefCell::new(then);
         let weak = self.weak();
         dialog.save(Some(&self.window), gio::Cancellable::NONE, move |result| {
             let (Some(this), Ok(file)) = (weak.upgrade(), result) else {
                 return;
             };
             let Some(dest) = file.path() else { return };
-            match view.save_to(&dest) {
-                Ok(()) => {
-                    // What was marked is in the new file now; the window moves to it.
-                    view.forget_changes();
-                    this.open_paths(&[dest]);
-                }
+            let written = match (&view, &photo) {
+                (Some(view), _) => view.save_to(&dest).inspect(|_| view.forget_changes()),
+                (_, Some(photo)) => photo.save_to(&dest),
+                _ => return,
+            };
+            match written {
+                Ok(()) => match then.borrow_mut().take() {
+                    Some(then) => then(),
+                    // What was changed is in the new file; the window moves to it.
+                    None => this.open_paths(&[dest]),
+                },
                 Err(reason) => this.notice(tr("Can't save this file"), &reason),
             }
         });
@@ -860,7 +980,7 @@ impl VistaWindow {
             .unwrap_or_default();
         let body = format!(
             "“{name}”\n{}",
-            tr("Your marks and notes will be lost if you leave without saving.")
+            tr("Your changes will be lost if you leave without saving.")
         );
         let dialog = ndl::AlertDialog::new(Some(tr("Save changes?")), Some(&body));
         dialog.add_response("cancel", tr("Cancel"));
@@ -884,6 +1004,9 @@ impl VistaWindow {
                 "discard" => {
                     if let Some(view) = this.pdf() {
                         view.forget_changes();
+                    }
+                    if let Some(photo) = this.photo() {
+                        photo.forget_changes();
                     }
                     then(&this);
                 }

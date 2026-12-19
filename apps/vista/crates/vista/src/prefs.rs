@@ -39,6 +39,15 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("Save as…", "<Control><Shift>s"),
         ],
     ),
+    (
+        "Editing pictures",
+        &[
+            ("Undo", "<Control>z"),
+            ("Redo", "<Control><Shift>z"),
+            ("Save", "<Control>s"),
+            ("Save as…", "<Control><Shift>s"),
+        ],
+    ),
     ("Window", &[("Full screen", "f")]),
 ];
 

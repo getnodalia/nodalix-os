@@ -4,6 +4,7 @@
 pub mod kind;
 pub mod pdfgeom;
 pub mod playlist;
+pub mod raster;
 pub mod text;
 
 pub use kind::{classify, Kind};
