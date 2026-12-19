@@ -51,6 +51,11 @@ pub const DEFAULTS: &[Default] = &[
         types: &["application/pdf"],
     },
     Default {
+        title: "Text",
+        icon: "text-x-generic-symbolic",
+        types: &["text/plain", "text/markdown"],
+    },
+    Default {
         title: "Files",
         icon: "folder-symbolic",
         types: &["inode/directory"],

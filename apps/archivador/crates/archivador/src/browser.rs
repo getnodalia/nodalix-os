@@ -1126,6 +1126,16 @@ impl Browser {
             "folder-new-symbolic",
         ));
         more.append_item(&ndl::menu_item(
+            tr("New text file"),
+            "win.new-file",
+            "document-new-symbolic",
+        ));
+        more.append_item(&ndl::menu_item(
+            tr("Open in Terminal"),
+            "win.open-terminal",
+            "utilities-terminal-symbolic",
+        ));
+        more.append_item(&ndl::menu_item(
             tr("Select all"),
             "win.select-all",
             "edit-select-all-symbolic",
@@ -1187,6 +1197,7 @@ impl Browser {
         }
         if on_files {
             section.append_item(&item(tr("Open"), "win.open", "document-open-symbolic"));
+            section.append_item(&item(tr("Preview"), "win.preview", "view-reveal-symbolic"));
             section.append_item(&item(
                 tr("Open With…"),
                 "win.open-with",
@@ -1197,6 +1208,11 @@ impl Browser {
             edit.append_item(&item(tr("Copy"), "win.copy", "edit-copy-symbolic"));
             edit.append_item(&item(tr("Cut"), "win.cut", "edit-cut-symbolic"));
             edit.append_item(&item(tr("Rename…"), "win.rename", "document-edit-symbolic"));
+            edit.append_item(&item(
+                tr("Duplicate"),
+                "win.duplicate",
+                "edit-copy-symbolic",
+            ));
             edit.append_item(&item(
                 tr("Copy location"),
                 "win.copy-path",
@@ -1227,6 +1243,13 @@ impl Browser {
                     "preferences-color-symbolic",
                 ));
             }
+            if self.selected_folder().is_some() {
+                share.append_item(&item(
+                    tr("Open in Terminal"),
+                    "win.open-terminal",
+                    "utilities-terminal-symbolic",
+                ));
+            }
             share.append_item(&item(
                 tr("Send with LocalSend…"),
                 "win.send",
@@ -1251,7 +1274,17 @@ impl Browser {
                 "win.new-folder",
                 "folder-new-symbolic",
             ));
+            section.append_item(&item(
+                tr("New text file"),
+                "win.new-file",
+                "document-new-symbolic",
+            ));
             section.append_item(&item(tr("Paste"), "win.paste", "edit-paste-symbolic"));
+            section.append_item(&item(
+                tr("Open in Terminal"),
+                "win.open-terminal",
+                "utilities-terminal-symbolic",
+            ));
             section.append_item(&item(
                 tr("Copy location"),
                 "win.copy-path",
@@ -1360,7 +1393,12 @@ impl Browser {
                 t.open(&entry);
             }
         });
+        self.action("preview", |t| t.preview());
+        self.install_preview_key();
         self.action("new-folder", Self::new_folder);
+        self.action("new-file", Self::new_file);
+        self.action("duplicate", Self::duplicate);
+        self.action("open-terminal", |t| t.open_terminal());
         self.action("favorite", Self::toggle_favorite);
         self.action("customize-folder", |t| {
             if let Some(folder) = t.selected_folder() {
@@ -1517,6 +1555,7 @@ impl Browser {
         self.set_enabled("up", can_up);
         self.set_enabled("open", some && !in_trash);
         self.set_enabled("open-with", selected == 1 && !in_trash);
+        self.set_enabled("preview", some && !in_trash);
         self.set_enabled("properties", some && !in_trash);
         self.set_enabled("copy", some && !in_trash);
         self.set_enabled("cut", some && !in_trash);
@@ -1526,6 +1565,9 @@ impl Browser {
         self.set_enabled("trash", some && !in_trash);
         self.set_enabled("send", some && !in_trash);
         self.set_enabled("new-folder", !in_virtual);
+        self.set_enabled("new-file", !in_virtual);
+        self.set_enabled("duplicate", some && !in_virtual);
+        self.set_enabled("open-terminal", !in_virtual);
         self.set_enabled("paste", pasteable && !in_virtual);
         self.set_enabled("restore", some && in_trash);
         self.set_enabled("delete", some);
@@ -1720,6 +1762,64 @@ impl Browser {
             return;
         }
         self.open(&entry);
+    }
+
+    /// Opens Vista on what is selected: the space bar, as in Quick Look. One file previews with
+    /// its neighbours, so the arrow keys go on through the folder.
+    fn preview(&self) {
+        let paths: Vec<PathBuf> = self.selected().into_iter().map(|e| e.path).collect();
+        if paths.is_empty() {
+            return;
+        }
+        // `--` so that a file name that starts with a dash is a file, not an option.
+        let started = std::process::Command::new("nodalix-vista")
+            .arg("--")
+            .args(&paths)
+            .spawn();
+        match started {
+            // Reaped when it ends, so the preview does not stay a zombie.
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(_) => self.toast(tr("Can't open the preview")),
+        }
+    }
+
+    /// Space previews the selection, unless the keys are going to a text box (the name being
+    /// typed, the address, the search): then it is a space.
+    fn install_preview_key(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = self.weak();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let plain = !state.intersects(
+                gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::SUPER_MASK,
+            );
+            if key != gdk::Key::space || !plain {
+                return glib::Propagation::Proceed;
+            }
+            let typing = gtk::prelude::GtkWindowExt::focus(&this.window)
+                .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::TextView>());
+            let enabled = this
+                .window
+                .lookup_action("preview")
+                .and_downcast::<gio::SimpleAction>()
+                .is_some_and(|a| a.is_enabled());
+            if typing || !enabled {
+                return glib::Propagation::Proceed;
+            }
+            this.preview();
+            glib::Propagation::Stop
+        });
+        self.window.add_controller(keys);
     }
 
     fn open(self: &Rc<Self>, entry: &Entry) {
@@ -2620,6 +2720,94 @@ impl Browser {
                 }
             },
         );
+    }
+
+    /// A new empty text file, named by the user, selected so it can be opened or renamed.
+    fn new_file(self: &Rc<Self>) {
+        let dir = self.current_dir();
+        if is_virtual(&dir) {
+            return;
+        }
+        let proposal = names::unique_path(&dir, &format!("{}.txt", tr("Untitled document")));
+        let initial = proposal
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let this = self.weak();
+        dialogs::ask_name(
+            &self.window,
+            "New text file",
+            "Create",
+            &initial,
+            true,
+            move |name| {
+                let Some(this) = this.upgrade() else { return };
+                match ops::create_file(&dir, &name) {
+                    Ok(path) => {
+                        this.state.borrow_mut().select = vec![path];
+                        this.reload();
+                    }
+                    Err(error) => this.toast(&format!("{name}: {error}")),
+                }
+            },
+        );
+    }
+
+    /// Copies what is selected next to itself, off the main thread, and selects the copies.
+    fn duplicate(self: &Rc<Self>) {
+        let dir = self.current_dir();
+        let paths: Vec<PathBuf> = self.selected().into_iter().map(|e| e.path).collect();
+        if paths.is_empty() || is_virtual(&dir) {
+            return;
+        }
+        let word = tr("copy");
+        let this = self.weak();
+        self.working(true);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                paths
+                    .iter()
+                    .map(|p| ops::duplicate(p, word).map_err(|e| e.to_string()))
+                    .collect::<Result<Vec<PathBuf>, String>>()
+            })
+            .await;
+            let Some(this) = this.upgrade() else { return };
+            this.working(false);
+            match result {
+                Ok(Ok(copies)) => {
+                    if this.current_dir() == dir {
+                        this.state.borrow_mut().select = copies;
+                    }
+                    this.reload();
+                }
+                Ok(Err(error)) => {
+                    this.reload();
+                    this.toast(&error);
+                }
+                Err(_) => this.toast("?"),
+            }
+        });
+    }
+
+    /// Opens the terminal in the selected folder, or in this one.
+    fn open_terminal(&self) {
+        let dir = self.selected_folder().unwrap_or_else(|| self.current_dir());
+        if is_virtual(&dir) {
+            return;
+        }
+        let started = std::process::Command::new("nodalix-terminal")
+            .arg("--working-directory")
+            .arg(&dir)
+            .spawn();
+        match started {
+            // Reaped when it ends, so the terminal does not stay a zombie.
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(_) => self.toast(tr("Can't open the terminal")),
+        }
     }
 
     fn rename(self: &Rc<Self>) {

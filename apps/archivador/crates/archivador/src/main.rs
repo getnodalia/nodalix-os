@@ -41,6 +41,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.paste", &["<Ctrl>v"]),
     ("win.select-all", &["<Ctrl>a"]),
     ("win.rename", &["F2"]),
+    ("win.duplicate", &["<Ctrl>d"]),
     ("win.trash", &["Delete"]),
     ("win.delete", &["<Shift>Delete"]),
     ("win.open", &["<Ctrl>o"]),

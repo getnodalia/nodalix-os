@@ -9,6 +9,11 @@ no libadwaita), so that every core app looks and behaves the same.
 | System Monitor | `monitor/` | GNOME System Monitor |
 | Settings | `ajustes/` | GNOME Control Center |
 | Files (Archivador) | `archivador/` | Nautilus |
+| Terminal | `terminal/` | Console, GNOME Terminal |
+| Preview (Vista) | `vista/` | Sushi, Loupe, Papers |
+| Calculator | `calculadora/` | GNOME Calculator |
+| Text Editor | `editor/` | GNOME Text Editor, gedit |
+| Screenshot | `capturas/` | GNOME Screenshot |
 
 `crates/nodalix-ui` is what they share. One Cargo workspace (this directory) holds them all, so
 there is one lock file and one NDL revision: `nodalia-gtk` is pinned to an exact commit in
@@ -21,6 +26,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p nodalix-monitor
 cargo run -p nodalix-settings
 cargo run -p nodalix-archivador
+cargo run -p nodalix-terminal   # also needs VTE
+cargo run -p nodalix-calculator
+cargo run -p nodalix-editor -- file.txt   # also needs GtkSourceView
+cargo run -p nodalix-screenshot   # needs a desktop with the screenshot portal
+cargo run -p nodalix-vista -- file.pdf   # also needs Poppler and GtkSourceView
 ```
 
 Nodalix uses the system font (Adwaita Sans) and ships no other. `crates/nodalix-ui/src/base.css`

@@ -1,0 +1,7 @@
+[package]
+name = "editor-core"
+description = "What the text editor does with files, without GTK: reading, line endings and saving safely."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true

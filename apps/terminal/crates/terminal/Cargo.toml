@@ -1,0 +1,18 @@
+[package]
+name = "nodalix-terminal"
+description = "Nodalix Terminal, built with the Nodalia Design Language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nodalix-terminal"
+path = "src/main.rs"
+
+[dependencies]
+nodalia-gtk.workspace = true
+nodalix-ui.workspace = true
+libc = "0.2"
+terminal-core.workspace = true
+vte4.workspace = true

@@ -5,8 +5,13 @@ use std::sync::OnceLock;
 use ndl::gtk;
 use nodalia_gtk as ndl;
 
+mod dialogs;
+mod i18n;
 mod icons;
 mod icons_settings;
+
+pub use dialogs::{about, shortcuts, texts, Section, Tr};
+pub use i18n::{lacking, redundant, untranslated, COMMON_ES};
 
 const BASE: &str = include_str!("base.css");
 
@@ -61,15 +66,13 @@ fn language_is_spanish(language: Option<&str>, locale: Option<&str>) -> bool {
 }
 
 /// A tiny catalog: English is the source text and `es` lists its Spanish translations as
-/// `(english, spanish)`. The OS handles locales for the rest of the desktop; an app only needs
+/// `(english, spanish)`; what several apps say (About, Close, Zoom in…) is in [`COMMON_ES`]. The OS handles locales for the rest of the desktop; an app only needs
 /// its own few dozen strings.
 pub fn translate(text: &'static str, es: &[(&'static str, &'static str)]) -> &'static str {
     if !spanish() {
         return text;
     }
-    es.iter()
-        .find(|(en, _)| *en == text)
-        .map_or(text, |(_, es)| es)
+    i18n::lookup(text, es).unwrap_or(text)
 }
 
 #[cfg(test)]

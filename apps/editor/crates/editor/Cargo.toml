@@ -1,0 +1,17 @@
+[package]
+name = "nodalix-editor"
+description = "Nodalix Text Editor, built with the Nodalia Design Language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nodalix-editor"
+path = "src/main.rs"
+
+[dependencies]
+editor-core.workspace = true
+nodalia-gtk.workspace = true
+nodalix-ui.workspace = true
+sourceview5.workspace = true
