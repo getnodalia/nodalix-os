@@ -51,6 +51,9 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
+/// What an action does, given the calculator.
+type Run = Box<dyn Fn(&Rc<Calculator>)>;
+
 struct Calculator {
     window: ndl::ApplicationWindow,
     entry: gtk::Entry,
@@ -304,7 +307,7 @@ impl Calculator {
     }
 
     fn actions(self: &Rc<Self>, history_toggle: &gtk::ToggleButton) {
-        let add = |name: &str, run: Box<dyn Fn(&Rc<Self>)>| {
+        let add = |name: &str, run: Run| {
             let action = gio::SimpleAction::new(name, None);
             let weak = Rc::downgrade(self);
             action.connect_activate(move |_, _| {
