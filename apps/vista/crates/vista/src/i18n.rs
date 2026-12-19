@@ -55,6 +55,11 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ("Strikethrough", "Tachar"),
     ("Add note", "Añadir nota"),
     ("Edited", "Editado"),
+    ("Rotate page left", "Girar la página a la izquierda"),
+    ("Rotate page right", "Girar la página a la derecha"),
+    ("Insert pages from file…", "Insertar páginas de un archivo…"),
+    ("Delete page", "Eliminar página"),
+    ("Can't change the pages", "No se pueden cambiar las páginas"),
     (
         "Your changes will be lost if you leave without saving.",
         "Tus cambios se perderán si sales sin guardar.",
@@ -108,6 +113,7 @@ nodalix_ui::translation_tests!(
     include_str!("markup.rs"),
     include_str!("photo.rs"),
     include_str!("fsutil.rs"),
+    include_str!("pdf_pages.rs"),
     include_str!("media.rs"),
     include_str!("text.rs"),
     include_str!("card.rs")

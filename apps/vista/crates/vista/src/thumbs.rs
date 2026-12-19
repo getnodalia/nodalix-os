@@ -9,6 +9,7 @@ use ndl::gtk::{self, gdk, glib, prelude::*};
 use nodalia_gtk as ndl;
 
 use crate::pdf::PdfView;
+use crate::pdf_pages::page_menu;
 
 /// How wide a small page is drawn.
 const WIDTH: i32 = 132;
@@ -19,6 +20,7 @@ pub struct Thumbs {
     pub widget: gtk::ScrolledWindow,
     list: gtk::ListView,
     selection: gtk::SingleSelection,
+    model: gtk::StringList,
     /// Set while the strip follows the pages, so that following is not taken for a click.
     following: Cell<bool>,
     cache: RefCell<HashMap<i32, gdk::Texture>>,
@@ -31,7 +33,8 @@ impl Thumbs {
     pub fn new(view: &Rc<PdfView>) -> Rc<Self> {
         let pages: Vec<String> = (0..view.pages()).map(|i| i.to_string()).collect();
         let refs: Vec<&str> = pages.iter().map(String::as_str).collect();
-        let selection = gtk::SingleSelection::new(Some(gtk::StringList::new(&refs)));
+        let model = gtk::StringList::new(&refs);
+        let selection = gtk::SingleSelection::new(Some(model.clone()));
         let list = gtk::ListView::new(Some(selection.clone()), None::<gtk::ListItemFactory>);
         list.add_css_class("vista-thumbs");
         list.set_single_click_activate(true);
@@ -44,6 +47,7 @@ impl Thumbs {
             widget,
             list,
             selection,
+            model,
             following: Cell::new(false),
             cache: RefCell::new(HashMap::new()),
             shown: RefCell::new(HashMap::new()),
@@ -61,6 +65,16 @@ impl Thumbs {
             }
         });
         this
+    }
+
+    /// The strip has `pages` small pages now (the document changed).
+    pub fn reset(self: &Rc<Self>, pages: i32) {
+        self.cache.borrow_mut().clear();
+        let numbers: Vec<String> = (0..pages).map(|i| i.to_string()).collect();
+        let refs: Vec<&str> = numbers.iter().map(String::as_str).collect();
+        self.following.set(true);
+        self.model.splice(0, self.model.n_items(), &refs);
+        self.following.set(false);
     }
 
     /// Selects the page in view (from 1) and brings it into the strip.
@@ -97,6 +111,13 @@ impl Thumbs {
             item.set_child(Some(&column));
         });
         let weak = Rc::downgrade(self);
+        factory.connect_setup(move |_, item| {
+            if let (Some(this), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>())
+            {
+                this.gestures(item);
+            }
+        });
+        let weak = Rc::downgrade(self);
         factory.connect_bind(move |_, item| {
             let (Some(this), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>())
             else {
@@ -117,10 +138,84 @@ impl Thumbs {
             };
             if let Some((picture, _, index)) = parts(item) {
                 picture.set_paintable(None::<&gdk::Paintable>);
-                this.shown.borrow_mut().remove(&index);
+                // The page may already be shown by another row (the strip was rebuilt).
+                let mut shown = this.shown.borrow_mut();
+                if shown
+                    .get(&index)
+                    .and_then(glib::WeakRef::upgrade)
+                    .is_none_or(|p| p == picture)
+                {
+                    shown.remove(&index);
+                }
             }
         });
         self.list.set_factory(Some(&factory));
+    }
+
+    /// Right click for the page menu, and drag to move the page.
+    fn gestures(self: &Rc<Self>, item: &gtk::ListItem) {
+        let Some(column) = item.child() else { return };
+        let page_of = {
+            let column = column.clone();
+            move || -> Option<i32> {
+                let label = column.last_child().and_downcast::<gtk::Label>()?;
+                Some(label.text().parse::<i32>().ok()? - 1)
+            }
+        };
+
+        let click = gtk::GestureClick::new();
+        click.set_button(gdk::BUTTON_SECONDARY);
+        let (weak, widget, page) = (Rc::downgrade(self), column.clone(), page_of.clone());
+        click.connect_pressed(move |_, _, x, y| {
+            let (Some(this), Some(index)) = (weak.upgrade(), page()) else {
+                return;
+            };
+            if let Some(view) = this.view.upgrade() {
+                view.goto(index, 0.0, 12.0);
+            }
+            let popover = gtk::PopoverMenu::from_model(Some(&page_menu()));
+            ndl::menu_rows(&popover);
+            popover.set_parent(&widget);
+            popover.set_has_arrow(false);
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.connect_closed(|popover| {
+                let popover = popover.clone();
+                glib::idle_add_local_once(move || popover.unparent());
+            });
+            popover.popup();
+        });
+        column.add_controller(click);
+
+        let drag = gtk::DragSource::new();
+        drag.set_actions(gdk::DragAction::MOVE);
+        let page = page_of.clone();
+        drag.connect_prepare(move |_, _, _| {
+            page().map(|index| gdk::ContentProvider::for_value(&index.to_value()))
+        });
+        let widget = column.clone();
+        drag.connect_drag_begin(move |source, _| {
+            let paintable = gtk::WidgetPaintable::new(Some(&widget));
+            source.set_icon(Some(&paintable), 0, 0);
+        });
+        column.add_controller(drag);
+
+        let target = gtk::DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
+        let (weak, page) = (Rc::downgrade(self), page_of);
+        target.connect_drop(move |_, value, _, _| {
+            let (Some(this), Some(to), Ok(from)) = (weak.upgrade(), page(), value.get::<i32>())
+            else {
+                return false;
+            };
+            let Some(view) = this.view.upgrade() else {
+                return false;
+            };
+            // Out of the signal first: the strip is rebuilt by the change.
+            glib::idle_add_local_once(move || {
+                view.attempt(|v| v.move_page(from.max(0) as usize, to.max(0) as usize));
+            });
+            true
+        });
+        column.add_controller(target);
     }
 
     fn paint(self: &Rc<Self>, picture: &gtk::Picture, index: i32) {
@@ -175,14 +270,6 @@ impl Thumbs {
             .and_then(glib::WeakRef::upgrade);
         if let Some(picture) = picture {
             self.paint(&picture, index);
-        }
-    }
-
-    pub fn refresh_all(self: &Rc<Self>) {
-        self.cache.borrow_mut().clear();
-        let shown: Vec<i32> = self.shown.borrow().keys().copied().collect();
-        for index in shown {
-            self.refresh(index);
         }
     }
 }

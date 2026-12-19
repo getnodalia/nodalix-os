@@ -9,6 +9,7 @@ mod markup;
 mod media;
 mod pdf;
 mod pdf_find;
+mod pdf_pages;
 mod pdf_select;
 mod photo;
 mod prefs;

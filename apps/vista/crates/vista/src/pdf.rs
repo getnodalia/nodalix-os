@@ -14,6 +14,7 @@ use vista_core::pdfgeom::Rect;
 
 use crate::markup;
 use crate::pdf_find::{Find, FindUi};
+use crate::pdf_pages::document_from;
 use crate::pdf_select::Selection;
 use crate::thumbs::Thumbs;
 
@@ -81,6 +82,9 @@ pub struct PdfView {
     pub(crate) popover: RefCell<Option<gtk::Popover>>,
     /// What was added since the last save, newest last: the page and the annotation.
     pub(crate) log: RefCell<Vec<(i32, poppler::Annot)>>,
+    /// The file as it was before each change of pages (turned, deleted, moved, inserted), newest
+    /// last, for undo. Marks put on afterwards are in `log`.
+    pub(crate) snapshots: RefCell<Vec<Vec<u8>>>,
     pub(crate) note_mode: Cell<bool>,
     /// A note is being written, so the keys are for it.
     pub(crate) editing: Cell<bool>,
@@ -88,7 +92,11 @@ pub struct PdfView {
     thumbs: OnceCell<Rc<Thumbs>>,
     last_page: Cell<i32>,
     changed: RefCell<Option<Rc<dyn Fn()>>>,
+    failed: RefCell<Option<Failed>>,
 }
+
+/// What is told when a change to the pages could not be made.
+type Failed = Rc<dyn Fn(String)>;
 
 pub fn open(uri: &str) -> Opened {
     match poppler::Document::from_file(uri, None) {
@@ -127,12 +135,14 @@ impl PdfView {
             selection: RefCell::new(None),
             popover: RefCell::new(None),
             log: RefCell::new(Vec::new()),
+            snapshots: RefCell::new(Vec::new()),
             note_mode: Cell::new(false),
             editing: Cell::new(false),
             sidebar,
             thumbs: OnceCell::new(),
             last_page: Cell::new(1),
             changed: RefCell::new(None),
+            failed: RefCell::new(None),
         });
         this.build();
         this
@@ -177,6 +187,18 @@ impl PdfView {
         *self.changed.borrow_mut() = Some(Rc::new(run));
     }
 
+    /// Calls `run` with the reason when a change to the pages could not be made.
+    pub fn connect_failed(&self, run: impl Fn(String) + 'static) {
+        *self.failed.borrow_mut() = Some(Rc::new(run));
+    }
+
+    pub(crate) fn fail(&self, reason: String) {
+        let run = self.failed.borrow().clone();
+        if let Some(run) = run {
+            run(reason);
+        }
+    }
+
     pub(crate) fn notify(&self) {
         let run = self.changed.borrow().clone();
         if let Some(run) = run {
@@ -202,6 +224,20 @@ impl PdfView {
     /// The page at the top of the window, from 1.
     pub fn current_page(&self) -> i32 {
         let adjustment = self.scroller.vadjustment();
+        // The page under a line a third of the way down the window, where pages are drawn.
+        let line = adjustment.page_size() / 3.0;
+        let under = self.slots.borrow().values().find_map(|slot| {
+            let b = slot.overlay.compute_bounds(&self.list)?;
+            let (top, bottom) = (
+                f64::from(b.y()) - 12.0,
+                f64::from(b.y() + b.height()) + 12.0,
+            );
+            (slot.index.get() >= 0 && top <= line && line < bottom).then(|| slot.index.get() + 1)
+        });
+        if let Some(page) = under {
+            return page.clamp(1, self.pages());
+        }
+        // Rows not drawn yet: guess from how far down the document the window is.
         let (value, upper) = (adjustment.value(), adjustment.upper());
         if upper <= 0.0 {
             return 1;
@@ -478,14 +514,24 @@ impl PdfView {
                 .values()
                 .find(|s| s.index.get() == page)
                 .cloned();
+            // Where the page is in the window (the list is drawn relative to what is in view).
             let bounds = slot
                 .as_ref()
                 .and_then(|s| s.overlay.compute_bounds(&this.list));
             match (slot, bounds) {
                 (Some(slot), Some(bounds)) => {
                     let adjustment = this.scroller.vadjustment();
-                    let target = f64::from(bounds.y()) + y * slot.scale() - lead;
-                    adjustment.set_value(target.clamp(0.0, adjustment.upper()));
+                    let off = f64::from(bounds.y()) + y * slot.scale() - lead;
+                    // The rows not yet measured are guessed at: go again until it holds still.
+                    let target = (adjustment.value() + off).clamp(0.0, adjustment.upper());
+                    if (target - adjustment.value()).abs() > 1.5 {
+                        adjustment.set_value(target);
+                        if tries < 30 {
+                            this.settle(page, y, lead, tries + 1);
+                        }
+                    } else {
+                        this.page_moved();
+                    }
                 }
                 _ if tries < 20 => this.settle(page, y, lead, tries + 1),
                 _ => {}
@@ -546,29 +592,38 @@ impl PdfView {
     // ----- saving ---------------------------------------------------------------------------
 
     pub fn is_modified(&self) -> bool {
-        !self.log.borrow().is_empty()
+        !self.log.borrow().is_empty() || !self.snapshots.borrow().is_empty()
     }
 
     pub fn can_undo(&self) -> bool {
         self.is_modified()
     }
 
-    /// The marks are written somewhere else, or thrown away: nothing is left to save here.
+    /// The changes are written somewhere else, or thrown away: nothing is left to save here.
     pub fn forget_changes(&self) {
         self.log.borrow_mut().clear();
+        self.snapshots.borrow_mut().clear();
         self.notify();
     }
 
-    /// Takes back the last mark or note.
+    /// Takes back the last mark or note, or else the last change of pages.
     pub fn undo(self: &Rc<Self>) {
-        let Some((index, annot)) = self.log.borrow_mut().pop() else {
+        let last = self.log.borrow_mut().pop();
+        if let Some((index, annot)) = last {
+            if let Some(page) = self.document.borrow().page(index) {
+                page.remove_annot(&annot);
+            }
+            self.refresh_page(index);
+            self.notify();
             return;
-        };
-        if let Some(page) = self.document.borrow().page(index) {
-            page.remove_annot(&annot);
         }
-        self.refresh_page(index);
-        self.notify();
+        let bytes = self.snapshots.borrow_mut().pop();
+        if let Some(bytes) = bytes {
+            if let Ok(document) = document_from(bytes) {
+                self.replace_document(document);
+            }
+            self.notify();
+        }
     }
 
     /// Writes the document, with what was added, to `path`.
@@ -586,18 +641,29 @@ impl PdfView {
         if document.n_pages() < 1 {
             return false;
         }
+        self.log.borrow_mut().clear();
+        self.snapshots.borrow_mut().clear();
+        self.replace_document(document);
+        self.notify();
+        true
+    }
+
+    /// Shows another document in place of this one, keeping the place in it as well as can be.
+    pub(crate) fn replace_document(self: &Rc<Self>, document: poppler::Document) {
+        let pages = document.n_pages();
         *self.document.borrow_mut() = document;
         self.log.borrow_mut().clear();
         self.cache.borrow_mut().clear();
-        let slots: Vec<Rc<Slot>> = self.slots.borrow().values().cloned().collect();
-        for slot in slots.iter().filter(|s| s.index.get() >= 0) {
-            self.load_slot(slot);
-        }
+        *self.selection.borrow_mut() = None;
+        // Which page is in view has to be told again once the new pages are in place.
+        self.last_page.set(0);
+        self.dismiss_popover();
+        // Results found in the old pages mean nothing in the new ones.
+        self.search(&self.find_ui.entry.text());
         if let Some(thumbs) = self.thumbs.get() {
-            thumbs.refresh_all();
+            thumbs.reset(pages);
         }
-        self.notify();
-        true
+        self.relayout();
     }
 }
 

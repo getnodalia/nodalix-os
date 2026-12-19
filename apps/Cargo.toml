@@ -21,6 +21,7 @@ calculadora-core = { path = "calculadora/crates/calculadora-core" }
 capturas-core = { path = "capturas/crates/capturas-core" }
 editor-core = { path = "editor/crates/editor-core" }
 sourceview5 = "0.11"
-poppler-rs = "0.26"
+poppler-rs = { version = "0.26", features = ["v0_82"] }
+lopdf = { version = "0.48", default-features = false }
 vte4 = { version = "0.10", features = ["v0_70"] }
 nodalix-ui = { path = "crates/nodalix-ui" }

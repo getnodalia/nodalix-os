@@ -201,7 +201,8 @@ trailer<</Root 1 0 R/Size 6>>\n\
 %%EOF\n";
 
     pub(crate) fn document() -> poppler::Document {
-        poppler::Document::from_data(PDF.as_bytes(), None).expect("the sample opens")
+        poppler::Document::from_bytes(&glib::Bytes::from_static(PDF.as_bytes()), None)
+            .expect("the sample opens")
     }
 
     #[test]

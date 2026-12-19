@@ -3,6 +3,7 @@
 
 pub mod kind;
 pub mod pdfgeom;
+pub mod pdfpages;
 pub mod playlist;
 pub mod raster;
 pub mod text;

@@ -14,6 +14,7 @@ use crate::card::{self, Details};
 use crate::i18n::tr;
 use crate::media::Player;
 use crate::pdf::{self, Opened, PdfView};
+use crate::pdf_pages::page_menu;
 use crate::photo::Photo;
 use crate::{prefs, ICON};
 
@@ -150,6 +151,7 @@ impl VistaWindow {
             "edit-find-symbolic",
         ));
         menu.append_section(None, &edit);
+        menu.append_section(Some(tr("Page")), &page_menu());
         let app = gio::Menu::new();
         app.append_item(&ndl::menu_item(
             tr("Full screen"),
@@ -270,6 +272,22 @@ impl VistaWindow {
                 p.redo();
             }
         });
+        self.action("page-left", |t| {
+            if let Some(v) = t.pdf() {
+                v.attempt(|v| v.rotate_page(-1));
+            }
+        });
+        self.action("page-right", |t| {
+            if let Some(v) = t.pdf() {
+                v.attempt(|v| v.rotate_page(1));
+            }
+        });
+        self.action("page-delete", |t| {
+            if let Some(v) = t.pdf() {
+                v.attempt(PdfView::delete_page);
+            }
+        });
+        self.action("page-insert", |t| t.insert_pages());
         self.action("save", |t| t.save(None));
         self.action("save-as", |t| t.save_as(None));
         self.action("shortcuts", |t| prefs::shortcuts(&t.window));
@@ -643,6 +661,12 @@ impl VistaWindow {
                             this.pdf_changed();
                         }
                     });
+                    let weak = self.weak();
+                    view.connect_failed(move |reason| {
+                        if let Some(this) = weak.upgrade() {
+                            this.notice("Can't change the pages", &reason);
+                        }
+                    });
                     self.pdf_changed();
                 }
                 Opened::Locked => self.card(
@@ -881,6 +905,27 @@ impl VistaWindow {
         );
         enable("redo", photo.as_ref().is_some_and(|p| p.can_redo()));
         enable("copy", view.as_ref().is_some_and(|v| v.has_selection()));
+        for name in ["page-left", "page-right", "page-insert"] {
+            enable(name, view.is_some());
+        }
+        enable("page-delete", view.as_ref().is_some_and(|v| v.pages() > 1));
+    }
+
+    fn insert_pages(self: &Rc<Self>) {
+        let Some(view) = self.pdf() else { return };
+        let dialog = gtk::FileDialog::new();
+        dialog.set_title(tr("Insert pages from file…"));
+        let filter = gtk::FileFilter::new();
+        filter.add_mime_type("application/pdf");
+        filter.set_name(Some("PDF"));
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        dialog.set_filters(Some(&filters));
+        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            if let Ok(file) = result {
+                view.insert_from(&file);
+            }
+        });
     }
 
     /// Writes the changes into the file. `then` runs once they are written.
