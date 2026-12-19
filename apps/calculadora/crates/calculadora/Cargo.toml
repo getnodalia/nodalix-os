@@ -1,0 +1,16 @@
+[package]
+name = "nodalix-calculator"
+description = "Nodalix Calculator, built with the Nodalia Design Language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nodalix-calculator"
+path = "src/main.rs"
+
+[dependencies]
+calculadora-core.workspace = true
+nodalia-gtk.workspace = true
+nodalix-ui.workspace = true

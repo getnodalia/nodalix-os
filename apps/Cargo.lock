@@ -57,6 +57,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "calculadora-core"
+version = "0.7.0"
+
+[[package]]
 name = "cfg-expr"
 version = "0.20.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -465,6 +469,15 @@ name = "nodalix-archivador"
 version = "0.7.0"
 dependencies = [
  "archivador-core",
+ "nodalia-gtk",
+ "nodalix-ui",
+]
+
+[[package]]
+name = "nodalix-calculator"
+version = "0.7.0"
+dependencies = [
+ "calculadora-core",
  "nodalia-gtk",
  "nodalix-ui",
 ]
