@@ -1,10 +1,17 @@
 .vista-stage { background-color: var(--ndl-color-surface-sunken); }
 .vista-image { background-color: transparent; }
+.vista-slot { margin: 12px 0; }
 .vista-page {
   background-color: #ffffff;
   border-radius: 2px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  margin: 12px 0;
+}
+.vista-thumbs { background-color: var(--ndl-color-surface-sunken); }
+.vista-thumbs row { padding: 0 8px; }
+.vista-thumb {
+  background-color: #ffffff;
+  border-radius: 2px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 .vista-pages { background-color: var(--ndl-color-surface-sunken); }
 .vista-pages row { background: transparent; padding: 0; }
@@ -15,3 +22,4 @@
 }
 .vista-text { padding: 6px 0; }
 .vista-card-detail { color: var(--ndl-color-text-secondary); }
+.vista-photo-bar { background-color: var(--ndl-color-surface); border-bottom: 1px solid var(--ndl-color-border-subtle); }

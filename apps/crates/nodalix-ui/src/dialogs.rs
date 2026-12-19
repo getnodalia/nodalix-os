@@ -1,4 +1,8 @@
-//! The two windows every app has the same way: the shortcut list and About.
+//! The windows every app has the same way: the shortcut list, About, the notice and the question
+//! about changes that are not saved.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use ndl::gtk::{self, prelude::*};
 use nodalia_gtk as ndl;
@@ -48,4 +52,55 @@ pub fn texts(sections: &[Section]) -> Vec<&'static str> {
         .iter()
         .flat_map(|(title, items)| std::iter::once(*title).chain(items.iter().map(|(n, _)| *n)))
         .collect()
+}
+
+/// What was answered to the question about changes that are not saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsaved {
+    Cancel,
+    Discard,
+    Save,
+}
+
+/// Asks, over `parent`, whether to save `name` before leaving it, with `warning` under its name,
+/// and calls `answer` with what was chosen.
+pub fn ask_unsaved(
+    parent: &impl IsA<gtk::Widget>,
+    tr: Tr,
+    name: &str,
+    warning: &str,
+    answer: impl Fn(Unsaved) + 'static,
+) {
+    let body = format!("“{name}”\n{warning}");
+    let dialog = ndl::AlertDialog::new(Some(tr("Save changes?")), Some(&body));
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("discard", tr("Discard"));
+    dialog.add_response("save", tr("Save"));
+    dialog.set_response_appearance("discard", ndl::ResponseAppearance::Destructive);
+    dialog.set_response_appearance("save", ndl::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("save"));
+    dialog.set_close_response("cancel");
+    // The dialog only holds weak references to itself: it is kept here until it answers.
+    let keep = Rc::new(RefCell::new(Some(dialog.clone())));
+    dialog.connect_response(None, move |_, id| {
+        keep.borrow_mut().take();
+        answer(match id {
+            "discard" => Unsaved::Discard,
+            "save" => Unsaved::Save,
+            _ => Unsaved::Cancel,
+        });
+    });
+    dialog.present(Some(parent));
+}
+
+/// A message over `parent` with one button.
+pub fn notice(parent: &impl IsA<gtk::Widget>, tr: Tr, heading: &str, body: &str) {
+    let dialog = ndl::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_response("ok", tr("OK"));
+    dialog.set_close_response("ok");
+    let keep = Rc::new(RefCell::new(Some(dialog.clone())));
+    dialog.connect_response(None, move |_, _| {
+        keep.borrow_mut().take();
+    });
+    dialog.present(Some(parent));
 }

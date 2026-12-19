@@ -23,6 +23,14 @@ pub const COMMON_ES: &[(&str, &str)] = &[
     ("Full screen", "Pantalla completa"),
     ("Show in folder", "Mostrar en la carpeta"),
     ("Loading…", "Cargando…"),
+    ("Save as…", "Guardar como…"),
+    ("OK", "Aceptar"),
+    ("Discard", "Descartar"),
+    ("Save changes?", "¿Guardar los cambios?"),
+    ("Can't save this file", "No se puede guardar este archivo"),
+    ("Undo", "Deshacer"),
+    ("Redo", "Rehacer"),
+    ("Sidebar", "Barra lateral"),
 ];
 
 /// The Spanish for `text` in `common` or `es`, in that order of preference: the app's own table

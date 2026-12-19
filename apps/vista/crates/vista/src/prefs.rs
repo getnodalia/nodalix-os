@@ -28,6 +28,26 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("Page up", "Page_Up"),
         ],
     ),
+    (
+        "PDF",
+        &[
+            ("Find", "<Control>f"),
+            ("Sidebar", "F9"),
+            ("Copy", "<Control>c"),
+            ("Undo", "<Control>z"),
+            ("Save", "<Control>s"),
+            ("Save as…", "<Control><Shift>s"),
+        ],
+    ),
+    (
+        "Editing pictures",
+        &[
+            ("Undo", "<Control>z"),
+            ("Redo", "<Control><Shift>z"),
+            ("Save", "<Control>s"),
+            ("Save as…", "<Control><Shift>s"),
+        ],
+    ),
     ("Window", &[("Full screen", "f")]),
 ];
 

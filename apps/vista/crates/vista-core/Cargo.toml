@@ -8,3 +8,4 @@ license.workspace = true
 
 [dependencies]
 archivador-core.workspace = true
+lopdf.workspace = true
