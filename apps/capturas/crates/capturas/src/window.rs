@@ -219,15 +219,13 @@ impl ShotWindow {
 
     fn actions(self: &Rc<Self>) {
         self.action("about", |t| {
-            ndl::AboutDialog::builder()
-                .application_icon(ICON)
-                .application_name(tr("Screenshot"))
-                .developer_name("Nodalix")
-                .version(env!("CARGO_PKG_VERSION"))
-                .comments(tr("Take pictures of the screen, an area or a window."))
-                .license_type(gtk::License::Gpl30)
-                .build()
-                .present(Some(&t.window));
+            nodalix_ui::about(
+                &t.window,
+                ICON,
+                tr("Screenshot"),
+                tr("Take pictures of the screen, an area or a window."),
+                env!("CARGO_PKG_VERSION"),
+            );
         });
         self.action("again", |t| t.show_start(""));
         self.action("preview", |t| {

@@ -1,13 +1,9 @@
 //! The editor's Spanish strings.
 
-const ES: &[(&str, &str)] = &[
+pub(crate) const ES: &[(&str, &str)] = &[
     ("Text Editor", "Editor de texto"),
-    ("Open", "Abrir"),
     ("Open…", "Abrir…"),
-    ("Save", "Guardar"),
     ("Save as…", "Guardar como…"),
-    ("New window", "Nueva ventana"),
-    ("Find", "Buscar"),
     ("Find and replace", "Buscar y reemplazar"),
     ("Replace", "Reemplazar"),
     ("Replace all", "Reemplazar todo"),
@@ -18,14 +14,8 @@ const ES: &[(&str, &str)] = &[
     ("No matches", "Sin coincidencias"),
     ("Wrap lines", "Ajustar líneas"),
     ("Line numbers", "Números de línea"),
-    ("Zoom in", "Acercar"),
-    ("Zoom out", "Alejar"),
-    ("Actual size", "Tamaño real"),
-    ("Keyboard shortcuts", "Atajos de teclado"),
-    ("About", "Acerca de"),
     ("Untitled", "Sin título"),
     ("Plain text", "Texto sin formato"),
-    ("Cancel", "Cancelar"),
     ("OK", "Aceptar"),
     ("Discard", "Descartar"),
     ("Overwrite", "Sobrescribir"),
@@ -52,10 +42,8 @@ const ES: &[(&str, &str)] = &[
         "It is not text in UTF-8, so editing it here could damage it.",
         "No es texto en UTF-8, así que editarlo aquí podría estropearlo.",
     ),
-    ("Window", "Ventana"),
     ("File", "Archivo"),
     ("Editing", "Edición"),
-    ("View", "Vista"),
     ("Undo", "Deshacer"),
     ("Redo", "Rehacer"),
     ("Go to line", "Ir a la línea"),
@@ -74,39 +62,10 @@ pub fn tr(text: &'static str) -> &'static str {
     nodalix_ui::translate(text, ES)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every `tr("…")` in the app's source has a Spanish line.
-    #[test]
-    fn every_string_is_translated() {
-        let sources = [
-            include_str!("main.rs"),
-            include_str!("window.rs"),
-            include_str!("search.rs"),
-            include_str!("prefs.rs"),
-        ];
-        let mut missing = Vec::new();
-        for source in sources {
-            for call in source.split("tr(\"").skip(1) {
-                let Some(end) = call.find("\")") else {
-                    continue;
-                };
-                let text = &call[..end];
-                if !ES.iter().any(|(en, _)| *en == text) {
-                    missing.push(text.to_string());
-                }
-            }
-        }
-        assert!(missing.is_empty(), "no Spanish for {missing:?}");
-    }
-
-    #[test]
-    fn no_string_is_listed_twice() {
-        let mut seen = std::collections::HashSet::new();
-        for (en, _) in ES {
-            assert!(seen.insert(*en), "{en} is listed twice");
-        }
-    }
-}
+nodalix_ui::translation_tests!(
+    ES,
+    include_str!("main.rs"),
+    include_str!("window.rs"),
+    include_str!("search.rs"),
+    include_str!("prefs.rs")
+);

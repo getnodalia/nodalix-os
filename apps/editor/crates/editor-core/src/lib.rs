@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -151,18 +151,23 @@ pub fn save(path: &Path, bytes: &[u8]) -> io::Result<Option<SystemTime>> {
         name.to_string_lossy(),
         std::process::id()
     ));
+    // A file that is there keeps its permissions. The temporary file is created with them (never
+    // wider, so a private file is not readable by others for a moment) and given them exactly
+    // afterwards, since the umask may have taken some away. A new file gets what the umask says.
+    let existing = fs::metadata(&target)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o7777);
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        if let Some(mode) = existing {
+            options.mode(mode & 0o777);
+        }
+        let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        if let Ok(meta) = fs::metadata(&target) {
-            let _ =
-                fs::set_permissions(&temp, fs::Permissions::from_mode(meta.permissions().mode()));
-        } else {
-            let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o644));
+        if let Some(mode) = existing {
+            fs::set_permissions(&temp, fs::Permissions::from_mode(mode))?;
         }
         fs::rename(&temp, &target)
     })();
@@ -262,10 +267,10 @@ mod tests {
         let file = dir.join("fresh.txt");
         save(&file, b"hi").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "hi");
-        assert_eq!(
-            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
+        // Whatever the umask says for a new file, but never executable.
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o111, 0);
+        assert_eq!(mode & 0o600, 0o600);
         let _ = fs::remove_dir_all(&dir);
     }
 

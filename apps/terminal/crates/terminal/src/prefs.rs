@@ -178,17 +178,8 @@ pub fn show(
     dialog.present(Some(parent));
 }
 
-pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
-    let dialog = ndl::ShortcutsDialog::new();
-    dialog.set_title(tr("Keyboard shortcuts"));
-    let section = |title: &'static str, items: &[(&'static str, &str)]| {
-        let section = ndl::ShortcutsSection::new(Some(tr(title)));
-        for (name, accel) in items {
-            section.add(ndl::ShortcutsItem::new(tr(name), accel));
-        }
-        section
-    };
-    dialog.add(section(
+const SECTIONS: &[nodalix_ui::Section] = &[
+    (
         "Tabs",
         &[
             ("New tab", "<Control><Shift>t"),
@@ -198,8 +189,8 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
             ("Previous tab", "<Control>Page_Up"),
             ("Go to tab", "<Alt>1"),
         ],
-    ));
-    dialog.add(section(
+    ),
+    (
         "Edit",
         &[
             ("Copy", "<Control><Shift>c"),
@@ -207,33 +198,43 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
             ("Select all", "<Control><Shift>a"),
             ("Find", "<Control><Shift>f"),
         ],
-    ));
-    dialog.add(section(
+    ),
+    (
         "View",
         &[
             ("Zoom in", "<Control>plus"),
             ("Zoom out", "<Control>minus"),
             ("Reset zoom", "<Control>0"),
         ],
-    ));
-    dialog.add(section(
+    ),
+    (
         "Window",
         &[
             ("Preferences", "<Control>comma"),
             ("Keyboard shortcuts", "<Control>question"),
         ],
-    ));
-    dialog.present(Some(parent));
+    ),
+];
+
+pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
+    nodalix_ui::shortcuts(parent, tr, SECTIONS);
 }
 
 pub fn about(parent: &impl IsA<gtk::Widget>) {
-    ndl::AboutDialog::builder()
-        .application_icon(crate::ICON)
-        .application_name(tr("Terminal"))
-        .developer_name("Nodalix")
-        .version(env!("CARGO_PKG_VERSION"))
-        .comments(tr("A terminal for Nodalix."))
-        .license_type(gtk::License::Gpl30)
-        .build()
-        .present(Some(parent));
+    nodalix_ui::about(
+        parent,
+        crate::ICON,
+        tr("Terminal"),
+        tr("A terminal for Nodalix."),
+        env!("CARGO_PKG_VERSION"),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_shortcut_list_is_translated() {
+        let missing = nodalix_ui::lacking(nodalix_ui::texts(super::SECTIONS), crate::i18n::ES);
+        assert!(missing.is_empty(), "no Spanish for {missing:?}");
+    }
 }

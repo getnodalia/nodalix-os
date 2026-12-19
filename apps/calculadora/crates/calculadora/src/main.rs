@@ -330,15 +330,13 @@ impl Calculator {
         add(
             "about",
             Box::new(|t| {
-                ndl::AboutDialog::builder()
-                    .application_icon(ICON)
-                    .application_name(tr("Calculator"))
-                    .developer_name("Nodalix")
-                    .version(env!("CARGO_PKG_VERSION"))
-                    .comments(tr("A calculator for Nodalix."))
-                    .license_type(gtk::License::Gpl30)
-                    .build()
-                    .present(Some(&t.window));
+                nodalix_ui::about(
+                    &t.window,
+                    ICON,
+                    tr("Calculator"),
+                    tr("A calculator for Nodalix."),
+                    env!("CARGO_PKG_VERSION"),
+                );
             }),
         );
 

@@ -6,17 +6,8 @@ use nodalia_gtk as ndl;
 use crate::i18n::tr;
 use crate::ICON;
 
-pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
-    let dialog = ndl::ShortcutsDialog::new();
-    dialog.set_title(tr("Keyboard shortcuts"));
-    let section = |title: &'static str, items: &[(&'static str, &str)]| {
-        let section = ndl::ShortcutsSection::new(Some(tr(title)));
-        for (name, accel) in items {
-            section.add(ndl::ShortcutsItem::new(tr(name), accel));
-        }
-        section
-    };
-    dialog.add(section(
+const SECTIONS: &[nodalix_ui::Section] = &[
+    (
         "Navigation",
         &[
             ("Previous", "Left"),
@@ -25,8 +16,8 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
             ("Open file…", "<Control>o"),
             ("Close", "space"),
         ],
-    ));
-    dialog.add(section(
+    ),
+    (
         "Image and PDF",
         &[
             ("Zoom in", "plus"),
@@ -36,19 +27,29 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
             ("Page down", "Page_Down"),
             ("Page up", "Page_Up"),
         ],
-    ));
-    dialog.add(section("Window", &[("Full screen", "f")]));
-    dialog.present(Some(parent));
+    ),
+    ("Window", &[("Full screen", "f")]),
+];
+
+pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
+    nodalix_ui::shortcuts(parent, tr, SECTIONS);
 }
 
 pub fn about(parent: &impl IsA<gtk::Widget>) {
-    ndl::AboutDialog::builder()
-        .application_icon(ICON)
-        .application_name(tr("Preview"))
-        .developer_name("Nodalix")
-        .version(env!("CARGO_PKG_VERSION"))
-        .comments(tr("A file previewer for Nodalix."))
-        .license_type(gtk::License::Gpl30)
-        .build()
-        .present(Some(parent));
+    nodalix_ui::about(
+        parent,
+        ICON,
+        tr("Preview"),
+        tr("A file previewer for Nodalix."),
+        env!("CARGO_PKG_VERSION"),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_shortcut_list_is_translated() {
+        let missing = nodalix_ui::lacking(nodalix_ui::texts(super::SECTIONS), crate::i18n::ES);
+        assert!(missing.is_empty(), "no Spanish for {missing:?}");
+    }
 }
