@@ -756,38 +756,28 @@ impl EditorWindow {
     }
 
     fn ask_before_closing(self: &Rc<Self>) {
-        let body = format!(
-            "“{}”\n{}",
-            self.name(),
-            tr("Your changes will be lost if you close without saving.")
-        );
-        let dialog = ndl::AlertDialog::new(Some(tr("Save changes?")), Some(&body));
-        dialog.add_response("cancel", tr("Cancel"));
-        dialog.add_response("discard", tr("Discard"));
-        dialog.add_response("save", tr("Save"));
-        dialog.set_response_appearance("discard", ndl::ResponseAppearance::Destructive);
-        dialog.set_response_appearance("save", ndl::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("save"));
-        dialog.set_close_response("cancel");
-        let keep = Rc::new(RefCell::new(Some(dialog.clone())));
         let weak = self.weak();
-        dialog.connect_response(None, move |_, id| {
-            keep.borrow_mut().take();
-            let Some(this) = weak.upgrade() else { return };
-            match id {
-                "discard" => this.close_now(),
-                "save" => {
-                    let weak = this.weak();
-                    this.save(Some(Box::new(move || {
-                        if let Some(this) = weak.upgrade() {
-                            this.close_now();
-                        }
-                    })));
+        nodalix_ui::ask_unsaved(
+            &self.window,
+            tr,
+            &self.name(),
+            tr("Your changes will be lost if you close without saving."),
+            move |answer| {
+                let Some(this) = weak.upgrade() else { return };
+                match answer {
+                    nodalix_ui::Unsaved::Discard => this.close_now(),
+                    nodalix_ui::Unsaved::Save => {
+                        let weak = this.weak();
+                        this.save(Some(Box::new(move || {
+                            if let Some(this) = weak.upgrade() {
+                                this.close_now();
+                            }
+                        })));
+                    }
+                    nodalix_ui::Unsaved::Cancel => {}
                 }
-                _ => {}
-            }
-        });
-        dialog.present(Some(&self.window));
+            },
+        );
     }
 
     fn close_now(&self) {
@@ -796,14 +786,7 @@ impl EditorWindow {
     }
 
     fn notice(&self, heading: &'static str, body: &str) {
-        let dialog = ndl::AlertDialog::new(Some(heading), Some(body));
-        dialog.add_response("ok", tr("OK"));
-        dialog.set_close_response("ok");
-        let keep = Rc::new(RefCell::new(Some(dialog.clone())));
-        dialog.connect_response(None, move |_, _| {
-            keep.borrow_mut().take();
-        });
-        dialog.present(Some(&self.window));
+        nodalix_ui::notice(&self.window, tr, heading, body);
     }
 }
 

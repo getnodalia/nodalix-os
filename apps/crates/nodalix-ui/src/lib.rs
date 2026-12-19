@@ -10,7 +10,7 @@ mod i18n;
 mod icons;
 mod icons_settings;
 
-pub use dialogs::{about, shortcuts, texts, Section, Tr};
+pub use dialogs::{about, ask_unsaved, notice, shortcuts, texts, Section, Tr, Unsaved};
 pub use i18n::{lacking, redundant, untranslated, COMMON_ES};
 
 const BASE: &str = include_str!("base.css");

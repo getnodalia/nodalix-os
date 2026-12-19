@@ -978,46 +978,36 @@ impl VistaWindow {
             .current_path()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_default();
-        let body = format!(
-            "“{name}”\n{}",
-            tr("Your changes will be lost if you leave without saving.")
-        );
-        let dialog = ndl::AlertDialog::new(Some(tr("Save changes?")), Some(&body));
-        dialog.add_response("cancel", tr("Cancel"));
-        dialog.add_response("discard", tr("Discard"));
-        dialog.add_response("save", tr("Save"));
-        dialog.set_response_appearance("discard", ndl::ResponseAppearance::Destructive);
-        dialog.set_response_appearance("save", ndl::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("save"));
-        dialog.set_close_response("cancel");
-        // The dialog only holds weak references to itself: it is kept here until it answers.
-        let keep = Rc::new(RefCell::new(Some(dialog.clone())));
         let then: Then = RefCell::new(Some(Box::new(then)));
         let weak = self.weak();
-        dialog.connect_response(None, move |_, id| {
-            keep.borrow_mut().take();
-            let Some(this) = weak.upgrade() else { return };
-            let Some(then) = then.borrow_mut().take() else {
-                return;
-            };
-            match id {
-                "discard" => {
-                    if let Some(view) = this.pdf() {
-                        view.forget_changes();
+        nodalix_ui::ask_unsaved(
+            &self.window,
+            tr,
+            &name,
+            tr("Your changes will be lost if you leave without saving."),
+            move |answer| {
+                let Some(this) = weak.upgrade() else { return };
+                let Some(then) = then.borrow_mut().take() else {
+                    return;
+                };
+                match answer {
+                    nodalix_ui::Unsaved::Discard => {
+                        if let Some(view) = this.pdf() {
+                            view.forget_changes();
+                        }
+                        if let Some(photo) = this.photo() {
+                            photo.forget_changes();
+                        }
+                        then(&this);
                     }
-                    if let Some(photo) = this.photo() {
-                        photo.forget_changes();
+                    nodalix_ui::Unsaved::Save => {
+                        let again = this.clone();
+                        this.save(Some(Box::new(move || then(&again))));
                     }
-                    then(&this);
+                    nodalix_ui::Unsaved::Cancel => {}
                 }
-                "save" => {
-                    let again = this.clone();
-                    this.save(Some(Box::new(move || then(&again))));
-                }
-                _ => {}
-            }
-        });
-        dialog.present(Some(&self.window));
+            },
+        );
     }
 
     fn close_now(&self) {
@@ -1026,14 +1016,7 @@ impl VistaWindow {
     }
 
     fn notice(&self, heading: &'static str, body: &str) {
-        let dialog = ndl::AlertDialog::new(Some(heading), Some(body));
-        dialog.add_response("ok", tr("OK"));
-        dialog.set_close_response("ok");
-        let keep = Rc::new(RefCell::new(Some(dialog.clone())));
-        dialog.connect_response(None, move |_, _| {
-            keep.borrow_mut().take();
-        });
-        dialog.present(Some(&self.window));
+        nodalix_ui::notice(&self.window, tr, heading, body);
     }
 
     // ----- opening in other apps -----------------------------------------------------------
