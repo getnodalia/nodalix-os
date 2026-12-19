@@ -68,7 +68,6 @@ const ES: &[(&str, &str)] = &[
     ("Grid", "Cuadrícula"),
     ("Columns", "Columnas"),
     ("View", "Vista"),
-    ("Sidebar", "Barra lateral"),
     ("Show the file system", "Mostrar el sistema de archivos"),
     (
         "The accounts you connect show up in the sidebar with their own icon.",

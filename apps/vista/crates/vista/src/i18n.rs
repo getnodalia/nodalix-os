@@ -46,6 +46,20 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ("Page down", "Página abajo"),
     ("First file", "Primer archivo"),
     ("Last file", "Último archivo"),
+    ("Find in document", "Buscar en el documento"),
+    ("Previous result", "Resultado anterior"),
+    ("Next result", "Resultado siguiente"),
+    ("No results", "Sin resultados"),
+    ("Highlight", "Resaltar"),
+    ("Underline", "Subrayar"),
+    ("Strikethrough", "Tachar"),
+    ("Add note", "Añadir nota"),
+    ("Edited", "Editado"),
+    (
+        "Your marks and notes will be lost if you leave without saving.",
+        "Tus marcas y notas se perderán si sales sin guardar.",
+    ),
+    ("PDF", "PDF"),
 ];
 
 /// The text in the user's language.
@@ -59,6 +73,10 @@ nodalix_ui::translation_tests!(
     include_str!("window.rs"),
     include_str!("image.rs"),
     include_str!("pdf.rs"),
+    include_str!("pdf_find.rs"),
+    include_str!("pdf_select.rs"),
+    include_str!("thumbs.rs"),
+    include_str!("markup.rs"),
     include_str!("media.rs"),
     include_str!("text.rs"),
     include_str!("card.rs")

@@ -3,7 +3,6 @@
 pub(crate) const ES: &[(&str, &str)] = &[
     ("Text Editor", "Editor de texto"),
     ("Open…", "Abrir…"),
-    ("Save as…", "Guardar como…"),
     ("Find and replace", "Buscar y reemplazar"),
     ("Replace", "Reemplazar"),
     ("Replace all", "Reemplazar todo"),
@@ -16,10 +15,7 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ("Line numbers", "Números de línea"),
     ("Untitled", "Sin título"),
     ("Plain text", "Texto sin formato"),
-    ("OK", "Aceptar"),
-    ("Discard", "Descartar"),
     ("Overwrite", "Sobrescribir"),
-    ("Save changes?", "¿Guardar los cambios?"),
     (
         "Your changes will be lost if you close without saving.",
         "Si cierras sin guardar, se perderán los cambios.",
@@ -33,7 +29,6 @@ pub(crate) const ES: &[(&str, &str)] = &[
         "Otro programa lo cambió después de abrirlo aquí. Al guardar se sustituye lo que escribió.",
     ),
     ("Can't open this file", "No se puede abrir este archivo"),
-    ("Can't save this file", "No se puede guardar este archivo"),
     (
         "It is bigger than the editor can hold.",
         "Es más grande de lo que el editor puede abrir.",
@@ -44,8 +39,6 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ),
     ("File", "Archivo"),
     ("Editing", "Edición"),
-    ("Undo", "Deshacer"),
-    ("Redo", "Rehacer"),
     ("Go to line", "Ir a la línea"),
     (
         "A plain text and code editor for Nodalix.",

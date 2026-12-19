@@ -4,10 +4,14 @@
 mod card;
 mod i18n;
 mod image;
+mod markup;
 mod media;
 mod pdf;
+mod pdf_find;
+mod pdf_select;
 mod prefs;
 mod text;
+mod thumbs;
 mod window;
 
 use std::cell::RefCell;
