@@ -523,12 +523,13 @@ impl VistaWindow {
         }
         let is_pdf = matches!(current, Current::Pdf(_));
         let is_image = matches!(current, Current::Image(_));
+        let can_trim = matches!(&current, Current::Media(p) if p.can_trim());
         *self.current.borrow_mut() = current;
         self.zoom_buttons.set_visible(zoomable.is_some());
         self.pdf_buttons.set_visible(is_pdf);
         self.note_toggle.set_active(false);
         self.edit_toggle.set_active(false);
-        self.edit_toggle.set_visible(is_image);
+        self.edit_toggle.set_visible(is_image || can_trim);
         self.update_actions();
     }
 
@@ -676,7 +677,7 @@ impl VistaWindow {
                 Opened::Failed => self.card(details(Some("Can't show this file"), None), &path),
             },
             Kind::Video => {
-                let player = Player::video(&file);
+                let player = Player::video(&file, Some(&path));
                 self.place(&player.widget);
                 self.set_current(Current::Media(player), None);
             }
@@ -831,8 +832,11 @@ impl VistaWindow {
         self.edit_toggle.set_visible(false);
         let weak = self.weak();
         self.edit_toggle.connect_toggled(move |button| {
-            if let Some(photo) = weak.upgrade().and_then(|t| t.photo()) {
+            let Some(this) = weak.upgrade() else { return };
+            if let Some(photo) = this.photo() {
                 photo.set_editing(button.is_active());
+            } else if let Current::Media(player) = &*this.current.borrow() {
+                player.set_trimming(button.is_active());
             }
         });
         header.pack_end(&self.edit_toggle);

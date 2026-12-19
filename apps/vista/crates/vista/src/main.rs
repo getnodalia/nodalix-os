@@ -15,6 +15,7 @@ mod photo;
 mod prefs;
 mod text;
 mod thumbs;
+mod trim_bar;
 mod window;
 
 use std::cell::RefCell;

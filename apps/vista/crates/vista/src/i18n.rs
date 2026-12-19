@@ -59,6 +59,33 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ("Rotate page right", "Girar la página a la derecha"),
     ("Insert pages from file…", "Insertar páginas de un archivo…"),
     ("Delete page", "Eliminar página"),
+    ("Start", "Inicio"),
+    ("End", "Fin"),
+    ("Keeps", "Conserva"),
+    ("Saved", "Guardado"),
+    ("Saving…", "Guardando…"),
+    ("Save trimmed copy…", "Guardar copia recortada…"),
+    ("Use the time being shown", "Usar el momento que se ve"),
+    (
+        "The cut copies the video as it is, so it begins on the nearest key frame before the start.",
+        "El corte copia el vídeo tal cual, así que empieza en el fotograma clave más cercano anterior al inicio.",
+    ),
+    (
+        "Move the handles to choose what to keep.",
+        "Mueve los controles para elegir qué conservar.",
+    ),
+    (
+        "Trimming needs ffmpeg, which is not installed.",
+        "Para recortar hace falta ffmpeg, que no está instalado.",
+    ),
+    (
+        "Choose another name: a copy can't replace the original.",
+        "Elige otro nombre: la copia no puede sustituir al original.",
+    ),
+    (
+        "The video could not be trimmed",
+        "No se ha podido recortar el vídeo",
+    ),
     ("Can't change the pages", "No se pueden cambiar las páginas"),
     (
         "Your changes will be lost if you leave without saving.",
@@ -114,6 +141,7 @@ nodalix_ui::translation_tests!(
     include_str!("photo.rs"),
     include_str!("fsutil.rs"),
     include_str!("pdf_pages.rs"),
+    include_str!("trim_bar.rs"),
     include_str!("media.rs"),
     include_str!("text.rs"),
     include_str!("card.rs")

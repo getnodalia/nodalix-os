@@ -1,16 +1,25 @@
 //! Video and audio.
 
+use std::path::Path;
+use std::rc::Rc;
+
 use ndl::gtk::{self, gio, prelude::*};
 use nodalia_gtk as ndl;
+use vista_core::trim;
+
+use crate::trim_bar::TrimBar;
 
 pub struct Player {
     pub widget: gtk::Widget,
     video: Option<gtk::Video>,
     media: Option<gtk::MediaFile>,
+    /// The handles for cutting a piece out, where `ffmpeg` is there to cut it.
+    trim: Option<Rc<TrimBar>>,
 }
 
 impl Player {
-    pub fn video(file: &gio::File) -> Self {
+    /// A video. `path` is where it is on disk, which is what cutting needs.
+    pub fn video(file: &gio::File, path: Option<&Path>) -> Self {
         let video = gtk::Video::new();
         video.set_autoplay(true);
         video.set_loop(false);
@@ -18,10 +27,23 @@ impl Player {
         video.set_hexpand(true);
         video.set_vexpand(true);
         video.add_css_class("vista-stage");
+        let trim = path
+            .filter(|_| trim::ffmpeg_installed())
+            .map(|path| TrimBar::new(&video, path));
+        let widget: gtk::Widget = match &trim {
+            Some(bar) => {
+                let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                column.append(&video);
+                column.append(&bar.widget);
+                column.upcast()
+            }
+            None => video.clone().upcast(),
+        };
         Self {
-            widget: video.clone().upcast(),
+            widget,
             video: Some(video),
             media: None,
+            trim,
         }
     }
 
@@ -47,6 +69,19 @@ impl Player {
             widget: column.upcast(),
             video: None,
             media: Some(media),
+            trim: None,
+        }
+    }
+
+    /// Whether a piece can be cut out of what is playing.
+    pub fn can_trim(&self) -> bool {
+        self.trim.is_some()
+    }
+
+    /// Shows or hides the handles for cutting.
+    pub fn set_trimming(&self, on: bool) {
+        if let Some(bar) = &self.trim {
+            bar.set_open(on);
         }
     }
 

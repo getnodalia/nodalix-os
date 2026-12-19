@@ -7,6 +7,7 @@ pub mod pdfpages;
 pub mod playlist;
 pub mod raster;
 pub mod text;
+pub mod trim;
 
 pub use kind::{classify, Kind};
 pub use playlist::Playlist;
