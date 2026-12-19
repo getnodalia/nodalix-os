@@ -1187,6 +1187,7 @@ impl Browser {
         }
         if on_files {
             section.append_item(&item(tr("Open"), "win.open", "document-open-symbolic"));
+            section.append_item(&item(tr("Preview"), "win.preview", "view-reveal-symbolic"));
             section.append_item(&item(
                 tr("Open With…"),
                 "win.open-with",
@@ -1360,6 +1361,8 @@ impl Browser {
                 t.open(&entry);
             }
         });
+        self.action("preview", |t| t.preview());
+        self.install_preview_key();
         self.action("new-folder", Self::new_folder);
         self.action("favorite", Self::toggle_favorite);
         self.action("customize-folder", |t| {
@@ -1517,6 +1520,7 @@ impl Browser {
         self.set_enabled("up", can_up);
         self.set_enabled("open", some && !in_trash);
         self.set_enabled("open-with", selected == 1 && !in_trash);
+        self.set_enabled("preview", some && !in_trash);
         self.set_enabled("properties", some && !in_trash);
         self.set_enabled("copy", some && !in_trash);
         self.set_enabled("cut", some && !in_trash);
@@ -1720,6 +1724,64 @@ impl Browser {
             return;
         }
         self.open(&entry);
+    }
+
+    /// Opens Vista on what is selected: the space bar, as in Quick Look. One file previews with
+    /// its neighbours, so the arrow keys go on through the folder.
+    fn preview(&self) {
+        let paths: Vec<PathBuf> = self.selected().into_iter().map(|e| e.path).collect();
+        if paths.is_empty() {
+            return;
+        }
+        // `--` so that a file name that starts with a dash is a file, not an option.
+        let started = std::process::Command::new("nodalix-vista")
+            .arg("--")
+            .args(&paths)
+            .spawn();
+        match started {
+            // Reaped when it ends, so the preview does not stay a zombie.
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(_) => self.toast(tr("Can't open the preview")),
+        }
+    }
+
+    /// Space previews the selection, unless the keys are going to a text box (the name being
+    /// typed, the address, the search): then it is a space.
+    fn install_preview_key(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = self.weak();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let plain = !state.intersects(
+                gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::SUPER_MASK,
+            );
+            if key != gdk::Key::space || !plain {
+                return glib::Propagation::Proceed;
+            }
+            let typing = gtk::prelude::GtkWindowExt::focus(&this.window)
+                .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::TextView>());
+            let enabled = this
+                .window
+                .lookup_action("preview")
+                .and_downcast::<gio::SimpleAction>()
+                .is_some_and(|a| a.is_enabled());
+            if typing || !enabled {
+                return glib::Propagation::Proceed;
+            }
+            this.preview();
+            glib::Propagation::Stop
+        });
+        self.window.add_controller(keys);
     }
 
     fn open(self: &Rc<Self>, entry: &Entry) {

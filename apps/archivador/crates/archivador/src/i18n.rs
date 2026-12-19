@@ -161,6 +161,11 @@ const ES: &[(&str, &str)] = &[
     ("Close", "Cerrar"),
     ("Properties", "Propiedades"),
     ("Open With…", "Abrir con…"),
+    ("Preview", "Vista previa"),
+    (
+        "Can't open the preview",
+        "No se puede abrir la vista previa",
+    ),
     ("Folder", "Carpeta"),
     ("Location", "Ubicación"),
     ("Accessed", "Último acceso"),

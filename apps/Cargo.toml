@@ -2,7 +2,7 @@
 # one build of GTK's Rust bindings.
 [workspace]
 resolver = "2"
-members = ["crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*"]
+members = ["crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*"]
 
 [workspace.package]
 version = "0.7.0"
@@ -16,5 +16,8 @@ nodalia-gtk = { git = "https://github.com/getnodalia/nodalia-design", rev = "6bc
 archivador-core = { path = "archivador/crates/archivador-core" }
 monitor-core = { path = "monitor/crates/monitor-core" }
 terminal-core = { path = "terminal/crates/terminal-core" }
+vista-core = { path = "vista/crates/vista-core" }
+sourceview5 = "0.11"
+poppler-rs = "0.26"
 vte4 = { version = "0.10", features = ["v0_70"] }
 nodalix-ui = { path = "crates/nodalix-ui" }

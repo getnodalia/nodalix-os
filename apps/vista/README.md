@@ -1,0 +1,56 @@
+# Vista
+
+The file viewer of Nodalix OS, in Rust on GTK 4 with the
+[Nodalia Design Language](https://github.com/getnodalia/nodalia-design) (`nodalia-gtk`, no
+libadwaita). It is two things in one window: the viewer for photos, PDFs, video, audio and text,
+and the preview Archivador opens with the space bar (the way Quick Look works on a Mac).
+
+## What it does today
+
+| Kind | How it is shown |
+| --- | --- |
+| Images | Everything GTK and the system's image loaders decode (PNG, JPEG, WebP, AVIF, HEIF, SVG, TIFF, BMP, GIF as its first frame). Fits the window; Ctrl + wheel, pinch, `+` / `-` zoom; `0` fits, `1` shows the real size, a double click toggles; drag to pan. |
+| PDF | Poppler. All pages in one scrolling column, each drawn only when it comes into view and kept in a small cache; zoom; the header says which page is showing. A password-protected PDF says so instead of failing. Degenerate or enormous pages are refused. |
+| Video and audio | GTK's media stream (GStreamer). Plays on its own, with the player's controls. Moving to another file stops it. |
+| Text and code | GtkSourceView, read only, highlighted by file name and type, with line numbers; prose wraps and code does not. Only the first 2 MB are read, and the window says so. Binary files (a NUL byte, or mostly control characters) get a card, and UTF-16 with a byte-order mark is decoded. |
+| Folders | A card with how many items are inside. |
+| Anything else | A card with the icon, type, size, date and an *Open* button. |
+
+**Flipping through.** Start it on one file and the arrow keys walk through the files next to it
+in the folder, in natural order (hidden files and folders left out); start it on several files
+and it walks through those. A file can be dropped on the window, or chosen with Ctrl+O.
+
+**Keys.** Space or Escape close it (Escape leaves full screen first), Left and Right go to the
+previous and next file, Return opens the file in its own app, `F` or F11 is full screen (the
+header comes back when the pointer goes to the top), Page Up / Page Down move through a PDF.
+
+**One window.** Starting it again hands the new files to the window that is open, so pressing
+space on another file in Archivador replaces what is showing instead of piling windows up.
+
+Everything slow runs off the main thread (reading the file, decoding the picture, counting a
+folder); a late answer for a file already left behind is dropped, and a spinner shows only if
+loading takes more than a quarter of a second.
+
+Not done yet: animated GIFs, PDF text selection and search, rotating, EXIF, archives
+(listing what is inside a zip), a password prompt, the icon of its own (`os.nodalix.Vista` in
+`nodalix-icon-theme`; the window uses the theme's generic image icon until then).
+
+## Layout
+
+| Crate | What it is |
+| --- | --- |
+| `crates/vista-core` | Which preview a type gets, reading text safely, the list of files to flip through. No GTK; unit tested. Takes folder reading and sizes from `archivador-core`. |
+| `crates/vista` | The GTK application: window, image, PDF, media, text and card views. |
+
+```sh
+cd apps
+cargo test -p vista-core                 # no GTK needed
+cargo run -p nodalix-vista -- photo.jpg  # needs GTK 4.20, Poppler, GtkSourceView 5
+```
+
+Strings are English in the source with a Spanish table in `i18n.rs`; a test fails for a
+`tr("…")` without a translation.
+
+## Not packaged yet
+
+Built and tested by CI, but not shipped, and not yet what opens photos, PDFs or videos by default.

@@ -1,0 +1,9 @@
+//! What Vista (the preview window) decides without drawing anything: which kind of preview a
+//! file gets, how much of a text file is read, and which files the arrow keys flip through.
+
+pub mod kind;
+pub mod playlist;
+pub mod text;
+
+pub use kind::{classify, Kind};
+pub use playlist::Playlist;

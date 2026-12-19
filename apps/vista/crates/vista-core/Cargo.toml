@@ -1,0 +1,10 @@
+[package]
+name = "vista-core"
+description = "What Vista knows, without GTK: which kind of preview a file gets, reading text safely, and the list of files to flip through."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+archivador-core.workspace = true
