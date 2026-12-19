@@ -82,6 +82,13 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .expect("an unbounded counter always finds a free name")
 }
 
+/// Where a duplicate of `name` goes in `dir`: `photo copy.png`, then `photo copy (2).png`… `word`
+/// is "copy" in the user's language.
+pub fn copy_path(dir: &Path, name: &str, word: &str) -> PathBuf {
+    let (stem, ext) = split_extension(name);
+    unique_path(dir, &format!("{stem} {word}{ext}"))
+}
+
 /// `("archive.tar", ".gz")`, `("photo", ".png")`, `(".bashrc", "")`, `("README", "")`.
 fn split_extension(name: &str) -> (&str, &str) {
     // A double extension of a compressed tarball stays whole: `a.tar.gz` -> `a`, `.tar.gz`.

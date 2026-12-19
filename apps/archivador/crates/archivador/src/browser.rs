@@ -1126,6 +1126,16 @@ impl Browser {
             "folder-new-symbolic",
         ));
         more.append_item(&ndl::menu_item(
+            tr("New text file"),
+            "win.new-file",
+            "document-new-symbolic",
+        ));
+        more.append_item(&ndl::menu_item(
+            tr("Open in Terminal"),
+            "win.open-terminal",
+            "utilities-terminal-symbolic",
+        ));
+        more.append_item(&ndl::menu_item(
             tr("Select all"),
             "win.select-all",
             "edit-select-all-symbolic",
@@ -1199,6 +1209,11 @@ impl Browser {
             edit.append_item(&item(tr("Cut"), "win.cut", "edit-cut-symbolic"));
             edit.append_item(&item(tr("Rename…"), "win.rename", "document-edit-symbolic"));
             edit.append_item(&item(
+                tr("Duplicate"),
+                "win.duplicate",
+                "edit-copy-symbolic",
+            ));
+            edit.append_item(&item(
                 tr("Copy location"),
                 "win.copy-path",
                 "edit-copy-symbolic",
@@ -1228,6 +1243,13 @@ impl Browser {
                     "preferences-color-symbolic",
                 ));
             }
+            if self.selected_folder().is_some() {
+                share.append_item(&item(
+                    tr("Open in Terminal"),
+                    "win.open-terminal",
+                    "utilities-terminal-symbolic",
+                ));
+            }
             share.append_item(&item(
                 tr("Send with LocalSend…"),
                 "win.send",
@@ -1252,7 +1274,17 @@ impl Browser {
                 "win.new-folder",
                 "folder-new-symbolic",
             ));
+            section.append_item(&item(
+                tr("New text file"),
+                "win.new-file",
+                "document-new-symbolic",
+            ));
             section.append_item(&item(tr("Paste"), "win.paste", "edit-paste-symbolic"));
+            section.append_item(&item(
+                tr("Open in Terminal"),
+                "win.open-terminal",
+                "utilities-terminal-symbolic",
+            ));
             section.append_item(&item(
                 tr("Copy location"),
                 "win.copy-path",
@@ -1364,6 +1396,9 @@ impl Browser {
         self.action("preview", |t| t.preview());
         self.install_preview_key();
         self.action("new-folder", Self::new_folder);
+        self.action("new-file", Self::new_file);
+        self.action("duplicate", Self::duplicate);
+        self.action("open-terminal", |t| t.open_terminal());
         self.action("favorite", Self::toggle_favorite);
         self.action("customize-folder", |t| {
             if let Some(folder) = t.selected_folder() {
@@ -1530,6 +1565,9 @@ impl Browser {
         self.set_enabled("trash", some && !in_trash);
         self.set_enabled("send", some && !in_trash);
         self.set_enabled("new-folder", !in_virtual);
+        self.set_enabled("new-file", !in_virtual);
+        self.set_enabled("duplicate", some && !in_virtual);
+        self.set_enabled("open-terminal", !in_virtual);
         self.set_enabled("paste", pasteable && !in_virtual);
         self.set_enabled("restore", some && in_trash);
         self.set_enabled("delete", some);
@@ -2682,6 +2720,94 @@ impl Browser {
                 }
             },
         );
+    }
+
+    /// A new empty text file, named by the user, selected so it can be opened or renamed.
+    fn new_file(self: &Rc<Self>) {
+        let dir = self.current_dir();
+        if is_virtual(&dir) {
+            return;
+        }
+        let proposal = names::unique_path(&dir, &format!("{}.txt", tr("Untitled document")));
+        let initial = proposal
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let this = self.weak();
+        dialogs::ask_name(
+            &self.window,
+            "New text file",
+            "Create",
+            &initial,
+            true,
+            move |name| {
+                let Some(this) = this.upgrade() else { return };
+                match ops::create_file(&dir, &name) {
+                    Ok(path) => {
+                        this.state.borrow_mut().select = vec![path];
+                        this.reload();
+                    }
+                    Err(error) => this.toast(&format!("{name}: {error}")),
+                }
+            },
+        );
+    }
+
+    /// Copies what is selected next to itself, off the main thread, and selects the copies.
+    fn duplicate(self: &Rc<Self>) {
+        let dir = self.current_dir();
+        let paths: Vec<PathBuf> = self.selected().into_iter().map(|e| e.path).collect();
+        if paths.is_empty() || is_virtual(&dir) {
+            return;
+        }
+        let word = tr("copy");
+        let this = self.weak();
+        self.working(true);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                paths
+                    .iter()
+                    .map(|p| ops::duplicate(p, word).map_err(|e| e.to_string()))
+                    .collect::<Result<Vec<PathBuf>, String>>()
+            })
+            .await;
+            let Some(this) = this.upgrade() else { return };
+            this.working(false);
+            match result {
+                Ok(Ok(copies)) => {
+                    if this.current_dir() == dir {
+                        this.state.borrow_mut().select = copies;
+                    }
+                    this.reload();
+                }
+                Ok(Err(error)) => {
+                    this.reload();
+                    this.toast(&error);
+                }
+                Err(_) => this.toast("?"),
+            }
+        });
+    }
+
+    /// Opens the terminal in the selected folder, or in this one.
+    fn open_terminal(&self) {
+        let dir = self.selected_folder().unwrap_or_else(|| self.current_dir());
+        if is_virtual(&dir) {
+            return;
+        }
+        let started = std::process::Command::new("nodalix-terminal")
+            .arg("--working-directory")
+            .arg(&dir)
+            .spawn();
+        match started {
+            // Reaped when it ends, so the terminal does not stay a zombie.
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(_) => self.toast(tr("Can't open the terminal")),
+        }
     }
 
     fn rename(self: &Rc<Self>) {

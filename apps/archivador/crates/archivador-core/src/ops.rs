@@ -25,6 +25,32 @@ pub fn create_folder(dir: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Makes an empty file called `name` in `dir`, or `name (2)`… when that is taken. Never replaces
+/// a file.
+pub fn create_file(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    let name = validate(name).map_err(invalid)?;
+    let path = unique_path(dir, name);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    Ok(path)
+}
+
+/// Copies `source` next to itself as `name copy.ext` (`word` is "copy" in the user's language),
+/// and says where the copy is.
+pub fn duplicate(source: &Path, word: &str) -> io::Result<PathBuf> {
+    let name = source
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?
+        .to_string_lossy()
+        .into_owned();
+    let dir = source.parent().unwrap_or(Path::new("."));
+    let target = crate::names::copy_path(dir, &name, word);
+    copy(source, &target)?;
+    Ok(target)
+}
+
 /// Gives `path` a new name in the same folder. A name that is taken is an error, never an
 /// overwrite.
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
@@ -277,6 +303,47 @@ mod tests {
         assert!(bytes >= 8);
         assert_eq!(tree_size(&dir.join("a/one")), (5, 1));
         assert_eq!(tree_size(&dir.join("missing")), (0, 0));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_is_empty_and_never_replaces_one() {
+        let dir = temp("create-file");
+        let first = create_file(&dir, "notes.txt").unwrap();
+        assert_eq!(first, dir.join("notes.txt"));
+        fs::write(&first, "keep me").unwrap();
+        let second = create_file(&dir, "notes.txt").unwrap();
+        assert_eq!(second, dir.join("notes (2).txt"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "keep me");
+        assert_eq!(fs::read(&second).unwrap(), b"");
+        assert!(create_file(&dir, "a/b").is_err());
+        assert!(create_file(&dir, "  ").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_duplicate_sits_next_to_the_original() {
+        let dir = temp("duplicate");
+        let photo = dir.join("photo.png");
+        fs::write(&photo, "P").unwrap();
+        let one = duplicate(&photo, "copy").unwrap();
+        assert_eq!(one, dir.join("photo copy.png"));
+        let two = duplicate(&photo, "copy").unwrap();
+        assert_eq!(two, dir.join("photo copy (2).png"));
+        assert_eq!(fs::read_to_string(&two).unwrap(), "P");
+        // A copy of a copy is still a copy of that file.
+        assert_eq!(
+            duplicate(&one, "copy").unwrap(),
+            dir.join("photo copy copy.png")
+        );
+        // Folders come with what is in them.
+        let folder = dir.join("docs");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "A").unwrap();
+        let copy = duplicate(&folder, "copia").unwrap();
+        assert_eq!(copy, dir.join("docs copia"));
+        assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "A");
+        assert!(duplicate(Path::new("/"), "copy").is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -160,6 +160,12 @@ const ES: &[(&str, &str)] = &[
     ),
     ("Close", "Cerrar"),
     ("Properties", "Propiedades"),
+    ("New text file", "Archivo de texto nuevo"),
+    ("Untitled document", "Documento sin título"),
+    ("Duplicate", "Duplicar"),
+    ("copy", "copia"),
+    ("Open in Terminal", "Abrir en la terminal"),
+    ("Can't open the terminal", "No se puede abrir la terminal"),
     ("Open With…", "Abrir con…"),
     ("Preview", "Vista previa"),
     (
