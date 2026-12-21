@@ -189,6 +189,46 @@
       "restart": "none"
     },
     {
+      "id": "calendar",
+      "name": "Nodalix Calendar",
+      "package": "nodalix-calendar",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "reminders",
+      "name": "Nodalix Reminders",
+      "package": "nodalix-reminders",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "notes",
+      "name": "Nodalix Notes",
+      "package": "nodalix-notes",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "weather",
+      "name": "Nodalix Weather",
+      "package": "nodalix-weather",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "maps",
+      "name": "Nodalix Maps",
+      "package": "nodalix-maps",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
       "id": "brujula",
       "name": "Brújula web browser",
       "package": "nodalix-brujula",

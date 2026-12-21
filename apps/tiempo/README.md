@@ -28,4 +28,4 @@ off any service, here and in Maps; see `crates/nodalix-online/src/services.rs`.
 | `crates/tiempo-core` | Reading forecasts, days in a time zone, units. |
 | `crates/tiempo` | The GTK application. |
 
-Not packaged yet; see `apps/README.md`.
+Packaged by `packaging/nodalix-native-apps/`; see `apps/README.md`.
