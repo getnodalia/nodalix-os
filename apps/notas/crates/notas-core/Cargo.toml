@@ -1,0 +1,9 @@
+[package]
+name = "notas-core"
+description = "What Notes knows, without GTK: a folder of Markdown files, saved safely."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

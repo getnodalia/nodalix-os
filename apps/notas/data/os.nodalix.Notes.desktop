@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Notes
+Name[es]=Notas
+Comment=Write things down, as plain Markdown files
+Comment[es]=Apunta cosas, en archivos Markdown normales
+Exec=nodalix-notes %F
+Icon=os.nodalix.Notes
+Terminal=false
+Categories=Office;Utility;
+Keywords=notes;memo;markdown;notas;apuntes;
+StartupNotify=true
