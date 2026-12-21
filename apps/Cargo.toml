@@ -2,7 +2,7 @@
 # one build of GTK's Rust bindings.
 [workspace]
 resolver = "2"
-members = ["crates/*", "notas/crates/*", "calendario/crates/*", "recordatorios/crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*"]
+members = ["crates/*", "notas/crates/*", "calendario/crates/*", "recordatorios/crates/*", "tiempo/crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*"]
 
 [workspace.package]
 version = "0.7.0"

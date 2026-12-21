@@ -904,6 +904,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nodalix-online"
+version = "0.7.0"
+dependencies = [
+ "gio",
+ "glib",
+ "serde",
+ "serde_json",
+ "soup3",
+]
+
+[[package]]
 name = "nodalix-pim"
 version = "0.7.0"
 dependencies = [
@@ -970,6 +981,16 @@ dependencies = [
  "poppler-rs",
  "sourceview5",
  "vista-core",
+]
+
+[[package]]
+name = "nodalix-weather"
+version = "0.7.0"
+dependencies = [
+ "nodalia-gtk",
+ "nodalix-online",
+ "nodalix-ui",
+ "tiempo-core",
 ]
 
 [[package]]
@@ -1290,6 +1311,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
+name = "soup3"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92d38b59ff6d302538efd337e15d04d61c5b909ec223c60ae4061d74605a962a"
+dependencies = [
+ "futures-channel",
+ "gio",
+ "glib",
+ "libc",
+ "soup3-sys",
+]
+
+[[package]]
+name = "soup3-sys"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79d5d25225bb06f83b78ff8cc35973b56d45fcdd21af6ed6d2bbd67f5a6f9bea"
+dependencies = [
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps 7.0.8",
+]
+
+[[package]]
 name = "sourceview5"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1415,6 +1462,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tiempo-core"
+version = "0.7.0"
+dependencies = [
+ "glib",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

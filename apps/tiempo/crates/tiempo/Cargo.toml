@@ -1,0 +1,17 @@
+[package]
+name = "nodalix-weather"
+description = "Nodalix Weather, built with the Nodalia Design Language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nodalix-weather"
+path = "src/main.rs"
+
+[dependencies]
+tiempo-core.workspace = true
+nodalix-online.workspace = true
+nodalia-gtk.workspace = true
+nodalix-ui.workspace = true

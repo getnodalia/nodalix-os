@@ -1,0 +1,61 @@
+/* Weather's own pieces. Colours come from NDL's tokens. */
+.weather-sidebar {
+  background-color: var(--ndl-color-surface-sunken);
+  border-right: 1px solid var(--ndl-color-border-subtle);
+}
+
+.weather-place {
+  padding: 8px 4px;
+}
+
+.weather-secondary {
+  color: var(--ndl-color-text-secondary);
+  font-size: smaller;
+}
+
+.weather-now-temperature {
+  font-size: 64px;
+  font-weight: 300;
+}
+
+.weather-card {
+  background-color: var(--ndl-color-control-bg);
+  border-radius: var(--ndl-radius-lg);
+  padding: 12px 14px;
+}
+
+.weather-card list {
+  background: none;
+}
+
+.weather-card list > row {
+  padding: 6px 0;
+}
+
+.weather-card list > row + row {
+  border-top: 1px solid var(--ndl-color-border-subtle);
+}
+
+.weather-sun {
+  color: var(--ndl-color-status-warning-fg);
+}
+
+.weather-rain {
+  color: var(--ndl-color-accent-default);
+}
+
+.weather-bar {
+  color: var(--ndl-color-accent-default);
+}
+
+.weather-stale {
+  background-color: var(--ndl-color-control-bg);
+  border-radius: var(--ndl-radius-md);
+  padding: 8px 12px;
+  color: var(--ndl-color-status-warning-fg);
+}
+
+.weather-credit {
+  color: var(--ndl-color-text-tertiary);
+  font-size: smaller;
+}
