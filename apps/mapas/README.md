@@ -1,0 +1,24 @@
+# Maps
+
+Maps for Nodalix OS (`os.nodalix.Maps`, "Mapas"), in Rust on GTK 4 with the
+[Nodalia Design Language](https://github.com/getnodalia/nodalia-design) and libshumate.
+
+- Map tiles from `tile.openstreetmap.org`, search from Nominatim and routes from the OSRM servers
+  [FOSSGIS](https://routing.openstreetmap.de) runs. All are free services with usage policies: the
+  app identifies itself, credits them, searches only on Enter and spaces its requests. They suit
+  personal use; an OS with many users should arrange its own tile server.
+- `services.ini` moves or switches off any of them (see `tiempo/README.md`).
+
+## What it does today
+
+Search, a right click (or long press) to see what is at a point, saved places, directions by car,
+bike or on foot with step by step instructions, "my location" through GeoClue, and `geo:` links.
+
+Not done yet: offline maps, turn by turn navigation, public transport, the icon of its own.
+
+| Crate | What it is |
+| --- | --- |
+| `crates/mapas-core` | Routes, `geo:` links, distances and instructions. No GTK. |
+| `crates/mapas` | The GTK application. |
+
+Not packaged yet; see `apps/README.md`.
