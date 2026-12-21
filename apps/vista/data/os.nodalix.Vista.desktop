@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Preview
+Name[es]=Vista previa
+Comment=View photos, PDFs, videos, audio and text
+Comment[es]=Mira fotos, PDF, vídeos, audio y texto
+Exec=nodalix-vista %U
+Icon=image-x-generic
+Terminal=false
+Categories=Graphics;Viewer;GTK;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/avif;image/heif;image/svg+xml;image/bmp;image/tiff;application/pdf;video/mp4;video/x-matroska;video/webm;audio/mpeg;audio/flac;audio/ogg;audio/x-wav;text/plain;
+Keywords=viewer;image;photo;pdf;video;audio;quicklook;preview;visor;foto;imagen;vista;
+StartupNotify=true
+StartupWMClass=os.nodalix.Vista

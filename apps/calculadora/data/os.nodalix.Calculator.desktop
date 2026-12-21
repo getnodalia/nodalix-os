@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Name[es]=Calculadora
+Comment=Perform arithmetic and scientific calculations
+Comment[es]=Haz cálculos aritméticos y científicos
+Exec=nodalix-calculator
+Icon=accessories-calculator
+Terminal=false
+Categories=Utility;Calculator;GTK;
+Keywords=calculation;arithmetic;math;calculadora;cuentas;matemáticas;
+StartupNotify=true
+StartupWMClass=os.nodalix.Calculator

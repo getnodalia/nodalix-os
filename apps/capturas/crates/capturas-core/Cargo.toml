@@ -1,0 +1,7 @@
+[package]
+name = "capturas-core"
+description = "Where screenshots go and what they are called, without GTK."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true

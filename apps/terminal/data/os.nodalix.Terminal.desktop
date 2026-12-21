@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[es]=Terminal
+GenericName=Terminal Emulator
+GenericName[es]=Emulador de terminal
+Comment=Use the command line
+Comment[es]=Usa la línea de órdenes
+Exec=nodalix-terminal
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;GTK;
+Keywords=shell;prompt;command;commandline;cmd;consola;terminal;órdenes;
+StartupNotify=true
+StartupWMClass=os.nodalix.Terminal
+X-TerminalArgExec=-e
+X-TerminalArgTitle=--title=
+X-TerminalArgDir=--working-directory=
+X-TerminalArgAppId=--app-id=
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[es]=Ventana nueva
+Exec=nodalix-terminal
