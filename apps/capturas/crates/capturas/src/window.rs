@@ -291,6 +291,8 @@ impl ShotWindow {
     fn finished(self: &Rc<Self>, outcome: Outcome) {
         match outcome {
             Outcome::Taken(path) => self.store(path),
+            // Cancelled from a shortcut: the window was never shown, so none is left behind.
+            Outcome::Cancelled if self.hold.borrow().is_some() => self.app.quit(),
             Outcome::Cancelled => self.show_start(""),
             Outcome::Failed(reason) => {
                 let text = if reason.is_empty() {

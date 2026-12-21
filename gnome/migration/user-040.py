@@ -137,6 +137,7 @@ def main():
     adopt_once(root/'gnome-0.8.0-nodalix-terminal.done',
                lambda: defaults['prefer_nodalix_terminal'](Path(os.environ.get('XDG_CONFIG_HOME',home/'.config'))))
     adopt_once(root/'gnome-0.8.0-nodalix-calculator.done',defaults['prefer_nodalix_calculator'])
+    adopt_once(root/'gnome-0.8.0-nodalix-screenshot.done',defaults['prefer_nodalix_screenshot'])
     controls_marker=root/'gnome-0.4.0-window-control-icons.done'
     if not controls_marker.exists() and Path('/usr/bin/nodalix-shell-symbols').is_file():
         subprocess.run(['/usr/bin/nodalix-shell-symbols','--refresh-window-controls'],check=True,timeout=30)

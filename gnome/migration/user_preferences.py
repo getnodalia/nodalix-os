@@ -34,6 +34,24 @@ def prefer_nodalix_terminal(config, available=None):
     return True
 
 
+def add_nodalix_shortcut(app, binding, command):
+    """Add the custom shortcut for a Nodalix app unless the person already uses that key."""
+    keys = 'org.gnome.settings-daemon.plugins.media-keys'
+    media = Gio.Settings.new(keys)
+    location = f'/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nodalix-{app}/'
+    bindings = list(media.get_strv('custom-keybindings'))
+    if any(Gio.Settings.new_with_path(keys+'.custom-keybinding', path).get_string('binding') == binding
+           for path in bindings if path != location):
+        return False
+    custom = Gio.Settings.new_with_path(keys+'.custom-keybinding', location)
+    for key, value in [('name', 'Nodalix '+app), ('command', command), ('binding', binding)]:
+        if custom.get_user_value(key) is None:
+            custom.set_string(key, value)
+    if location not in bindings:
+        media.set_strv('custom-keybindings', bindings+[location])
+    return True
+
+
 def prefer_nodalix_calculator(available=None):
     """Give the keyboard's calculator key to Nodalix Calculator unless the person changed it.
 
@@ -42,23 +60,29 @@ def prefer_nodalix_calculator(available=None):
     """
     if not (available or desktop_available)('os.nodalix.Calculator.desktop'):
         return False
-    keys = 'org.gnome.settings-daemon.plugins.media-keys'
-    media = Gio.Settings.new(keys)
+    media = Gio.Settings.new('org.gnome.settings-daemon.plugins.media-keys')
     if (not media.props.settings_schema.has_key('calculator-static')
             or media.get_user_value('calculator-static') is not None):
         return True
-    location = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nodalix-calculator/'
-    bindings = list(media.get_strv('custom-keybindings'))
-    if any(Gio.Settings.new_with_path(keys+'.custom-keybinding', path).get_string('binding') == 'XF86Calculator'
-           for path in bindings if path != location):
+    if add_nodalix_shortcut('calculator', 'XF86Calculator', 'nodalix-calculator'):
+        media.set_strv('calculator-static', [''])
+    return True
+
+
+def prefer_nodalix_screenshot(available=None):
+    """Make Print open Nodalix Screenshot unless the person gave that key another use.
+
+    The Shell's own picker stays on Super+Shift+4. Returns False while the app is not installed.
+    """
+    if not (available or desktop_available)('os.nodalix.Screenshot.desktop'):
+        return False
+    shell = Gio.Settings.new('org.gnome.shell.keybindings')
+    bound = shell.get_strv('show-screenshot-ui')
+    # GNOME's default and the two lists Nodalix has set are not the person's choice.
+    if 'Print' in bound and not set(bound) <= {'Print', '<Super><Shift>4'}:
         return True
-    custom = Gio.Settings.new_with_path(keys+'.custom-keybinding', location)
-    for key, value in [('name', 'Nodalix calculator'), ('command', 'nodalix-calculator'), ('binding', 'XF86Calculator')]:
-        if custom.get_user_value(key) is None:
-            custom.set_string(key, value)
-    if location not in bindings:
-        media.set_strv('custom-keybindings', bindings+[location])
-    media.set_strv('calculator-static', [''])
+    if add_nodalix_shortcut('screenshot', 'Print', 'nodalix-screenshot --area') and 'Print' in bound:
+        shell.set_strv('show-screenshot-ui', [key for key in bound if key != 'Print'])
     return True
 
 
@@ -268,6 +292,7 @@ def apply_preferences():
             bindings.append(location)
     media.set_strv('custom-keybindings', bindings)
     prefer_nodalix_calculator()
+    prefer_nodalix_screenshot()
     config = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config')))
     if not (config/'xdg-terminals.list').exists():
         prefer_nodalix_terminal(config)

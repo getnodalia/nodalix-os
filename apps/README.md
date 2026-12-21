@@ -57,6 +57,6 @@ System Monitor and Archivador take the place of their GNOME packages. Terminal, 
 Text Editor and Screenshot are installed beside theirs. Vista (pictures, PDFs, video, audio) and
 Text Editor (text and code) are the system's default for those types, in `/etc/xdg/mimeapps.list`;
 what a person picks in Settings wins over it. Terminal is the default terminal, through
-`xdg-terminals.list`, and the keyboard's calculator key opens Calculator.
+`xdg-terminals.list`, the keyboard's calculator key opens Calculator and Print opens Screenshot.
 
 To try them as installed apps from a checkout: `tools/install-native-apps-local.sh`.

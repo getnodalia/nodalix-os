@@ -311,6 +311,7 @@ y cada aplicación puede ocultar botones según la función de su ventana.
 | Super+B / Super+M | Navegador / correo según handler XDG actual |
 | Super+Q / Super+F | Cerrar / fullscreen |
 | Super+Shift+3 / Super+Shift+4 | Captura completa / interfaz de selección GNOME |
+| Impr Pant | Capturas, eligiendo la zona (`nodalix-screenshot --area`) |
 | Super+N | Calendario y message tray |
 
 Focus follows mouse usa sloppy y no auto-raise si el usuario no eligió otra
