@@ -307,7 +307,7 @@ y cada aplicación puede ocultar botones según la función de su ventana.
 
 | Atajo | Acción |
 |---|---|
-| Super+Enter | Terminal XDG (`xdg-terminal-exec`, Ghostty si no hay elección previa) |
+| Super+Enter | Terminal XDG (`xdg-terminal-exec`, Terminal de Nodalix si no hay elección previa) |
 | Super+B / Super+M | Navegador / correo según handler XDG actual |
 | Super+Q / Super+F | Cerrar / fullscreen |
 | Super+Shift+3 / Super+Shift+4 | Captura completa / interfaz de selección GNOME |

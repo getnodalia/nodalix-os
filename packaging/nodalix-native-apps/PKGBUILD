@@ -184,6 +184,12 @@ package_nodalix-terminal() {
   pkgdesc="Nodalix Terminal: a terminal with tabs, on the Nodalia Design Language"
   depends=("gtk4" "pango" "cairo" "glib2" "vte4")
   _app nodalix-terminal terminal os.nodalix.Terminal
+  # What xdg-terminal-exec (Super+Return, "Terminal=true" programs) starts when neither the person
+  # nor an administrator lists a terminal of their own.
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/xdg-terminal-exec/gnome-xdg-terminals.list" <<'TERMINALS'
+os.nodalix.Terminal.desktop
+com.mitchellh.ghostty.desktop
+TERMINALS
   _licenses
 }
 

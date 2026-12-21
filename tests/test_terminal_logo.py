@@ -122,6 +122,26 @@ class TerminalWelcomeTests(unittest.TestCase):
         result = subprocess.check_output(['/bin/sh', str(self.script), '--welcome'], env=self.env)
         self.assertEqual(result, b'')
 
+    def test_greets_in_nodalix_terminal_as_in_ghostty(self):
+        self.assertIn(b'Nodalix OS 0.4.0', self.draw(40, 120, TERM_PROGRAM='nodalix-terminal'))
+
+    def test_shell_hooks_greet_in_both_terminals_and_no_other(self):
+        greeting = self.directory/'greeting'
+        greeting.write_text('#!/bin/sh\necho greeted\n')
+        greeting.chmod(0o700)
+        hook = self.directory/'nodalix-welcome.sh'
+        hook.write_text((ROOT/'gnome/session/terminal/nodalix-welcome.sh').read_text()
+                        .replace('/usr/bin/nodalix-terminal-logo', str(greeting)))
+        for program, expected in (('nodalix-terminal', 'greeted\n'), ('ghostty', 'greeted\n'), ('other', '')):
+            with self.subTest(program=program):
+                env = {**self.env, 'TERM_PROGRAM': program}
+                env.pop('__NODALIX_TERMINAL_LOGO_SHOWN', None)
+                result = subprocess.run(['/bin/sh', '-i', '-c', f'. {hook}'], env=env, check=True,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.stdout, expected)
+        fish = (ROOT/'gnome/session/terminal/nodalix-welcome.fish').read_text()
+        self.assertIn('contains -- "$TERM_PROGRAM" ghostty nodalix-terminal', fish)
+
     def test_shell_hook_preserves_personal_configuration_and_runs_once(self):
         configure = runpy.run_path(str(ROOT/'gnome/migration/user_preferences.py'))['configure_terminal_welcome']
         existing = b'alias personal="echo personal"\n'

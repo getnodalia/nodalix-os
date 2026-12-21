@@ -17,6 +17,23 @@ def desktop_available(desktop):
         return False
 
 
+def prefer_nodalix_terminal(config, available=desktop_available):
+    """List Nodalix Terminal for xdg-terminal-exec unless the person listed something else.
+
+    Returns False while the terminal is not installed, so the caller can try again later.
+    """
+    if not available('os.nodalix.Terminal.desktop'):
+        return False
+    chosen = config/'xdg-terminals.list'
+    if chosen.is_symlink():
+        return True
+    # Up to 0.7 Nodalix wrote exactly this line itself; anything else is the person's choice.
+    if not chosen.exists() or chosen.read_bytes() == b'com.mitchellh.ghostty.desktop\n':
+        config.mkdir(parents=True, exist_ok=True)
+        chosen.write_text('os.nodalix.Terminal.desktop\n')
+    return True
+
+
 def layout_from_system(root=Path('/')):
     # localed exports the selected XKB layout; locale is only a fallback.
     conf = root/'etc/X11/xorg.conf.d/00-keyboard.conf'
@@ -223,10 +240,8 @@ def apply_preferences():
             bindings.append(location)
     media.set_strv('custom-keybindings', bindings)
     config = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config')))
-    terminal = config/'xdg-terminals.list'
-    if not terminal.exists() and desktop_available('com.mitchellh.ghostty.desktop'):
-        terminal.parent.mkdir(parents=True, exist_ok=True)
-        terminal.write_text('com.mitchellh.ghostty.desktop\n')
+    if not (config/'xdg-terminals.list').exists():
+        prefer_nodalix_terminal(config)
     ghostty=config/'ghostty/config'
     if not ghostty.exists() and desktop_available('com.mitchellh.ghostty.desktop'):
         ghostty.parent.mkdir(parents=True,exist_ok=True);ghostty.touch(mode=0o600)

@@ -39,7 +39,10 @@ cargo run -p nodalix-terminal -- -e htop
 Strings are English in the source with a Spanish table in `i18n.rs`; a test fails for a `tr("…")`
 without a translation.
 
-## Not packaged yet
+## The default terminal
 
-Like the other new native apps, Terminal is built and tested by CI but does not ship in the OS,
-and `xdg-terminal-exec` still starts what the system's default says (Ghostty today).
+Terminal is packaged as `nodalix-terminal` and is what `xdg-terminal-exec` starts (Super+Return and
+programs that need a terminal). The package lists it in
+`/usr/share/xdg-terminal-exec/gnome-xdg-terminals.list`, and the login migration lists it in
+`~/.config/xdg-terminals.list` for new accounts and for those that still had the Ghostty line
+Nodalix used to write. A list a person wrote is left as it is, and Ghostty stays installed.

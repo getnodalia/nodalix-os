@@ -78,6 +78,14 @@ class NativeAppsPackagingTests(unittest.TestCase):
         # The hidden Nautilus alias must not claim any MIME type.
         self.assertIn("MimeType", body.split("org.gnome.Nautilus.desktop")[0].split("sed -e")[-1])
 
+    def test_nodalix_terminal_is_the_distribution_default_terminal(self):
+        body = package_function("nodalix-terminal")
+        # A distribution default: lower than what an administrator or the person lists, and in a
+        # place no other package or hand-written file is likely to hold.
+        self.assertIn('"$pkgdir/usr/share/xdg-terminal-exec/gnome-xdg-terminals.list"', body)
+        listed = body.split("<<'TERMINALS'\n")[1].split("\nTERMINALS")[0].splitlines()
+        self.assertEqual(listed, ["os.nodalix.Terminal.desktop", "com.mitchellh.ghostty.desktop"])
+
     def test_every_package_ships_the_ndl_license(self):
         for app in ("ajustes", "monitor", "archivador", *NEW_APPS):
             self.assertIn("_licenses", package_function(f"nodalix-{app}"))

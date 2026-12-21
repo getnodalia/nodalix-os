@@ -28,6 +28,13 @@ def retire_web_launcher(data, state):
         shutil.move(launcher, backup / launcher.name)
 
 
+def adopt_nodalix_terminal(prefer, config, state):
+    """Move an upgraded account to Nodalix Terminal once; a later choice stays."""
+    marker = state / 'gnome-0.8.0-nodalix-terminal.done'
+    if not marker.exists() and prefer(config):
+        marker.write_text('0.8.0\n')
+
+
 def main():
     if 'gnome' not in os.environ.get('XDG_CURRENT_DESKTOP','').lower().split(':'):return
     home=Path.home()
@@ -127,6 +134,8 @@ def main():
         terminal['configure_terminal_welcome'](home,pwd.getpwuid(os.getuid()).pw_shell)
         terminal['retire_legacy_terminal_card'](config)
         welcome_marker.write_text('0.4.0\n')
+    adopt_nodalix_terminal(runpy.run_path(str(preferences))['prefer_nodalix_terminal'],
+                           Path(os.environ.get('XDG_CONFIG_HOME',home/'.config')),root)
     controls_marker=root/'gnome-0.4.0-window-control-icons.done'
     if not controls_marker.exists() and Path('/usr/bin/nodalix-shell-symbols').is_file():
         subprocess.run(['/usr/bin/nodalix-shell-symbols','--refresh-window-controls'],check=True,timeout=30)
