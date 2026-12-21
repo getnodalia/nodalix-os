@@ -5,13 +5,24 @@ use std::sync::OnceLock;
 use ndl::gtk;
 use nodalia_gtk as ndl;
 
+mod app;
+pub mod dates;
 mod dialogs;
+mod form;
 mod i18n;
 mod icons;
 mod icons_settings;
+mod settings;
 
+pub use app::{
+    action, ask_text, background, color_dot, color_picker, confirm, date_button, format_time,
+    icon_button, menu_button, parse_time, rgb, run, time_entry, AppWindow, Debounce, MenuLine,
+    COLORS,
+};
 pub use dialogs::{about, ask_unsaved, notice, shortcuts, texts, Section, Tr, Unsaved};
+pub use form::{form, Form, Words};
 pub use i18n::{lacking, redundant, untranslated, COMMON_ES};
+pub use settings::Settings;
 
 const BASE: &str = include_str!("base.css");
 

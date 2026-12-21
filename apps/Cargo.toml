@@ -2,7 +2,7 @@
 # one build of GTK's Rust bindings.
 [workspace]
 resolver = "2"
-members = ["crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*"]
+members = ["crates/*", "calendario/crates/*", "recordatorios/crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*"]
 
 [workspace.package]
 version = "0.7.0"
@@ -25,3 +25,12 @@ poppler-rs = { version = "0.26", features = ["v0_82"] }
 lopdf = { version = "0.48", default-features = false }
 vte4 = { version = "0.10", features = ["v0_70"] }
 nodalix-ui = { path = "crates/nodalix-ui" }
+nodalix-pim = { path = "crates/nodalix-pim" }
+nodalix-online = { path = "crates/nodalix-online" }
+calendario-core = { path = "calendario/crates/calendario-core" }
+recordatorios-core = { path = "recordatorios/crates/recordatorios-core" }
+notas-core = { path = "notas/crates/notas-core" }
+tiempo-core = { path = "tiempo/crates/tiempo-core" }
+mapas-core = { path = "mapas/crates/mapas-core" }
+soup3 = "0.9"
+libshumate = { version = "0.8", features = ["v1_4"] }

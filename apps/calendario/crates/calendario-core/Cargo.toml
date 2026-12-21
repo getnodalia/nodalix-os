@@ -1,0 +1,11 @@
+[package]
+name = "calendario-core"
+description = "What Calendar knows, without GTK: the month grid and how events share a day."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nodalix-pim.workspace = true
+glib = "0.22"

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Reminders
+Name[es]=Recordatorios
+Comment=Lists of things to do
+Comment[es]=Listas de cosas por hacer
+Exec=nodalix-reminders
+Icon=os.nodalix.Reminders
+Terminal=false
+Categories=Office;ProjectManagement;
+Keywords=tasks;todo;reminders;lists;tareas;recordatorios;
+StartupNotify=true
