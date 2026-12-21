@@ -15,7 +15,7 @@ const APP_ID: &str = "os.nodalix.Calculator";
 const STYLE: &str = include_str!("style.css");
 /// The app's own icon (`os.nodalix.Calculator`) comes with the icon theme; until it does, the
 /// theme's generic calculator icon stands in.
-const ICON: &str = "accessories-calculator";
+const ICON: &str = "os.nodalix.Calculator";
 /// The history keeps this many lines.
 const HISTORY: usize = 200;
 /// Width of the history panel, in pixels.

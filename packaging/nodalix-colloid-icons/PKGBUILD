@@ -1,7 +1,7 @@
 pkgname=nodalix-colloid-icons
 pkgver=0.5.1
-pkgrel=9
-_theme_commit=963a900ab2e9defe3f3e518cf9d1454182973069
+pkgrel=10
+_theme_commit=021471a0b6b3d9101b720ce02e02fd4f566721a1
 options=("!strip")
 pkgdesc='Nodalix desktop icons: Colloid applications with Adwaita system symbols'
 arch=('any')
@@ -10,7 +10,7 @@ license=('GPL-3.0-only')
 depends=('adwaita-icon-theme' 'hicolor-icon-theme')
 makedepends=('gtk-update-icon-cache')
 source=("nodalix-icon-theme-$_theme_commit.tar.gz::https://codeload.github.com/getnodalia/nodalix-icon-theme/tar.gz/$_theme_commit")
-sha256sums=('2c7b56100b1d40e57a7d45bd9edf57a9b87cdfb1fa16fcbe3485dc396e823a91')
+sha256sums=('058bf9d9870f49591b00c327d2a9e3adf849ed681747b0ab7e59ed705c0f5c99')
 
 package() {
     cd "$srcdir/nodalix-icon-theme-$_theme_commit"

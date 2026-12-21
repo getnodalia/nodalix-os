@@ -19,7 +19,7 @@ const APP_ID: &str = "os.nodalix.Editor";
 const STYLE: &str = include_str!("style.css");
 /// The app's own icon (`os.nodalix.Editor`) comes with the icon theme; until it does, the theme's
 /// generic text editor icon stands in.
-const ICON: &str = "accessories-text-editor";
+const ICON: &str = "os.nodalix.Editor";
 
 const ACCELS: &[(&str, &[&str])] = &[
     ("win.open", &["<Control>o"]),

@@ -20,7 +20,7 @@ const APP_ID: &str = "os.nodalix.Terminal";
 const STYLE: &str = include_str!("style.css");
 /// The app's own icon (`os.nodalix.Terminal`) comes with the icon theme; until it does, the
 /// theme's generic terminal icon stands in.
-const ICON: &str = "utilities-terminal";
+const ICON: &str = "os.nodalix.Terminal";
 
 /// Shortcuts: `(action, accelerators)`.
 const ACCELS: &[(&str, &[&str])] = &[
