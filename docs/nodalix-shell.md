@@ -108,6 +108,25 @@ de las tres variantes. **No se ha visto en una sesión real**: hay que probar
 la sesión (barra, menús, vista de actividades, ajustes rápidos, bloqueo) en
 claro y oscuro en una VM y en el PC antes de publicar.
 
+### Widgets NDL de la shell (0.8.0, fase 1)
+
+`theme/nodalix-widgets.scss` se importa justo después de los widgets de GNOME
+y cambia la forma de la barra superior, los menús, los ajustes rápidos, el
+calendario, las notificaciones y la vista de apps: radios, borde, sombra y peso
+de letra de NDL. No sustituye ningún módulo ni cambia qué hace cada widget; los
+módulos propios `panel` y `appview` del diseño no están hechos.
+
+blur-my-shell dibuja el desenfoque de las ventanas emergentes con sus propios
+radios, así que `90-nodalix-popup-radii.gschema.override` los iguala a los de la
+hoja (menú, ajustes rápidos y calendario 20, submenú y notificación 16). El
+paquete lo instala junto al esquema del módulo; un valor que el usuario haya
+cambiado en dconf se respeta.
+
+Comprobado: pruebas de `test_nodalix_shell.py`, compilación de las tres
+variantes sobre GNOME Shell 51.1 y capturas en oscuro con GNOME Shell 50.1 sin
+pantalla, sin blur-my-shell, dock ni menú global. **Falta verlo en una sesión
+real**, y revisar a la vista el modo claro y el de alto contraste.
+
 ### Construcción y comprobación
 
 Ejecutar exclusivamente en una VM/chroot Arch de pruebas, con los paquetes

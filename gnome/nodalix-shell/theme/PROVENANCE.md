@@ -3,7 +3,7 @@
 Copia fijada de `packages/gnome-shell/dist/` de
 https://github.com/getnodalia/nodalia-design (MIT), paquete
 `@nodalia/gnome-shell` versión `0.1.0-alpha.1`, commit
-`2c1b1121df1e1fd95f35675bbd9e8a9e0d08be80` (PR nodalia-design#156; si el PR se
+`ff3bc6aa04fb8d0332c4fb385cc9a7c73463a246` (PR nodalia-design#156; si el PR se
 fusiona con otro commit, actualizar aquí el commit y, si cambió algo,
 las copias).
 

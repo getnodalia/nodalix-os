@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import tempfile
 import subprocess
 import shutil
@@ -49,7 +50,7 @@ def fixture(path: Path, version: str = "51.1") -> None:
     sass.mkdir(parents=True, exist_ok=True)
     for entry, anchor, _ in MODULE.THEME_ENTRIES:
         (path / "data/theme" / entry).write_text(
-            "$variant: 'dark';\n" + anchor + '@import "gnome-shell-sass/_common";\n')
+            "$variant: 'dark';\n" + anchor + '@import "gnome-shell-sass/_common";\n' + MODULE.THEME_WIDGETS_ANCHOR)
     (sass / "_common.scss").write_text(
         "$base_border_radius: 8px;   // radii on all elements\n"
         "$modal_radius: $base_border_radius * 2;\n$alert_radius: 18px;\n")
@@ -99,6 +100,50 @@ class NativeShellOverlayTests(unittest.TestCase):
             for variable in ("bg_color", "fg_color", "panel_bg_color", "hover_bg_color", "system_base_color"):
                 self.assertIn(f"${variable}:", text, name)
         self.assertIn("$hc_mix_factor:", (theme / "ndl-colors-dark-hc.scss").read_text())
+
+    def test_ndl_widget_rules_are_imported_after_gnome_widgets(self):
+        MODULE.prepare(self.source, self.overlay)
+        theme = self.source / "data/theme"
+        self.assertEqual(
+            (theme / "gnome-shell-sass/_nodalix-widgets.scss").read_bytes(),
+            (self.overlay / "theme" / MODULE.THEME_WIDGETS).read_bytes())
+        for entry, _, _ in MODULE.THEME_ENTRIES:
+            text = (theme / entry).read_text()
+            self.assertLess(text.index(MODULE.THEME_WIDGETS_ANCHOR), text.index("_nodalix-widgets"), entry)
+
+    def test_ndl_widget_rules_use_only_ndl_values(self):
+        rules = re.sub(r"//.*", "", (self.overlay / "theme" / MODULE.THEME_WIDGETS).read_text())
+        self.assertNotRegex(rules, r"#[0-9a-fA-F]{3,8}\b|rgba?\(|\d+(?:\.\d+)?(?:px|em|pt)\b")
+        metrics = (self.overlay / "theme/ndl-metrics.scss").read_text()
+        colors = (self.overlay / "theme/ndl-colors-dark.scss").read_text()
+        for name in set(re.findall(r"\$([a-z_]+)", rules)) - {"contrast"}:
+            self.assertTrue(f"${name}:" in metrics or f"${name}:" in colors, name)
+
+    def test_blur_radii_match_the_ndl_popup_radii(self):
+        metrics = dict(re.findall(
+            r"\$(ndl_radius_\w+): (\d+)px;", (self.overlay / "theme/ndl-metrics.scss").read_text()))
+        rules = re.sub(r"//.*", "", (self.overlay / "theme" / MODULE.THEME_WIDGETS).read_text())
+
+        def radius(selector):
+            # The radius the last rule naming exactly this selector sets.
+            found = re.findall(
+                rf"(?m)^\s*{re.escape(selector)}(?:,[^{{}}]*)? \{{[^{{}}]*?border-radius: \$(\w+);", rules)
+            found = found or re.findall(
+                rf"(?m)^{re.escape(selector)} \{{[^{{}}]*?border-radius: \$(\w+);", rules)
+            self.assertTrue(found, selector)
+            return int(metrics[found[-1]])
+
+        blur = dict(re.findall(
+            r"(?m)^([\w-]+)-corner-radius=(\d+)$",
+            (self.overlay / "theme/90-nodalix-popup-radii.gschema.override").read_text()))
+        for key, selector in {
+            "menu": ".popup-menu-content", "quick-settings": ".quick-settings",
+            "submenu": ".quick-toggle-menu", "calendar": ".datemenu-popover",
+            "notification": ".notification-banner",
+        }.items():
+            self.assertEqual(int(blur[key]), radius(selector), key)
+        package = (ROOT / "packaging/nodalix-gnome-shell/PKGBUILD").read_text()
+        self.assertIn("90-nodalix-popup-radii.gschema.override", package)
 
     def test_ndl_theme_anchors_fail_closed_when_gnome_changes(self):
         (self.source / "data/theme/gnome-shell-sass/_common.scss").write_text("$base_border_radius: 9px;\n")

@@ -1,0 +1,8 @@
+[org.gnome.shell.extensions.blur-my-shell.popup]
+# The blur behind popups has its own corner radii. They must equal the NDL radii
+# of the shell stylesheet (nodalix-widgets.scss), or the blur shows past the corners.
+menu-corner-radius=20
+quick-settings-corner-radius=20
+submenu-corner-radius=16
+calendar-corner-radius=20
+notification-corner-radius=16
