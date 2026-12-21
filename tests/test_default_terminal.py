@@ -1,4 +1,4 @@
-"""Nodalix Terminal is the default terminal, without overriding a choice the person made."""
+"""Nodalix Terminal and Calculator are the defaults, without overriding the person's choices."""
 import os
 import runpy
 import subprocess
@@ -17,7 +17,7 @@ class DefaultTerminalTests(unittest.TestCase):
         cls.prefer = staticmethod(runpy.run_path(
             str(ROOT / 'gnome/migration/user_preferences.py'))['prefer_nodalix_terminal'])
         cls.adopt = staticmethod(runpy.run_path(
-            str(ROOT / 'gnome/migration/user-040.py'))['adopt_nodalix_terminal'])
+            str(ROOT / 'gnome/migration/user-040.py'))['adopt_once'])
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -26,6 +26,7 @@ class DefaultTerminalTests(unittest.TestCase):
         self.state = Path(temporary.name) / 'state'
         self.state.mkdir()
         self.list = self.config / 'xdg-terminals.list'
+        self.marker = self.state / 'terminal.done'
 
     def choose(self, installed=True):
         return self.prefer(self.config, available=lambda desktop: installed)
@@ -67,16 +68,16 @@ class DefaultTerminalTests(unittest.TestCase):
 
     def test_an_upgrade_switches_once_so_a_later_choice_stays(self):
         self.write(GHOSTTY)
-        self.adopt(lambda config: self.choose(), self.config, self.state)
+        self.adopt(self.marker, self.choose)
         self.assertEqual(self.list.read_text(), NODALIX)
         self.write(GHOSTTY)
-        self.adopt(lambda config: self.choose(), self.config, self.state)
+        self.adopt(self.marker, self.choose)
         self.assertEqual(self.list.read_text(), GHOSTTY)
 
     def test_an_upgrade_without_the_terminal_retries_at_the_next_login(self):
         self.write(GHOSTTY)
-        self.adopt(lambda config: self.choose(installed=False), self.config, self.state)
-        self.adopt(lambda config: self.choose(), self.config, self.state)
+        self.adopt(self.marker, lambda: self.choose(installed=False))
+        self.adopt(self.marker, self.choose)
         self.assertEqual(self.list.read_text(), NODALIX)
 
     def test_first_login_lists_nodalix_terminal(self):
@@ -91,6 +92,43 @@ class DefaultTerminalTests(unittest.TestCase):
                             'XDG_CONFIG_HOME': str(self.config), 'XDG_STATE_HOME': str(self.state),
                             'XDG_DATA_HOME': str(applications.parent)})
         self.assertEqual(self.list.read_text(), NODALIX)
+
+class CalculatorKeyTests(unittest.TestCase):
+    """The keyboard's calculator key is GNOME's to launch unless a session says otherwise."""
+
+    def run_preferences(self, before='', installed=True):
+        script = f'''import sys
+sys.path.insert(0, {str(ROOT / "gnome/migration")!r})
+from user_preferences import prefer_nodalix_calculator
+from gi.repository import Gio
+keys = 'org.gnome.settings-daemon.plugins.media-keys'
+media = Gio.Settings.new(keys)
+path = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nodalix-calculator/'
+custom = Gio.Settings.new_with_path(keys + '.custom-keybinding', path)
+{before}
+done = prefer_nodalix_calculator(available=lambda desktop: {installed})
+done = prefer_nodalix_calculator(available=lambda desktop: {installed})
+print(done, media.get_strv('calculator-static'), path in media.get_strv('custom-keybindings'),
+      custom.get_string('command'), custom.get_string('binding'),
+      len(media.get_strv('custom-keybindings')), sep='|')
+'''
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(['/usr/bin/python3', '-c', script], check=True, capture_output=True,
+                                    text=True, timeout=30,
+                                    env={**os.environ, 'GSETTINGS_BACKEND': 'memory', 'HOME': home})
+        return result.stdout.strip().split('|')
+
+    def test_the_calculator_key_opens_nodalix_calculator(self):
+        self.assertEqual(self.run_preferences(),
+                         ['True', "['']", 'True', 'nodalix-calculator', 'XF86Calculator', '1'])
+
+    def test_a_key_the_person_changed_is_kept(self):
+        done, static, listed, *_ = self.run_preferences("media.set_strv('calculator-static', ['<Super>k'])")
+        self.assertEqual((done, static, listed), ('True', "['<Super>k']", 'False'))
+
+    def test_nothing_changes_while_the_calculator_is_not_installed(self):
+        done, static, listed, *_ = self.run_preferences(installed=False)
+        self.assertEqual((done, static, listed), ('False', "['XF86Calculator']", 'False'))
 
 if __name__ == '__main__':
     unittest.main()

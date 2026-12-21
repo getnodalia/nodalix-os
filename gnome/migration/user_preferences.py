@@ -17,12 +17,12 @@ def desktop_available(desktop):
         return False
 
 
-def prefer_nodalix_terminal(config, available=desktop_available):
+def prefer_nodalix_terminal(config, available=None):
     """List Nodalix Terminal for xdg-terminal-exec unless the person listed something else.
 
     Returns False while the terminal is not installed, so the caller can try again later.
     """
-    if not available('os.nodalix.Terminal.desktop'):
+    if not (available or desktop_available)('os.nodalix.Terminal.desktop'):
         return False
     chosen = config/'xdg-terminals.list'
     if chosen.is_symlink():
@@ -31,6 +31,34 @@ def prefer_nodalix_terminal(config, available=desktop_available):
     if not chosen.exists() or chosen.read_bytes() == b'com.mitchellh.ghostty.desktop\n':
         config.mkdir(parents=True, exist_ok=True)
         chosen.write_text('os.nodalix.Terminal.desktop\n')
+    return True
+
+
+def prefer_nodalix_calculator(available=None):
+    """Give the keyboard's calculator key to Nodalix Calculator unless the person changed it.
+
+    gnome-settings-daemon can only open GNOME Calculator with it, so its own grab is released and
+    the key becomes a custom shortcut. Returns False while the app is not installed.
+    """
+    if not (available or desktop_available)('os.nodalix.Calculator.desktop'):
+        return False
+    keys = 'org.gnome.settings-daemon.plugins.media-keys'
+    media = Gio.Settings.new(keys)
+    if (not media.props.settings_schema.has_key('calculator-static')
+            or media.get_user_value('calculator-static') is not None):
+        return True
+    location = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nodalix-calculator/'
+    bindings = list(media.get_strv('custom-keybindings'))
+    if any(Gio.Settings.new_with_path(keys+'.custom-keybinding', path).get_string('binding') == 'XF86Calculator'
+           for path in bindings if path != location):
+        return True
+    custom = Gio.Settings.new_with_path(keys+'.custom-keybinding', location)
+    for key, value in [('name', 'Nodalix calculator'), ('command', 'nodalix-calculator'), ('binding', 'XF86Calculator')]:
+        if custom.get_user_value(key) is None:
+            custom.set_string(key, value)
+    if location not in bindings:
+        media.set_strv('custom-keybindings', bindings+[location])
+    media.set_strv('calculator-static', [''])
     return True
 
 
@@ -239,6 +267,7 @@ def apply_preferences():
         if location not in bindings:
             bindings.append(location)
     media.set_strv('custom-keybindings', bindings)
+    prefer_nodalix_calculator()
     config = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config')))
     if not (config/'xdg-terminals.list').exists():
         prefer_nodalix_terminal(config)
