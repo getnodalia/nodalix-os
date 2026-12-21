@@ -216,7 +216,7 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
     desktop = [
         package
         for package in desktop
-        if (not package.startswith("nodalix-") or package in {"nodalix-ajustes", "nodalix-monitor", "nodalix-archivador", "nodalix-brujula", "nodalix-settings", "nodalix-video-wallpapers"}) and package not in {
+        if (not package.startswith("nodalix-") or package in {"nodalix-ajustes", "nodalix-monitor", "nodalix-archivador", "nodalix-terminal", "nodalix-vista", "nodalix-calculator", "nodalix-editor", "nodalix-screenshot", "nodalix-brujula", "nodalix-settings", "nodalix-video-wallpapers"}) and package not in {
             "noto-fonts",
             "noto-fonts-cjk",
             "noto-fonts-emoji",
@@ -247,6 +247,11 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
         "nodalix-ajustes",
         "nodalix-monitor",
         "nodalix-archivador",
+        "nodalix-terminal",
+        "nodalix-vista",
+        "nodalix-calculator",
+        "nodalix-editor",
+        "nodalix-screenshot",
         "nodalix-brujula",
         "nodalix-video-wallpapers",
         "nodalix-integrations",
