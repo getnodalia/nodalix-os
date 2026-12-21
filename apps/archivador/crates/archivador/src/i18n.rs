@@ -110,6 +110,10 @@ const ES: &[(&str, &str)] = &[
     ("Send with LocalSend…", "Enviar con LocalSend…"),
     ("Send with LocalSend", "Enviar con LocalSend"),
     ("Refresh", "Actualizar"),
+    ("New tab", "Pestaña nueva"),
+    ("Close tab", "Cerrar pestaña"),
+    ("Split view", "Vista dividida"),
+    ("Open in new tab", "Abrir en una pestaña nueva"),
     ("Sort by", "Ordenar por"),
     ("Name", "Nombre"),
     ("Modified", "Modificado"),
@@ -200,6 +204,24 @@ pub fn items(n: usize) -> String {
         (true, n) => format!("{n} elementos"),
         (false, 1) => "1 item".into(),
         (false, n) => format!("{n} items"),
+    }
+}
+
+/// `3 items selected`: in Spanish the participle agrees with one or several.
+pub fn chosen(n: usize) -> String {
+    if nodalix_ui::spanish() && n == 1 {
+        "1 elemento seleccionado".into()
+    } else {
+        fmt("{} selected", &items(n))
+    }
+}
+
+/// `3 items found`, with the same agreement.
+pub fn found(n: usize) -> String {
+    if nodalix_ui::spanish() && n == 1 {
+        "1 elemento encontrado".into()
+    } else {
+        fmt("{} found", &items(n))
     }
 }
 
