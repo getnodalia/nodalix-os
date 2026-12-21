@@ -28,6 +28,18 @@ límite, no afectados.
 Leído y sin cambios: la descarga truncada ya era error de red (con prueba); un SHA-256
 incorrecto borra el archivo y aborta; la firma es obligatoria cuando la instalación trae la clave.
 
+## Ciclo 3 (2026-12-21): arranque, GDM y recuperación
+
+| Id | Prioridad | Hallazgo | Estado |
+|----|-----------|----------|--------|
+| R1 | P2 | Si fallaba el punto de recuperación previo, el actualizador lo anunciaba como fallo de `pacman` y ocultaba el motivo | Corregido, con prueba |
+| M4 | P3 | La migración a GNOME fallaba siempre al repetirse si ya había guardado un enlace simbólico de `/etc/hypr` y similares | Corregido, con prueba |
+
+Leído sin cambios: la extensión del fondo de GDM solo añade widgets no reactivos; los módulos de
+la shell que fallan se aíslan y `disable-user-extensions` omite los del usuario. Los problemas de
+teclado o ratón en GDM no se han reproducido (no evaluado en hardware). Un `enable()` asíncrono
+que no termine frenaría los módulos siguientes (P3, sin reproducir).
+
 ## Pendiente de auditar
 
 Actualizador: reintentos de descarga, `fsync` del estado ante un apagado, reanudación tras un

@@ -44,6 +44,17 @@ class MigrationTests(unittest.TestCase):
             SYSTEM.migrate(root,runner)
             self.assertEqual(calls,runner.call_args_list)
             self.assertEqual((backup/'var/lib/AccountsService/users/daniel').read_text(),'[User]\nSession=hyprland\nLanguage=es_ES.UTF-8\nIcon=/home/daniel/avatar.png\n')
+    def test_an_interrupted_run_with_links_can_be_repeated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/'etc/hypr/themes').mkdir(parents=True)
+            (root/'etc/hypr/themes/current').symlink_to('/usr/share/nodalix/theme')
+            backup=root/'var/lib/nodalix-updater/migrations/gnome-0.3.0/files/etc/hypr/themes'
+            backup.mkdir(parents=True)
+            (backup/'current').symlink_to('/usr/share/nodalix/theme')  # saved before the interruption
+            SYSTEM.migrate(root,mock.Mock())
+            self.assertFalse((root/'etc/hypr').exists())
+            self.assertEqual((backup/'current').readlink(),Path('/usr/share/nodalix/theme'))
     def test_failure_not_marked_complete(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

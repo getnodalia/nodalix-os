@@ -51,6 +51,8 @@ CHANNEL_ALIASES = {"rc": "beta"}
 UA = "Nodalix-Updater/0.3"
 # The same floor the scheduled transaction wrapper requires before starting.
 MINIMUM_FREE_BYTES = 512 * 1024 * 1024
+RECOVERY_AUTOMATIC_PATH = Path("/var/lib/nodalix-recovery/automatic")
+RECOVERY_COMMAND = "/usr/bin/nodalix-recovery"
 REBOOT_REQUIRED_PATH = Path(os.environ.get("NODALIX_REBOOT_REQUIRED", "/run/nodalix-updater/reboot-required"))
 # Prefer the migrations shipped next to this script (package or worktree)
 # over an older copy that may still exist under /usr/lib/nodalix-updater.
@@ -111,6 +113,11 @@ class ConcurrentUpdateError(BusyError):
 
 class DiskSpaceError(UpdaterError):
     code = "insufficient_space"
+    status = "preflight_failed"
+
+
+class RecoveryPointError(UpdaterError):
+    code = "recovery_point_failed"
     status = "preflight_failed"
 
 
@@ -932,6 +939,21 @@ def ensure_free_space(staging: Path, components: list[dict]) -> None:
             )
 
 
+def create_recovery_point() -> None:
+    """Take the opt-in snapshot, and say why when it cannot be taken."""
+    result = subprocess.run([RECOVERY_COMMAND, "pre-update"], capture_output=True, text=True, check=False)
+    if not result.returncode:
+        return
+    lines = (result.stdout or "").strip().splitlines()
+    try:
+        reason = str(json.loads(lines[-1])["error"])
+    except (IndexError, ValueError, KeyError, TypeError):
+        reason = (result.stderr or result.stdout or "").strip()[-2000:] or f"exit status {result.returncode}"
+    raise RecoveryPointError(
+        f"No se pudo crear el punto de recuperación; no se ha cambiado nada: {reason}"
+    )
+
+
 @contextlib.contextmanager
 def update_lock():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1588,8 +1610,8 @@ def do_update(config: dict, force: bool = False, assets_dir: Path | None = None)
             packages.append(str(destination))
         # The opt-in recovery policy is shared with native system updates.
         # Take protection before dependencies or migrations can change the system.
-        if Path('/var/lib/nodalix-recovery/automatic').exists():
-            subprocess.run(['/usr/bin/nodalix-recovery', 'pre-update'], check=True)
+        if RECOVERY_AUTOMATIC_PATH.exists():
+            create_recovery_point()
         needs_gnome_transition = any(item["id"] == "gnome" for item in components) or (
             compare_versions(target_version, previous) > 0
             and any(
