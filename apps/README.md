@@ -53,8 +53,11 @@ string without a translation.
 
 All of them are packaged by `packaging/nodalix-native-apps/`, one package per app, and are part of
 the release set (`release/components.json`), the session (`nodalix-gnome`) and the ISO. Settings,
-System Monitor and Archivador take the place of their GNOME packages. Terminal, Vista, Calculator,
-Text Editor and Screenshot are installed beside theirs. Vista (pictures, PDFs, video, audio) and
+System Monitor and Archivador take the place of their GNOME packages. Terminal, Vista, Calculator
+and Text Editor replace Console, Papers, Loupe, Showtime, Sushi, GNOME Calculator and GNOME Text
+Editor: new installs do not ship them, and an upgrade removes them once, at the first boot
+(`nodalix-retire-replaced-apps`), keeping any that another package still needs. A person can
+install them again. Vista (pictures, PDFs, video, audio) and
 Text Editor (text and code) are the system's default for those types, in `/etc/xdg/mimeapps.list`;
 what a person picks in Settings wins over it. Terminal is the default terminal, through
 `xdg-terminals.list`, the keyboard's calculator key opens Calculator and Print opens Screenshot.

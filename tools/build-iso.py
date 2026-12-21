@@ -418,7 +418,7 @@ printf 'LANG=en_US.UTF-8\\n' > /etc/locale.conf
         "Type=Application\n"
         "Name=Install Nodalix\n"
         "Name[es]=Instalar Nodalix\n"
-        "Exec=kgx --title=Install-Nodalix -- sudo /usr/local/bin/nodalix-install\n"
+        "Exec=nodalix-terminal --title=Install-Nodalix -- sudo /usr/local/bin/nodalix-install\n"
         "Icon=system-software-install\n"
         "Categories=System;\n",
         encoding="utf-8",

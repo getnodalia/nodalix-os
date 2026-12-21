@@ -114,7 +114,7 @@ package_nodalix-archivador() {
   # Vista and the Editor.
   depends=("gtk4" "pango" "cairo" "glib2" "gvfs" "shared-mime-info" "xdg-utils" "udisks2"
            "bubblewrap" "ffmpegthumbnailer" "nodalix-vista" "nodalix-editor" "nodalix-terminal")
-  optdepends=("papers: PDF thumbnails" "gvfs-mtp: phones" "gvfs-smb: network shares"
+  optdepends=("gvfs-mtp: phones" "gvfs-smb: network shares"
               "nodalix-gnome: LocalSend sharing")
   # Replaces the Nautilus-based Archivador of 0.5.x and Nautilus itself. Programs that ask for
   # the file manager by name (nautilus, libnautilus-extension) keep finding one.
@@ -161,6 +161,20 @@ audio/mpeg=os.nodalix.Vista.desktop
 audio/flac=os.nodalix.Vista.desktop
 audio/ogg=os.nodalix.Vista.desktop
 audio/x-wav=os.nodalix.Vista.desktop
+video/quicktime=os.nodalix.Vista.desktop
+video/x-msvideo=os.nodalix.Vista.desktop
+video/mpeg=os.nodalix.Vista.desktop
+video/ogg=os.nodalix.Vista.desktop
+video/3gpp=os.nodalix.Vista.desktop
+video/x-flv=os.nodalix.Vista.desktop
+audio/mp4=os.nodalix.Vista.desktop
+audio/aac=os.nodalix.Vista.desktop
+audio/x-m4a=os.nodalix.Vista.desktop
+audio/opus=os.nodalix.Vista.desktop
+audio/x-vorbis+ogg=os.nodalix.Vista.desktop
+image/vnd.microsoft.icon=os.nodalix.Vista.desktop
+image/heic=os.nodalix.Vista.desktop
+image/x-tga=os.nodalix.Vista.desktop
 text/plain=os.nodalix.Editor.desktop
 text/markdown=os.nodalix.Editor.desktop
 text/x-log=os.nodalix.Editor.desktop
@@ -196,9 +210,13 @@ TERMINALS
 package_nodalix-vista() {
   pkgdesc="Vista: the Nodalix preview app for pictures, PDFs, video, audio and text"
   # The GStreamer plugins are what GTK plays video and audio with; ffmpeg cuts videos.
-  depends=("gtk4" "pango" "cairo" "glib2" "poppler-glib" "gtksourceview5" "gst-plugins-good"
-           "gst-libav" "ffmpeg")
+  depends=("gtk4" "pango" "cairo" "glib2" "poppler-glib" "poppler" "gtksourceview5"
+           "gst-plugins-good" "gst-libav" "ffmpeg")
   _app nodalix-vista vista os.nodalix.Vista
+  # PDF thumbnails for the file manager (poppler's pdftocairo draws them).
+  install -Dm755 "$srcdir/apps/vista/data/pdf-thumbnail" "$pkgdir/usr/lib/nodalix/pdf-thumbnail"
+  install -Dm644 "$srcdir/apps/vista/data/nodalix-pdf.thumbnailer" \
+    "$pkgdir/usr/share/thumbnailers/nodalix-pdf.thumbnailer"
   _licenses
 }
 
