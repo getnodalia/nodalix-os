@@ -22,7 +22,7 @@ UPDATER = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(UPDATER)
 
-from migrations.registry import remove_unowned_legacy_files, run_migrations  # noqa: E402
+from migrations.registry import file_owned_by_package, remove_unowned_legacy_files, run_migrations  # noqa: E402
 from migrations.to_0_2_0 import LEGACY_UNOWNED_FILES, applies_0_1_1_to_0_2_0, has_unowned_legacy_files  # noqa: E402
 
 
@@ -97,6 +97,35 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertEqual(len(first["removed"]), 1)
         self.assertEqual(second["skipped"][0]["reason"], "missing")
         self.assertFalse(target.exists())
+
+    def test_a_run_interrupted_after_the_backup_can_be_repeated(self) -> None:
+        real = self.root / "real-unit"
+        real.write_text("unit", encoding="utf-8")
+        link = self.root / "wants" / "nodalix-update-check.timer"
+        link.parent.mkdir()
+        os.symlink(real, link)
+        first = self.migrate((str(link),))
+        os.symlink(real, link)  # as if the run had stopped before removing it
+        self.migrate((str(link),))
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(real.read_text(encoding="utf-8"), "unit")
+        self.assertTrue(Path(first["removed"][0]["backup"]).is_symlink())
+
+    def test_a_repeated_run_keeps_the_record_of_earlier_backups(self) -> None:
+        target = self.root / "legacy"
+        target.write_text("once", encoding="utf-8")
+        self.migrate((str(target),))
+        self.migrate((str(target),))
+        manifest = json.loads((self.root / "backup" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["path"] for item in manifest["removed"]], [str(target)])
+
+    def test_ownership_query_does_not_depend_on_the_system_language(self) -> None:
+        def pacman(command, **kwargs):
+            english = kwargs.get("env", {}).get("LC_ALL") == "C"
+            message = "error: No package owns /x" if english else "Fehler: Kein Paket besitzt /x"
+            return type("Result", (), {"returncode": 1, "stdout": "", "stderr": message})()
+
+        self.assertFalse(file_owned_by_package(Path("/x"), pacman=pacman))
 
     def test_run_migrations_twice_is_idempotent(self) -> None:
         target = self.root / "legacy"
