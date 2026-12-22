@@ -10,7 +10,7 @@ no libadwaita), so that every core app looks and behaves the same.
 | Settings | `ajustes/` | GNOME Control Center |
 | Files (Archivador) | `archivador/` | Nautilus |
 | Terminal | `terminal/` | Console, GNOME Terminal |
-| Preview (Vista) | `vista/` | Sushi, Loupe, Papers |
+| Preview (Vista) | `vista/` | Sushi, Loupe, Papers, Showtime |
 | Calculator | `calculadora/` | GNOME Calculator |
 | Text Editor | `editor/` | GNOME Text Editor, gedit |
 | Screenshot | `capturas/` | GNOME Screenshot |
@@ -40,5 +40,12 @@ system's text size. Every colour comes from an NDL token; apps never name one.
 Strings are English in the source with a Spanish table in each app's `i18n.rs`; a test fails for a
 string without a translation.
 
-Not packaged yet: the apps are built and tested by `.github/workflows/apps.yml`, but do not yet
-ship in the OS or replace the GNOME ones.
+All of them are packaged by `packaging/nodalix-native-apps/`, one package per app, and are part of
+the release set (`release/components.json`), the session (`nodalix-gnome`) and the ISO. Settings,
+System Monitor and Archivador take the place of their GNOME packages. Terminal, Vista, Calculator,
+Text Editor and Screenshot are installed beside theirs. Vista (pictures, PDFs, video, audio) and
+Text Editor (text and code) are the system's default for those types, in `/etc/xdg/mimeapps.list`;
+what a person picks in Settings wins over it. The default terminal is still the one
+`xdg-terminals.list` names.
+
+To try them as installed apps from a checkout: `tools/install-native-apps-local.sh`.

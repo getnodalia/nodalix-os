@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds Archivador, Settings and System Monitor from this checkout and installs them over the
-# installed ones, so a change can be tried as the real apps and not through `cargo run`.
+# Builds the native apps (apps/) from this checkout and installs them over the installed ones, so
+# a change can be tried as the real apps and not through `cargo run`. It needs the build and run
+# dependencies installed already (see packaging/nodalix-native-apps/PKGBUILD): nothing is pulled.
 #
 #   tools/install-native-apps-local.sh
 #
@@ -22,16 +23,19 @@ tar --zstd -C "$root" -cf "$work/nodalix-native-apps-$version.tar.zst" \
   apps gnome/control-center/ndl/LICENSE
 (cd "$work" && makepkg -f --noconfirm --nodeps --cleanbuild)
 
+packages=(nodalix-ajustes nodalix-monitor nodalix-archivador nodalix-terminal nodalix-vista
+  nodalix-calculator nodalix-editor nodalix-screenshot)
+
 echo "==> Closing the running apps"
-pkill -f '^/usr/bin/nodalix-archivador'  || true
-pkill -f '^/usr/bin/nodalix-settings'  || true
-pkill -f '^/usr/bin/nodalix-monitor'  || true
+# Not Terminal: this script may well be running in one.
+pkill -f '^/usr/bin/nodalix-(archivador|settings|monitor|vista|calculator|editor|screenshot)' || true
 
 echo "==> Installing"
-sudo pacman -U --noconfirm \
-  "$work/nodalix-archivador-$version-1-x86_64.pkg.tar.zst" \
-  "$work/nodalix-ajustes-$version-1-x86_64.pkg.tar.zst" \
-  "$work/nodalix-monitor-$version-1-x86_64.pkg.tar.zst"
+files=()
+for name in "${packages[@]}"; do
+  files+=("$work/$name-$version-1-x86_64.pkg.tar.zst")
+done
+sudo pacman -U --noconfirm "${files[@]}"
 
 echo "==> Installed binaries"
 ls -l --time-style=full-iso /usr/bin/nodalix-archivador /usr/bin/nodalix-settings

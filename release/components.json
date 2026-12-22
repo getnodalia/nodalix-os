@@ -149,6 +149,46 @@
       "restart": "none"
     },
     {
+      "id": "terminal",
+      "name": "Nodalix Terminal",
+      "package": "nodalix-terminal",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "vista",
+      "name": "Nodalix Preview (Vista)",
+      "package": "nodalix-vista",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "calculator",
+      "name": "Nodalix Calculator",
+      "package": "nodalix-calculator",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "editor",
+      "name": "Nodalix Text Editor",
+      "package": "nodalix-editor",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "screenshot",
+      "name": "Nodalix Screenshot",
+      "package": "nodalix-screenshot",
+      "version": "0.7.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
       "id": "brujula",
       "name": "Brújula web browser",
       "package": "nodalix-brujula",

@@ -4,18 +4,25 @@
 #   nodalix-ajustes     Settings; takes the place of GNOME Settings (nodalix-control-center)
 #   nodalix-monitor     System Monitor; takes the place of GNOME System Monitor
 #   nodalix-archivador  Files; takes the place of Nautilus
+#   nodalix-terminal    Terminal
+#   nodalix-vista       Preview: pictures, PDFs, video, audio and text
+#   nodalix-calculator  Calculator
+#   nodalix-editor      Text Editor
+#   nodalix-screenshot  Screenshot, through the desktop portal
 #
-# Each one provides the GNOME package it replaces, so nothing that depends on those by name is
-# removed, and ships the small compatibility files other software still calls them by.
+# Ajustes, Monitor and Archivador each provide the GNOME package it replaces, so nothing that depends on those by name is
+# removed, and ships the small compatibility files other software still calls them by. The other
+# five are installed beside their GNOME counterparts and replace nothing.
 pkgbase=nodalix-native-apps
-pkgname=(nodalix-ajustes nodalix-monitor nodalix-archivador)
+pkgname=(nodalix-ajustes nodalix-monitor nodalix-archivador nodalix-terminal nodalix-vista
+         nodalix-calculator nodalix-editor nodalix-screenshot)
 pkgver=0.7.0
 pkgrel=1
 pkgdesc="Native Nodalix apps on the Nodalia Design Language"
 arch=("x86_64")
 url="https://github.com/getnodalia/nodalix-os"
 license=("GPL-3.0-or-later" "MIT")
-makedepends=("rust" "pkgconf" "gtk4" "pango" "cairo" "glib2")
+makedepends=("rust" "pkgconf" "gtk4" "pango" "cairo" "glib2" "vte4" "poppler-glib" "gtksourceview5")
 source=("nodalix-native-apps-$pkgver.tar.zst")
 sha256sums=("SKIP")
 # The Rust code is built from the lock file, not from whatever is newest.
@@ -29,12 +36,19 @@ prepare() {
 build() {
   cd "$srcdir/apps"
   export CARGO_TARGET_DIR="$srcdir/target"
-  cargo build --frozen --release -p nodalix-settings -p nodalix-monitor -p nodalix-archivador
+  cargo build --frozen --release -p nodalix-settings -p nodalix-monitor -p nodalix-archivador \
+    -p nodalix-terminal -p nodalix-vista -p nodalix-calculator -p nodalix-editor \
+    -p nodalix-screenshot
 }
 
 _licenses() {
   # The NDL style sheets compiled into the apps are MIT-licensed.
   install -Dm644 "$srcdir/ndl/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-NDL"
+}
+
+_app() { # binary crate-directory desktop-id
+  install -Dm755 "$srcdir/target/release/$1" "$pkgdir/usr/bin/$1"
+  install -Dm644 "$srcdir/apps/$2/data/$3.desktop" "$pkgdir/usr/share/applications/$3.desktop"
 }
 
 _launcher() { # name target: a command other software still calls by its GNOME name
@@ -96,8 +110,10 @@ package_nodalix-monitor() {
 
 package_nodalix-archivador() {
   pkgdesc="Archivador: the Nodalix file manager, on the Nodalia Design Language"
+  # Space previews with Vista, "Open in Terminal" runs Terminal, and the defaults below name
+  # Vista and the Editor.
   depends=("gtk4" "pango" "cairo" "glib2" "gvfs" "shared-mime-info" "xdg-utils" "udisks2"
-           "bubblewrap" "ffmpegthumbnailer")
+           "bubblewrap" "ffmpegthumbnailer" "nodalix-vista" "nodalix-editor" "nodalix-terminal")
   optdepends=("papers: PDF thumbnails" "gvfs-mtp: phones" "gvfs-smb: network shares"
               "nodalix-gnome: LocalSend sharing")
   # Replaces the Nautilus-based Archivador of 0.5.x and Nautilus itself. Programs that ask for
@@ -118,15 +134,42 @@ package_nodalix-archivador() {
       -e 's|^\[Desktop Entry\]|[Desktop Entry]\nName=Files\nNoDisplay=true|' \
       "$srcdir/apps/archivador/data/os.nodalix.Archivador.desktop" \
     > "$pkgdir/usr/share/applications/org.gnome.Nautilus.desktop"
-  # Default file manager. gnome-session owns /usr/share/applications/gnome-mimeapps.list (it names
+  # Default apps: the file manager, and Vista and the Editor for what they open. gnome-session owns /usr/share/applications/gnome-mimeapps.list (it names
   # org.gnome.Nautilus.desktop, which is the alias above), so this goes in the system-wide
   # mimeapps.list in /etc/xdg, which is read before any file under /usr/share/applications. Brújula
-  # sets the web types in /etc/xdg/gnome-mimeapps.list, a different file.
+  # sets the web types in /etc/xdg/gnome-mimeapps.list, a different file. What a person chooses in
+  # Settings or in "Open with" is kept in their own mimeapps.list, which wins over this one.
   install -Dm644 /dev/stdin "$pkgdir/etc/xdg/mimeapps.list" <<'MIME'
 [Default Applications]
 inode/directory=os.nodalix.Archivador.desktop
 x-directory/normal=os.nodalix.Archivador.desktop
 application/x-gnome-saved-search=os.nodalix.Archivador.desktop
+image/png=os.nodalix.Vista.desktop
+image/jpeg=os.nodalix.Vista.desktop
+image/gif=os.nodalix.Vista.desktop
+image/webp=os.nodalix.Vista.desktop
+image/avif=os.nodalix.Vista.desktop
+image/heif=os.nodalix.Vista.desktop
+image/svg+xml=os.nodalix.Vista.desktop
+image/bmp=os.nodalix.Vista.desktop
+image/tiff=os.nodalix.Vista.desktop
+application/pdf=os.nodalix.Vista.desktop
+video/mp4=os.nodalix.Vista.desktop
+video/x-matroska=os.nodalix.Vista.desktop
+video/webm=os.nodalix.Vista.desktop
+audio/mpeg=os.nodalix.Vista.desktop
+audio/flac=os.nodalix.Vista.desktop
+audio/ogg=os.nodalix.Vista.desktop
+audio/x-wav=os.nodalix.Vista.desktop
+text/plain=os.nodalix.Editor.desktop
+text/markdown=os.nodalix.Editor.desktop
+text/x-log=os.nodalix.Editor.desktop
+application/json=os.nodalix.Editor.desktop
+application/xml=os.nodalix.Editor.desktop
+application/x-shellscript=os.nodalix.Editor.desktop
+text/x-python=os.nodalix.Editor.desktop
+text/x-csrc=os.nodalix.Editor.desktop
+text/x-rust=os.nodalix.Editor.desktop
 MIME
   # "Show in folder" in browsers, chat and game clients is a call on this bus name.
   install -Dm644 /dev/stdin "$pkgdir/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" <<'SERVICE'
@@ -134,5 +177,42 @@ MIME
 Name=org.freedesktop.FileManager1
 Exec=/usr/bin/nodalix-archivador --gapplication-service
 SERVICE
+  _licenses
+}
+
+package_nodalix-terminal() {
+  pkgdesc="Nodalix Terminal: a terminal with tabs, on the Nodalia Design Language"
+  depends=("gtk4" "pango" "cairo" "glib2" "vte4")
+  _app nodalix-terminal terminal os.nodalix.Terminal
+  _licenses
+}
+
+package_nodalix-vista() {
+  pkgdesc="Vista: the Nodalix preview app for pictures, PDFs, video, audio and text"
+  # The GStreamer plugins are what GTK plays video and audio with; ffmpeg cuts videos.
+  depends=("gtk4" "pango" "cairo" "glib2" "poppler-glib" "gtksourceview5" "gst-plugins-good"
+           "gst-libav" "ffmpeg")
+  _app nodalix-vista vista os.nodalix.Vista
+  _licenses
+}
+
+package_nodalix-calculator() {
+  pkgdesc="Nodalix Calculator: basic and scientific, on the Nodalia Design Language"
+  depends=("gtk4" "pango" "cairo" "glib2")
+  _app nodalix-calculator calculadora os.nodalix.Calculator
+  _licenses
+}
+
+package_nodalix-editor() {
+  pkgdesc="Nodalix Text Editor: plain text and code, on the Nodalia Design Language"
+  depends=("gtk4" "pango" "cairo" "glib2" "gtksourceview5")
+  _app nodalix-editor editor os.nodalix.Editor
+  _licenses
+}
+
+package_nodalix-screenshot() {
+  pkgdesc="Nodalix Screenshot: pictures of the screen through the desktop portal"
+  depends=("gtk4" "pango" "cairo" "glib2" "xdg-desktop-portal")
+  _app nodalix-screenshot capturas os.nodalix.Screenshot
   _licenses
 }
