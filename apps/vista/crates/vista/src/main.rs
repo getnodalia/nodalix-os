@@ -14,6 +14,7 @@ mod pdf_pages;
 mod pdf_select;
 mod photo;
 mod prefs;
+mod print;
 mod sharp;
 mod text;
 mod thumbs;

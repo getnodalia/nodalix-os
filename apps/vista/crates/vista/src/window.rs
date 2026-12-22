@@ -120,6 +120,11 @@ impl VistaWindow {
             "document-send-symbolic",
         ));
         file.append_item(&ndl::menu_item(
+            tr("Print…"),
+            "win.print",
+            "printer-symbolic",
+        ));
+        file.append_item(&ndl::menu_item(
             tr("Information"),
             "win.info",
             "help-about-symbolic",
@@ -240,6 +245,7 @@ impl VistaWindow {
         self.action("open-with", |t| t.open_with());
         self.action("show-in-folder", |t| t.show_in_folder());
         self.action("info", |t| t.show_info());
+        self.action("print", |t| t.print());
         self.action("slideshow", |t| {
             if t.slideshow.borrow().is_some() {
                 t.stop_slideshow();
@@ -359,6 +365,7 @@ impl VistaWindow {
                 gdk::Key::F9 => run("sidebar"),
                 gdk::Key::F5 => run("slideshow"),
                 gdk::Key::i | gdk::Key::I if ctrl => run("info"),
+                gdk::Key::p | gdk::Key::P if ctrl => run("print"),
                 gdk::Key::Escape | gdk::Key::space if this.slideshow.borrow().is_some() => {
                     this.stop_slideshow();
                     glib::Propagation::Stop
@@ -480,6 +487,21 @@ impl VistaWindow {
             timer.remove();
             self.window.unfullscreen();
             self.set_chrome(true);
+        }
+    }
+
+    fn print(&self) {
+        let Some(name) = self
+            .current_path()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        else {
+            return;
+        };
+        if let Some(view) = self.pdf() {
+            let document = view.document.borrow().clone();
+            crate::print::pdf(&self.window, &name, document);
+        } else if let Some(texture) = self.photo().and_then(|p| p.picture()) {
+            crate::print::picture(&self.window, &name, &texture);
         }
     }
 
@@ -1036,6 +1058,7 @@ impl VistaWindow {
         enable("find", view.is_some());
         enable("sidebar", view.is_some());
         enable("save-as", view.is_some() || photo.is_some());
+        enable("print", view.is_some() || photo.is_some());
         enable("save", self.modified());
         enable(
             "undo",

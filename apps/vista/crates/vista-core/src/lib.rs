@@ -7,6 +7,7 @@ pub mod lazy;
 pub mod pdfgeom;
 pub mod pdfpages;
 pub mod playlist;
+pub mod print;
 pub mod raster;
 pub mod text;
 pub mod trim;

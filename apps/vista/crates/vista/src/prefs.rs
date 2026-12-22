@@ -15,6 +15,7 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("Open", "Return"),
             ("Open file…", "<Control>o"),
             ("Information", "<Control>i"),
+            ("Print…", "<Control>p"),
             ("Close", "space"),
         ],
     ),

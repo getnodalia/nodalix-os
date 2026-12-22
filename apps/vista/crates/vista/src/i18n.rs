@@ -155,5 +155,6 @@ nodalix_ui::translation_tests!(
     include_str!("media.rs"),
     include_str!("text.rs"),
     include_str!("card.rs"),
-    include_str!("info_panel.rs")
+    include_str!("info_panel.rs"),
+    include_str!("print.rs")
 );
