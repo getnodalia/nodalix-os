@@ -2,6 +2,7 @@
 
 mod colors;
 mod i18n;
+mod pane;
 mod prefs;
 mod tab;
 mod window;
@@ -13,7 +14,7 @@ use ndl::gtk::{self, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
 use terminal_core::{parse_args, Launch, Settings};
 
-use crate::tab::Start;
+use crate::pane::Start;
 use crate::window::{default_start, TermWindow};
 
 const APP_ID: &str = "os.nodalix.Terminal";
@@ -26,7 +27,25 @@ const ICON: &str = "os.nodalix.Terminal";
 const ACCELS: &[(&str, &[&str])] = &[
     ("win.new-tab", &["<Control><Shift>t"]),
     ("app.new-window", &["<Control><Shift>n"]),
-    ("win.close-tab", &["<Control><Shift>w"]),
+    ("win.close-pane", &["<Control><Shift>w"]),
+    ("win.split-right", &["<Control><Shift>o"]),
+    ("win.split-down", &["<Control><Shift>e"]),
+    // Ctrl+Alt+Left and Right also change workspace in GNOME, so Ctrl+Shift works too.
+    (
+        "win.focus-left",
+        &["<Control><Shift>Left", "<Control><Alt>Left"],
+    ),
+    (
+        "win.focus-right",
+        &["<Control><Shift>Right", "<Control><Alt>Right"],
+    ),
+    ("win.focus-up", &["<Control><Shift>Up", "<Control><Alt>Up"]),
+    (
+        "win.focus-down",
+        &["<Control><Shift>Down", "<Control><Alt>Down"],
+    ),
+    ("win.zoom-pane", &["<Control><Shift>Return"]),
+    ("win.fullscreen", &["F11"]),
     ("win.copy", &["<Control><Shift>c"]),
     ("win.paste", &["<Control><Shift>v"]),
     ("win.select-all", &["<Control><Shift>a"]),
@@ -162,12 +181,15 @@ fn find_window(window: &gtk::Window) -> Option<Rc<TermWindow>> {
 
 fn open_window(app: &gtk::Application, state: &Rc<State>, start: &Start) {
     let term = TermWindow::new(app, state.settings.clone(), start);
-    term.window.connect_destroy(|window| {
-        let window = window.clone().upcast::<gtk::Window>();
-        WINDOWS.with(|w| {
-            w.borrow_mut()
-                .retain(|t| t.window.upcast_ref::<gtk::Window>() != &window);
-        });
+    // Let go of the window when it closes. Left here until the process ends, it would be torn
+    // down while this list is being destroyed, and that aborts the process. The window's own
+    // handler runs first and stops the signal while it asks about a running program.
+    let weak = Rc::downgrade(&term);
+    term.window.connect_close_request(move |_| {
+        if let Some(term) = weak.upgrade() {
+            WINDOWS.with(|w| w.borrow_mut().retain(|t| !Rc::ptr_eq(t, &term)));
+        }
+        glib::Propagation::Proceed
     });
     WINDOWS.with(|w| w.borrow_mut().push(term.clone()));
     term.window.present();

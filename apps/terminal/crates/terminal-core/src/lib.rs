@@ -3,6 +3,8 @@
 
 pub mod args;
 pub mod cwd;
+pub mod keys;
+pub mod panes;
 pub mod settings;
 pub mod shell;
 
