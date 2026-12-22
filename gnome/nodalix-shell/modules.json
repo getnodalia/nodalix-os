@@ -1,4 +1,9 @@
 {
+  "features": {
+    "nodalix-shake-pointer@getnodalia.com": "shake-pointer",
+    "nodalix-startup-cursor@local": "startup-cursor",
+    "nodalix-web-search@getnodalia.com": "web-search"
+  },
   "bundled": [
     "nodalix-auto-tiling@getnodalia.com",
     "nodalix-startup-cursor@local",

@@ -1,4 +1,5 @@
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import {ExtensionState, ExtensionType, loadExtensionMetadata} from '../misc/extensionUtils.js';
@@ -6,16 +7,32 @@ import * as Transition from './transition.js';
 
 const manifest = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('modules.json');
 const [, bytes] = manifest.load_contents(null);
-const {bundled, desktopPackages} = JSON.parse(new TextDecoder().decode(bytes));
+const {bundled, desktopPackages, features} = JSON.parse(new TextDecoder().decode(bytes));
 const bundledIds = new Set(bundled);
 const packagedIds = new Set(desktopPackages);
+// Nodalix's own features, compiled into the shell: module id -> its switch in FEATURE_SCHEMA.
+const featureKeys = new Map(Object.entries(features));
+const FEATURE_SCHEMA = 'os.nodalix.shell';
+const featureRoot = manifest.get_parent().get_child('features');
 export const PHONE_LINK_ID = 'nodalix-connect@getnodalia.com';
 // The video wallpaper starts a renderer process and a media pipeline. Launching
 // them while the login transition animates costs frames, so they wait for it.
 const AFTER_TRANSITION = new Set(['hanabi-extension@jeffshee.github.io']);
 const records = new Map();
 
-function moduleDirectory(uuid) {
+// Null keeps the previous behaviour: the extension lists decide and the installed copies are loaded. That is the
+// emergency switch, and what happens if the schema is not installed.
+function featureSettings() {
+    if (GLib.getenv('NODALIX_SHELL_LEGACY_MODULES') === '1')
+        return null;
+    const schema = Gio.SettingsSchemaSource.get_default().lookup(FEATURE_SCHEMA, true);
+    return schema ? new Gio.Settings({settings_schema: schema}) : null;
+}
+
+function moduleDirectory(uuid, builtIn = false) {
+    if (builtIn && featureKeys.has(uuid))
+        return featureRoot.get_child(uuid);
+
     const share = Gio.File.new_for_path(global.datadir);
     if (bundledIds.has(uuid))
         return share.get_child('nodalix-modules').get_child(uuid);
@@ -51,6 +68,11 @@ export class DesktopModules {
         this.sessionSignal = sessionMode.connect('updated', () => this.schedule());
         this.colorSignal = St.Settings.get().connect('notify::color-scheme', () => this.reloadStyles());
         this.idleWaiters = [];
+        this.features = featureSettings();
+        if (this.features) {
+            this.migrateFeatures();
+            this.featureSignal = this.features.connect('changed', () => this.schedule());
+        }
         Transition.setModulesIdle(() => this.whenIdle());
         this.schedule();
     }
@@ -72,12 +94,28 @@ export class DesktopModules {
         }).catch(error => logError(error, 'Nodalix Shell: waiting for the login transition failed'));
     }
 
+    // Once: a feature the user had switched off as an extension stays off.
+    migrateFeatures() {
+        if (this.features.get_boolean('migrated'))
+            return;
+        const disabled = new Set(global.settings.get_strv('disabled-extensions'));
+        for (const [uuid, key] of featureKeys) {
+            if (disabled.has(uuid) && this.features.get_user_value(key) === null)
+                this.features.set_boolean(key, false);
+        }
+        this.features.set_boolean('migrated', true);
+    }
+
     selectedModules() {
         const ids = this.sessionMode.enabledExtensions ?? [];
         const requested = global.settings.get_boolean('disable-user-extensions')
             ? ids : [...ids, ...global.settings.get_strv('enabled-extensions')];
         const disabled = new Set(global.settings.get_strv('disabled-extensions'));
-        return [...new Set(requested)].filter(uuid => uuid !== PHONE_LINK_ID && managesModule(uuid) && !disabled.has(uuid));
+        const builtIn = uuid => Boolean(this.features) && featureKeys.has(uuid);
+        const listed = [...new Set(requested)].filter(uuid =>
+            uuid !== PHONE_LINK_ID && !builtIn(uuid) && managesModule(uuid) && !disabled.has(uuid));
+        const own = [...featureKeys].filter(([uuid, key]) => builtIn(uuid) && this.features.get_boolean(key));
+        return [...listed, ...own.map(([uuid]) => uuid)];
     }
 
     supportsSession(record) {
@@ -128,7 +166,7 @@ export class DesktopModules {
         let record;
         const started = Date.now();
         try {
-            const dir = moduleDirectory(uuid);
+            const dir = moduleDirectory(uuid, Boolean(this.features));
             if (!dir)
                 return;
             const metadata = loadExtensionMetadata(uuid, dir);
@@ -193,6 +231,8 @@ export class DesktopModules {
         for (const id of this.settingsSignals)
             global.settings.disconnect(id);
         this.sessionMode.disconnect(this.sessionSignal);
+        if (this.featureSignal)
+            this.features.disconnect(this.featureSignal);
         St.Settings.get().disconnect(this.colorSignal);
         for (const record of [...records.values()].reverse())
             this.disable(record);

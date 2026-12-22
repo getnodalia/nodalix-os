@@ -10,6 +10,7 @@ import tempfile
 import subprocess
 import shutil
 import unittest
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -220,6 +221,87 @@ class NativeShellOverlayTests(unittest.TestCase):
             path = ROOT / "gnome/extensions" / uuid
             self.assertTrue((path / "extension.js").is_file())
             self.assertEqual(json.loads((path / "metadata.json").read_text())["uuid"], uuid)
+
+    def test_nodalix_features_are_compiled_into_the_shell(self):
+        MODULE.prepare(self.source, self.overlay)
+        features = json.loads((self.overlay / "modules.json").read_text())["features"]
+        resources = (self.source / "js/js-resources.gresource.xml").read_text()
+        for uuid in features:
+            upstream = ROOT / "gnome/extensions" / uuid
+            compiled = self.source / "js/nodalix/features" / uuid
+            expected = sorted([*(path.name for path in upstream.glob("*.js")), "metadata.json"])
+            self.assertEqual(sorted(path.name for path in compiled.iterdir()), expected, uuid)
+            for name in expected:
+                self.assertEqual((compiled / name).read_bytes(), (upstream / name).read_bytes())
+                self.assertIn(f"<file>nodalix/features/{uuid}/{name}</file>", resources)
+
+    def test_each_nodalix_feature_has_a_switch_in_the_shell_schema(self):
+        features = json.loads((self.overlay / "modules.json").read_text())["features"]
+        schema = ElementTree.parse(self.overlay / "os.nodalix.shell.gschema.xml").getroot().find("schema")
+        self.assertEqual(schema.get("id"), "os.nodalix.shell")
+        defaults = {key.get("name"): key.findtext("default") for key in schema.findall("key")}
+        self.assertEqual(defaults, {"migrated": "false", **{key: "true" for key in features.values()}})
+        package = (ROOT / "packaging/nodalix-gnome-shell/PKGBUILD").read_text()
+        self.assertIn('usr/share/glib-2.0/schemas/os.nodalix.shell.gschema.xml', package)
+
+    def test_nodalix_features_follow_their_own_switch_and_keep_the_users_choice(self):
+        script = r"""
+const fs = require('fs');
+const assert = require('assert');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const definition = source.slice(source.indexOf('export class DesktopModules')).replace('export class', 'return class');
+const featureKeys = new Map([['shake@x', 'shake-pointer'], ['search@x', 'web-search']]);
+let listed = ['shake@x', 'search@x', 'dock@x'];
+let disabled = ['search@x'];
+const global = {settings: {
+    get_boolean: () => false,
+    get_strv: key => key === 'enabled-extensions' ? listed : disabled,
+}};
+const Modules = new Function('featureKeys', 'global', 'PHONE_LINK_ID', 'managesModule', definition)(
+    featureKeys, global, 'phone@x', () => true);
+function settings(values = {}) {
+    const defaults = {'shake-pointer': true, 'web-search': true, migrated: false};
+    const written = {...values};
+    return {
+        written,
+        get_boolean: key => written[key] ?? defaults[key],
+        set_boolean: (key, value) => { written[key] = value; },
+        get_user_value: key => key in written ? written[key] : null,
+    };
+}
+const run = features => {
+    const self = Object.create(Modules.prototype);
+    Object.assign(self, {sessionMode: {enabledExtensions: []}, features});
+    if (features)
+        self.migrateFeatures();
+    return self.selectedModules().sort();
+};
+
+// First start: a module the user had disabled stays off; the choice is written once.
+let features = settings();
+assert.deepStrictEqual(run(features), ['dock@x', 'shake@x']);
+assert.deepStrictEqual(features.written, {'web-search': false, migrated: true});
+
+// Afterwards the shell's own switch decides, whatever the extension lists still say.
+listed = ['dock@x'];
+features = settings({migrated: true});
+assert.deepStrictEqual(run(features), ['dock@x', 'search@x', 'shake@x']);
+assert.deepStrictEqual(features.written, {migrated: true});
+features = settings({migrated: true, 'shake-pointer': false});
+assert.deepStrictEqual(run(features), ['dock@x', 'search@x']);
+
+// A switch the user already set is not overwritten by the migration.
+disabled = ['search@x'];
+features = settings({'web-search': true});
+assert.deepStrictEqual(run(features), ['dock@x', 'search@x', 'shake@x']);
+
+// Without the schema (or with the legacy switch) the extension lists decide, as before.
+listed = ['shake@x', 'search@x', 'dock@x'];
+assert.deepStrictEqual(run(null), ['dock@x', 'shake@x']);
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(self.overlay / "modules.js")], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_shutdown_uses_native_teardown_and_regular_disable_restores_desktop(self):
         script = r"""
