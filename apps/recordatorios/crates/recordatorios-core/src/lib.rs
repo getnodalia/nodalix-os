@@ -2,6 +2,7 @@
 
 use glib::TimeZone;
 use nodalix_pim::date::Date;
+use nodalix_pim::event::Repeat;
 use nodalix_pim::task::{Draft, Task};
 
 /// What the window is showing.
@@ -62,6 +63,25 @@ const WEEKDAYS: [&[&str]; 7] = [
     &["sunday", "domingo"],
 ];
 
+/// "cada semana", "every friday": how often, and from which day when it names one.
+fn how_often(every: &str, word: &str, today: Date) -> Option<(Repeat, Option<Date>)> {
+    if every != "cada" && every != "every" {
+        return None;
+    }
+    let repeat = match word {
+        "day" | "día" | "dia" => Repeat::Daily,
+        "week" | "semana" => Repeat::Weekly,
+        "month" | "mes" => Repeat::Monthly,
+        "year" | "año" => Repeat::Yearly,
+        _ => {
+            let weekday = WEEKDAYS.iter().any(|names| names.contains(&word));
+            let day = day_word(word, today).filter(|_| weekday)?;
+            return Some((Repeat::Weekly, Some(day)));
+        }
+    };
+    Some((repeat, None))
+}
+
 fn day_word(word: &str, today: Date) -> Option<Date> {
     match word {
         "today" | "hoy" => Some(today),
@@ -84,9 +104,9 @@ fn time_word(word: &str) -> Option<u16> {
     (hour < 24 && minute < 60).then_some(hour * 60 + minute)
 }
 
-/// Reads a day and a time from the end of what was typed, in Spanish or English: "Pan mañana",
-/// "Call Ana friday at 18:00", "Factura hoy 9:30 !" (`!` flags it). Only the end is read, so that
-/// a title that mentions a day in the middle keeps it.
+/// Reads a day, a time and how often from the end of what was typed, in Spanish or English: "Pan
+/// mañana", "Call Ana friday at 18:00", "Factura hoy 9:30 !" (`!` flags it), "Regar cada día".
+/// Only the end is read, so that a title that mentions a day in the middle keeps it.
 pub fn quick(text: &str, today: Date) -> Draft {
     let mut words: Vec<&str> = text.split_whitespace().collect();
     let mut draft = Draft::default();
@@ -97,6 +117,9 @@ pub fn quick(text: &str, today: Date) -> Draft {
         }
         let last = words[words.len() - 1];
         let lower = last.to_lowercase();
+        let every = words[words.len() - 2].to_lowercase();
+        let often = how_often(&every, &lower, today)
+            .filter(|_| draft.repeat == Repeat::Never && words.len() > 2);
         if last == "!" && !draft.flagged {
             draft.flagged = true;
             words.pop();
@@ -109,6 +132,10 @@ pub fn quick(text: &str, today: Date) -> Draft {
             } else if n > 1 && words[n - 1].eq_ignore_ascii_case("at") {
                 words.pop();
             }
+        } else if let Some((repeat, day)) = often {
+            draft.repeat = repeat;
+            draft.due = draft.due.or(day);
+            words.truncate(words.len() - 2);
         } else if let (None, Some(day)) = (draft.due, day_word(&lower, today)) {
             draft.due = Some(day);
             words.pop();
@@ -122,7 +149,8 @@ pub fn quick(text: &str, today: Date) -> Draft {
             break;
         }
     }
-    if draft.due_minute.is_some() && draft.due.is_none() {
+    let dated = draft.due_minute.is_some() || draft.repeat != Repeat::Never;
+    if dated && draft.due.is_none() {
         draft.due = Some(today);
     }
     draft.title = words.join(" ");
@@ -132,6 +160,7 @@ pub fn quick(text: &str, today: Date) -> Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nodalix_pim::event::Repeat;
     use nodalix_pim::task::read;
 
     fn today() -> Date {
@@ -181,6 +210,41 @@ mod tests {
                 (title.to_string(), day, minute, flagged),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn how_often_is_read_from_the_end_too() {
+        let cases = [
+            ("Regar cada día", "Regar", 4, Repeat::Daily),
+            (
+                "Water the plants every week",
+                "Water the plants",
+                4,
+                Repeat::Weekly,
+            ),
+            (
+                "Sacar la basura cada lunes",
+                "Sacar la basura",
+                11,
+                Repeat::Weekly,
+            ),
+            ("Gym every friday at 18:00", "Gym", 8, Repeat::Weekly),
+            ("Alquiler cada mes !", "Alquiler", 4, Repeat::Monthly),
+            ("ITV mañana cada año", "ITV", 5, Repeat::Yearly),
+        ];
+        for (text, title, day, repeat) in cases {
+            let draft = quick(text, today());
+            assert_eq!(
+                (draft.title.as_str(), draft.due.map(|d| d.day), draft.repeat),
+                (title, Some(day), repeat),
+                "{text}"
+            );
+        }
+        // Only the end, and never the whole title.
+        for text in ["Read every book", "cada día"] {
+            let draft = quick(text, today());
+            assert_eq!((draft.title.as_str(), draft.repeat), (text, Repeat::Never));
         }
     }
 

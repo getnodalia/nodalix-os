@@ -43,8 +43,9 @@ pub struct Occurrence {
     pub end_minute: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Repeat {
+    #[default]
     Never,
     Daily,
     Weekly,
