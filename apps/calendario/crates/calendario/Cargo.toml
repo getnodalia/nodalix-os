@@ -1,0 +1,17 @@
+[package]
+name = "nodalix-calendar"
+description = "Nodalix Calendar, built with the Nodalia Design Language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nodalix-calendar"
+path = "src/main.rs"
+
+[dependencies]
+calendario-core.workspace = true
+nodalix-pim.workspace = true
+nodalia-gtk.workspace = true
+nodalix-ui.workspace = true

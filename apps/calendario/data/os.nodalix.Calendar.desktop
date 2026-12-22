@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+Name[es]=Calendario
+Comment=Your events and appointments
+Comment[es]=Tus eventos y citas
+Exec=nodalix-calendar %F
+Icon=os.nodalix.Calendar
+Terminal=false
+Categories=Office;Calendar;
+MimeType=text/calendar;
+Keywords=calendar;agenda;events;calendario;citas;eventos;
+StartupNotify=true

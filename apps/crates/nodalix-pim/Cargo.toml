@@ -1,0 +1,13 @@
+[package]
+name = "nodalix-pim"
+description = "Calendars and task lists for the Nodalix apps, without GTK: iCalendar data, recurrence and the Evolution Data Server over D-Bus."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+gio = "0.22"
+glib = { version = "0.22", features = ["v2_68"] }
+rrule = "0.14"

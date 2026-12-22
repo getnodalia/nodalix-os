@@ -1,0 +1,189 @@
+//! The little Markdown Notes draws as you write: which characters of a line are what, and what
+//! Enter does in a list.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Heading of level 1 to 3.
+    Heading(u8),
+    Bold,
+    Italic,
+    Code,
+    /// The signs themselves (`#`, `**`, `- [ ]`), drawn faintly.
+    Mark,
+    Quote,
+    /// The text of a ticked item.
+    Done,
+}
+
+/// A style from one character of the line to another (not included).
+pub type Span = (usize, usize, Style);
+
+/// The box of a checklist item: where its `[ ]` starts, in characters, and whether it is ticked.
+pub fn checkbox(line: &str) -> Option<(usize, bool)> {
+    let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let rest: String = line.chars().skip(indent).take(6).collect();
+    let mut chars = rest.chars();
+    let bullet = chars.next()?;
+    let inside: Vec<char> = chars.collect();
+    if !matches!(bullet, '-' | '*') || inside.len() < 4 {
+        return None;
+    }
+    match inside[..4] {
+        [' ', '[', mark, ']'] if matches!(mark, ' ' | 'x' | 'X') => Some((indent + 2, mark != ' ')),
+        _ => None,
+    }
+}
+
+/// Spans of `text` between two copies of `sign`, with the signs marked.
+fn delimited(chars: &[char], sign: &[char], style: Style, used: &mut [bool], out: &mut Vec<Span>) {
+    let n = sign.len();
+    let at = |i: usize, used: &[bool]| {
+        i + n <= chars.len() && chars[i..i + n] == *sign && !used[i..i + n].iter().any(|u| *u)
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        if !at(i, used) || chars.get(i + n).is_none_or(|c| c.is_whitespace()) {
+            i += 1;
+            continue;
+        }
+        // An underscore inside a word is a name, not emphasis.
+        if sign == ['_'] && i > 0 && chars[i - 1].is_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let end = (i + n + 1..chars.len()).find(|&j| at(j, used) && !chars[j - 1].is_whitespace());
+        let Some(end) = end else {
+            i += n;
+            continue;
+        };
+        out.push((i, i + n, Style::Mark));
+        out.push((i + n, end, style));
+        out.push((end, end + n, Style::Mark));
+        for slot in used.iter_mut().take(end + n).skip(i) {
+            *slot = true;
+        }
+        i = end + n;
+    }
+}
+
+/// What to draw on one line.
+pub fn spans(line: &str) -> Vec<Span> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    if chars.is_empty() {
+        return out;
+    }
+    let hashes = chars.iter().take_while(|c| **c == '#').count();
+    if (1..=6).contains(&hashes) && chars.get(hashes) == Some(&' ') {
+        out.push((0, hashes + 1, Style::Mark));
+        out.push((0, chars.len(), Style::Heading(hashes.min(3) as u8)));
+        return out;
+    }
+    let mut used = vec![false; chars.len()];
+    if let Some((at, done)) = checkbox(line) {
+        let end = at + 3;
+        out.push((at - 2, end, Style::Mark));
+        for slot in used.iter_mut().take(end) {
+            *slot = true;
+        }
+        if done && end < chars.len() {
+            out.push((end, chars.len(), Style::Done));
+        }
+    } else if chars.starts_with(&['>', ' ']) {
+        out.push((0, 2, Style::Mark));
+        out.push((0, chars.len(), Style::Quote));
+    } else {
+        // A bullet's sign is not the start of emphasis.
+        let indent = chars.iter().take_while(|c| c.is_whitespace()).count();
+        if matches!(chars.get(indent), Some('-' | '*')) && chars.get(indent + 1) == Some(&' ') {
+            out.push((indent, indent + 1, Style::Mark));
+            used[indent] = true;
+        }
+    }
+    delimited(&chars, &['`'], Style::Code, &mut used, &mut out);
+    delimited(&chars, &['*', '*'], Style::Bold, &mut used, &mut out);
+    delimited(&chars, &['*'], Style::Italic, &mut used, &mut out);
+    delimited(&chars, &['_'], Style::Italic, &mut used, &mut out);
+    out
+}
+
+/// What Enter at the end of `line` should do in a list.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Enter {
+    /// Start the next line with this.
+    Continue(String),
+    /// The item was empty: take its sign away and end the list.
+    End,
+}
+
+pub fn enter(line: &str) -> Option<Enter> {
+    let indent: String = line
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let rest = &line[indent.len()..];
+    let (sign, next) = if let Some((_, _)) = checkbox(line) {
+        (6.min(rest.len()), format!("{}[ ] ", &rest[..2]))
+    } else if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("> ") {
+        (2, rest[..2].to_string())
+    } else {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 || digits > 6 || !rest[digits..].starts_with(". ") {
+            return None;
+        }
+        let number: u32 = rest[..digits].parse().ok()?;
+        (digits + 2, format!("{}. ", number + 1))
+    };
+    if rest.get(sign..).is_none_or(|text| text.trim().is_empty()) {
+        Some(Enter::End)
+    } else {
+        Some(Enter::Continue(format!("{indent}{next}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_of(line: &str, style: Style) -> Vec<String> {
+        spans(line)
+            .into_iter()
+            .filter(|s| s.2 == style)
+            .map(|(a, b, _)| line.chars().skip(a).take(b - a).collect())
+            .collect()
+    }
+
+    #[test]
+    fn emphasis_is_found_between_its_signs() {
+        let line = "Ñ **bold** and *slanted* and `co*de` in a_file_name";
+        assert_eq!(text_of(line, Style::Bold), ["bold"]);
+        assert_eq!(text_of(line, Style::Italic), ["slanted"]);
+        assert_eq!(text_of(line, Style::Code), ["co*de"]);
+        assert!(spans("2 * 3 * 4").is_empty());
+        assert!(spans("**").is_empty());
+    }
+
+    #[test]
+    fn headings_lists_and_boxes() {
+        assert_eq!(text_of("## Two", Style::Heading(2)), ["## Two"]);
+        assert!(spans("#not").is_empty());
+        assert_eq!(checkbox("  - [x] done"), Some((4, true)));
+        assert_eq!(checkbox("- [ ] open"), Some((2, false)));
+        assert_eq!(checkbox("- [y] no"), None);
+        assert_eq!(checkbox("-"), None);
+        assert_eq!(text_of("- [x] done", Style::Done), [" done"]);
+    }
+
+    #[test]
+    fn enter_carries_a_list_on_and_ends_it_when_empty() {
+        let next = |s: &str| Some(Enter::Continue(s.to_string()));
+        assert_eq!(enter("- milk"), next("- "));
+        assert_eq!(enter("  - [x] milk"), next("  - [ ] "));
+        assert_eq!(enter("9. nine"), next("10. "));
+        assert_eq!(enter("- "), Some(Enter::End));
+        assert_eq!(enter("- [ ] "), Some(Enter::End));
+        assert_eq!(enter("- [ ]"), Some(Enter::End));
+        assert_eq!(enter("plain"), None);
+        assert_eq!(enter("2027 was"), None);
+    }
+}

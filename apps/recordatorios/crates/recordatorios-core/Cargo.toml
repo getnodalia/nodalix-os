@@ -1,0 +1,11 @@
+[package]
+name = "recordatorios-core"
+description = "What Reminders knows, without GTK: its smart lists and how a typed line becomes a reminder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nodalix-pim.workspace = true
+glib = "0.22"

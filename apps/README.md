@@ -14,8 +14,14 @@ no libadwaita), so that every core app looks and behaves the same.
 | Calculator | `calculadora/` | GNOME Calculator |
 | Text Editor | `editor/` | GNOME Text Editor, gedit |
 | Screenshot | `capturas/` | GNOME Screenshot |
+| Calendar | `calendario/` | GNOME Calendar |
+| Reminders | `recordatorios/` | GNOME Endeavour (To Do) |
+| Notes | `notas/` | GNOME Notes |
+| Weather | `tiempo/` | GNOME Weather |
+| Maps | `mapas/` | GNOME Maps |
 
-`crates/nodalix-ui` is what they share. One Cargo workspace (this directory) holds them all, so
+`crates/nodalix-ui` is what they all share; `crates/nodalix-pim` (calendars and tasks in Evolution
+Data Server) and `crates/nodalix-online` (online services) are shared by the apps that need them. One Cargo workspace (this directory) holds them all, so
 there is one lock file and one NDL revision: `nodalia-gtk` is pinned to an exact commit in
 `Cargo.toml`, and bumping it moves every app together.
 
@@ -31,6 +37,11 @@ cargo run -p nodalix-calculator
 cargo run -p nodalix-editor -- file.txt   # also needs GtkSourceView
 cargo run -p nodalix-screenshot   # needs a desktop with the screenshot portal
 cargo run -p nodalix-vista -- file.pdf   # also needs Poppler and GtkSourceView
+cargo run -p nodalix-calendar    # needs Evolution Data Server
+cargo run -p nodalix-reminders   # needs Evolution Data Server
+cargo run -p nodalix-notes
+cargo run -p nodalix-weather     # needs libsoup 3
+cargo run -p nodalix-maps        # needs libsoup 3 and libshumate
 ```
 
 Nodalix uses the system font (Adwaita Sans) and ships no other. `crates/nodalix-ui/src/base.css`

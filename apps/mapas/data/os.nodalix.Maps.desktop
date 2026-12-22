@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Maps
+Name[es]=Mapas
+Comment=Find places and routes
+Comment[es]=Busca lugares y rutas
+Exec=nodalix-maps %U
+Icon=os.nodalix.Maps
+Terminal=false
+Categories=Utility;Maps;
+MimeType=x-scheme-handler/geo;
+Keywords=map;places;route;directions;mapa;rutas;direcciones;
+StartupNotify=true

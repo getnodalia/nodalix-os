@@ -58,3 +58,17 @@ scrolledwindow > overshoot.bottom {
 row image {
   -gtk-icon-size: 20px;
 }
+
+/* The edit dialogs (form.rs). */
+.nodalix-form {
+  padding: 4px 18px 12px 18px;
+}
+
+.nodalix-form-buttons {
+  padding: 10px 18px 14px 18px;
+}
+
+.nodalix-notes {
+  border: 1px solid var(--ndl-color-border-default);
+  border-radius: var(--ndl-radius-md);
+}
