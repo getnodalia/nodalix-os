@@ -23,10 +23,11 @@ sorting) and goes its own way elsewhere.
 | Dragging | A drag shows the file's icon (with a count for several). Resting it on a folder, in the list or in the sidebar, opens that folder after 0.7 s; the one it is over is outlined. Pressing on a file draws no selection box. |
 | LocalSend | Right click, *Send with LocalSend…*: lists the nearby devices from the session service (`com.nodalix.LocalSend`) and sends through `/usr/lib/nodalix/localsend-send`, as the system menu always did. |
 | The desktop's file manager | Archivador serves `org.freedesktop.FileManager1` (`ShowFolders`, `ShowItems`, `ShowItemProperties`) on the session bus, the interface browsers, chat apps, Steam and the OpenURI portal use for "show in folder": `ShowItems` opens the folder that holds each item, the items selected and scrolled to. The name is claimed at startup, so D-Bus can start it with `--gapplication-service` (no window until a call asks for one); with no window it quits 10 s after the last one closes. The command line is the one Nautilus took: folders, files (their folder opens with them selected) and `file://`, `trash:///` and `recent:///` URIs; `-w`/`--new-window`; `-s`/`--select <items>`; `-q`/`--quit`. A second start hands its arguments to the copy that runs. `tests/filemanager1.rs` checks all of it on a private session bus. |
+| Dialogs | *More information* (the properties, Alt+Return), *Open With…*, *Customize folder…*, the devices nearby, Preferences, the keyboard shortcuts (Ctrl+?) and About are all NDL sheets drawn by Archivador; only the system's file chooser comes from outside. |
 | Remembers | View, sort order, reverse and hidden files, in `~/.config/nodalix/archivador.json`. |
 
-Not done yet: tabs, connecting to servers, mounting drives that are not mounted, progress with a
-cancel button for long copies, bookmarks, the Nautilus extension API.
+Not done yet: mounting drives that are not mounted, progress with a cancel button for long
+copies, the Nautilus extension API.
 
 ## Layout
 
@@ -45,9 +46,9 @@ cargo run -p nodalix-archivador -- ~/Documents
 
 Strings are English in the source with a Spanish table in `i18n.rs`.
 
-## Not packaged yet
+## In the system
 
-Like the other native apps, Archivador is built and tested by CI but does not ship in the OS, and it
-is not the default file manager: `MimeType=inode/directory` in the desktop file only lets it be
-chosen. The earlier approach, a patched Nautilus (`gnome/archivador/`, package `nodalix-archivador`),
-is still in the repository and is what the OS would install today; see `docs/archivador.md`.
+The `nodalix-archivador` package (`packaging/nodalix-native-apps/`) replaces Nautilus: it is the
+default file manager, and it keeps answering to the `nautilus` command and to
+`org.gnome.Nautilus.desktop` for the programs that still ask for them by name. All of the code is
+Nodalix's own; no file of Nautilus is built or shipped.

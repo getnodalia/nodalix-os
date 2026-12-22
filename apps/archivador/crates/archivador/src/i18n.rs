@@ -1,6 +1,6 @@
 //! Archivador's Spanish strings.
 
-const ES: &[(&str, &str)] = &[
+pub const ES: &[(&str, &str)] = &[
     ("Files", "Archivos"),
     ("Home", "Carpeta personal"),
     ("Desktop", "Escritorio"),
@@ -162,7 +162,29 @@ const ES: &[(&str, &str)] = &[
         "Archivador, el gestor de archivos de Nodalix.",
     ),
     ("Close", "Cerrar"),
-    ("Properties", "Propiedades"),
+    ("More information", "Más información"),
+    ("Navigation", "Navegación"),
+    ("Type a location", "Escribir una ubicación"),
+    ("Tabs and window", "Pestañas y ventana"),
+    ("Next tab", "Pestaña siguiente"),
+    ("Previous tab", "Pestaña anterior"),
+    ("General", "General"),
+    ("Dates", "Fechas"),
+    ("Created", "Creado"),
+    ("Owner", "Propietario"),
+    ("Group", "Grupo"),
+    ("Others", "Los demás"),
+    ("Read and write", "Lectura y escritura"),
+    ("Read only", "Solo lectura"),
+    ("Write only", "Solo escritura"),
+    ("No access", "Sin acceso"),
+    ("Recommended", "Recomendadas"),
+    ("Other applications", "Otras aplicaciones"),
+    ("Default", "Predeterminada"),
+    (
+        "No applications found",
+        "No se ha encontrado ninguna aplicación",
+    ),
     ("New text file", "Archivo de texto nuevo"),
     ("Untitled document", "Documento sin título"),
     ("Duplicate", "Duplicar"),

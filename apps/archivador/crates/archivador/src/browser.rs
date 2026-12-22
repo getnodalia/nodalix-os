@@ -23,8 +23,11 @@ use crate::dialogs;
 use crate::i18n::{chosen, fmt, found, items, tr};
 use crate::items::{self as look, ContextMenu, Hooks, SPRING};
 use crate::object::FileObject;
+use crate::open_with;
 use crate::properties;
 use crate::share;
+use crate::sheet;
+use crate::shortcuts;
 use crate::transfer;
 use crate::window::Window;
 
@@ -1296,6 +1299,11 @@ impl Browser {
             "emblem-system-symbolic",
         ));
         about.append_item(&ndl::menu_item(
+            tr("Keyboard shortcuts"),
+            "win.shortcuts",
+            "preferences-desktop-keyboard-shortcuts-symbolic",
+        ));
+        about.append_item(&ndl::menu_item(
             tr("About"),
             "win.about",
             "help-about-symbolic",
@@ -1401,7 +1409,7 @@ impl Browser {
                 "send-to-symbolic",
             ));
             share.append_item(&item(
-                tr("Properties"),
+                tr("More information"),
                 "win.properties",
                 "document-properties-symbolic",
             ));
@@ -1477,6 +1485,17 @@ impl Browser {
         let popover = gtk::PopoverMenu::from_model(Some(&self.context_model(on_files)));
         ndl::menu_rows(&popover);
         show_scrollbar(popover.upcast_ref());
+        // A GtkStack does not lay popovers out: the menu of the empty part came out squeezed,
+        // with a scrollbar each way, so it hangs from the column around the stack instead.
+        let at = gtk::graphene::Point::new(x as f32, y as f32);
+        let moved = (!on_files)
+            .then(|| self.pages.parent())
+            .flatten()
+            .and_then(|column| Some((parent.compute_point(&column, &at)?, column)));
+        let (parent, x, y) = match &moved {
+            Some((at, column)) => (column, f64::from(at.x()), f64::from(at.y())),
+            None => (parent, x, y),
+        };
         popover.set_parent(parent);
         popover.set_has_arrow(false);
         popover.set_halign(gtk::Align::Start);
@@ -1521,9 +1540,10 @@ impl Browser {
             let mut selected = t.selected();
             if selected.len() == 1 {
                 let entry = selected.remove(0);
-                let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&entry.path)));
-                launcher.set_always_ask(true);
-                launcher.launch(Some(&t.window), None::<&gio::Cancellable>, |_| {});
+                let toasts = t.toasts.clone();
+                open_with::present(&t.window, &entry.path, entry.is_dir, move |message| {
+                    toasts.add_toast(ndl::Toast::new(&sheet::escape(&message)));
+                });
             }
         });
         self.action("properties", |t| {
@@ -1608,6 +1628,7 @@ impl Browser {
         });
         self.actions.add_action(&view);
         self.action("preferences", |t| t.preferences());
+        self.action("shortcuts", |t| shortcuts::present(&t.window));
         self.action("about", |t| {
             ndl::AboutDialog::builder()
                 .application_icon("os.nodalix.Archivador")
@@ -1615,6 +1636,7 @@ impl Browser {
                 .developer_name("Nodalix")
                 .version(env!("CARGO_PKG_VERSION"))
                 .comments(tr("Archivador, the Nodalix file manager."))
+                .website("https://github.com/getnodalia/nodalix-os")
                 .license_type(gtk::License::Gpl30)
                 .build()
                 .present(Some(&t.window));
@@ -1819,7 +1841,7 @@ impl Browser {
         for account in &accounts {
             let connected = is_mounted(&account.mount_point(&crate::home()));
             let row = ndl::ActionRow::builder()
-                .title(&account.name)
+                .title(sheet::escape(&account.name))
                 .subtitle(format!(
                     "{} · {}",
                     account.provider.title(),
@@ -1884,7 +1906,8 @@ impl Browser {
     }
 
     fn toast(&self, message: &str) {
-        self.toasts.add_toast(ndl::Toast::new(message));
+        self.toasts
+            .add_toast(ndl::Toast::new(&sheet::escape(message)));
     }
 
     // ----- going places --------------------------------------------------------------------
@@ -1989,11 +2012,8 @@ impl Browser {
         launcher.launch(Some(&this), None::<&gio::Cancellable>, move |result| {
             if let Err(error) = result {
                 if !error.matches(gtk::DialogError::Dismissed) {
-                    toasts.add_toast(ndl::Toast::new(&format!(
-                        "{}: {}",
-                        tr("Can't open this file"),
-                        error.message()
-                    )));
+                    let message = format!("{}: {}", tr("Can't open this file"), error.message());
+                    toasts.add_toast(ndl::Toast::new(&sheet::escape(&message)));
                 }
             }
         });
@@ -2315,11 +2335,10 @@ impl Browser {
             };
             self.empty.set_icon_name(Some(icon));
             self.empty.set_title(title);
-            self.empty.set_description(
-                Some(&description)
-                    .filter(|d| !d.is_empty())
-                    .map(String::as_str),
-            );
+            // NDL reads it as markup, and an error message names the folder.
+            let description = sheet::escape(&description);
+            self.empty
+                .set_description(Some(description.as_str()).filter(|d| !d.is_empty()));
             self.pages.set_visible_child_name("empty");
         } else {
             self.apply_view();
