@@ -157,8 +157,9 @@ pub fn is_remote(path: &std::path::Path) -> bool {
 mod tests {
     use super::*;
 
+    /// One test for what needs GTK: it can only be started from one thread.
     #[test]
-    fn every_shortcut_is_a_valid_accelerator() {
+    fn shortcuts_parse_and_leave_text_boxes_their_keys() {
         // Without a display (CI) there is nothing to parse with.
         if gtk::init().is_err() {
             return;
@@ -171,5 +172,25 @@ mod tests {
                 );
             }
         }
+
+        // Delete in the path bar, the search or a name must edit the text, not trash files.
+        let window = gtk::Window::new();
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let entry = gtk::Entry::new();
+        let button = gtk::Button::new();
+        column.append(&entry);
+        column.append(&button);
+        window.set_child(Some(&column));
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&gio::SimpleAction::new("trash", None));
+        window.insert_action_group("win", Some(&actions));
+        window::keep_keys_for_text(&window, move || Some(actions.clone()));
+        window.present();
+        let trash = || gtk::prelude::WidgetExt::activate_action(&window, "win.trash", None);
+        entry.grab_focus();
+        assert!(trash().is_err(), "a text box must keep its keys");
+        button.grab_focus();
+        assert!(trash().is_ok(), "the files get their shortcuts back");
+        window.destroy();
     }
 }

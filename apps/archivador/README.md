@@ -23,6 +23,7 @@ sorting) and goes its own way elsewhere.
 | Dragging | A drag shows the file's icon (with a count for several). Resting it on a folder, in the list or in the sidebar, opens that folder after 0.7 s; the one it is over is outlined. Pressing on a file draws no selection box. |
 | LocalSend | Right click, *Send with LocalSend…*: lists the nearby devices from the session service (`com.nodalix.LocalSend`) and sends through `/usr/lib/nodalix/localsend-send`, as the system menu always did. |
 | The desktop's file manager | Archivador serves `org.freedesktop.FileManager1` (`ShowFolders`, `ShowItems`, `ShowItemProperties`) on the session bus, the interface browsers, chat apps, Steam and the OpenURI portal use for "show in folder": `ShowItems` opens the folder that holds each item, the items selected and scrolled to. The name is claimed at startup, so D-Bus can start it with `--gapplication-service` (no window until a call asks for one); with no window it quits 10 s after the last one closes. The command line is the one Nautilus took: folders, files (their folder opens with them selected) and `file://`, `trash:///` and `recent:///` URIs; `-w`/`--new-window`; `-s`/`--select <items>`; `-q`/`--quit`. A second start hands its arguments to the copy that runs. `tests/filemanager1.rs` checks all of it on a private session bus. |
+| The desktop's file chooser | `nodalix-archivador --portal` is the backend of the file chooser portal, so GTK, Qt, Electron, browsers and sandboxed apps open and save files with Archivador: one or several files, a folder, save with a name (asking before replacing), the program's filters and extra choices, the last folder per program. It answers as `org.freedesktop.impl.portal.desktop.nodalix` (picked by Nodalix's `gnome-portals.conf`) and as `org.gnome.Nautilus`, which `xdg-desktop-portal-gnome` hands its choosers to: without that name a GNOME desktop with Archivador has no chooser at all. GTK 3 programs use it through `GTK_USE_PORTAL=1`, which `nodalix-gnome` sets. |
 | Remembers | View, sort order, reverse and hidden files, in `~/.config/nodalix/archivador.json`. |
 
 Not done yet: tabs, connecting to servers, mounting drives that are not mounted, progress with a
@@ -33,7 +34,7 @@ cancel button for long copies, bookmarks, the Nautilus extension API.
 | Crate | What it is |
 | --- | --- |
 | `crates/archivador-core` | Everything that is not drawing: reading and sorting folders, natural name order, unique names, copy / move / delete, the trash, the clipboard, the places, history, LocalSend devices and the send command, settings. No GTK; unit tested. |
-| `crates/archivador` | The GTK application: window (`browser.rs`), the rows and tiles (`items.rs`), thumbnails, clipboard and drag and drop formats (`transfer.rs`), properties, dialogs, the LocalSend dialog. |
+| `crates/archivador` | The GTK application: window (`browser.rs`), the rows and tiles (`items.rs`), thumbnails, clipboard and drag and drop formats (`transfer.rs`), properties, dialogs, the LocalSend dialog, the file chooser (`portal.rs`, `picker.rs`). |
 | `../crates/nodalix-ui` | NDL set up for Nodalix OS (system font, text scaling), shared with the other native apps. |
 
 ```sh

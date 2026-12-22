@@ -14,6 +14,7 @@ use nodalia_gtk as ndl;
 use crate::browser::{Browser, Choosing, RECENT};
 use crate::dialogs;
 use crate::i18n::{fmt, tr};
+use crate::window::keep_keys_for_text;
 
 thread_local! {
     /// The dialogs that are open: their widgets only hold weak references.
@@ -165,7 +166,7 @@ pub fn present(
     window.set_modal(modal);
 
     let browser = Browser::new(&window, Weak::new(), start);
-    browser.set_sidebar_title(tr("Files"));
+    browser.set_sidebar_title(&title);
     browser.set_window_buttons(true);
 
     let bar = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -383,18 +384,9 @@ impl Picker {
         });
         self.window.add_controller(keys);
 
-        // The shortcuts of the files (Delete, Ctrl+A, Ctrl+V, Backspace…) come before the widget
-        // that has the keyboard. While that is a text box, they are taken away so the keys edit
-        // the text and nothing happens to the files.
         let browser = Rc::downgrade(&self.browser);
-        self.window.connect_notify_local(Some("focus-widget"), move |window, _| {
-            let Some(browser) = browser.upgrade() else {
-                return;
-            };
-            let typing = gtk::prelude::GtkWindowExt::focus(window)
-                .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::TextView>());
-            let actions = (!typing).then(|| browser.actions());
-            window.insert_action_group("win", actions);
+        keep_keys_for_text(&self.window, move || {
+            browser.upgrade().map(|b| b.actions().clone())
         });
 
         let weak = Rc::downgrade(self);

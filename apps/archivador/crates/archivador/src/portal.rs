@@ -109,9 +109,10 @@ fn serve(app: &gtk::Application) {
     let Ok(node) = gio::DBusNodeInfo::for_xml(INTERFACES) else {
         return;
     };
-    let (Some(chooser), Some(request)) =
-        (node.lookup_interface(CHOOSER), node.lookup_interface(REQUEST))
-    else {
+    let (Some(chooser), Some(request)) = (
+        node.lookup_interface(CHOOSER),
+        node.lookup_interface(REQUEST),
+    ) else {
         return;
     };
     let weak = app.downgrade();
@@ -272,10 +273,13 @@ fn read(method: &str, params: &glib::Variant) -> Option<(String, Question)> {
         .flatten()
         .map(filter)
         .map(|current| {
-            filters.iter().position(|f| *f == current).unwrap_or_else(|| {
-                filters.insert(0, current);
-                0
-            })
+            filters
+                .iter()
+                .position(|f| *f == current)
+                .unwrap_or_else(|| {
+                    filters.insert(0, current);
+                    0
+                })
         });
 
     type RawChoice = (String, String, Vec<(String, String)>, String);
