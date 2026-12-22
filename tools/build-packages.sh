@@ -195,7 +195,7 @@ if [[ ${NODALIX_SKIP_MAKEPKG:-0} != 1 ]]; then
   if [[ ${NODALIX_SKIP_NATIVE_BUILD:-0} != 1 ]]; then
     # The native apps (Rust on the Nodalia Design Language): Settings, System Monitor and Archivador
     # replace nodalix-control-center and nautilus; Terminal, Vista, Calculator, Editor and
-    # Screenshot are new. Brújula, the browser, is built from a pinned
+    # Screenshot, Calendar, Reminders, Notes, Weather and Maps are new. Brújula, the browser, is built from a pinned
     # release commit. Both are part of the release set from 0.6.0 (docs/preparation-0.6.0.md).
     native_dir="$workdir/nodalix-native-apps"
     mkdir -p "$native_dir"

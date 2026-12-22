@@ -22,4 +22,4 @@ own.
 | `crates/notas-core` | The folder, the files and the Markdown spans. No GTK. |
 | `crates/notas` | The GTK application. |
 
-Not packaged yet; see `apps/README.md`.
+Packaged by `packaging/nodalix-native-apps/`; see `apps/README.md`.

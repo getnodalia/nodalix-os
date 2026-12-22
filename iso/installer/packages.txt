@@ -18,6 +18,11 @@ nodalix-vista
 nodalix-calculator
 nodalix-editor
 nodalix-screenshot
+nodalix-calendar
+nodalix-reminders
+nodalix-notes
+nodalix-weather
+nodalix-maps
 nodalix-brujula
 gnome-online-accounts
 gnome-calendar

@@ -24,11 +24,12 @@ tar --zstd -C "$root" -cf "$work/nodalix-native-apps-$version.tar.zst" \
 (cd "$work" && makepkg -f --noconfirm --nodeps --cleanbuild)
 
 packages=(nodalix-ajustes nodalix-monitor nodalix-archivador nodalix-terminal nodalix-vista
-  nodalix-calculator nodalix-editor nodalix-screenshot)
+  nodalix-calculator nodalix-editor nodalix-screenshot nodalix-calendar nodalix-reminders
+  nodalix-notes nodalix-weather nodalix-maps)
 
 echo "==> Closing the running apps"
 # Not Terminal: this script may well be running in one.
-pkill -f '^/usr/bin/nodalix-(archivador|settings|monitor|vista|calculator|editor|screenshot)' || true
+pkill -f '^/usr/bin/nodalix-(archivador|settings|monitor|vista|calculator|editor|screenshot|calendar|reminders|notes|weather|maps)' || true
 
 echo "==> Installing"
 files=()

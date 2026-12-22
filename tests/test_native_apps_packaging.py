@@ -19,6 +19,11 @@ NEW_APPS = {
     "calculator": ("calculadora", "os.nodalix.Calculator"),
     "editor": ("editor", "os.nodalix.Editor"),
     "screenshot": ("capturas", "os.nodalix.Screenshot"),
+    "calendar": ("calendario", "os.nodalix.Calendar"),
+    "reminders": ("recordatorios", "os.nodalix.Reminders"),
+    "notes": ("notas", "os.nodalix.Notes"),
+    "weather": ("tiempo", "os.nodalix.Weather"),
+    "maps": ("mapas", "os.nodalix.Maps"),
 }
 
 
@@ -28,7 +33,8 @@ class NativeAppsPackagingTests(unittest.TestCase):
         self.assertRegex(
             PKGBUILD,
             r"pkgname=\(nodalix-ajustes nodalix-monitor nodalix-archivador nodalix-terminal nodalix-vista\s+"
-            r"nodalix-calculator nodalix-editor nodalix-screenshot\)",
+            r"nodalix-calculator nodalix-editor nodalix-screenshot nodalix-calendar\s+"
+            r"nodalix-reminders nodalix-notes nodalix-weather nodalix-maps\)",
         )
         self.assertEqual(PKGBUILD.count("cargo build"), 1)
         self.assertIn("cargo build --frozen --release", PKGBUILD)
@@ -90,13 +96,13 @@ class NativeAppsPackagingTests(unittest.TestCase):
             self.assertNotIn("replaces=", body)
             self.assertNotIn("conflicts=", body)
             entry = (ROOT / f"apps/{directory}/data/{desktop}.desktop").read_text(encoding="utf-8")
-            self.assertRegex(entry, rf"(?m)^Exec=nodalix-{app}( %U)?$")
+            self.assertRegex(entry, rf"(?m)^Exec=nodalix-{app}( %[FU])?$")
             self.assertIn(f"-p nodalix-{app}", PKGBUILD)
 
     def test_every_default_is_a_type_the_app_says_it_opens(self):
         heredoc = package_function("nodalix-archivador").split("<<'MIME'\n")[1].split("\nMIME\n")[0]
         defaults = dict(line.split("=", 1) for line in heredoc.splitlines()[1:])
-        for app in ("vista", "editor"):
+        for app in ("vista", "editor", "calendar", "maps"):
             directory, desktop = NEW_APPS[app]
             entry = (ROOT / f"apps/{directory}/data/{desktop}.desktop").read_text(encoding="utf-8")
             opens = set(re.search(r"(?m)^MimeType=(.*)$", entry).group(1).strip(";").split(";"))
