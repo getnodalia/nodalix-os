@@ -13,13 +13,28 @@ Registro persistente: cada iteración actualiza esta página en el mismo PR. Est
 Los usos de `re.split` en scripts de shell incrustados (`install.sh`, `tools/ci-*.sh`) no pasan
 límite, no afectados.
 
-## Pendiente de auditar (no evaluado todavía)
+## Ciclo 2 (2026-12-21)
 
-Actualizador: espacio en disco, bloqueo de pacman, reanudación tras corte, rollback y snapshots
-según el sistema de archivos real; migraciones (idempotencia, ejecución parcial); GDM y entrada
-de teclado/ratón; recuperación si falla una extensión; kernel y hardware; rendimiento.
+| Id | Prioridad | Hallazgo | Estado |
+|----|-----------|----------|--------|
+| U2 | P2 | El bloqueo de pacman solo se miraba al llegar a `pacman -U`, tras descargar y migrar | Corregido, con prueba |
+| U3 | P2 | `sudo nodalix-updater update` no comprobaba el espacio libre (solo lo hacía el envoltorio de Ajustes y los temporizadores) | Corregido, con prueba |
+| U4 | P3 | Un disco lleno durante la descarga se anunciaba como error de red | Corregido, con prueba |
+| U5 | P2 | Un segundo actualizador simultáneo sobrescribía `status.json` del que estaba en marcha | Corregido, con prueba |
+| M1 | P2 | Una migración cortada tras la copia de un enlace simbólico fallaba siempre al repetirse | Corregido, con prueba |
+| M2 | P3 | Repetir una migración borraba del `manifest.json` la lista de copias anteriores | Corregido, con prueba |
+| M3 | P3 | La consulta `pacman -Qo` de las migraciones leía el mensaje traducido; en idiomas distintos de inglés y español abortaba | Corregido (`LC_ALL=C`), con prueba |
+
+Leído y sin cambios: la descarga truncada ya era error de red (con prueba); un SHA-256
+incorrecto borra el archivo y aborta; la firma es obligatoria cuando la instalación trae la clave.
+
+## Pendiente de auditar
+
+Actualizador: reintentos de descarga, `fsync` del estado ante un apagado, reanudación tras un
+corte durante `pacman -U`, rollback y snapshots según el sistema de archivos real (no evaluado);
+GDM y entrada de teclado/ratón; recuperación si falla una extensión; kernel y hardware;
+rendimiento (no evaluados).
 
 ## Próxima revisión
 
-Siguiente iteración: actualizador (descarga truncada, firma/hash incorrectos, espacio
-insuficiente) y migraciones con pruebas desde estados previos.
+Arranque y sesión gráfica (GDM, teclado y ratón, extensiones que fallan) y recuperación.

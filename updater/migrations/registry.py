@@ -53,6 +53,8 @@ def file_owned_by_package(
             capture_output=True,
             text=True,
             check=False,
+            # The "no package owns" message below is matched by its text.
+            env={**os.environ, "LC_ALL": "C"},
         )
     except OSError as error:
         raise MigrationError(f"could not query package ownership for {path}: {error}") from error
@@ -80,6 +82,9 @@ def file_owned_by_package(
 
 def _copy_legacy(source: Path, destination: Path) -> dict:
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # An interrupted run may have left this backup behind: replace it, and never
+    # write through a symlink that was backed up there.
+    destination.unlink(missing_ok=True)
     record: dict = {
         "path": str(source),
         "backup": str(destination),
@@ -162,7 +167,14 @@ def remove_unowned_legacy_files(
         "removed": removed,
         "skipped": skipped,
     }
-    manifest_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # The file keeps what earlier runs removed: a repeated run must not forget its backups.
+    try:
+        earlier = list(json.loads(manifest_path.read_text(encoding="utf-8"))["removed"])
+    except (OSError, ValueError, KeyError, TypeError):
+        earlier = []
+    manifest_path.write_text(
+        json.dumps({**payload, "removed": earlier + removed}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     log_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     return payload
 

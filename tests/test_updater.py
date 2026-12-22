@@ -613,6 +613,23 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertTrue(any(cmd[:2] == ["pacman", "-U"] for cmd in seen))
         self.assertFalse(any("--overwrite" in cmd for cmd in seen))
 
+    def test_a_locked_package_database_stops_before_any_download(self) -> None:
+        value = manifest()
+        with tempfile.TemporaryDirectory() as scratch:
+            lock = Path(scratch) / "db.lck"
+            lock.touch()
+            with (
+                mock.patch.object(UPDATER, "PACMAN_LOCK_PATH", lock),
+                mock.patch.object(UPDATER.os, "geteuid", return_value=0),
+                mock.patch.object(UPDATER, "release_info", return_value=self.info(value)),
+                mock.patch.object(UPDATER, "package_installed", return_value=True),
+                mock.patch.object(UPDATER, "download_to") as download,
+                mock.patch.object(UPDATER, "run_migrations") as migrations,
+            ):
+                with self.assertRaises(UPDATER.BusyError):
+                    UPDATER.do_update({})
+        download.assert_not_called()
+        migrations.assert_not_called()
 
 
 class PacmanTransactionTests(unittest.TestCase):
@@ -943,6 +960,45 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaises(UPDATER.NetworkError):
                 UPDATER.download_to("https://example.invalid/pkg", destination)
         self.assertEqual(list(directory.iterdir()), [])
+
+
+class PreflightTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def free(self, amount: int):
+        return mock.patch.object(UPDATER.shutil, "disk_usage", return_value=mock.Mock(free=amount))
+
+    def test_too_little_space_stops_before_downloading(self) -> None:
+        with self.free(1024):
+            with self.assertRaises(UPDATER.DiskSpaceError):
+                UPDATER.ensure_free_space(self.root, [{"asset": "a", "size": 10}])
+
+    def test_a_cached_download_is_not_counted_twice(self) -> None:
+        (self.root / "a").write_bytes(b"x" * 10)
+        with self.free(UPDATER.MINIMUM_FREE_BYTES):
+            UPDATER.ensure_free_space(self.root, [{"asset": "a", "size": 10}])
+
+    def test_a_full_disk_while_downloading_is_not_a_network_error(self) -> None:
+        opener = mock.Mock()
+        opener.open.side_effect = OSError(28, "No space left on device")
+        with mock.patch.object(UPDATER, "github_opener", return_value=opener):
+            with self.assertRaises(UPDATER.DiskSpaceError):
+                UPDATER.download_to("https://example.invalid/pkg", self.root / "pkg")
+
+    def test_a_second_updater_does_not_overwrite_the_running_status(self) -> None:
+        with (
+            mock.patch.object(UPDATER.sys, "argv", ["nodalix-updater", "update", "--json"]),
+            mock.patch.object(UPDATER, "current_version", return_value="0.2.0"),
+            mock.patch.object(UPDATER, "load_config", return_value={}),
+            mock.patch.object(UPDATER, "do_update", side_effect=UPDATER.ConcurrentUpdateError("busy")),
+            mock.patch.object(UPDATER, "set_status") as set_status,
+            mock.patch("builtins.print"),
+        ):
+            self.assertEqual(UPDATER.main(), 2)
+        set_status.assert_not_called()
 
 
 class DeprecatedCallTests(unittest.TestCase):
