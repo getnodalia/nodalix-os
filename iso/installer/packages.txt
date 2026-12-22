@@ -42,6 +42,7 @@ wireplumber
 pavucontrol
 upower
 power-profiles-daemon
+gamemode
 brightnessctl
 playerctl
 wl-clipboard
