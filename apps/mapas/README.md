@@ -21,4 +21,4 @@ Not done yet: offline maps, turn by turn navigation, public transport, the icon 
 | `crates/mapas-core` | Routes, `geo:` links, distances and instructions. No GTK. |
 | `crates/mapas` | The GTK application. |
 
-Not packaged yet; see `apps/README.md`.
+Packaged by `packaging/nodalix-native-apps/`; see `apps/README.md`.

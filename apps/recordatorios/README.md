@@ -27,4 +27,4 @@ its own.
 | `crates/recordatorios-core` | The smart lists and the reading of a typed line. |
 | `crates/recordatorios` | The GTK application. |
 
-Not packaged yet; see `apps/README.md`.
+Packaged by `packaging/nodalix-native-apps/`; see `apps/README.md`.

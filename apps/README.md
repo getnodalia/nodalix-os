@@ -61,5 +61,7 @@ install them again. Vista (pictures, PDFs, video, audio) and
 Text Editor (text and code) are the system's default for those types, in `/etc/xdg/mimeapps.list`;
 what a person picks in Settings wins over it. Terminal is the default terminal, through
 `xdg-terminals.list`, the keyboard's calculator key opens Calculator and Print opens Screenshot.
+Calendar, Reminders, Notes, Weather and Maps are installed beside their GNOME counterparts;
+Calendar is the default for `.ics` files and Maps for `geo:` links.
 
 To try them as installed apps from a checkout: `tools/install-native-apps-local.sh`.

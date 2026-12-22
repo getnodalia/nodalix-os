@@ -34,4 +34,4 @@ HOME=$(mktemp -d) dbus-run-session -- cargo test -p nodalix-pim -- --ignored --t
 cargo run -p nodalix-calendar
 ```
 
-Not packaged yet; see `apps/README.md`.
+Packaged by `packaging/nodalix-native-apps/`; see `apps/README.md`.
