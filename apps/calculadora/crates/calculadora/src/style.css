@@ -29,3 +29,4 @@
 .calc-history row { padding: 6px 12px; }
 .calc-history .expression { color: var(--ndl-color-text-secondary); font-size: 10pt; }
 .calc-history .value { font-size: 14pt; font-weight: var(--ndl-font-weight-medium); }
+.calc-unit { font-size: 11pt; }

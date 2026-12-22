@@ -1,5 +1,6 @@
 //! Nodalix Calculator.
 
+mod converter;
 mod i18n;
 
 use std::cell::{Cell, RefCell};
@@ -9,6 +10,7 @@ use calculadora_core::{evaluate, format_number, Angle, Error};
 use ndl::gtk::{self, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
 
+use crate::converter::Converter;
 use crate::i18n::tr;
 
 const APP_ID: &str = "os.nodalix.Calculator";
@@ -27,6 +29,7 @@ fn main() -> glib::ExitCode {
         nodalix_ui::init(STYLE);
         app.set_accels_for_action("win.history", &["<Control>h"]);
         app.set_accels_for_action("win.scientific", &["<Control>s"]);
+        app.set_accels_for_action("win.converter", &["<Control>u"]);
         app.set_accels_for_action("win.copy-result", &["<Control><Shift>c"]);
         app.set_accels_for_action("win.clear", &["Escape"]);
     });
@@ -61,6 +64,7 @@ struct Calculator {
     history_list: gtk::ListBox,
     history_revealer: gtk::Revealer,
     scientific_revealer: gtk::Revealer,
+    converter: Converter,
     toasts: ndl::ToastOverlay,
     angle: Cell<Angle>,
     ans: Cell<f64>,
@@ -83,6 +87,7 @@ impl Calculator {
             history_list: gtk::ListBox::new(),
             history_revealer: gtk::Revealer::new(),
             scientific_revealer: gtk::Revealer::new(),
+            converter: Converter::new(),
             toasts: ndl::ToastOverlay::new(),
             angle: Cell::new(Angle::Degrees),
             ans: Cell::new(0.0),
@@ -105,6 +110,7 @@ impl Calculator {
         let modes = gio::Menu::new();
         modes.append(Some(tr("Scientific")), Some("win.scientific"));
         modes.append(Some(tr("Radians")), Some("win.radians"));
+        modes.append(Some(tr("Convert units")), Some("win.converter"));
         menu.append_section(None, &modes);
         let more = gio::Menu::new();
         more.append_item(&ndl::menu_item(
@@ -140,8 +146,10 @@ impl Calculator {
         self.result.set_selectable(false);
         let display = gtk::Box::new(gtk::Orientation::Vertical, 4);
         display.add_css_class("calc-display");
-        display.append(&self.entry);
-        display.append(&self.result);
+        self.result.set_hexpand(true);
+        display.append(self.converter.header());
+        display.append(&self.converter.line(&self.entry, self.converter.from()));
+        display.append(&self.converter.line(&self.result, self.converter.to()));
 
         // The keys.
         let keys = gtk::Grid::new();
@@ -269,6 +277,13 @@ impl Calculator {
         self.show_empty_history();
 
         self.entry_signals();
+        let weak = Rc::downgrade(self);
+        self.converter.connect_changed(move || {
+            if let Some(this) = weak.upgrade() {
+                this.preview();
+                this.entry.grab_focus_without_selecting();
+            }
+        });
         self.actions(&history_toggle);
         self.entry.grab_focus();
     }
@@ -352,6 +367,22 @@ impl Calculator {
         });
         self.window.add_action(&scientific);
 
+        let converter = gio::SimpleAction::new_stateful("converter", None, &false.to_variant());
+        let weak = Rc::downgrade(self);
+        converter.connect_activate(move |action, _| {
+            let on = !action
+                .state()
+                .and_then(|s| s.get::<bool>())
+                .unwrap_or(false);
+            action.set_state(&on.to_variant());
+            if let Some(this) = weak.upgrade() {
+                this.converter.show(on);
+                this.preview();
+                this.entry.grab_focus_without_selecting();
+            }
+        });
+        self.window.add_action(&converter);
+
         let radians = gio::SimpleAction::new_stateful("radians", None, &false.to_variant());
         let weak = Rc::downgrade(self);
         radians.connect_activate(move |action, _| {
@@ -408,10 +439,11 @@ impl Calculator {
         }
         match self.eval(&text) {
             Ok(value) => {
-                let shown = format_number(value, self.comma);
-                // What is typed already is the answer: say nothing.
-                self.result
-                    .set_text(if shown == text.trim() { "" } else { &shown });
+                let converted = self.converter.convert(value);
+                let shown = format_number(converted.unwrap_or(value), self.comma);
+                // What is typed already is the answer: say nothing. A conversion always says it.
+                let said = converted.is_none() && shown == text.trim();
+                self.result.set_text(if said { "" } else { &shown });
             }
             // An unfinished expression is not worth an error yet.
             Err(Error::Syntax) => self.result.set_text(""),
@@ -434,7 +466,11 @@ impl Calculator {
                 self.remember(&text, &shown);
                 self.entry.set_text(&shown);
                 self.entry.set_position(-1);
-                self.result.set_text("");
+                if self.converter.on() {
+                    self.preview();
+                } else {
+                    self.result.set_text("");
+                }
             }
             Err(error) => {
                 self.result.set_text(error_text(error));
