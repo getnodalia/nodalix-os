@@ -44,5 +44,6 @@ y extensiones ajenas se conservan. Se necesita volver a iniciar sesión para car
 los módulos nuevos de GNOME Shell; la actualización no cierra aplicaciones.
 
 Las pruebas usan un compositor GNOME 51 real con bus, usuario temporal y monitores
-virtuales propios. Verifican GTK, Qt, Ghostty, Ctrl+C, capturas, foco con el ratón,
+virtuales propios. Verifican GTK, Qt, la terminal (Ghostty hasta 0.7, Nodalix
+Terminal desde 0.8), Ctrl+C, capturas, foco con el ratón,
 cierre de ventanas completas y despliegue del dock en ambos monitores.

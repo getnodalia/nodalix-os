@@ -315,9 +315,10 @@ y cada aplicación puede ocultar botones según la función de su ventana.
 | Super+N | Calendario y message tray |
 
 Focus follows mouse usa sloppy y no auto-raise si el usuario no eligió otra
-opción. Ghostty recibe CSD GTK, titlebar con tabs arriba y copy performable para
-Ctrl+C: sin selección sigue enviando SIGINT. Las líneas gestionadas se deduplican
-y el resto se conserva con respaldo inicial `config.pre-gnome-030`.
+opción. La terminal es Nodalix Terminal: Ctrl+C copia cuando hay selección y sin
+ella sigue enviando SIGINT. Ghostty ya no se instala; si alguien lo vuelve a
+instalar y tiene configuración, sus líneas gestionadas se deduplican y el resto
+se conserva con respaldo inicial `config.pre-gnome-030`.
 
 Super+C/V/Z requiere la función opcional keyd; no se activa globalmente desde un
 paquete ni instala IDs universales. `nodalix-keyboard-remap` detecta teclados

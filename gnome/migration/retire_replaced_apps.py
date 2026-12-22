@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Remove, once, the GNOME apps that a Nodalix app has taken over.
+"""Remove, once, the apps that a Nodalix app has taken over: the GNOME ones and Ghostty.
 
 It runs at boot and not inside the update: the updater that installs this version is the previous
 one, and a package scriptlet cannot call pacman while pacman is running.
@@ -9,13 +9,14 @@ from pathlib import Path
 import subprocess
 import sys
 
-# GNOME package: the Nodalix package that replaces it.
+# Old package: the Nodalix package that replaces it.
 # Removed in this order: the previewer (Space in the old file manager) goes before the viewer it uses.
 REPLACED = {
     'sushi': 'nodalix-vista',
     'gnome-calculator': 'nodalix-calculator',
     'gnome-console': 'nodalix-terminal',
     'gnome-text-editor': 'nodalix-editor',
+    'ghostty': 'nodalix-terminal',
     'loupe': 'nodalix-vista',
     'papers': 'nodalix-vista',
     'showtime': 'nodalix-vista',

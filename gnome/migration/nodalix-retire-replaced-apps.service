@@ -1,5 +1,5 @@
 [Unit]
-Description=Remove the GNOME apps that Nodalix apps replace
+Description=Remove the apps that Nodalix apps replace
 ConditionPathExists=!/var/lib/nodalix-updater/migrations/gnome-0.8.0/replaced-apps.done
 
 [Service]

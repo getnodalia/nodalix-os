@@ -92,5 +92,3 @@ gnome-weather
 snapshot
 gnome-clocks
 baobab
-
-ghostty

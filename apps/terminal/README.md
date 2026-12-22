@@ -44,4 +44,7 @@ Terminal is packaged as `nodalix-terminal` and is what `xdg-terminal-exec` start
 programs that need a terminal). The package lists it in
 `/usr/share/xdg-terminal-exec/gnome-xdg-terminals.list`, and the login migration lists it in
 `~/.config/xdg-terminals.list` for new accounts and for those that still had the Ghostty line
-Nodalix used to write. A list a person wrote is left as it is, and Ghostty stays installed.
+Nodalix used to write. A list a person wrote is left as it is.
+
+Up to 0.7 Nodalix shipped Ghostty. 0.8 no longer installs it, and on upgrade removes it once, at
+the next boot, when this app is installed; installing it again keeps it.

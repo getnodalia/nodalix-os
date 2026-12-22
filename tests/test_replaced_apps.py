@@ -44,11 +44,25 @@ class RetireReplacedAppsTests(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def test_only_replaced_apps_are_removed_one_at_a_time_without_cascading(self):
-        pacman = Pacman(NEW | {'gnome-calculator', 'papers', 'gnome-maps', 'ghostty'})
+        pacman = Pacman(NEW | {'gnome-calculator', 'papers', 'gnome-maps', 'kitty'})
         self.assertTrue(self.retire(self.root, pacman))
         self.assertEqual(pacman.removals, [['pacman', '-R', '--noconfirm', 'gnome-calculator'],
                                            ['pacman', '-R', '--noconfirm', 'papers']])
-        self.assertLessEqual({'gnome-maps', 'ghostty'}, pacman.installed)
+        self.assertLessEqual({'gnome-maps', 'kitty'}, pacman.installed)
+
+    def test_ghostty_goes_once_nodalix_terminal_is_there(self):
+        without = Pacman({'ghostty'})
+        self.retire(self.root, without)
+        self.assertEqual(without.removals, [])
+        (self.root / self.marker).unlink()
+        pacman = Pacman(NEW | {'ghostty'})
+        self.retire(self.root, pacman)
+        self.assertNotIn('ghostty', pacman.installed)
+
+    def test_nodalix_no_longer_ships_ghostty(self):
+        session = (ROOT / 'packaging/nodalix-gnome/PKGBUILD').read_text()
+        self.assertNotIn('"ghostty"', session)
+        self.assertNotIn('ghostty', (ROOT / 'iso/installer/packages.txt').read_text().split())
 
     def test_the_previewer_goes_before_the_viewer_library_it_uses(self):
         pacman = Pacman(NEW | {'papers', 'sushi'})
