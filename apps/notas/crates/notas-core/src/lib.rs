@@ -1,5 +1,6 @@
 //! Notes are Markdown files in a folder; its subfolders are the notebooks. Nothing else is kept:
 //! any editor reads them, and any cloud folder syncs them.
 
+pub mod change;
 pub mod markdown;
 pub mod store;
