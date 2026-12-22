@@ -23,7 +23,6 @@ nodalix-weather
 nodalix-maps
 nodalix-brujula
 gnome-online-accounts
-gnome-calendar
 xdg-desktop-portal
 xdg-desktop-portal-gnome
 xdg-desktop-portal-gtk
@@ -92,7 +91,6 @@ glibc-locales
 gnome-rounded-blur
 xdg-terminal-exec
 gnome-contacts
-gnome-maps
 gnome-weather
 snapshot
 gnome-clocks
