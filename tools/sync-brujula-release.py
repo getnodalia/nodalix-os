@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Track stable Brújula releases without coupling browser versions to Nodalix OS.
 
-This script updates only the pinned upstream commit and the browser component.
-The resulting changes must pass CI and review before the signed repo is published.
+This script updates only the pinned upstream commit and the browser component. The browser
+workflow runs it before building, so a published Brújula release reaches machines without a
+Nodalix pull request or release. With --version and --commit it applies a pin already resolved
+by an earlier job, without the network.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -97,19 +100,40 @@ def sync_files(version: str, commit: str, pkg_path: Path, components_path: Path)
     return True
 
 
-def main() -> None:
+def latest_release() -> tuple[str, str]:
+    """The newest stable upstream release as (vX.Y.Z, commit)."""
     release = fetch_json(f"{API}/releases/latest")
     if release.get("draft") or release.get("prerelease"):
         raise ValueError("latest release is not stable")
     tag = str(release.get("tag_name", ""))
     version_key(tag)
-    commit = release_commit(tag)
+    return tag, release_commit(tag)
+
+
+def pinned() -> tuple[str, str]:
+    text = PKGBUILD.read_text(encoding="utf-8")
+    version = re.search(r"^pkgver=(\d+\.\d+\.\d+)$", text, re.M)
+    commit = re.search(r"^_brujula_commit=([0-9a-f]{40})$", text, re.M)
+    if version is None or commit is None:
+        raise ValueError("Brújula PKGBUILD lacks its version or exact commit pin")
+    return version.group(1), commit.group(1)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version")
+    parser.add_argument("--commit")
+    args = parser.parse_args(argv)
+    if bool(args.version) != bool(args.commit):
+        parser.error("--version and --commit go together")
+    tag, commit = (args.version, args.commit) if args.version else latest_release()
     updated = sync_files(tag, commit, PKGBUILD, COMPONENTS)
     print(f"Brújula {tag} @ {commit}: {'updated' if updated else 'already current'}")
+    version, commit = pinned()
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"version={tag.removeprefix('v')}\n")
-            f.write(f"updated={str(updated).lower()}\n")
+            f.write(f"version={version}\n")
+            f.write(f"commit={commit}\n")
 
 
 if __name__ == "__main__":

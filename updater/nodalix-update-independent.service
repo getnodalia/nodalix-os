@@ -1,0 +1,26 @@
+[Unit]
+Description=Update Nodalix apps that follow their own releases
+After=network-online.target
+Wants=network-online.target
+# The live ISO runs from RAM: there is nothing to keep up to date.
+ConditionPathExists=!/run/archiso
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/nodalix-updater/update-transaction independent --automatic
+RestartForceExitStatus=75
+RestartSec=5min
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CacheDirectory=nodalix-updater
+
+# pacman writes /usr and /var, so ProtectSystem/RestrictSUIDSGID are not used here.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes

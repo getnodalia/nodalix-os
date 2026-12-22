@@ -160,10 +160,34 @@ class StandaloneWorkflowTests(unittest.TestCase):
         self.assertNotIn('nodalix-brujula-*.pkg.tar.zst', builder)
         self.assertNotIn('nodalix-brujula-*.pkg.tar.zst', publisher)
 
-    def test_upstream_sync_dispatches_targeted_ci(self):
+    def test_a_new_upstream_release_publishes_without_a_nodalix_pull_request(self):
         sync = (ROOT / ".github/workflows/sync-brujula.yml").read_text()
-        self.assertIn('gh workflow run brujula-package.yml --ref "$branch"', sync)
-        self.assertNotIn('gh workflow run ci.yml --ref "$branch"', sync)
+        self.assertIn("tools/ci-brujula-behind.py", sync)
+        self.assertIn('gh workflow run brujula-package.yml --repo "$GITHUB_REPOSITORY" --ref main', sync)
+        self.assertNotIn("gh pr create", sync)
+        self.assertNotIn("git push", sync)
+        workflow = yaml.safe_load(sync)
+        self.assertEqual(workflow["permissions"], {"contents": "read", "actions": "write"})
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertIn("schedule", triggers)
+        self.assertEqual(triggers["workflow_run"]["workflows"], ["Publish pacman repository"])
+
+    def test_signing_job_publishes_the_pin_that_was_built(self):
+        build, sign = self.workflow["jobs"]["build"], self.workflow["jobs"]["sign"]
+        pin = next(step for step in build["steps"] if step.get("id") == "pin")
+        self.assertEqual(pin["if"], "github.event_name != 'pull_request'")
+        applied = [step for step in sign["steps"] if "--commit" in step.get("run", "")]
+        self.assertEqual(applied[0]["env"]["COMMIT"], "${{ needs.build.outputs.commit }}")
+        # Checked before using the key and again before publishing.
+        guards = [step for step in sign["steps"] if "obsolete package" in step.get("run", "")]
+        self.assertEqual(len(guards), 2)
+        self.assertEqual(guards[0]["run"], guards[1]["run"])
+
+    def test_browser_package_requires_the_glibc_it_was_built_with(self):
+        package = (ROOT / "packaging/nodalix-brujula/PKGBUILD").read_text()
+        builder = (ROOT / "tools/ci-build-brujula.sh").read_text()
+        self.assertIn('depends+=("glibc>=$NODALIX_MIN_GLIBC")', package)
+        self.assertIn("export NODALIX_MIN_GLIBC=", builder)
 
 
 if __name__ == "__main__":

@@ -1,15 +1,19 @@
 name: Track independent Brújula releases
 
-# Release detection is independent of the Nodalix ISO/version. Do not build or
-# publish a new browser from unreviewed upstream input: propose a pinned update.
+# Brújula has its own version. When getnodalia/brujula publishes a stable release that the signed
+# repository does not have yet, this starts the browser-only build and publication: no Nodalix
+# pull request, release or ISO. Installed systems pick it up from the repository on their own.
 on:
   schedule:
-    - cron: '41 7 * * *'
+    - cron: '23 */3 * * *'
+  # A full repository publication carries the Brújula pinned at that time: catch up right after.
+  workflow_run:
+    workflows: [Publish pacman repository]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
   actions: write
 
 concurrency:
@@ -17,40 +21,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  propose:
+  check:
     if: github.repository == 'getnodalia/nodalix-os' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          persist-credentials: true
-      - name: Resolve the latest stable Brújula tag and immutable commit
+          persist-credentials: false
+      - name: Compare the latest Brújula release with the published package
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/sync-brujula-release.py
-      - name: Open a reviewable browser-only update
-        if: steps.source.outputs.updated == 'true'
+        run: python3 tools/ci-brujula-behind.py
+      - name: Build and publish it
+        if: steps.source.outputs.behind == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.source.outputs.version }}
-        run: |
-          set -euo pipefail
-          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          branch="automation/brujula-v$VERSION"
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            echo "Existing update branch $branch; no duplicate PR created"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add packaging/nodalix-brujula/PKGBUILD release/components.json
-          git commit -m "chore(brujula): sync upstream v$VERSION"
-          git push origin "HEAD:refs/heads/$branch"
-          gh pr create --base main --head "$branch" \
-            --title "chore(brujula): update to $VERSION independently of Nodalix" \
-            --body "Automated proposal from the latest stable getnodalia/brujula GitHub Release. The PKGBUILD pins the exact Git commit, not a floating tag. Review upstream changes and the dedicated browser package build before merging. A browser-only workflow signs and publishes the reviewed package from main; it does not compile the Nodalix OS kernel or ISO."
-          # GITHUB_TOKEN-created PRs do not start pull_request workflows. Explicit
-          # dispatch runs the dedicated browser build on the proposed branch.
-          gh workflow run brujula-package.yml --ref "$branch"
+        run: gh workflow run brujula-package.yml --repo "$GITHUB_REPOSITORY" --ref main
