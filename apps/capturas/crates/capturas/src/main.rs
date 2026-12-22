@@ -19,12 +19,25 @@ const STYLE: &str = include_str!("style.css");
 /// theme's generic screenshot icon stands in.
 const ICON: &str = "os.nodalix.Screenshot";
 
+/// What to do with the picture just taken, and taking another: `(action, keys)`.
+const ACCELS: &[(&str, &[&str])] = &[
+    ("win.copy", &["<Control>c"]),
+    ("win.trash", &["Delete"]),
+    ("win.again", &["<Control>n"]),
+];
+
 fn main() -> glib::ExitCode {
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
-    app.connect_startup(|_| nodalix_ui::init(STYLE));
+    app.connect_startup(|app| {
+        nodalix_ui::init(STYLE);
+        nodalix_ui::closing_keys(app);
+        for (action, keys) in ACCELS {
+            app.set_accels_for_action(action, keys);
+        }
+    });
     // The one window, held here so that its buttons (which hold it weakly) keep working.
     let slot: Rc<RefCell<Option<Rc<ShotWindow>>>> = Rc::new(RefCell::new(None));
     app.connect_command_line(move |app, line| {

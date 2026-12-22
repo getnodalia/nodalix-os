@@ -18,6 +18,24 @@ pub trait AppWindow: 'static {
 
 /// Runs an app with a single window: a second launch brings it forward and hands it what it was
 /// started with.
+/// The two keys people bring from other systems: Ctrl+W closes the window and Ctrl+Q quits.
+/// Quitting closes every window in turn, so each still asks about what is not saved. Not for the
+/// Terminal, where both belong to the shell.
+pub fn closing_keys(app: &gtk::Application) {
+    let quit = gio::SimpleAction::new("quit", None);
+    let weak = app.downgrade();
+    quit.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            for window in app.windows() {
+                window.close();
+            }
+        }
+    });
+    app.add_action(&quit);
+    app.set_accels_for_action("app.quit", &["<Control>q"]);
+    app.set_accels_for_action("window.close", &["<Control>w"]);
+}
+
 pub fn run<W: AppWindow>(
     id: &str,
     css: &'static str,
@@ -30,6 +48,7 @@ pub fn run<W: AppWindow>(
         .build();
     app.connect_startup(move |app| {
         crate::init(css);
+        closing_keys(app);
         for (action, keys) in accels {
             app.set_accels_for_action(action, keys);
         }

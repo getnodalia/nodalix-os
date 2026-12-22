@@ -27,6 +27,7 @@ fn main() -> glib::ExitCode {
     let app = gtk::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|app| {
         nodalix_ui::init(STYLE);
+        nodalix_ui::closing_keys(app);
         app.set_accels_for_action("win.history", &["<Control>h"]);
         app.set_accels_for_action("win.scientific", &["<Control>s"]);
         app.set_accels_for_action("win.converter", &["<Control>u"]);
