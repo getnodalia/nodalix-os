@@ -43,7 +43,10 @@ impl ShotWindow {
         let this = Rc::new(Self {
             window,
             app: app.clone(),
-            stack: gtk::Stack::new(),
+            stack: gtk::Stack::builder()
+                .transition_type(gtk::StackTransitionType::Crossfade)
+                .transition_duration(160)
+                .build(),
             status: gtk::Label::new(None),
             delay: gtk::DropDown::from_strings(&[
                 tr("No delay"),

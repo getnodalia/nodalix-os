@@ -195,7 +195,10 @@ impl Window {
             selection: gtk::SingleSelection::new(None::<gio::ListStore>),
             search: gtk::SearchEntry::new(),
             view: text::new(),
-            pages: gtk::Stack::new(),
+            pages: gtk::Stack::builder()
+                .transition_type(gtk::StackTransitionType::Crossfade)
+                .transition_duration(160)
+                .build(),
             title: ndl::WindowTitle::new(tr("Notes"), ""),
             save: Debounce::default(),
             rescan: Debounce::default(),
@@ -303,9 +306,10 @@ impl Window {
         middle.append(&self.search);
         middle.append(&scroll);
 
-        let empty = gtk::Label::new(Some(tr("Choose a note, or write a new one.")));
-        empty.add_css_class("notes-empty");
-        empty.set_wrap(true);
+        let empty = ndl::StatusPage::builder()
+            .icon_name("document-edit-symbolic")
+            .description(tr("Choose a note, or write a new one."))
+            .build();
         let writing = gtk::ScrolledWindow::new();
         writing.set_child(Some(&self.view));
         self.pages.add_named(&empty, Some("empty"));

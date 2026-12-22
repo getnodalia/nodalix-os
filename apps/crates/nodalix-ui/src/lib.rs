@@ -117,3 +117,26 @@ mod tests {
         assert_eq!(translate("Hello", &[("Other", "Otro")]), "Hello");
     }
 }
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn gtk_reads_every_line_of_the_base_style() {
+        // Without a display (CI) there is nothing to parse with.
+        if gtk::init().is_err() {
+            return;
+        }
+        let wrong = Rc::new(RefCell::new(Vec::new()));
+        let provider = gtk::CssProvider::new();
+        let found = wrong.clone();
+        provider.connect_parsing_error(move |_, section, error| {
+            found.borrow_mut().push(format!("{section:?}: {error}"));
+        });
+        provider.load_from_string(BASE);
+        assert_eq!(*wrong.borrow(), Vec::<String>::new());
+    }
+}

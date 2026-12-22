@@ -72,3 +72,48 @@ row image {
   border: 1px solid var(--ndl-color-border-default);
   border-radius: var(--ndl-radius-md);
 }
+
+/* Motion: short, eased and the same in every app. GTK drops all of it when the system's
+ * animations are switched off. NDL already animates toasts, sidebars and dialogs' pages. */
+button,
+entry,
+row,
+check,
+radio,
+switch,
+switch > slider,
+scrollbar slider {
+  transition:
+    background-color var(--ndl-duration-fast) var(--ndl-easing-standard),
+    border-color var(--ndl-duration-fast) var(--ndl-easing-standard),
+    color var(--ndl-duration-fast) var(--ndl-easing-standard),
+    box-shadow var(--ndl-duration-fast) var(--ndl-easing-standard),
+    outline-color var(--ndl-duration-fast) var(--ndl-easing-standard),
+    opacity var(--ndl-duration-fast) var(--ndl-easing-standard),
+    min-width var(--ndl-duration-fast) var(--ndl-easing-standard),
+    min-height var(--ndl-duration-fast) var(--ndl-easing-standard);
+}
+
+@keyframes nodalix-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes nodalix-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Menus and pop-overs grow out of what opened them. Keyed to the focus they take, so that it
+ * plays every time they open and not only the first. */
+popover:focus-within > contents {
+  animation: nodalix-pop 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Content that takes the place of other content: add the class to what comes in. */
+.nodalix-appear {
+  animation: nodalix-appear 160ms ease-out;
+}

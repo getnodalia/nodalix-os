@@ -514,6 +514,7 @@ impl VistaWindow {
         }
         widget.set_hexpand(true);
         widget.set_vexpand(true);
+        widget.add_css_class("nodalix-appear");
         self.holder.append(widget);
     }
 

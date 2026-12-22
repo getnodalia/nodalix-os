@@ -33,6 +33,7 @@ pub const ES: &[(&str, &str)] = &[
         "Add a town or use your location to see the weather.",
         "Añade un pueblo o usa tu ubicación para ver el tiempo.",
     ),
+    ("No places yet", "Aún no hay lugares"),
     ("Finding where you are…", "Buscando dónde estás…"),
     (
         "Your location is not available. Turn on location services in Settings, under Privacy.",
