@@ -1001,6 +1001,21 @@ class PreflightTests(unittest.TestCase):
         set_status.assert_not_called()
 
 
+class RecoveryPointTests(unittest.TestCase):
+    def run_with(self, **result):
+        return mock.patch.object(UPDATER.subprocess, "run", return_value=mock.Mock(**result))
+
+    def test_the_reason_for_a_failed_snapshot_is_reported(self) -> None:
+        with self.run_with(returncode=1, stdout='{"error": "Not enough free space"}\n', stderr=""):
+            with self.assertRaisesRegex(UPDATER.RecoveryPointError, "Not enough free space"):
+                UPDATER.create_recovery_point()
+
+    def test_a_failure_without_json_is_still_explained(self) -> None:
+        with self.run_with(returncode=2, stdout="", stderr="boom"):
+            with self.assertRaisesRegex(UPDATER.RecoveryPointError, "boom"):
+                UPDATER.create_recovery_point()
+
+
 class DeprecatedCallTests(unittest.TestCase):
     """Python 3.13 deprecates passing maxsplit/count positionally to re.split/sub/subn."""
 

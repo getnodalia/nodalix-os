@@ -55,7 +55,11 @@ def migrate(root=Path('/'), runner=subprocess.run):
         path=root/relative
         if path.is_dir() and not path.is_symlink():
             target=saved/relative
-            shutil.copytree(path,target,dirs_exist_ok=True,symlinks=True)
+            # A link saved by an interrupted run cannot be created twice.
+            saved_links=lambda folder,names,base=path,copy=target:[name for name in names
+                if os.path.islink(os.path.join(folder,name))
+                and os.path.lexists(copy/Path(folder).relative_to(base)/name)]
+            shutil.copytree(path,target,dirs_exist_ok=True,symlinks=True,ignore=saved_links)
             shutil.rmtree(path)
     legacy=root/'etc/xdg/nodalix/hyprland.lua'
     if legacy.is_file() and not legacy.is_symlink():
