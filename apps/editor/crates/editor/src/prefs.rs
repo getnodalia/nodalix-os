@@ -14,6 +14,17 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("Save", "<Control>s"),
             ("Save as…", "<Control><Shift>s"),
             ("New window", "<Control>n"),
+            ("Quit", "<Control>q"),
+        ],
+    ),
+    (
+        "Tabs",
+        &[
+            ("New tab", "<Control>t"),
+            ("Close tab", "<Control>w"),
+            ("Reopen closed tab", "<Control><Shift>t"),
+            ("Next tab", "<Control>Page_Down"),
+            ("Previous tab", "<Control>Page_Up"),
         ],
     ),
     (
