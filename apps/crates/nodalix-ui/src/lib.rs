@@ -13,6 +13,7 @@ mod i18n;
 mod icons;
 mod icons_settings;
 mod palette;
+mod print;
 mod settings;
 
 pub use app::{
@@ -24,6 +25,7 @@ pub use dialogs::{about, ask_unsaved, notice, present, shortcuts, texts, Section
 pub use form::{form, Form, Words};
 pub use i18n::{lacking, redundant, untranslated, COMMON_ES};
 pub use palette::{palette, Command};
+pub use print::{print_text, run_print};
 pub use settings::Settings;
 
 const BASE: &str = include_str!("base.css");

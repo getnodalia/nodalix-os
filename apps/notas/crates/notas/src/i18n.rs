@@ -74,6 +74,7 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("New folder", "<Control><Shift>n"),
             ("Search notes", "<Control>f"),
             ("Save", "<Control>s"),
+            ("Print…", "<Control>p"),
             ("Pin or unpin", "<Control>d"),
             ("Close", "<Control>w"),
         ],

@@ -8,8 +8,8 @@ use ndl::gtk::{self, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
 
 use nodalix_ui::{action, background, Debounce, Settings};
-use notas_core::change;
 use notas_core::store::{self, Note, Open, Saved};
+use notas_core::{change, markdown};
 
 use crate::i18n::tr;
 use crate::{text, ICON};
@@ -231,6 +231,7 @@ impl Window {
                     "win.choose",
                     "folder-open-symbolic",
                 ),
+                (tr("Print…"), "win.print", "printer-symbolic"),
                 (tr("Show in folder"), "win.reveal", "folder-symbolic"),
                 (tr("Refresh"), "win.refresh", "view-refresh-symbolic"),
             ],
@@ -397,6 +398,7 @@ impl Window {
         action(&self.window, self, "new-folder", |t| t.new_folder());
         action(&self.window, self, "choose", |t| t.choose_root());
         action(&self.window, self, "reveal", |t| t.reveal());
+        action(&self.window, self, "print", |t| t.print());
         action(&self.window, self, "refresh", |t| t.scan());
         action(&self.window, self, "shortcuts", |t| {
             crate::i18n::shortcuts(&t.window)
@@ -974,6 +976,25 @@ impl Window {
             this.scanned.set(false);
             this.scan();
         });
+    }
+
+    fn print(&self) {
+        let title = match &*self.open.borrow() {
+            Some(open) => open
+                .path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned()),
+            None => return,
+        };
+        let buffer = self.view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        nodalix_ui::print_text(
+            &self.window,
+            tr,
+            title.as_deref().unwrap_or("note"),
+            markdown::printed(&text),
+            false,
+        );
     }
 
     fn reveal(&self) {

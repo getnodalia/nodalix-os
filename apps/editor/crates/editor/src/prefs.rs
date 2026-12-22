@@ -13,6 +13,7 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("Open…", "<Control>o"),
             ("Save", "<Control>s"),
             ("Save as…", "<Control><Shift>s"),
+            ("Print…", "<Control>p"),
             ("New window", "<Control>n"),
             ("Quit", "<Control>q"),
         ],

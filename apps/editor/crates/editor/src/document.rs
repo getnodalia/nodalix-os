@@ -253,6 +253,19 @@ impl Document {
         );
     }
 
+    /// Prints the text as it is, in a fixed-width font.
+    pub fn print(&self) {
+        let (start, end) = self.buffer.bounds();
+        let text = self.buffer.text(&start, &end, false);
+        nodalix_ui::print_text(
+            &self.window,
+            tr,
+            &self.name(),
+            glib::markup_escape_text(&text).to_string(),
+            true,
+        );
+    }
+
     pub fn zoom(&self, to: usize) {
         self.view
             .remove_css_class(&format!("zoom-{}", SIZES[self.size.get()]));

@@ -505,6 +505,11 @@ impl EditorWindow {
         self.action("palette", |t| {
             nodalix_ui::palette(&t.window, tr, t.commands());
         });
+        self.action("print", |t| {
+            if let Some(document) = t.current() {
+                document.print();
+            }
+        });
         self.action("shortcuts", |t| prefs::shortcuts(&t.window));
         self.action("about", |t| prefs::about(&t.window));
         // The find button toggles the bar of the file showing; Ctrl+F opens it.
@@ -572,6 +577,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Open…", "win.open"),
     ("Save", "win.save"),
     ("Save as…", "win.save-as"),
+    ("Print…", "win.print"),
     ("Close tab", "win.close-tab"),
     ("Reopen closed tab", "win.reopen-tab"),
     ("Next tab", "win.next-tab"),
@@ -612,6 +618,7 @@ fn menu() -> gio::Menu {
                 "edit-undo-symbolic",
             ),
             (tr("Save as…"), "win.save-as", "document-save-as-symbolic"),
+            (tr("Print…"), "win.print", "printer-symbolic"),
         ]),
     );
     menu.append_section(

@@ -43,6 +43,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.open", &["<Control>o"]),
     ("win.save", &["<Control>s"]),
     ("win.save-as", &["<Control><Shift>s"]),
+    ("win.print", &["<Control>p"]),
     ("win.new-window", &["<Control>n"]),
     ("win.find", &["<Control>f"]),
     ("win.replace", &["<Control>h"]),
