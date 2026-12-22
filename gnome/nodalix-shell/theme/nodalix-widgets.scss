@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Nodalix Shell widget rules in NDL: which shell widget wears which value. Written by hand (unlike the ndl-*
+// partials, which @nodalia/gnome-shell generates). Imported after GNOME's _widgets, so these win on equal
+// specificity. Values come from the NDL partials and from the colour variables they set: no literal colours
+// or lengths here (tests/test_nodalix_shell.py checks it).
+//
+// The blur behind popups is drawn by the bundled blur-my-shell module with its own corner radii. The radii below
+// and those defaults (its gschema) must agree, or the blur shows outside the rounded corners; a test compares them.
+
+// --- Top bar ---------------------------------------------------------------------------------------------------
+#panel {
+  font-weight: $ndl_font_weight_medium;
+
+  .panel-button {
+    font-weight: $ndl_font_weight_medium;
+  }
+}
+
+// --- Floating surfaces: menus, quick settings, calendar and notifications --------------------------------------
+// High contrast keeps GNOME's inset outlines, which are drawn with box-shadow.
+@if $contrast != 'high' {
+  .popup-menu-content,
+  .quick-settings,
+  .datemenu-popover,
+  .notification-banner {
+    border: $ndl_border_width solid $outer_borders_color;
+    box-shadow: $ndl_elevation_overlay;
+  }
+}
+
+.popup-menu-content {
+  border-radius: $ndl_radius_dialog;
+}
+
+.quick-settings {
+  border-radius: $ndl_radius_dialog;
+}
+
+.datemenu-popover {
+  border-radius: $ndl_radius_dialog;
+}
+
+.quick-toggle-menu {
+  border-radius: $ndl_radius_popup;
+}
+
+// --- Menu items ------------------------------------------------------------------------------------------------
+.popup-menu-item {
+  border-radius: $ndl_radius_control;
+
+  // An open submenu hangs from the item: round the top only.
+  &:checked {
+    border-radius: $ndl_radius_control $ndl_radius_control 0 0 !important;
+  }
+}
+
+.popup-sub-menu {
+  border-radius: 0 0 $ndl_radius_control $ndl_radius_control;
+
+  .popup-menu-item:last-child,
+  .popup-menu-section:last-child .popup-menu-item:last-child {
+    border-radius: 0 0 $ndl_radius_control $ndl_radius_control;
+  }
+}
+
+// --- Calendar cards --------------------------------------------------------------------------------------------
+.datemenu-today-button,
+.calendar,
+.events-button,
+.world-clocks-button,
+.weather-button {
+  border-radius: $ndl_radius_control;
+}
+
+// --- Notifications ---------------------------------------------------------------------------------------------
+.notification-banner,
+.message {
+  border-radius: $ndl_radius_popup;
+}
+
+// --- App view --------------------------------------------------------------------------------------------------
+.overview-tile {
+  border-radius: $ndl_radius_popup;
+}
+
+.app-folder {
+  border-radius: $ndl_radius_dialog;
+}
+
+// The blur of an open folder follows this radius (blur-my-shell reads it from the theme).
+.app-folder-dialog {
+  border-radius: $ndl_radius_dialog * 2;
+}

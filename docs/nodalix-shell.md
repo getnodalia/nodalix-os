@@ -88,6 +88,45 @@ sudo journalctl -b -o short-precise --no-pager | grep -E 'Nodalix login transiti
 `tools/prepare-nodalix-shell.py` añade cuatro puntos de enganche en
 `ui/layout.js` y uno en `ui/main.js` y falla si el código de GNOME difiere.
 
+### Aspecto NDL de la shell (0.8.0, fase 0)
+
+La hoja de estilos de la shell toma sus colores y radios de NDL. Los parciales
+Sass los genera `@nodalia/gnome-shell` (repo `nodalia-design`) desde los
+tokens y se copian, con su procedencia y sumas, a `gnome/nodalix-shell/theme/`.
+`tools/prepare-nodalix-shell.py` los instala en `data/theme/gnome-shell-sass/`,
+cambia las tres hojas de entrada (claro, oscuro, alto contraste) para
+importarlos en lugar de `_colors.scss` y hace que `_common.scss` lea los radios
+de NDL (control 10 px, ventana emergente 16 px, diálogo 20 px). Si el código de
+GNOME no coincide con las anclas, la preparación falla y no cambia nada.
+
+Esto es solo la capa 0: color y radios. Las formas de los widgets, la
+tipografía y los iconos siguen siendo los de GNOME hasta las fases siguientes
+del diseño (`docs/superpowers/specs/2026-12-19-nodalix-shell-ndl-design.md`).
+El acento sigue siendo el del escritorio (`-st-accent-color`). Comprobado:
+`prepare` sobre el código de GNOME Shell 51.1 fijado y compilación con libsass
+de las tres variantes. **No se ha visto en una sesión real**: hay que probar
+la sesión (barra, menús, vista de actividades, ajustes rápidos, bloqueo) en
+claro y oscuro en una VM y en el PC antes de publicar.
+
+### Widgets NDL de la shell (0.8.0, fase 1)
+
+`theme/nodalix-widgets.scss` se importa justo después de los widgets de GNOME
+y cambia la forma de la barra superior, los menús, los ajustes rápidos, el
+calendario, las notificaciones y la vista de apps: radios, borde, sombra y peso
+de letra de NDL. No sustituye ningún módulo ni cambia qué hace cada widget; los
+módulos propios `panel` y `appview` del diseño no están hechos.
+
+blur-my-shell dibuja el desenfoque de las ventanas emergentes con sus propios
+radios, así que `90-nodalix-popup-radii.gschema.override` los iguala a los de la
+hoja (menú, ajustes rápidos y calendario 20, submenú y notificación 16). El
+paquete lo instala junto al esquema del módulo; un valor que el usuario haya
+cambiado en dconf se respeta.
+
+Comprobado: pruebas de `test_nodalix_shell.py`, compilación de las tres
+variantes sobre GNOME Shell 51.1 y capturas en oscuro con GNOME Shell 50.1 sin
+pantalla, sin blur-my-shell, dock ni menú global. **Falta verlo en una sesión
+real**, y revisar a la vista el modo claro y el de alto contraste.
+
 ### Construcción y comprobación
 
 Ejecutar exclusivamente en una VM/chroot Arch de pruebas, con los paquetes

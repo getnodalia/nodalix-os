@@ -87,6 +87,11 @@ package() {
   glib-compile-schemas --strict "$music/schemas"
   for module_dir in "$srcdir"/gnome/extensions/*; do
     cp -a --no-preserve=ownership "$module_dir" "$target/"
+    if [[ "${module_dir##*/}" == 'blur-my-shell@aunetx' ]]; then
+      # Blur radii that match the NDL stylesheet (see the override file).
+      install -m644 "$srcdir/gnome/nodalix-shell/theme/90-nodalix-popup-radii.gschema.override" \
+        "$target/${module_dir##*/}/schemas/"
+    fi
     if [[ -d "$target/${module_dir##*/}/schemas" ]]; then
       glib-compile-schemas --strict "$target/${module_dir##*/}/schemas"
     fi
