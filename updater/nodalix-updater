@@ -176,17 +176,23 @@ def utc_now() -> str:
 
 
 def atomic_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    atomic_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def atomic_text(path: Path, data: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(data, encoding="utf-8")
+    # Flushed before the rename: a power cut must not leave an empty file behind.
+    with temporary.open("w", encoding="utf-8") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def set_status(state: str, **fields: object) -> dict:
@@ -954,6 +960,17 @@ def create_recovery_point() -> None:
     )
 
 
+def download_with_retries(url: str, destination: Path, attempts: int = 3) -> None:
+    for attempt in range(attempts):
+        try:
+            download_to(url, destination)
+            return
+        except NetworkError:
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(2**attempt)
+
+
 @contextlib.contextmanager
 def update_lock():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1000,8 +1017,28 @@ def record_history(old: str, new: str, components: list[dict]) -> None:
             for item in components
         ],
     }
-    with HISTORY_PATH.open("a", encoding="utf-8") as history:
-        history.write(json.dumps(event, ensure_ascii=False) + "\n")
+    with HISTORY_PATH.open("a+b") as history:
+        # Start on a fresh line if an earlier write was cut off.
+        if history.tell():
+            history.seek(-1, os.SEEK_END)
+            if history.read(1) != b"\n":
+                history.write(b"\n")
+        history.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def read_history() -> list[dict]:
+    """The recorded updates. A line cut off by a power loss is skipped."""
+    if not HISTORY_PATH.exists():
+        return []
+    events = []
+    for line in HISTORY_PATH.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
 
 
 def fail_closed(info: dict, action: str) -> None:
@@ -1440,7 +1477,9 @@ def ensure_pacman_available() -> None:
     if PACMAN_LOCK_PATH.exists():
         raise BusyError(
             "pacman está siendo utilizado por otro proceso; "
-            "espera a que termine antes de actualizar Nodalix"
+            "espera a que termine antes de actualizar Nodalix. Si no hay ningún "
+            f"gestor de paquetes abierto (por ejemplo tras un apagado), {PACMAN_LOCK_PATH} "
+            "puede haber quedado huérfano: compruébalo antes de quitarlo"
         )
 
 
@@ -1581,7 +1620,7 @@ def do_update(config: dict, force: bool = False, assets_dir: Path | None = None)
                 if source != destination.resolve():
                     shutil.copyfile(source, destination)
             elif not destination.exists() or sha256_file(destination) != component["sha256"].lower():
-                download_to(asset_download_url(asset), destination)
+                download_with_retries(asset_download_url(asset), destination)
             set_status(
                 "verifying",
                 status="verifying",
@@ -1882,10 +1921,7 @@ def main() -> int:
         elif args.command == "update":
             emit(do_update(config, args.force, args.assets), args.json)
         elif args.command == "history":
-            events = []
-            if HISTORY_PATH.exists():
-                events = [json.loads(line) for line in HISTORY_PATH.read_text(encoding="utf-8").splitlines() if line]
-            emit({"history": events}, args.json)
+            emit({"history": read_history()}, args.json)
             return 0
         elif args.command == "channel":
             if args.name is None:

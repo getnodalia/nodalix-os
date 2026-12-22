@@ -1016,6 +1016,44 @@ class RecoveryPointTests(unittest.TestCase):
                 UPDATER.create_recovery_point()
 
 
+class InterruptionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_status_is_flushed_to_disk_before_it_replaces_the_old_one(self) -> None:
+        order: list[str] = []
+        replace = UPDATER.os.replace
+        with (
+            mock.patch.object(UPDATER.os, "fsync", side_effect=lambda fd: order.append("fsync")),
+            mock.patch.object(UPDATER.os, "replace", side_effect=lambda a, b: (order.append("replace"), replace(a, b))),
+        ):
+            UPDATER.atomic_json(self.root / "status.json", {"state": "idle"})
+        self.assertEqual(order, ["fsync", "replace", "fsync"])
+
+    def test_a_cut_history_line_does_not_hide_the_rest(self) -> None:
+        history = self.root / "history.jsonl"
+        history.write_text('{"to": "0.2.0"}\n{"to": "0.3', encoding="utf-8")
+        with mock.patch.object(UPDATER, "HISTORY_PATH", history), mock.patch.object(UPDATER, "STATE_DIR", self.root):
+            UPDATER.record_history("0.3.0", "0.4.0", [])
+            self.assertEqual([event["to"] for event in UPDATER.read_history()], ["0.2.0", "0.4.0"])
+
+    def test_a_dropped_connection_is_retried(self) -> None:
+        with (
+            mock.patch.object(UPDATER, "download_to", side_effect=[UPDATER.NetworkError("cut"), None]) as download,
+            mock.patch.object(UPDATER.time, "sleep"),
+        ):
+            UPDATER.download_with_retries("https://example.invalid/p", self.root / "p")
+        self.assertEqual(download.call_count, 2)
+
+    def test_a_full_disk_is_not_retried(self) -> None:
+        with mock.patch.object(UPDATER, "download_to", side_effect=UPDATER.DiskSpaceError("full")) as download:
+            with self.assertRaises(UPDATER.DiskSpaceError):
+                UPDATER.download_with_retries("https://example.invalid/p", self.root / "p")
+        self.assertEqual(download.call_count, 1)
+
+
 class DeprecatedCallTests(unittest.TestCase):
     """Python 3.13 deprecates passing maxsplit/count positionally to re.split/sub/subn."""
 

@@ -40,9 +40,18 @@ la shell que fallan se aíslan y `disable-user-extensions` omite los del usuario
 teclado o ratón en GDM no se han reproducido (no evaluado en hardware). Un `enable()` asíncrono
 que no termine frenaría los módulos siguientes (P3, sin reproducir).
 
+## Ciclo 4 (2026-12-22): interrupciones del actualizador
+
+| Id | Prioridad | Hallazgo | Estado |
+|----|-----------|----------|--------|
+| U6 | P2 | Los ficheros de estado se sustituían sin `fsync`: un apagado podía dejarlos vacíos | Corregido, con prueba |
+| U7 | P3 | Una línea cortada en `history.jsonl` hacía fallar `nodalix-updater history` | Corregido, con prueba |
+| U8 | P3 | Una descarga interrumpida abortaba la actualización sin reintentar | Corregido (3 intentos), con prueba |
+| U9 | P3 | El aviso de pacman ocupado no mencionaba el bloqueo huérfano tras un apagado | Corregido (no se borra solo) |
+
 ## Pendiente de auditar
 
-Actualizador: reintentos de descarga, `fsync` del estado ante un apagado, reanudación tras un
+Actualizador: reanudación tras un
 corte durante `pacman -U`, rollback y snapshots según el sistema de archivos real (no evaluado);
 GDM y entrada de teclado/ratón; recuperación si falla una extensión; kernel y hardware;
 rendimiento (no evaluados).
