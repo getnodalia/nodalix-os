@@ -94,16 +94,19 @@ export class DesktopModules {
         }).catch(error => logError(error, 'Nodalix Shell: waiting for the login transition failed'));
     }
 
-    // Once: a feature the user had switched off as an extension stays off.
+    // Once per feature, so one compiled in by a later release is migrated too: a
+    // feature the user had switched off as an extension stays off.
     migrateFeatures() {
-        if (this.features.get_boolean('migrated'))
+        const done = new Set(this.features.get_strv('migrated'));
+        const pending = [...featureKeys].filter(([, key]) => !done.has(key));
+        if (!pending.length)
             return;
         const disabled = new Set(global.settings.get_strv('disabled-extensions'));
-        for (const [uuid, key] of featureKeys) {
+        for (const [uuid, key] of pending) {
             if (disabled.has(uuid) && this.features.get_user_value(key) === null)
                 this.features.set_boolean(key, false);
         }
-        this.features.set_boolean('migrated', true);
+        this.features.set_strv('migrated', [...done, ...pending.map(([, key]) => key)]);
     }
 
     selectedModules() {

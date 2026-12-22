@@ -13,9 +13,13 @@
       <default>true</default>
       <summary>Offer a web search in the overview</summary>
     </key>
-    <key name="migrated" type="b">
-      <default>false</default>
-      <summary>The choices made as extensions have been copied to these keys</summary>
+    <key name="auto-tiling" type="b">
+      <default>true</default>
+      <summary>Offer automatic window tiling in the quick settings</summary>
+    </key>
+    <key name="migrated" type="as">
+      <default>[]</default>
+      <summary>Switches that already took over the choice made as an extension</summary>
     </key>
   </schema>
 </schemalist>

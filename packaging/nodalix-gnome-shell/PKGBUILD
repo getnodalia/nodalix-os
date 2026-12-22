@@ -70,7 +70,7 @@ check() {
     gresource extract build/src/libshell-51.so "/org/gnome/shell/nodalix/$module" |
       cmp - "$srcdir/gnome/nodalix-shell/$module"
   done
-  for module in "$srcdir"/gnome/extensions/{nodalix-shake-pointer@getnodalia.com,nodalix-startup-cursor@local,nodalix-web-search@getnodalia.com}/{*.js,metadata.json}; do
+  for module in "$srcdir"/gnome/extensions/{nodalix-shake-pointer@getnodalia.com,nodalix-startup-cursor@local,nodalix-web-search@getnodalia.com,nodalix-auto-tiling@getnodalia.com}/{*.js,metadata.json}; do
     gresource extract build/src/libshell-51.so "/org/gnome/shell/nodalix/features/${module#"$srcdir"/gnome/extensions/}" |
       cmp - "$module"
   done
@@ -129,6 +129,9 @@ PY
   # Switches of the features compiled into the shell; the glib2 pacman hook compiles it.
   install -Dm644 "$srcdir/gnome/nodalix-shell/os.nodalix.shell.gschema.xml" \
     "$pkgdir/usr/share/glib-2.0/schemas/os.nodalix.shell.gschema.xml"
+  # A feature loaded from the shell's resources has no schemas/ folder of its own.
+  install -Dm644 -t "$pkgdir/usr/share/glib-2.0/schemas" \
+    "$srcdir/gnome/extensions/nodalix-auto-tiling@getnodalia.com/schemas/com.nodalix.shell.extensions.autotiling.gschema.xml"
   install -Dm644 "$srcdir/gnome/nodalix-shell/profile.json" "$pkgdir/usr/share/nodalix/nodalix-shell-profile.json"
   printf 'NODALIX_OS_VERSION=%s\nGNOME_SHELL_VERSION=%s\nUPSTREAM_COMMIT=%s\n' \
     "$pkgver" "$_gnomever" "$_upstream_commit" \

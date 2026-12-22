@@ -240,9 +240,13 @@ class NativeShellOverlayTests(unittest.TestCase):
         schema = ElementTree.parse(self.overlay / "os.nodalix.shell.gschema.xml").getroot().find("schema")
         self.assertEqual(schema.get("id"), "os.nodalix.shell")
         defaults = {key.get("name"): key.findtext("default") for key in schema.findall("key")}
-        self.assertEqual(defaults, {"migrated": "false", **{key: "true" for key in features.values()}})
+        self.assertEqual(defaults, {"migrated": "[]", **{key: "true" for key in features.values()}})
         package = (ROOT / "packaging/nodalix-gnome-shell/PKGBUILD").read_text()
         self.assertIn('usr/share/glib-2.0/schemas/os.nodalix.shell.gschema.xml', package)
+        # A feature's own settings have to be installed system-wide: resources carry no compiled schemas.
+        for uuid in features:
+            for schema in (ROOT / "gnome/extensions" / uuid / "schemas").glob("*.gschema.xml"):
+                self.assertIn(f"$srcdir/gnome/extensions/{uuid}/schemas/{schema.name}", package)
 
     def test_nodalix_features_follow_their_own_switch_and_keep_the_users_choice(self):
         script = r"""
@@ -260,12 +264,14 @@ const global = {settings: {
 const Modules = new Function('featureKeys', 'global', 'PHONE_LINK_ID', 'managesModule', definition)(
     featureKeys, global, 'phone@x', () => true);
 function settings(values = {}) {
-    const defaults = {'shake-pointer': true, 'web-search': true, migrated: false};
+    const defaults = {'shake-pointer': true, 'web-search': true, migrated: []};
     const written = {...values};
     return {
         written,
         get_boolean: key => written[key] ?? defaults[key],
+        get_strv: key => written[key] ?? defaults[key],
         set_boolean: (key, value) => { written[key] = value; },
+        set_strv: (key, value) => { written[key] = value; },
         get_user_value: key => key in written ? written[key] : null,
     };
 }
@@ -277,18 +283,26 @@ const run = features => {
     return self.selectedModules().sort();
 };
 
+const all = ['shake-pointer', 'web-search'];
+
 // First start: a module the user had disabled stays off; the choice is written once.
 let features = settings();
 assert.deepStrictEqual(run(features), ['dock@x', 'shake@x']);
-assert.deepStrictEqual(features.written, {'web-search': false, migrated: true});
+assert.deepStrictEqual(features.written, {'web-search': false, migrated: all});
 
 // Afterwards the shell's own switch decides, whatever the extension lists still say.
 listed = ['dock@x'];
-features = settings({migrated: true});
+features = settings({migrated: all});
 assert.deepStrictEqual(run(features), ['dock@x', 'search@x', 'shake@x']);
-assert.deepStrictEqual(features.written, {migrated: true});
-features = settings({migrated: true, 'shake-pointer': false});
+assert.deepStrictEqual(features.written, {migrated: all});
+features = settings({migrated: all, 'shake-pointer': false});
 assert.deepStrictEqual(run(features), ['dock@x', 'search@x']);
+
+// A feature compiled in later is migrated on its own, without revisiting the rest.
+disabled = ['shake@x', 'search@x'];
+features = settings({migrated: ['shake-pointer']});
+assert.deepStrictEqual(run(features), ['dock@x', 'shake@x']);
+assert.deepStrictEqual(features.written, {'web-search': false, migrated: all});
 
 // A switch the user already set is not overwritten by the migration.
 disabled = ['search@x'];

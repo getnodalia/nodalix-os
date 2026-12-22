@@ -129,8 +129,9 @@ real**, y revisar a la vista el modo claro y el de alto contraste.
 
 ### Funciones compiladas en la shell (0.8.0, fase 3)
 
-Tres funciones propias ya no se cargan como extensiones: agitar para encontrar
-el puntero, el fin del cursor de apertura y la búsqueda web. Sus fuentes siguen
+Cuatro funciones propias ya no se cargan como extensiones: agitar para encontrar
+el puntero, el fin del cursor de apertura, la búsqueda web y el mosaico
+automático. Sus fuentes siguen
 en `gnome/extensions/<id>/` (el paquete de GNOME estándar las sigue instalando
 como extensiones) y `tools/prepare-nodalix-shell.py` las compila en
 `nodalix/features/` dentro de la shell. La lista está en `modules.json`
@@ -141,7 +142,15 @@ Cada una tiene un interruptor en el esquema `os.nodalix.shell`:
 ```bash
 gsettings set os.nodalix.shell shake-pointer false
 gsettings set os.nodalix.shell web-search true
+gsettings set os.nodalix.shell auto-tiling false
 ```
+
+El interruptor del mosaico decide si aparece en los ajustes rápidos. Sus ajustes
+(activado, hueco, máximo de ventanas y atajos) siguen en
+`com.nodalix.shell.extensions.autotiling`, que el paquete de la shell instala
+para todo el sistema. La vista previa al arrastrar usa el color de acento y el
+radio de ventana de NDL, y se desliza entre destinos salvo con las animaciones
+desactivadas.
 
 La primera vez, una función que el usuario tuviera desactivada como extensión
 (`disabled-extensions`) queda apagada. Las listas de extensiones no se tocan,
