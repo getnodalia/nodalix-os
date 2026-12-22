@@ -49,6 +49,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.find-next", &["<Control>g"]),
     ("win.find-previous", &["<Control><Shift>g"]),
     ("win.goto", &["<Control>l"]),
+    ("win.palette", &["<Control><Shift>p"]),
     (
         "win.zoom-in",
         &["<Control>plus", "<Control>equal", "<Control>KP_Add"],

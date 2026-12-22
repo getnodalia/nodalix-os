@@ -63,6 +63,7 @@ const ACCELS: &[(&str, &[&str])] = &[
         "win.previous-tab",
         &["<Control>Page_Up", "<Control><Shift>Tab"],
     ),
+    ("win.palette", &["<Control><Shift>p"]),
     ("win.preferences", &["<Control>comma"]),
     ("win.shortcuts", &["<Control>question"]),
     ("win.tab-1", &["<Alt>1"]),

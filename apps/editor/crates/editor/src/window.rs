@@ -274,6 +274,21 @@ impl EditorWindow {
         self.documents().iter().filter_map(|d| d.number()).collect()
     }
 
+    /// What the command palette offers, with the open tabs to jump to.
+    fn commands(&self) -> Vec<nodalix_ui::Command> {
+        let mut commands: Vec<_> = COMMANDS
+            .iter()
+            .map(|(label, action)| nodalix_ui::Command::new(tr(label), *action))
+            .collect();
+        for (at, document) in self.documents().iter().take(9).enumerate() {
+            commands.push(nodalix_ui::Command::new(
+                format!("{}: {}", tr("Go to tab"), document.name()),
+                format!("win.tab-{}", at + 1),
+            ));
+        }
+        commands
+    }
+
     /// The files open now; after closing, those that were.
     pub fn files(&self) -> Vec<PathBuf> {
         let open: Vec<PathBuf> = self.documents().iter().filter_map(|d| d.file()).collect();
@@ -487,6 +502,9 @@ impl EditorWindow {
         self.action("zoom-in", |t| t.zoom(t.size.get() + 1));
         self.action("zoom-out", |t| t.zoom(t.size.get().saturating_sub(1)));
         self.action("zoom-reset", |t| t.zoom(DEFAULT_SIZE));
+        self.action("palette", |t| {
+            nodalix_ui::palette(&t.window, tr, t.commands());
+        });
         self.action("shortcuts", |t| prefs::shortcuts(&t.window));
         self.action("about", |t| prefs::about(&t.window));
         // The find button toggles the bar of the file showing; Ctrl+F opens it.
@@ -547,6 +565,33 @@ fn wrap_mode(on: bool) -> gtk::WrapMode {
     }
 }
 
+/// The command palette's list: `(name, action)`.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("New tab", "win.new-tab"),
+    ("New window", "win.new-window"),
+    ("Open…", "win.open"),
+    ("Save", "win.save"),
+    ("Save as…", "win.save-as"),
+    ("Close tab", "win.close-tab"),
+    ("Reopen closed tab", "win.reopen-tab"),
+    ("Next tab", "win.next-tab"),
+    ("Previous tab", "win.previous-tab"),
+    ("Find", "win.find"),
+    ("Find and replace", "win.replace"),
+    ("Next match", "win.find-next"),
+    ("Previous match", "win.find-previous"),
+    ("Go to line", "win.goto"),
+    ("Wrap lines", "win.wrap"),
+    ("Line numbers", "win.line-numbers"),
+    ("Reopen files on start", "app.restore"),
+    ("Zoom in", "win.zoom-in"),
+    ("Zoom out", "win.zoom-out"),
+    ("Actual size", "win.zoom-reset"),
+    ("Keyboard shortcuts", "win.shortcuts"),
+    ("About", "win.about"),
+    ("Quit", "app.quit"),
+];
+
 fn menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let section = |lines: &[(&str, &str, &str)]| {
@@ -600,6 +645,11 @@ fn menu() -> gio::Menu {
     menu.append_section(
         None,
         &section(&[
+            (
+                tr("Command palette"),
+                "win.palette",
+                "system-search-symbolic",
+            ),
             (
                 tr("Keyboard shortcuts"),
                 "win.shortcuts",

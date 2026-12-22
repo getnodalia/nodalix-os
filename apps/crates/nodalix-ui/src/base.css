@@ -117,3 +117,16 @@ popover:focus-within > contents {
 .nodalix-appear {
   animation: nodalix-appear 160ms ease-out;
 }
+
+.nodalix-palette {
+  padding: 12px;
+}
+
+.nodalix-palette-list {
+  background: transparent;
+}
+
+.nodalix-palette-list row {
+  padding: 8px 12px;
+  border-radius: 8px;
+}

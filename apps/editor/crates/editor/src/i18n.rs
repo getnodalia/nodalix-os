@@ -9,6 +9,7 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ("Next tab", "Pestaña siguiente"),
     ("Previous tab", "Pestaña anterior"),
     ("Tabs", "Pestañas"),
+    ("Go to tab", "Ir a la pestaña"),
     ("Quit", "Salir"),
     ("Reopen files on start", "Reabrir archivos al iniciar"),
     ("Find and replace", "Buscar y reemplazar"),
