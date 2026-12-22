@@ -150,7 +150,17 @@ def write_systemd_boot_entry(kernel: str) -> str:
     content = re.sub(r"^linux\s+\S+", f"linux /vmlinuz-{kernel}", content, flags=re.MULTILINE)
     content = re.sub(r"^initrd\s+/initramfs-linux\.img$", f"initrd /initramfs-{kernel}.img", content, flags=re.MULTILINE)
     content = polish_boot_entry(content)
-    target.write_text(content, encoding="utf-8")
+    # pacman reports success even when the initramfs hook fails. Never make an
+    # entry the default unless everything it loads is really there.
+    for name in (f"vmlinuz-{kernel}", f"initramfs-{kernel}.img"):
+        image = Path(f"/boot/{name}")
+        if not image.is_file() or not image.stat().st_size:
+            raise SystemExit(f"/boot/{name} is missing or empty; the boot default was not changed")
+    if not re.search(rf"^initrd\s+/initramfs-{re.escape(kernel)}\.img$", content, re.MULTILINE):
+        raise SystemExit(f"{source.name} does not load a standard initramfs; the boot default was not changed")
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(content, encoding="utf-8")
+    os.replace(temporary, target)
 
     kernel_cmdline = Path("/etc/kernel/cmdline")
     if kernel_cmdline.exists():

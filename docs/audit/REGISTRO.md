@@ -49,6 +49,8 @@ que no termine frenaría los módulos siguientes (P3, sin reproducir).
 | U8 | P3 | Una descarga interrumpida abortaba la actualización sin reintentar | Corregido (3 intentos), con prueba |
 | U9 | P3 | El aviso de pacman ocupado no mencionaba el bloqueo huérfano tras un apagado | Corregido (no se borra solo) |
 
+| K1 | P1 | `nodalix-hardware-profile apply` fijaba el kernel optimizado como arranque predeterminado sin comprobar que existiera su initramfs; si el hook de mkinitcpio fallaba, el equipo quedaba apuntando a una entrada que no arranca | Corregido, con prueba |
+
 ## Pendiente de auditar
 
 Actualizador: reanudación tras un
