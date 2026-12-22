@@ -16,4 +16,5 @@ pub mod places;
 pub mod recent;
 pub mod servers;
 pub mod settings;
+pub mod tabs;
 pub mod trash;

@@ -155,7 +155,7 @@ panel=Gio.Settings.new_full(source.lookup('org.gnome.shell.extensions.blur-my-sh
 assert panel.get_boolean('blur')
 video_preferences=Gio.Settings.new('io.github.jeffshee.hanabi-extension')
 assert video_preferences.get_boolean('enable-va') and not video_preferences.get_boolean('prefer-clappersink')
-assert Path.home().joinpath('.config/xdg-terminals.list').read_text().strip()=='com.mitchellh.ghostty.desktop'
+assert Path.home().joinpath('.config/xdg-terminals.list').read_text().strip()=='os.nodalix.Terminal.desktop'
 print('GNOME profile, official blur schemas, native panel blur, shortcuts and repeated user migration passed')
 deadline=time.monotonic()+90
 while time.monotonic()<deadline:

@@ -451,21 +451,21 @@ assert result[0],result
                     assert focus=='sloppy',focus
                     terminal_program=home/'terminal-fixture.py'
                     terminal_program.write_text("import signal,sys\nfrom pathlib import Path\np=Path("+repr(str(home))+ ")\nsignal.signal(signal.SIGINT,lambda *_:(p/'interrupt-received').write_text('yes'))\nprint('Nodalix terminal QA ready',flush=True)\nfor line in sys.stdin:\n (p/'terminal-input').write_text(line)\n")
-                    terminal=subprocess.Popen(['ghostty','--confirm-close-surface=false','--keybind=shift+insert=paste_from_clipboard','--title=Nodalix Terminal QA',
-                        '-e',sys.executable,'-u',str(terminal_program)],env=env,stdout=log,stderr=log)
+                    terminal=subprocess.Popen(['nodalix-terminal','--title=Nodalix Terminal QA',
+                        '--',sys.executable,'-u',str(terminal_program)],env=env,stdout=log,stderr=log)
                     try:
                         for attempt in range(100):
                             if evaluate("global.get_window_actors().some(a=>a.meta_window.get_title()==='Nodalix Terminal QA')"):break
                             time.sleep(.05)
-                        else:raise AssertionError('Real Ghostty did not map in the private Wayland session')
+                        else:raise AssertionError('Real Nodalix Terminal did not map in the private Wayland session')
                         gtk=evaluate("(() => {const w=global.get_window_actors().find(a=>a.meta_window.get_title()==='Nodalix Terminal QA').meta_window;return [w.get_gtk_unique_bus_name(),w.get_gtk_window_object_path(),w.get_gtk_application_object_path()];})()")
                         actions={}
                         for label,path in zip(('window','application'),gtk[1:]):
                             result=bus.call_sync(gtk[0],path,'org.gtk.Actions','DescribeAll',None,None,Gio.DBusCallFlags.NONE,2000,None).unpack()[0]
                             actions[label]={name:value[0] for name,value in result.items()}
-                        (args.evidence/'ghostty-actions.json').write_text(json.dumps(actions,indent=2))
+                        (args.evidence/'terminal-actions.json').write_text(json.dumps(actions,indent=2))
                         time.sleep(.3);keys(ord('c'));time.sleep(.4)
-                        assert not (home/'interrupt-received').exists(),'Super+C sent SIGINT to Ghostty'
+                        assert not (home/'interrupt-received').exists(),'Super+C sent SIGINT to the terminal'
                         action('prepare-copy');time.sleep(.3);keys(ord('c'));time.sleep(.3)
                         evaluate("global.get_window_actors().find(a=>a.meta_window.get_title()==='Nodalix Terminal QA').meta_window.activate(global.get_current_time()); true")
                         time.sleep(.3);keys(ord('v'));time.sleep(1);keys(0xff0d,());time.sleep(.4)
@@ -499,8 +499,8 @@ assert result[0],result
                     captures=list(home.rglob('Screenshot*.png'))+list(home.rglob('Captura*.png'))
                     assert captures,'Native full-screen shortcut did not save a capture'
                     (args.evidence/'shortcuts.json').write_text(json.dumps({'real_gtk_super_copy_paste':True,
-                        'real_ghostty_super_paste':True,'super_copy_preserves_terminal_process':True,'ctrl_c_still_sends_sigint':True,
-                        'ghostty_super_q_closes_window_with_two_tabs':True,
+                        'real_terminal_super_paste':True,'super_copy_preserves_terminal_process':True,'ctrl_c_still_sends_sigint':True,
+                        'terminal_super_q_closes_window_with_two_tabs':True,
                         'focus_mode':focus,'area_capture_ui':True,'full_screen_capture_saved':True},indent=2))
                 finally:
                     entry.terminate();entry.wait(timeout=5)

@@ -53,11 +53,15 @@ string without a translation.
 
 All of them are packaged by `packaging/nodalix-native-apps/`, one package per app, and are part of
 the release set (`release/components.json`), the session (`nodalix-gnome`) and the ISO. Settings,
-System Monitor and Archivador take the place of their GNOME packages. Terminal, Vista, Calculator,
-Text Editor, Screenshot, Calendar, Reminders, Notes, Weather and Maps are installed beside theirs.
-Vista (pictures, PDFs, video, audio) and Text Editor (text and code) are the system's default for
-those types, in `/etc/xdg/mimeapps.list`; Calendar is the default for `.ics` files and Maps for
-`geo:` links. What a person picks in Settings wins over it. The default terminal is still the one
-`xdg-terminals.list` names.
+System Monitor and Archivador take the place of their GNOME packages. Terminal, Vista, Calculator
+and Text Editor replace Console, Papers, Loupe, Showtime, Sushi, GNOME Calculator and GNOME Text
+Editor: new installs do not ship them, and an upgrade removes them once, at the first boot
+(`nodalix-retire-replaced-apps`), keeping any that another package still needs. A person can
+install them again. Vista (pictures, PDFs, video, audio) and
+Text Editor (text and code) are the system's default for those types, in `/etc/xdg/mimeapps.list`;
+what a person picks in Settings wins over it. Terminal is the default terminal, through
+`xdg-terminals.list`, the keyboard's calculator key opens Calculator and Print opens Screenshot.
+Calendar, Reminders, Notes, Weather and Maps are installed beside their GNOME counterparts;
+Calendar is the default for `.ics` files and Maps for `geo:` links.
 
 To try them as installed apps from a checkout: `tools/install-native-apps-local.sh`.

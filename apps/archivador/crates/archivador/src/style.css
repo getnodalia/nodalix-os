@@ -235,3 +235,29 @@ ndl-dialog .ndl-alert-text entry {
   outline: var(--ndl-border-width-thin) solid var(--ndl-color-accent-default);
   outline-offset: -1px;
 }
+
+/* The strip of tabs, shown from the second one on. */
+.archivador-tabs { padding: 0; }
+.archivador-tab {
+  min-height: 28px;
+  padding: 0 var(--ndl-space-xs) 0 var(--ndl-space-md);
+  border-radius: var(--ndl-component-control-radius);
+  color: var(--ndl-color-text-secondary);
+}
+.archivador-tab:hover { background-color: var(--ndl-color-control-bg-hover); }
+.archivador-tab.active {
+  background-color: var(--ndl-color-control-bg);
+  color: var(--ndl-color-text-primary);
+}
+.archivador-tab label { font-weight: var(--ndl-font-weight-medium); }
+.archivador-tab button {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  opacity: 0;
+}
+.archivador-tab:hover button, .archivador-tab.active button { opacity: 1; }
+
+/* Side by side, the pane that is not in use steps back. */
+.archivador-pane.inactive .archivador-pathbar,
+.archivador-pane.inactive .archivador-status { opacity: 0.5; }

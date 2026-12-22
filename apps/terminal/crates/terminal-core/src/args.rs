@@ -148,4 +148,25 @@ mod tests {
         assert_eq!(l.title.as_deref(), Some("Logs"));
         assert!(l.new_tab);
     }
+
+    /// `xdg-terminal-exec` passes every option the desktop entry declares, so an entry that
+    /// declares one we do not have makes the launch fail.
+    #[test]
+    fn the_desktop_entry_only_advertises_options_we_accept() {
+        let entry = include_str!("../../../data/os.nodalix.Terminal.desktop");
+        let options: Vec<&str> = entry
+            .lines()
+            .filter(|line| line.starts_with("X-TerminalArg"))
+            .filter_map(|line| line.split_once('=').map(|(_, option)| option))
+            .collect();
+        assert!(!options.is_empty());
+        for option in options {
+            let words = match option {
+                "-e" => vec!["-e".to_string(), "true".to_string()],
+                joined if joined.ends_with('=') => vec![format!("{joined}value")],
+                split => vec![split.to_string(), "value".to_string()],
+            };
+            assert!(parse_args(words).is_ok(), "{option} is not accepted");
+        }
+    }
 }

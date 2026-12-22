@@ -184,10 +184,19 @@ const SECTIONS: &[nodalix_ui::Section] = &[
         &[
             ("New tab", "<Control><Shift>t"),
             ("New window", "<Control><Shift>n"),
-            ("Close tab", "<Control><Shift>w"),
             ("Next tab", "<Control>Page_Down"),
             ("Previous tab", "<Control>Page_Up"),
             ("Go to tab", "<Alt>1"),
+        ],
+    ),
+    (
+        "Splits",
+        &[
+            ("Split right", "<Control><Shift>o"),
+            ("Split down", "<Control><Shift>e"),
+            ("Go to split", "<Control><Shift>Right"),
+            ("Enlarge split", "<Control><Shift>Return"),
+            ("Close split or tab", "<Control><Shift>w"),
         ],
     ),
     (
@@ -202,6 +211,7 @@ const SECTIONS: &[nodalix_ui::Section] = &[
     (
         "View",
         &[
+            ("Fullscreen", "F11"),
             ("Zoom in", "<Control>plus"),
             ("Zoom out", "<Control>minus"),
             ("Reset zoom", "<Control>0"),

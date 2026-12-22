@@ -1,4 +1,5 @@
-//! A window: a sidebar of places beside the folder that is open.
+//! A folder as a pane of a window: its header, its files, and the sidebar of places that goes
+//! with it.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -19,12 +20,13 @@ use nodalia_gtk as ndl;
 use crate::columns::{Columns, Options};
 use crate::customize;
 use crate::dialogs;
-use crate::i18n::{fmt, items, tr};
+use crate::i18n::{chosen, fmt, found, items, tr};
 use crate::items::{self as look, ContextMenu, Hooks, SPRING};
 use crate::object::FileObject;
 use crate::properties;
 use crate::share;
 use crate::transfer;
+use crate::window::Window;
 
 /// The place that stands for the trash in the history and in the sidebar.
 /// The sidebar row a drag is over, and the timer that opens it.
@@ -36,13 +38,6 @@ pub const RECENT: &str = "recent:///";
 const CONNECT: &str = "action:connect-server";
 /// What a row's name starts with when it is a server that is not mounted: its address follows.
 const SERVER: &str = "server:";
-
-thread_local! {
-    /// The open windows. Their widgets only hold weak references to the browser, so this is what
-    /// keeps one alive until its window closes.
-    static OPEN: RefCell<Vec<Rc<Browser>>> = const { RefCell::new(Vec::new()) };
-
-}
 
 struct State {
     history: History,
@@ -68,7 +63,18 @@ struct PathItem {
 
 pub struct Browser {
     window: ndl::ApplicationWindow,
+    /// The window's tabs, which this pane is one of.
+    host: Weak<Window>,
     toasts: ndl::ToastOverlay,
+    /// The header of the files and the header of the sidebar, which take turns with the window
+    /// buttons.
+    header: ndl::HeaderBar,
+    sidebar_header: ndl::HeaderBar,
+    sidebar_view: ndl::ToolbarView,
+    /// The `win.` actions, which act on this pane.
+    actions: gio::SimpleActionGroup,
+    /// Handlers on objects that outlive the pane, undone when it goes.
+    handlers: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
     store: gio::ListStore,
     selection: gtk::MultiSelection,
     list_view: gtk::ListView,
@@ -110,6 +116,28 @@ pub struct Browser {
     /// What was selected when the button went down on a file, before the list could narrow it to
     /// that file. A drag that starts on one of these carries all of them.
     pressed: RefCell<Vec<PathBuf>>,
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        for (object, handler) in self.handlers.take() {
+            object.disconnect(handler);
+        }
+    }
+}
+
+/// The name a folder goes by.
+fn title_of(dir: &Path) -> String {
+    if is_trash(dir) {
+        tr("Trash").to_owned()
+    } else if is_recent(dir) {
+        tr("Recent").to_owned()
+    } else if dir == crate::home() {
+        tr("Home").to_owned()
+    } else {
+        dir.file_name()
+            .map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned())
+    }
 }
 
 fn trash() -> Trash {
@@ -309,14 +337,10 @@ fn sort_from_name(name: &str) -> SortKey {
 }
 
 impl Browser {
-    pub fn new(app: &gtk::Application, start: PathBuf) -> Rc<Self> {
+    pub fn new(window: &ndl::ApplicationWindow, host: Weak<Window>, start: PathBuf) -> Rc<Self> {
         let settings = load_settings();
         apply_appearance(settings.appearance);
-        let window = ndl::ApplicationWindow::new(app);
-        window.set_title(Some(tr("Files")));
-        window.set_default_size(1100, 720);
-        window.set_size_request(560, 360);
-        window.set_icon_name(Some("os.nodalix.Archivador"));
+        let window = window.clone();
 
         let store = gio::ListStore::new::<FileObject>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
@@ -371,7 +395,6 @@ impl Browser {
         let search_bar = gtk::SearchBar::new();
         search_bar.set_child(Some(&search_entry));
         search_bar.connect_entry(&search_entry);
-        search_bar.set_key_capture_widget(Some(window.upcast_ref::<gtk::Widget>()));
 
         let view_button = gtk::MenuButton::new();
         let path_more = gtk::Button::with_label("…");
@@ -390,9 +413,19 @@ impl Browser {
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
 
+        let toasts = ndl::ToastOverlay::new();
+        toasts.add_css_class("archivador-pane");
+        // Typing over the files of this pane searches them.
+        search_bar.set_key_capture_widget(Some(toasts.upcast_ref::<gtk::Widget>()));
         let this = Rc::new(Self {
             window,
-            toasts: ndl::ToastOverlay::new(),
+            host,
+            toasts,
+            header: ndl::HeaderBar::new(),
+            sidebar_header: ndl::HeaderBar::new(),
+            sidebar_view: ndl::ToolbarView::new(),
+            actions: gio::SimpleActionGroup::new(),
+            handlers: RefCell::new(Vec::new()),
             store,
             selection,
             list_view,
@@ -438,32 +471,75 @@ impl Browser {
         });
         this.build();
         this.load();
-        OPEN.with(|open| open.borrow_mut().push(this.clone()));
-        let weak = this.weak();
-        this.window.connect_close_request(move |_| {
-            if let Some(this) = weak.upgrade() {
-                OPEN.with(|open| open.borrow_mut().retain(|b| !Rc::ptr_eq(b, &this)));
-            }
-            glib::Propagation::Proceed
-        });
         this
     }
 
-    pub fn present(&self) {
-        self.window.present();
+    /// The pane's own widget: header, files and status line.
+    pub fn root(&self) -> &ndl::ToastOverlay {
+        &self.toasts
+    }
+
+    /// The places that go with this pane, shown when it is the first of its tab.
+    pub fn sidebar(&self) -> &ndl::ToolbarView {
+        &self.sidebar_view
+    }
+
+    pub fn actions(&self) -> &gio::SimpleActionGroup {
+        &self.actions
+    }
+
+    pub fn current_dir(&self) -> PathBuf {
+        self.state.borrow().history.current().to_path_buf()
+    }
+
+    /// What the tab and the window are called after.
+    pub fn title(&self) -> String {
+        title_of(&self.current_dir())
+    }
+
+    /// Dims the path of the pane that the keyboard is not on, when there are two.
+    pub fn set_inactive(&self, inactive: bool) {
+        if inactive {
+            self.toasts.add_css_class("inactive");
+        } else {
+            self.toasts.remove_css_class("inactive");
+        }
+    }
+
+    pub fn set_window_buttons(&self, show: bool) {
+        self.header.set_show_start_title_buttons(show);
+        self.header.set_show_end_title_buttons(show);
+        self.sidebar_header.set_show_start_title_buttons(show);
+    }
+
+    /// Takes a preference that was changed in another pane.
+    pub fn adopt(&self, apply: &impl Fn(&mut Settings)) {
+        apply(&mut self.state.borrow_mut().settings);
+    }
+
+    /// The pane that the sidebar beside this one acts on.
+    fn target(self: &Rc<Self>) -> Rc<Self> {
+        self.host
+            .upgrade()
+            .and_then(|host| host.target(self))
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Favourites, drives or accounts changed, in every sidebar of the window.
+    fn places_changed(self: &Rc<Self>) {
+        match self.host.upgrade() {
+            Some(host) => host.places_changed(),
+            None => {
+                self.rebuild_sidebar();
+                self.sync_sidebar();
+            }
+        }
     }
 
     /// Selects `paths` once the folder has been read.
     pub fn select_after_load(self: &Rc<Self>, paths: Vec<PathBuf>) {
         self.state.borrow_mut().select = paths;
         self.reload();
-    }
-
-    /// The token of the launch that asked for this window, so the desktop gives it the focus.
-    pub fn set_startup_id(&self, id: &str) {
-        if !id.is_empty() {
-            self.window.set_startup_id(id);
-        }
     }
 
     /// Opens the properties of these files or folders over the window.
@@ -490,12 +566,11 @@ impl Browser {
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
-        let sidebar_header = ndl::HeaderBar::new();
-        sidebar_header.set_show_end_title_buttons(false);
-        sidebar_header.set_title_widget(Some(&ndl::WindowTitle::new(tr("Files"), "")));
-        let sidebar = ndl::ToolbarView::new();
-        sidebar.add_top_bar(&sidebar_header);
-        sidebar.set_content(Some(&sidebar_scroll));
+        self.sidebar_header.set_show_end_title_buttons(false);
+        self.sidebar_header
+            .set_title_widget(Some(&ndl::WindowTitle::new(tr("Files"), "")));
+        self.sidebar_view.add_top_bar(&self.sidebar_header);
+        self.sidebar_view.set_content(Some(&sidebar_scroll));
         self.rebuild_sidebar();
         {
             let this = self.weak();
@@ -522,7 +597,7 @@ impl Browser {
                     .cloned();
                 match account {
                     Some(account) if !is_mounted(&path) => this.connect_cloud(account),
-                    _ => this.navigate(path),
+                    _ => this.target().navigate(path),
                 }
             });
         }
@@ -536,14 +611,18 @@ impl Browser {
                 }
             };
             let again = rebuild.clone();
-            monitor.connect_mount_added(move |_, _| again());
+            let added = monitor.connect_mount_added(move |_, _| again());
             let again = rebuild.clone();
-            monitor.connect_mount_removed(move |_, _| again());
-            monitor.connect_mount_changed(move |_, _| rebuild());
+            let removed = monitor.connect_mount_removed(move |_, _| again());
+            let changed = monitor.connect_mount_changed(move |_, _| rebuild());
+            let volumes: glib::Object = monitor.upcast();
+            self.handlers
+                .borrow_mut()
+                .extend([added, removed, changed].map(|id| (volumes.clone(), id)));
         }
 
         // The header.
-        let header = ndl::HeaderBar::new();
+        let header = &self.header;
         let nav = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         for (icon, action, tip) in [
             ("go-previous-symbolic", "win.back", "Back"),
@@ -613,15 +692,44 @@ impl Browser {
         column.append(&self.pages);
         column.append(&self.status);
         let content = ndl::ToolbarView::new();
-        content.add_top_bar(&header);
+        content.add_top_bar(header);
         content.set_content(Some(&column));
-
-        let split = ndl::OverlaySplitView::new();
-        split.set_sidebar(Some(&sidebar));
-        split.set_content(Some(&content));
-        self.toasts.set_child(Some(&split));
-        self.window.set_content(Some(&self.toasts));
+        self.toasts.set_child(Some(&content));
+        self.toasts.insert_action_group("win", Some(&self.actions));
+        self.watch_focus();
         self.apply_view();
+    }
+
+    /// A click or the keyboard going into the pane makes it the one in use.
+    fn watch_focus(self: &Rc<Self>) {
+        let press = gtk::GestureClick::builder().button(0).build();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = self.weak();
+        press.connect_pressed(move |_, _, _, _| {
+            if let Some(this) = this.upgrade() {
+                if let Some(host) = this.host.upgrade() {
+                    host.activate(&this);
+                }
+                // A click on an empty spot moves no focus by itself, and the keyboard would stay
+                // in the other pane.
+                let inside = gtk::prelude::GtkWindowExt::focus(&this.window)
+                    .is_some_and(|w| w.is_ancestor(&this.toasts));
+                if !inside {
+                    this.focus_files();
+                }
+            }
+        });
+        self.toasts.add_controller(press);
+        let focus = gtk::EventControllerFocus::new();
+        let this = self.weak();
+        focus.connect_enter(move |_| {
+            if let Some(this) = this.upgrade() {
+                if let Some(host) = this.host.upgrade() {
+                    host.activate(&this);
+                }
+            }
+        });
+        self.toasts.add_controller(focus);
     }
 
     /// The strip above the list: Name, Modified and Size, each one sorting by itself.
@@ -676,11 +784,11 @@ impl Browser {
                 if current.sort == key {
                     let descending = !current.descending;
                     this.change(|s| s.descending = descending);
-                    this.window
+                    this.actions
                         .change_action_state("descending", &descending.to_variant());
                 } else {
                     this.change(|s| s.sort = key);
-                    this.window
+                    this.actions
                         .change_action_state("sort", &sort_name(key).to_variant());
                 }
             });
@@ -746,7 +854,7 @@ impl Browser {
         self.location.select_region(0, -1);
     }
 
-    fn focus_files(&self) {
+    pub fn focus_files(&self) {
         match self.state.borrow().settings.view {
             View::List => self.list_view.grab_focus(),
             View::Grid => self.grid_view.grab_focus(),
@@ -774,11 +882,11 @@ impl Browser {
             if self.state.borrow().search.is_empty() {
                 items(total)
             } else {
-                fmt("{} found", &items(total))
+                found(total)
             }
         } else {
             let bytes: u64 = selected.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
-            let mut text = fmt("{} selected", &items(selected.len()));
+            let mut text = chosen(selected.len());
             if bytes > 0 {
                 text = format!("{text} · {}", archivador_core::format::size(bytes));
             }
@@ -900,7 +1008,25 @@ impl Browser {
                 this.pressed.replace(kept);
             })
         };
+        let new_tab: Rc<dyn Fn(u32)> = {
+            let this = self.weak();
+            Rc::new(move |position| {
+                let Some(this) = this.upgrade() else { return };
+                let Some(folder) = this.store.item(position).and_downcast::<FileObject>() else {
+                    return;
+                };
+                let entry = folder.entry();
+                if let (true, false, Some(host)) = (
+                    entry.is_dir,
+                    is_trash(&this.current_dir()),
+                    this.host.upgrade(),
+                ) {
+                    host.add_tab(entry.path);
+                }
+            })
+        };
         let hooks = Hooks {
+            new_tab,
             press,
             menu,
             drag_paths,
@@ -1009,7 +1135,7 @@ impl Browser {
                             timer.take();
                         }
                         if let Some(this) = again.upgrade() {
-                            this.navigate(path);
+                            this.target().navigate(path);
                         }
                     })
                 });
@@ -1043,11 +1169,15 @@ impl Browser {
         self.sidebar.add_controller(target);
 
         let this = self.weak();
-        self.window.clipboard().connect_changed(move |_| {
+        let clipboard = self.window.clipboard();
+        let changed = clipboard.connect_changed(move |_| {
             if let Some(this) = this.upgrade() {
                 this.update_actions();
             }
         });
+        self.handlers
+            .borrow_mut()
+            .push((clipboard.upcast(), changed));
 
         let activate = {
             let this = self.weak();
@@ -1119,6 +1249,14 @@ impl Browser {
         toggles.append(Some(tr("Reverse order")), Some("win.descending"));
         toggles.append(Some(tr("Show hidden files")), Some("win.show-hidden"));
         menu.append_section(None, &toggles);
+        let tabs = gio::Menu::new();
+        tabs.append_item(&ndl::menu_item(
+            tr("New tab"),
+            "tabs.new",
+            "list-add-symbolic",
+        ));
+        tabs.append(Some(tr("Split view")), Some("tabs.split"));
+        menu.append_section(None, &tabs);
         let more = gio::Menu::new();
         more.append_item(&ndl::menu_item(
             tr("New folder"),
@@ -1197,6 +1335,13 @@ impl Browser {
         }
         if on_files {
             section.append_item(&item(tr("Open"), "win.open", "document-open-symbolic"));
+            if self.selected_folder().is_some() {
+                section.append_item(&item(
+                    tr("Open in new tab"),
+                    "win.open-in-tab",
+                    "tab-new-symbolic",
+                ));
+            }
             section.append_item(&item(tr("Preview"), "win.preview", "view-reveal-symbolic"));
             section.append_item(&item(
                 tr("Open With…"),
@@ -1321,8 +1466,7 @@ impl Browser {
             bookmarks::add(list, &folder)
         };
         save_bookmarks(&list);
-        self.rebuild_sidebar();
-        self.sync_sidebar();
+        self.places_changed();
     }
 
     fn popup(&self, parent: &gtk::Widget, x: f64, y: f64, on_files: bool) {
@@ -1354,7 +1498,7 @@ impl Browser {
                 run(&this);
             }
         });
-        self.window.add_action(&action);
+        self.actions.add_action(&action);
     }
 
     fn build_actions(self: &Rc<Self>) {
@@ -1393,6 +1537,11 @@ impl Browser {
                 t.open(&entry);
             }
         });
+        self.action("open-in-tab", |t| {
+            if let (Some(folder), Some(host)) = (t.selected_folder(), t.host.upgrade()) {
+                host.add_tab(folder);
+            }
+        });
         self.action("preview", |t| t.preview());
         self.install_preview_key();
         self.action("new-folder", Self::new_folder);
@@ -1428,7 +1577,11 @@ impl Browser {
         });
         self.action("search", |t| t.search_bar.set_search_mode(true));
         self.action("location", |t| t.show_location());
-        self.action("close", |t| t.window.close());
+        self.action("close", |t| {
+            if let Some(host) = t.host.upgrade() {
+                host.close_current();
+            }
+        });
         let view = gio::SimpleAction::new_stateful(
             "view",
             Some(glib::VariantTy::STRING),
@@ -1453,7 +1606,7 @@ impl Browser {
             // The folder may be empty, which the views show differently.
             this.repopulate();
         });
-        self.window.add_action(&view);
+        self.actions.add_action(&view);
         self.action("preferences", |t| t.preferences());
         self.action("about", |t| {
             ndl::AboutDialog::builder()
@@ -1484,7 +1637,7 @@ impl Browser {
             action.set_state(&name.to_variant());
             this.change(|s| s.sort = sort_from_name(&name));
         });
-        self.window.add_action(&sort);
+        self.actions.add_action(&sort);
         for (name, value, apply) in [
             (
                 "descending",
@@ -1509,7 +1662,7 @@ impl Browser {
                     this.change(|s| apply(s, on));
                 }
             });
-            self.window.add_action(&action);
+            self.actions.add_action(&action);
         }
     }
 
@@ -1525,7 +1678,7 @@ impl Browser {
 
     fn set_enabled(&self, name: &str, enabled: bool) {
         if let Some(action) = self
-            .window
+            .actions
             .lookup_action(name)
             .and_downcast::<gio::SimpleAction>()
         {
@@ -1555,6 +1708,7 @@ impl Browser {
         self.set_enabled("up", can_up);
         self.set_enabled("open", some && !in_trash);
         self.set_enabled("open-with", selected == 1 && !in_trash);
+        self.set_enabled("open-in-tab", self.selected_folder().is_some());
         self.set_enabled("preview", some && !in_trash);
         self.set_enabled("properties", some && !in_trash);
         self.set_enabled("copy", some && !in_trash);
@@ -1609,6 +1763,9 @@ impl Browser {
             };
             this.state.borrow_mut().settings.appearance = value;
             this.save();
+            if let Some(host) = this.host.upgrade() {
+                host.share_settings(|s| s.appearance = value);
+            }
             apply_appearance(value);
         });
         style.add(&appearance);
@@ -1625,7 +1782,7 @@ impl Browser {
         view.connect_selected_notify(move |row| {
             let Some(this) = this.upgrade() else { return };
             let name = ["list", "grid", "columns"][(row.selected() as usize).min(2)];
-            if let Some(action) = this.window.lookup_action("view") {
+            if let Some(action) = this.actions.lookup_action("view") {
                 action.activate(Some(&name.to_variant()));
             }
         });
@@ -1642,10 +1799,13 @@ impl Browser {
         let this = self.weak();
         root.connect_active_notify(move |row| {
             let Some(this) = this.upgrade() else { return };
-            this.state.borrow_mut().settings.show_root = row.is_active();
+            let show = row.is_active();
+            this.state.borrow_mut().settings.show_root = show;
             this.save();
-            this.rebuild_sidebar();
-            this.sync_sidebar();
+            if let Some(host) = this.host.upgrade() {
+                host.share_settings(|s| s.show_root = show);
+            }
+            this.places_changed();
         });
         sidebar.add(&root);
 
@@ -1727,10 +1887,6 @@ impl Browser {
         self.toasts.add_toast(ndl::Toast::new(message));
     }
 
-    fn current_dir(&self) -> PathBuf {
-        self.state.borrow().history.current().to_path_buf()
-    }
-
     // ----- going places --------------------------------------------------------------------
 
     fn go(self: &Rc<Self>, step: impl FnOnce(&mut History) -> Option<PathBuf>) {
@@ -1809,7 +1965,7 @@ impl Browser {
             let typing = gtk::prelude::GtkWindowExt::focus(&this.window)
                 .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::TextView>());
             let enabled = this
-                .window
+                .actions
                 .lookup_action("preview")
                 .and_downcast::<gio::SimpleAction>()
                 .is_some_and(|a| a.is_enabled());
@@ -1819,7 +1975,7 @@ impl Browser {
             this.preview();
             glib::Propagation::Stop
         });
-        self.window.add_controller(keys);
+        self.toasts.add_controller(keys);
     }
 
     fn open(self: &Rc<Self>, entry: &Entry) {
@@ -1856,10 +2012,12 @@ impl Browser {
         }
         self.read(&dir);
         self.watch(&dir);
-        self.show_title(&dir);
         self.rebuild_path_bar(&dir);
         self.sync_sidebar();
         self.update_actions();
+        if let Some(host) = self.host.upgrade() {
+            host.changed(self);
+        }
     }
 
     /// Reads the folder again, keeping what is selected.
@@ -1871,6 +2029,9 @@ impl Browser {
         }
         self.read(&dir);
         self.sync_sidebar();
+        if let Some(host) = self.host.upgrade() {
+            host.changed(self);
+        }
     }
 
     fn read(self: &Rc<Self>, dir: &Path) {
@@ -2203,7 +2364,7 @@ impl Browser {
             View::Columns => "view-columns-symbolic",
         });
         if let Some(action) = self
-            .window
+            .actions
             .lookup_action("view")
             .and_downcast::<gio::SimpleAction>()
         {
@@ -2218,20 +2379,6 @@ impl Browser {
     }
 
     // ----- the chrome around the folder ----------------------------------------------------
-
-    fn show_title(&self, dir: &Path) {
-        let title = if is_trash(dir) {
-            tr("Trash").to_owned()
-        } else if is_recent(dir) {
-            tr("Recent").to_owned()
-        } else if dir == crate::home() {
-            tr("Home").to_owned()
-        } else {
-            dir.file_name()
-                .map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned())
-        };
-        self.window.set_title(Some(&title));
-    }
 
     fn rebuild_path_bar(self: &Rc<Self>, dir: &Path) {
         while let Some(child) = self.path_bar.first_child() {
@@ -2346,7 +2493,7 @@ impl Browser {
     }
 
     /// Places, drives and the trash.
-    fn rebuild_sidebar(self: &Rc<Self>) {
+    pub fn rebuild_sidebar(self: &Rc<Self>) {
         while let Some(row) = self.sidebar.row_at_index(0) {
             self.sidebar.remove(&row);
         }
@@ -2522,8 +2669,8 @@ impl Browser {
             match (mounted, file.path(), result) {
                 (true, Some(path), _) => {
                     save_servers(&servers::remember(&load_servers(), &uri));
-                    this.rebuild_sidebar();
-                    this.navigate(path);
+                    this.places_changed();
+                    this.target().navigate(path);
                 }
                 (true, None, _) => this.toast(&fmt("Can't browse {}", &name)),
                 // The user closed the password box: nothing went wrong.
@@ -2554,8 +2701,7 @@ impl Browser {
         button.connect_clicked(move |_| {
             save_bookmarks(&bookmarks::remove(load_bookmarks(), &path));
             if let Some(this) = this.upgrade() {
-                this.rebuild_sidebar();
-                this.sync_sidebar();
+                this.places_changed();
             }
         });
         content.append(&button);
@@ -2575,8 +2721,8 @@ impl Browser {
             let point = account.mount_point(&crate::home());
             match result {
                 Ok(Ok(())) if is_mounted(&point) => {
-                    this.rebuild_sidebar();
-                    this.navigate(point);
+                    this.places_changed();
+                    this.target().navigate(point);
                 }
                 Ok(Ok(())) => {
                     this.toast(&fmt("Can't connect {}", &account.name));
@@ -2608,8 +2754,8 @@ impl Browser {
             let Some(strong) = this.upgrade() else { return };
             // Leave the mount before it goes, or the window is left showing a folder that is gone.
             let point = account.mount_point(&crate::home());
-            if strong.current_dir().starts_with(&point) {
-                strong.navigate(crate::home());
+            if let Some(host) = strong.host.upgrade() {
+                host.leave(&point);
             }
             strong.working(true);
             glib::spawn_future_local(async move {
@@ -2623,8 +2769,7 @@ impl Browser {
                         fmt("Can't disconnect {}", &account.name)
                     ));
                 }
-                this.rebuild_sidebar();
-                this.sync_sidebar();
+                this.places_changed();
             });
         });
         content.append(&button);
@@ -2664,11 +2809,16 @@ impl Browser {
     }
 
     /// Highlights the sidebar row that is the folder we are in.
-    fn sync_sidebar(&self) {
+    pub fn sync_sidebar(&self) {
         if self.syncing.replace(true) {
             return;
         }
-        let dir = self.current_dir();
+        // Beside two panes, the sidebar marks where the one in use is.
+        let dir = self
+            .host
+            .upgrade()
+            .and_then(|host| host.target(self))
+            .map_or_else(|| self.current_dir(), |pane| pane.current_dir());
         let wanted = dir.to_string_lossy().into_owned();
         self.sidebar.unselect_all();
         for i in 0.. {

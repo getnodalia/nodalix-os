@@ -16,13 +16,14 @@ mod share;
 mod thumbnailers;
 mod thumbs;
 mod transfer;
+mod window;
 
 use std::path::PathBuf;
 
 use ndl::gtk::{self, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
 
-use crate::browser::Browser;
+use crate::window::Window;
 
 const APP_ID: &str = "os.nodalix.Archivador";
 const STYLE: &str = include_str!("style.css");
@@ -45,6 +46,11 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.trash", &["Delete"]),
     ("win.delete", &["<Shift>Delete"]),
     ("win.open", &["<Ctrl>o"]),
+    ("win.open-in-tab", &["<Ctrl>Return"]),
+    ("tabs.new", &["<Ctrl>t"]),
+    ("tabs.next", &["<Ctrl>Tab", "<Ctrl>Page_Down"]),
+    ("tabs.previous", &["<Ctrl><Shift>Tab", "<Ctrl>Page_Up"]),
+    ("tabs.split", &["F3"]),
     ("win.properties", &["<Alt>Return"]),
     ("win.search", &["<Ctrl>f"]),
     ("win.location", &["<Ctrl>l"]),
@@ -79,7 +85,7 @@ fn main() -> glib::ExitCode {
         if let Some(window) = app.active_window() {
             window.present();
         } else {
-            Browser::new(app, home()).present();
+            Window::new(app, home()).present();
         }
     });
     // `nodalix-archivador /some/folder`, `--select file`, `--new-window`, `--quit`: the
@@ -91,11 +97,11 @@ fn main() -> glib::ExitCode {
         for file in files {
             let Some(path) = file.path() else { continue };
             if path.is_dir() {
-                Browser::new(app, path).present();
+                Window::new(app, path).present();
             } else if let Some(parent) = path.parent() {
-                let browser = Browser::new(app, parent.to_path_buf());
-                browser.select_after_load(vec![path]);
-                browser.present();
+                let window = Window::new(app, parent.to_path_buf());
+                window.select_after_load(vec![path]);
+                window.present();
             }
         }
     });

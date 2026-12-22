@@ -17,6 +17,75 @@ def desktop_available(desktop):
         return False
 
 
+def prefer_nodalix_terminal(config, available=None):
+    """List Nodalix Terminal for xdg-terminal-exec unless the person listed something else.
+
+    Returns False while the terminal is not installed, so the caller can try again later.
+    """
+    if not (available or desktop_available)('os.nodalix.Terminal.desktop'):
+        return False
+    chosen = config/'xdg-terminals.list'
+    if chosen.is_symlink():
+        return True
+    # Up to 0.7 Nodalix wrote exactly this line itself; anything else is the person's choice.
+    if not chosen.exists() or chosen.read_bytes() == b'com.mitchellh.ghostty.desktop\n':
+        config.mkdir(parents=True, exist_ok=True)
+        chosen.write_text('os.nodalix.Terminal.desktop\n')
+    return True
+
+
+def add_nodalix_shortcut(app, binding, command):
+    """Add the custom shortcut for a Nodalix app unless the person already uses that key."""
+    keys = 'org.gnome.settings-daemon.plugins.media-keys'
+    media = Gio.Settings.new(keys)
+    location = f'/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nodalix-{app}/'
+    bindings = list(media.get_strv('custom-keybindings'))
+    if any(Gio.Settings.new_with_path(keys+'.custom-keybinding', path).get_string('binding') == binding
+           for path in bindings if path != location):
+        return False
+    custom = Gio.Settings.new_with_path(keys+'.custom-keybinding', location)
+    for key, value in [('name', 'Nodalix '+app), ('command', command), ('binding', binding)]:
+        if custom.get_user_value(key) is None:
+            custom.set_string(key, value)
+    if location not in bindings:
+        media.set_strv('custom-keybindings', bindings+[location])
+    return True
+
+
+def prefer_nodalix_calculator(available=None):
+    """Give the keyboard's calculator key to Nodalix Calculator unless the person changed it.
+
+    gnome-settings-daemon can only open GNOME Calculator with it, so its own grab is released and
+    the key becomes a custom shortcut. Returns False while the app is not installed.
+    """
+    if not (available or desktop_available)('os.nodalix.Calculator.desktop'):
+        return False
+    media = Gio.Settings.new('org.gnome.settings-daemon.plugins.media-keys')
+    if (not media.props.settings_schema.has_key('calculator-static')
+            or media.get_user_value('calculator-static') is not None):
+        return True
+    if add_nodalix_shortcut('calculator', 'XF86Calculator', 'nodalix-calculator'):
+        media.set_strv('calculator-static', [''])
+    return True
+
+
+def prefer_nodalix_screenshot(available=None):
+    """Make Print open Nodalix Screenshot unless the person gave that key another use.
+
+    The Shell's own picker stays on Super+Shift+4. Returns False while the app is not installed.
+    """
+    if not (available or desktop_available)('os.nodalix.Screenshot.desktop'):
+        return False
+    shell = Gio.Settings.new('org.gnome.shell.keybindings')
+    bound = shell.get_strv('show-screenshot-ui')
+    # GNOME's default and the two lists Nodalix has set are not the person's choice.
+    if 'Print' in bound and not set(bound) <= {'Print', '<Super><Shift>4'}:
+        return True
+    if add_nodalix_shortcut('screenshot', 'Print', 'nodalix-screenshot --area') and 'Print' in bound:
+        shell.set_strv('show-screenshot-ui', [key for key in bound if key != 'Print'])
+    return True
+
+
 def layout_from_system(root=Path('/')):
     # localed exports the selected XKB layout; locale is only a fallback.
     conf = root/'etc/X11/xorg.conf.d/00-keyboard.conf'
@@ -222,11 +291,11 @@ def apply_preferences():
         if location not in bindings:
             bindings.append(location)
     media.set_strv('custom-keybindings', bindings)
+    prefer_nodalix_calculator()
+    prefer_nodalix_screenshot()
     config = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config')))
-    terminal = config/'xdg-terminals.list'
-    if not terminal.exists() and desktop_available('com.mitchellh.ghostty.desktop'):
-        terminal.parent.mkdir(parents=True, exist_ok=True)
-        terminal.write_text('com.mitchellh.ghostty.desktop\n')
+    if not (config/'xdg-terminals.list').exists():
+        prefer_nodalix_terminal(config)
     ghostty=config/'ghostty/config'
     if not ghostty.exists() and desktop_available('com.mitchellh.ghostty.desktop'):
         ghostty.parent.mkdir(parents=True,exist_ok=True);ghostty.touch(mode=0o600)

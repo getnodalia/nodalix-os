@@ -32,7 +32,7 @@ const APP_ID: &str = "os.nodalix.Vista";
 const STYLE: &str = include_str!("style.css");
 /// The app's own icon (`os.nodalix.Vista`) comes with the icon theme; until it does, the theme's
 /// generic image viewer icon stands in.
-const ICON: &str = "image-x-generic";
+const ICON: &str = "os.nodalix.Vista";
 
 fn main() -> glib::ExitCode {
     let app = gtk::Application::builder()

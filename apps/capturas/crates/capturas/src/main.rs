@@ -17,7 +17,7 @@ const APP_ID: &str = "os.nodalix.Screenshot";
 const STYLE: &str = include_str!("style.css");
 /// The app's own icon (`os.nodalix.Screenshot`) comes with the icon theme; until it does, the
 /// theme's generic screenshot icon stands in.
-const ICON: &str = "accessories-screenshot";
+const ICON: &str = "os.nodalix.Screenshot";
 
 fn main() -> glib::ExitCode {
     let app = gtk::Application::builder()
