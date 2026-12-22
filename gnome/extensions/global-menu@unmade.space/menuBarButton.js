@@ -11,11 +11,30 @@ import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 
+import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import * as Appearance from './appearance.js';
 import {translateLabel} from './translations.js';
+
+// The items of a popup live in a section that scrolls: a PopupMenu does not
+// scroll by itself, so a long menu ran off the bottom of the screen.
+class ScrollingSection extends PopupMenu.PopupMenuSection {
+	constructor() {
+		super();
+		this.scrollView = new St.ScrollView({
+			style_class: 'global-menu-scroll',
+			hscrollbar_policy: St.PolicyType.NEVER,
+			vscrollbar_policy: St.PolicyType.AUTOMATIC,
+			overlay_scrollbars: true,
+			child: this.box,
+		});
+		this.actor = this.scrollView;
+		this.actor._delegate = this;
+	}
+}
 
 export const MenuBarButton = GObject.registerClass(
 class MenuBarButton extends PanelMenu.Button {
@@ -34,12 +53,16 @@ class MenuBarButton extends PanelMenu.Button {
 		this._globalMenuButton = true;
 		this._globalMenuAppName = !!params.appName;
 		this.menu.actor.add_style_class_name('global-menu-popup');
+		this._section = new ScrollingSection();
+		this.menu.addMenuItem(this._section);
 
 		this._itemsSource = null;
 		this.menu.connect('open-state-changed', (menu, open) => {
 			if (open) {
 				if (typeof this._itemsSource === 'function')
 					this._rebuild(this._itemsSource());
+				this._section.scrollView.vadjustment.value = 0;
+				this._fitToMonitor();
 				Appearance.onMenuOpened(this);
 				params.onOpen?.(this);
 			} else {
@@ -48,6 +71,35 @@ class MenuBarButton extends PanelMenu.Button {
 		});
 
 		Appearance.registerButton(this);
+	}
+
+	/** The section that holds the menu's items. */
+	get itemsMenu() {
+		return this._section;
+	}
+
+	// PanelMenu limits the popup to the primary monitor, but a mirrored button
+	// opens it on another one: measure from the button that opened it.
+	_fitToMonitor() {
+		const source = this.menu.sourceActor;
+		const workArea = Main.layoutManager.getWorkAreaForMonitor(
+			Main.layoutManager.findIndexForActor(source));
+		const [, y] = source.get_transformed_position();
+		const [, height] = source.get_transformed_size();
+		const below = Number.isFinite(y + height) ? Math.max(workArea.y, y + height) : workArea.y;
+		const actor = this.menu.actor;
+		const margins = actor.margin_top + actor.margin_bottom +
+			actor.get_theme_node().get_length('-boxpointer-gap');
+		const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+		actor.style = `max-height: ${Math.floor((workArea.y + workArea.height - below - margins) / scale)}px;`;
+	}
+
+	_scrollOnKeyFocus(item) {
+		item.connect('key-focus-in', () => {
+			// Hovering also focuses an item; only the keyboard moves the list.
+			if (!item.hover)
+				ensureActorVisibleInScrollView(this._section.scrollView, item);
+		});
 	}
 
 	setLabel(text) {
@@ -63,16 +115,16 @@ class MenuBarButton extends PanelMenu.Button {
 			// open-state-changed where the real items get built, so keep a
 			// placeholder in it. The rebuild replaces it in the same frame,
 			// before anything is painted.
-			this.menu.removeAll();
-			this.menu.addMenuItem(new PopupMenu.PopupMenuItem(''));
+			this._section.removeAll();
+			this._section.addMenuItem(new PopupMenu.PopupMenuItem(''));
 		} else {
 			this._rebuild(items);
 		}
 	}
 
 	_rebuild(specs) {
-		this.menu.removeAll();
-		this._buildInto(specs, this.menu);
+		this._section.removeAll();
+		this._buildInto(specs, this._section);
 	}
 
 	_buildInto(specs, parentMenu) {
@@ -85,7 +137,11 @@ class MenuBarButton extends PanelMenu.Button {
 					subMenu.setSensitive(false);
 				if (spec.key)
 					subMenu._globalMenuKey = spec.key;
+				// The popup scrolls as a whole. A submenu that also scrolled by
+				// itself would be squeezed to nothing inside it.
+				subMenu.menu._needsScrollbar = () => false;
 				this._buildInto(spec.children, subMenu.menu);
+				this._scrollOnKeyFocus(subMenu);
 				parentMenu.addMenuItem(subMenu);
 			} else {
 				const item = new PopupMenu.PopupMenuItem(translateLabel(spec.label));
@@ -97,6 +153,7 @@ class MenuBarButton extends PanelMenu.Button {
 					item._globalMenuKey = spec.key;
 				if (spec.onActivate)
 					item.connect('activate', spec.onActivate);
+				this._scrollOnKeyFocus(item);
 				parentMenu.addMenuItem(item);
 			}
 		}
