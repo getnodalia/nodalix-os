@@ -13,6 +13,11 @@ gnome-console
 gnome-text-editor
 gdm
 nodalix-archivador
+nodalix-terminal
+nodalix-vista
+nodalix-calculator
+nodalix-editor
+nodalix-screenshot
 nodalix-brujula
 gnome-online-accounts
 gnome-calendar

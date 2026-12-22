@@ -12,11 +12,23 @@ def package_function(name):
     return match.group(1)
 
 
+# package suffix: (directory under apps/, desktop id)
+NEW_APPS = {
+    "terminal": ("terminal", "os.nodalix.Terminal"),
+    "vista": ("vista", "os.nodalix.Vista"),
+    "calculator": ("calculadora", "os.nodalix.Calculator"),
+    "editor": ("editor", "os.nodalix.Editor"),
+    "screenshot": ("capturas", "os.nodalix.Screenshot"),
+}
+
+
 class NativeAppsPackagingTests(unittest.TestCase):
-    def test_one_source_builds_three_packages(self):
+    def test_one_source_builds_every_app_package(self):
         self.assertIn("pkgbase=nodalix-native-apps", PKGBUILD)
         self.assertRegex(
-            PKGBUILD, r"pkgname=\(nodalix-ajustes nodalix-monitor nodalix-archivador\)"
+            PKGBUILD,
+            r"pkgname=\(nodalix-ajustes nodalix-monitor nodalix-archivador nodalix-terminal nodalix-vista\s+"
+            r"nodalix-calculator nodalix-editor nodalix-screenshot\)",
         )
         self.assertEqual(PKGBUILD.count("cargo build"), 1)
         self.assertIn("cargo build --frozen --release", PKGBUILD)
@@ -67,9 +79,44 @@ class NativeAppsPackagingTests(unittest.TestCase):
         self.assertIn("MimeType", body.split("org.gnome.Nautilus.desktop")[0].split("sed -e")[-1])
 
     def test_every_package_ships_the_ndl_license(self):
-        for app in ("ajustes", "monitor", "archivador"):
+        for app in ("ajustes", "monitor", "archivador", *NEW_APPS):
             self.assertIn("_licenses", package_function(f"nodalix-{app}"))
         self.assertIn("LICENSE-NDL", PKGBUILD)
+
+    def test_the_new_apps_are_installed_beside_their_gnome_counterparts(self):
+        for app, (directory, desktop) in NEW_APPS.items():
+            body = package_function(f"nodalix-{app}")
+            self.assertIn(f"_app nodalix-{app} {directory} {desktop}\n", body)
+            self.assertNotIn("replaces=", body)
+            self.assertNotIn("conflicts=", body)
+            entry = (ROOT / f"apps/{directory}/data/{desktop}.desktop").read_text(encoding="utf-8")
+            self.assertRegex(entry, rf"(?m)^Exec=nodalix-{app}( %U)?$")
+            self.assertIn(f"-p nodalix-{app}", PKGBUILD)
+
+    def test_every_default_is_a_type_the_app_says_it_opens(self):
+        heredoc = package_function("nodalix-archivador").split("<<'MIME'\n")[1].split("\nMIME\n")[0]
+        defaults = dict(line.split("=", 1) for line in heredoc.splitlines()[1:])
+        for app in ("vista", "editor"):
+            directory, desktop = NEW_APPS[app]
+            entry = (ROOT / f"apps/{directory}/data/{desktop}.desktop").read_text(encoding="utf-8")
+            opens = set(re.search(r"(?m)^MimeType=(.*)$", entry).group(1).strip(";").split(";"))
+            chosen = {kind for kind, handler in defaults.items() if handler == f"{desktop}.desktop"}
+            self.assertTrue(chosen)
+            self.assertLessEqual(chosen, opens)
+        # Plain text is the Editor's, though Vista can show it too.
+        self.assertEqual(defaults["text/plain"], "os.nodalix.Editor.desktop")
+
+    def test_the_session_and_the_release_set_carry_every_app(self):
+        session = (ROOT / "packaging/nodalix-gnome/PKGBUILD").read_text(encoding="utf-8")
+        components = (ROOT / "release/components.json").read_text(encoding="utf-8")
+        installed = (ROOT / "iso/installer/packages.txt").read_text(encoding="utf-8").split()
+        iso = (ROOT / "tools/build-iso.py").read_text(encoding="utf-8")
+        for app in NEW_APPS:
+            package = f"nodalix-{app}"
+            self.assertIn(f'"{package}"', session)
+            self.assertIn(f'"package": "{package}"', components)
+            self.assertIn(package, installed)
+            self.assertIn(f'"{package}",', iso)
 
     def test_build_script_builds_it_into_the_release_set(self):
         script = (ROOT / "tools/build-packages.sh").read_text(encoding="utf-8")
