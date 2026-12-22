@@ -11,6 +11,8 @@ mod i18n;
 mod icons;
 mod items;
 mod object;
+mod picker;
+mod portal;
 mod properties;
 mod share;
 mod thumbnailers;
@@ -62,7 +64,23 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.preferences", &["<Ctrl>comma"]),
 ];
 
+/// What every window of this binary needs: the look, the drag threshold and the shortcuts.
+pub fn set_up(app: &gtk::Application) {
+    nodalix_ui::init(STYLE);
+    // A drag should start as soon as the pointer means it, not after a long pull.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_dnd_drag_threshold(4);
+    }
+    for (action, keys) in ACCELS {
+        app.set_accels_for_action(action, keys);
+    }
+}
+
 fn main() -> glib::ExitCode {
+    // The file chooser the desktop asks for, started by D-Bus: see `portal`.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--portal") {
+        return portal::run();
+    }
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -71,14 +89,7 @@ fn main() -> glib::ExitCode {
     // quits, so the next "show in folder" does not have to start it again.
     app.set_inactivity_timeout(10_000);
     app.connect_startup(|app| {
-        nodalix_ui::init(STYLE);
-        // A drag should start as soon as the pointer means it, not after a long pull.
-        if let Some(settings) = gtk::Settings::default() {
-            settings.set_gtk_dnd_drag_threshold(4);
-        }
-        for (action, keys) in ACCELS {
-            app.set_accels_for_action(action, keys);
-        }
+        set_up(app);
         external::serve(app);
     });
     app.connect_activate(|app| {

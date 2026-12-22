@@ -48,6 +48,7 @@ package() {
     install -Dm755 "$srcdir/gnome/session/nodalix-shell-symbols" "$pkgdir/usr/bin/nodalix-shell-symbols"
     install -Dm644 "$srcdir/gnome/session/nodalix.desktop" "$pkgdir/usr/share/wayland-sessions/nodalix.desktop"
     install -Dm644 "$srcdir/gnome/session/gnome-portals.conf" "$pkgdir/etc/xdg/xdg-desktop-portal/gnome-portals.conf"
+    install -Dm644 "$srcdir/gnome/session/file-chooser.conf" "$pkgdir/usr/lib/environment.d/90-nodalix-file-chooser.conf"
     install -Dm644 "$srcdir/gnome/session/gnome-session-portals.conf" "$pkgdir/usr/lib/systemd/user/gnome-session.target.d/90-nodalix-portals.conf"
     install -Dm644 "$srcdir/gnome/session/xdg-desktop-portal-order.conf" "$pkgdir/usr/lib/systemd/user/xdg-desktop-portal.service.d/90-nodalix-gnome-order.conf"
     install -Dm644 "$srcdir/gnome/session/xdg-desktop-portal-gnome-timeout.conf" "$pkgdir/usr/lib/systemd/user/xdg-desktop-portal-gnome.service.d/90-nodalix-start-timeout.conf"
