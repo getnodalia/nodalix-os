@@ -13,9 +13,11 @@ mod pdf_pages;
 mod pdf_select;
 mod photo;
 mod prefs;
+mod sharp;
 mod text;
 mod thumbs;
 mod trim_bar;
+mod turns;
 mod window;
 
 use std::cell::RefCell;
