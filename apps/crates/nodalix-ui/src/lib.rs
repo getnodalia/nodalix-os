@@ -20,7 +20,7 @@ pub use app::{
     format_time, icon_button, menu_button, parse_time, rgb, run, time_entry, AppWindow, Debounce,
     MenuLine, COLORS,
 };
-pub use dialogs::{about, ask_unsaved, notice, shortcuts, texts, Section, Tr, Unsaved};
+pub use dialogs::{about, ask_unsaved, notice, present, shortcuts, texts, Section, Tr, Unsaved};
 pub use form::{form, Form, Words};
 pub use i18n::{lacking, redundant, untranslated, COMMON_ES};
 pub use palette::{palette, Command};

@@ -5,6 +5,7 @@ mod card;
 mod fsutil;
 mod i18n;
 mod image;
+mod info_panel;
 mod markup;
 mod media;
 mod pdf;

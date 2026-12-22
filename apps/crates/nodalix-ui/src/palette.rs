@@ -173,18 +173,7 @@ pub fn palette(parent: &impl IsA<gtk::Widget>, tr: Tr, commands: Vec<Command>) {
     });
     content.add_controller(keys);
 
-    // NDL takes the focus off the window while a dialog is up and does not give it back: what
-    // is typed next would go to whatever button gets it.
-    let before = parent
-        .root()
-        .and_then(|root| root.focus())
-        .map(|widget| widget.downgrade());
-    dialog.connect_closed(move |_| {
-        if let Some(widget) = before.as_ref().and_then(glib::WeakRef::upgrade) {
-            widget.grab_focus();
-        }
-    });
-    dialog.present(Some(&parent));
+    crate::present(&dialog, &parent);
     entry.grab_focus();
 }
 
