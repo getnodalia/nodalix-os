@@ -3,5 +3,6 @@
 
 pub mod change;
 pub mod edit;
+pub mod links;
 pub mod markdown;
 pub mod store;

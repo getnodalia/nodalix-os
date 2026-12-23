@@ -91,8 +91,9 @@ fn settle(harness: &mut Harness<'static, State>) {
     }
 }
 
+/// Clicks the first of what is called `label`: the list comes before the notes that link here.
 fn click(harness: &mut Harness<'static, State>, label: &str) {
-    harness.get_by_label(label).click();
+    harness.get_all_by_label(label).next().unwrap().click();
     settle(harness);
 }
 
@@ -266,4 +267,57 @@ fn closing_the_window_writes_what_is_pending() {
     let shell = state.shell.as_mut().unwrap();
     assert!(state.notes.close(shell));
     assert_eq!(folder.read("Last.md"), "Last\nwords");
+}
+
+#[test]
+fn a_link_is_completed_from_the_names_of_the_other_notes() {
+    let folder = Folder::new("complete");
+    folder.write("Lisbon.md", "Lisbon\ntrip");
+    folder.write("Libraries.md", "Libraries\nlist");
+    let mut harness = window(&folder);
+    press(&mut harness, ui::Modifiers::COMMAND, ui::Key::N);
+    type_text(&mut harness, "Plan [[Lis");
+    press(&mut harness, ui::Modifiers::NONE, ui::Key::Enter);
+    type_text(&mut harness, " soon");
+    assert_eq!(harness.state().notes.text, "Plan [[Lisbon]] soon");
+}
+
+#[test]
+fn a_clicked_link_opens_its_note_and_back_returns() {
+    let folder = Folder::new("follow");
+    folder.write("Start.md", "Start\n[[Ahead]]");
+    let mut harness = window(&folder);
+    let field = harness.get_by_label(tr("Note")).rect();
+    // The second line: under the title, at its first letters.
+    let at = ui::pos2(field.left() + 12.0, field.top() + 39.0 + 11.0);
+    harness.hover_at(at);
+    settle(&mut harness);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    settle(&mut harness);
+    // It was not there yet, so it was made.
+    assert!(open_path(&harness).unwrap().ends_with("Ahead.md"));
+    assert_eq!(folder.read("Ahead.md"), "Ahead");
+    until(&mut harness, |s| {
+        s.notes.backlinks.iter().any(|(_, title)| title == "Start")
+    });
+    press(&mut harness, ui::Modifiers::ALT, ui::Key::ArrowLeft);
+    assert!(open_path(&harness).unwrap().ends_with("Start.md"));
+}
+
+#[test]
+fn links_follow_a_note_that_is_renamed() {
+    let folder = Folder::new("rename");
+    folder.write("Old.md", "Old");
+    folder.write("Index.md", "Index\nsee [[Old]] and [[old|that one]]");
+    let mut harness = window(&folder);
+    click(&mut harness, "Old");
+    harness.state_mut().notes.text = "New name".into();
+    harness.state_mut().notes.edited();
+    click(&mut harness, "Index");
+    assert_eq!(
+        folder.read("Index.md"),
+        "Index\nsee [[New name]] and [[New name|that one]]"
+    );
+    assert_eq!(folder.read("New name.md"), "New name");
 }

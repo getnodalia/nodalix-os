@@ -21,6 +21,13 @@ pub const ES: &[(&str, &str)] = &[
     ("Menu", "Menú"),
     ("Search notes", "Buscar en las notas"),
     ("Note", "Nota"),
+    ("Back", "Atrás"),
+    ("Linked from", "Enlazan aquí"),
+    ("Can't update a link", "No se puede actualizar un enlace"),
+    (
+        "Can't open this address",
+        "No se puede abrir esta dirección",
+    ),
     ("No notes here yet.", "Aquí todavía no hay notas."),
     (
         "No note has those words.",
@@ -76,6 +83,7 @@ pub const SECTIONS: &[nodalix_base::Section] = &[
         &[
             ("New note", "<Control>n"),
             ("New folder", "<Control><Shift>n"),
+            ("Back", "<Alt>ArrowLeft"),
             ("Search notes", "<Control>f"),
             ("Save", "<Control>s"),
             ("Print…", "<Control>p"),

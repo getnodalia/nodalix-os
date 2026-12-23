@@ -9,7 +9,9 @@ use nodalix_nui::ui::{
     self, text::CCursor, text::CCursorRange, Color32, FontFamily, FontId, Id, Key, Modifiers,
     Stroke, Ui,
 };
+use nodalix_nui::widgets;
 use notas_core::edit;
+use notas_core::links::{self, Target};
 use notas_core::markdown::{self, Style};
 
 /// Above this many bytes the styling is left off: typing matters more.
@@ -59,6 +61,7 @@ fn format(styles: &[Style], look: &Look) -> TextFormat {
                 family = FontFamily::Name(ITALIC.into());
                 color = look.quiet();
             }
+            Style::Link => color = look.color(look.palette.accent_text),
             Style::Highlight => {
                 // A warm marker that keeps the ink readable in light and dark.
                 background = Color32::from_rgba_unmultiplied(255, 204, 0, 80);
@@ -77,8 +80,14 @@ fn format(styles: &[Style], look: &Look) -> TextFormat {
         italics = false;
         strikethrough = Stroke::NONE;
     }
+    let underline = if styles.contains(&Style::Link) && !styles.contains(&Style::Mark) {
+        Stroke::new(1.0, color.gamma_multiply(0.45))
+    } else {
+        Stroke::NONE
+    };
     let size = look.size(size);
     TextFormat {
+        underline,
         font_id: FontId::new(size, family),
         color,
         italics,
@@ -283,6 +292,13 @@ struct Cache {
 #[derive(Default)]
 pub struct Editor {
     cache: Cache,
+    /// The completion of a link being typed: the line chosen in the list, the link it was
+    /// dismissed for, and where the list is on screen.
+    pick: usize,
+    dismissed: Option<usize>,
+    list: Option<ui::Rect>,
+    /// The press now held began on a link that was drawn as one.
+    pressed_rendered: bool,
 }
 
 /// What happened in the editor this frame.
@@ -290,6 +306,59 @@ pub struct Editor {
 pub struct Edited {
     pub changed: bool,
     pub lost_focus: bool,
+    /// A link that was clicked.
+    pub follow: Option<Target>,
+}
+
+/// The list of names to draw under a link being typed, from character `start` to `cursor`.
+struct Offered<'a> {
+    start: usize,
+    cursor: usize,
+    names: Vec<&'a str>,
+}
+
+/// The names offered while a link is typed, at most.
+const OFFERED: usize = 6;
+
+/// The names that hold what has been typed, those that start with it first.
+fn matching<'a>(names: &'a [String], typed: &str) -> Vec<&'a str> {
+    let typed = typed.to_lowercase();
+    let mut found: Vec<(bool, &str)> = names
+        .iter()
+        .filter_map(|name| {
+            let folded = name.to_lowercase();
+            folded
+                .contains(&typed)
+                .then(|| (!folded.starts_with(&typed), name.as_str()))
+        })
+        .collect();
+    found.sort_by_key(|(later, _)| *later);
+    found.into_iter().map(|(_, n)| n).take(OFFERED).collect()
+}
+
+/// The link under `pos`, if the pointer is on its words.
+fn link_under(
+    text: &str,
+    galley: &ui::Galley,
+    origin: ui::Pos2,
+    pos: ui::Pos2,
+) -> Option<(usize, Target)> {
+    let at = galley.cursor_from_pos(pos - origin).index.0;
+    // Past the end of a row the nearest character is not under the pointer.
+    let here = galley
+        .pos_from_cursor(CCursor::new(at))
+        .translate(origin.to_vec2());
+    if pos.y < here.top() || pos.y > here.bottom() || (pos.x - here.left()).abs() > 40.0 {
+        return None;
+    }
+    let line = edit::line_of(text, at);
+    let start: usize = text
+        .split_inclusive('\n')
+        .take(line)
+        .map(|l| l.chars().count())
+        .sum();
+    let words = text.split('\n').nth(line)?;
+    links::at(words, at - start).map(|target| (line, target))
 }
 
 fn selection(ui: &Ui, id: Id) -> Option<(usize, usize)> {
@@ -341,6 +410,106 @@ pub fn apply(ui: &Ui, id: Id, text: &mut String, command: Command) {
 }
 
 impl Editor {
+    /// The names to offer for the link being typed, and where it starts. Takes the keys that
+    /// move through the list and choose from it.
+    fn completion<'a>(
+        &mut self,
+        ui: &Ui,
+        id: Id,
+        text: &mut String,
+        names: &'a [String],
+    ) -> (Option<Offered<'a>>, bool) {
+        let pointed = self
+            .list
+            .zip(ui.input(|i| i.pointer.interact_pos()))
+            .is_some_and(|(list, pos)| list.contains(pos));
+        let typing = (ui.memory(|m| m.has_focus(id)) || pointed)
+            .then(|| selection(ui, id))
+            .flatten()
+            .filter(|(a, b)| a == b)
+            .and_then(|(_, cursor)| Some((cursor, links::typing(text, cursor)?)));
+        let Some((cursor, (start, typed))) = typing else {
+            self.dismissed = None;
+            return (None, false);
+        };
+        let found = matching(names, &typed);
+        if found.is_empty() || self.dismissed == Some(start) {
+            return (None, false);
+        }
+        self.pick = self.pick.min(found.len() - 1);
+        let mut chosen = false;
+        ui.input_mut(|i| {
+            if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                self.pick = (self.pick + 1) % found.len();
+            }
+            if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                self.pick = (self.pick + found.len() - 1) % found.len();
+            }
+            chosen = i.consume_key(Modifiers::NONE, Key::Enter)
+                || i.consume_key(Modifiers::NONE, Key::Tab);
+            if i.consume_key(Modifiers::NONE, Key::Escape) {
+                self.dismissed = Some(start);
+            }
+        });
+        if self.dismissed == Some(start) {
+            return (None, false);
+        }
+        if chosen {
+            let (new, at) = links::complete(text, start, cursor, found[self.pick]);
+            *text = new;
+            select(ui, id, at, at);
+            return (None, true);
+        }
+        let offered = Offered {
+            start,
+            cursor,
+            names: found,
+        };
+        (Some(offered), false)
+    }
+
+    /// Draws the list of names under the link being typed.
+    fn offer(
+        &mut self,
+        ui: &Ui,
+        look: &Look,
+        id: Id,
+        text: &mut String,
+        at: ui::Pos2,
+        offered: Offered,
+    ) -> bool {
+        let Offered {
+            start,
+            cursor,
+            names,
+        } = offered;
+        let mut chosen = None;
+        let area = ui::Area::new(id.with("links"))
+            .order(ui::Order::Foreground)
+            .fixed_pos(at)
+            .constrain(true)
+            .show(ui.ctx(), |ui| {
+                ui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(look.size(240.0));
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (row, name) in names.iter().enumerate() {
+                        let picked = row == self.pick;
+                        if widgets::row(ui, look, "note", name, "", picked).clicked() {
+                            chosen = Some(row);
+                        }
+                    }
+                });
+            });
+        self.list = Some(area.response.rect);
+        let Some(name) = chosen.and_then(|row| names.get(row)) else {
+            return false;
+        };
+        let (new, at) = links::complete(text, start, cursor, name);
+        *text = new;
+        select(ui, id, at, at);
+        true
+    }
+
     /// Draws the text of the note `id` and takes what is typed.
     pub fn show(
         &mut self,
@@ -349,8 +518,12 @@ impl Editor {
         id: Id,
         text: &mut String,
         height: f32,
+        names: &[String],
     ) -> Edited {
         let mut edited = Edited::default();
+        // The list of names takes its keys before anything else sees them.
+        let (offered, completed) = self.completion(ui, id, text, names);
+        edited.changed |= completed;
         // Enter at the end of a list item is read before the field sees it.
         let focused = ui.memory(|m| m.has_focus(id));
         let mut scroll_to_cursor = false;
@@ -414,10 +587,51 @@ impl Editor {
             ui.ctx().request_repaint();
         }
 
+        // A click on a link follows it, unless its line is being written: Ctrl+click always does.
+        let under = output
+            .response
+            .interact_pointer_pos()
+            .or_else(|| output.response.hover_pos())
+            .and_then(|pos| link_under(text, &output.galley, output.galley_pos, pos));
+        // Pressing on a link puts the cursor on its line, so what counts is how the line
+        // looked when the press began.
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            self.pressed_rendered = under
+                .as_ref()
+                .is_some_and(|(line, _)| revealed != Some(*line));
+        }
+        if let Some((line, target)) = under {
+            let command = ui.input(|i| i.modifiers.command);
+            if revealed != Some(line) || command {
+                ui.ctx().set_cursor_icon(ui::CursorIcon::PointingHand);
+            }
+            if output.response.clicked() && (self.pressed_rendered || command) {
+                edited.follow = Some(target);
+            }
+        }
+        match offered {
+            Some(offered) => {
+                let below = output
+                    .galley
+                    .pos_from_cursor(CCursor::new(offered.start))
+                    .translate(output.galley_pos.to_vec2());
+                edited.changed |= self.offer(
+                    ui,
+                    look,
+                    id,
+                    text,
+                    below.left_bottom() + ui::vec2(-8.0, 4.0),
+                    offered,
+                );
+            }
+            None => self.list = None,
+        }
+
         // A click on a box ticks it.
         let over_box = output
             .response
-            .hover_pos()
+            .interact_pointer_pos()
+            .or_else(|| output.response.hover_pos())
             .map(|pos| output.galley.cursor_from_pos(pos - output.galley_pos))
             .and_then(|cursor| {
                 let at = cursor.index.0;

@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::{links, markdown};
+
 /// A note larger than this is listed but not opened.
 pub const LIMIT: u64 = 2 * 1024 * 1024;
 /// Notes read from one folder, at most.
@@ -19,6 +21,8 @@ pub struct Note {
     /// The first words after the title.
     pub snippet: String,
     pub modified: SystemTime,
+    /// The names of the notes it links to.
+    pub links: Vec<String>,
     /// The whole text in lower case, for searching.
     folded: String,
     pub too_big: bool,
@@ -47,17 +51,38 @@ fn plain(line: &str) -> &str {
     line
 }
 
+/// The words of a line without the signs that style them.
+fn words(line: &str) -> String {
+    let marks: Vec<(usize, usize)> = markdown::spans(line)
+        .into_iter()
+        .filter(|s| s.2 == markdown::Style::Mark)
+        .map(|s| (s.0, s.1))
+        .collect();
+    let text: String = line
+        .chars()
+        .enumerate()
+        .filter(|(at, _)| !marks.iter().any(|(a, b)| (*a..*b).contains(at)))
+        .map(|(_, c)| c)
+        .collect();
+    text.trim().to_string()
+}
+
+/// The lines of a note that say something, as they read.
+fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines()
+        .map(|l| words(plain(l)))
+        .filter(|l| !l.is_empty())
+}
+
 /// The title is the first line with words in it.
-pub fn title_of(text: &str) -> Option<&str> {
-    text.lines().map(plain).find(|l| !l.is_empty())
+pub fn title_of(text: &str) -> Option<String> {
+    lines(text).next()
 }
 
 fn snippet_of(text: &str) -> String {
-    text.lines()
-        .map(plain)
-        .filter(|l| !l.is_empty())
+    lines(text)
         .nth(1)
-        .unwrap_or("")
+        .unwrap_or_default()
         .chars()
         .take(120)
         .collect()
@@ -95,6 +120,7 @@ fn read_note(path: PathBuf, folder: &str) -> Option<Note> {
         .unwrap_or_else(|| stem(&path));
     Some(Note {
         snippet: snippet_of(&text),
+        links: links::names(&text),
         folded: format!("{}\n{}", title.to_lowercase(), text.to_lowercase()),
         title,
         folder: folder.to_string(),
@@ -214,7 +240,7 @@ impl Open {
         let saved = String::from_utf8(fs::read(&path)?)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8"))?;
         let follows_title = title_of(&saved)
-            .map(file_name)
+            .map(|title| file_name(&title))
             .is_none_or(|name| name_follows(&stem(&path), &name));
         Ok(Self {
             path,
@@ -273,7 +299,7 @@ impl Open {
 
     fn rename_to_title(&mut self, dir: &Path) {
         let Some(name) = title_of(&self.saved)
-            .map(file_name)
+            .map(|title| file_name(&title))
             .filter(|n| !n.is_empty())
         else {
             return;
@@ -328,6 +354,15 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn titles_read_without_their_signs() {
+        assert_eq!(
+            title_of("# **Plan** del [[Viaje]]\n").as_deref(),
+            Some("Plan del Viaje")
+        );
+        assert_eq!(title_of("- [ ] [[a|b]]").as_deref(), Some("b"));
     }
 
     #[test]

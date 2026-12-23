@@ -40,6 +40,7 @@ pub enum Failed {
     Choose,
     Print,
     Reveal,
+    Open,
 }
 
 #[derive(Debug)]
@@ -371,6 +372,24 @@ impl Desktop {
                     ])
                 },
                 |_| {},
+            );
+        });
+    }
+
+    /// Opens a web address with what the person uses for it.
+    pub fn open_uri(&self, uri: &str) {
+        let uri = uri.to_string();
+        self.on_thread(move |send| {
+            let send = send.clone();
+            gio::AppInfo::launch_default_for_uri_async(
+                &uri,
+                gio::AppLaunchContext::NONE,
+                gio::Cancellable::NONE,
+                move |result| {
+                    if let Err(error) = result {
+                        send.reply(Reply::Failed(Failed::Open, error.to_string()));
+                    }
+                },
             );
         });
     }

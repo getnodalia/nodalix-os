@@ -1,5 +1,7 @@
 //! Drawing the window: the folders, the list of notes and the note.
 
+use std::path::PathBuf;
+
 use nodalix_nui::theme::{row_fill, Look};
 use nodalix_nui::ui::{self, pos2, vec2, Align2, CornerRadius, Rect, Sense, Ui, UiBuilder};
 use nodalix_nui::{widgets, window, Shell};
@@ -73,6 +75,7 @@ impl Notes {
         };
         let menu = self.menu();
         let has_note = self.open.is_some();
+        let can_go_back = !self.history.is_empty();
         let mut start = None;
         let mut end = None;
         let look = &shell.look;
@@ -88,6 +91,11 @@ impl Notes {
                 }
                 if widgets::icon_button(ui, look, "new-item", tr("New note")).clicked() {
                     start = Some(Command::New);
+                }
+                if can_go_back
+                    && widgets::icon_button(ui, look, "chevron-left", tr("Back")).clicked()
+                {
+                    start = Some(Command::Back);
                 }
             },
             |ui| {
@@ -202,12 +210,12 @@ impl Notes {
                 }
             });
         if let Some(path) = picked {
-            self.edit(shell, &path);
+            self.choose(shell, &path);
         }
     }
 
     /// Up and down move through the list when the keyboard is in no field.
-    fn arrows(&self, ui: &Ui) -> Option<std::path::PathBuf> {
+    fn arrows(&self, ui: &Ui) -> Option<PathBuf> {
         if self.dialogs.is_open() || ui.memory(|m| m.focused().is_some()) {
             return None;
         }
@@ -256,6 +264,7 @@ impl Notes {
         ui.set_opacity(0.25 + 0.75 * fade as f32);
         let mut edited = None;
         let mut below = false;
+        let mut linked = None;
         ui::ScrollArea::vertical()
             .id_salt(("scroll", self.opened))
             .auto_shrink([false, false])
@@ -275,15 +284,25 @@ impl Notes {
                             );
                         });
                         ui.add_space(10.0);
-                        // Leaves room for the date above and the click area below without scrolling.
-                        let height = (rect.height() - 128.0).max(120.0);
-                        edited =
-                            Some(
-                                self.editor
-                                    .show(ui, &shell.look, id, &mut self.text, height),
-                            );
+                        // Leaves room for the date above and the click area below without
+                        // scrolling; with notes that link here listed below, the text takes
+                        // only its own room.
+                        let height = if self.backlinks.is_empty() {
+                            (rect.height() - 128.0).max(120.0)
+                        } else {
+                            120.0
+                        };
+                        edited = Some(self.editor.show(
+                            ui,
+                            &shell.look,
+                            id,
+                            &mut self.text,
+                            height,
+                            &self.names,
+                        ));
                         let rest = ui.allocate_response(vec2(column, 48.0), Sense::click());
                         below = rest.clicked();
+                        linked = backlinks(ui, &shell.look, &self.backlinks);
                     });
                 });
             });
@@ -301,8 +320,37 @@ impl Notes {
             if edited.lost_focus {
                 self.flush();
             }
+            if let Some(target) = edited.follow {
+                self.follow(shell, &target);
+            }
+        }
+        if let Some(path) = linked {
+            self.go(shell, &path);
         }
     }
+}
+
+/// The notes that link to the open one; returns the one clicked.
+fn backlinks(ui: &mut Ui, look: &Look, from: &[(PathBuf, String)]) -> Option<PathBuf> {
+    if from.is_empty() {
+        return None;
+    }
+    let mut clicked = None;
+    ui.separator();
+    ui.add_space(6.0);
+    ui.label(
+        ui::RichText::new(tr("Linked from"))
+            .font(look.medium(12.0))
+            .color(look.quiet()),
+    );
+    ui.add_space(2.0);
+    for (path, title) in from {
+        if widgets::row(ui, look, "note", title, "", false).clicked() {
+            clicked = Some(path.clone());
+        }
+    }
+    ui.add_space(16.0);
+    clicked
 }
 
 fn search_field(ui: &mut Ui, look: &Look, id: ui::Id, query: &mut String) {

@@ -10,6 +10,7 @@ use nodalix_nui::desktop::Failed;
 use nodalix_nui::dialogs::{Answer, Dialog, Dialogs};
 use nodalix_nui::widgets::MenuLine;
 use nodalix_nui::{accel, print, ui, Reply, Screen, Shell};
+use notas_core::links::{self, Target};
 use notas_core::markdown;
 use notas_core::store::{self, Note, Open, Saved};
 
@@ -64,6 +65,7 @@ pub enum Command {
     Save,
     Find,
     Sidebar,
+    Back,
     Close,
 }
 
@@ -80,27 +82,12 @@ const KEYS: &[(&str, Command)] = &[
     ("<Control>r", Command::Refresh),
     ("F5", Command::Refresh),
     ("F9", Command::Sidebar),
+    ("<Alt>ArrowLeft", Command::Back),
     ("<Control>w", Command::Close),
     ("<Control>q", Command::Close),
 ];
 
 type Scan = std::io::Result<(Vec<String>, Vec<Note>)>;
-
-/// A first line as it reads, without its Markdown signs.
-fn plain(line: &str) -> String {
-    let marks: Vec<(usize, usize)> = markdown::spans(line)
-        .into_iter()
-        .filter(|s| s.2 == markdown::Style::Mark)
-        .map(|s| (s.0, s.1))
-        .collect();
-    let text: String = line
-        .chars()
-        .enumerate()
-        .filter(|(at, _)| !marks.iter().any(|(a, b)| (*a..*b).contains(at)))
-        .map(|(_, c)| c)
-        .collect();
-    text.trim().to_string()
-}
 
 pub struct Notes {
     pub settings: Settings,
@@ -129,6 +116,13 @@ pub struct Notes {
     pub dialogs: Dialogs<Ask>,
     pub sidebar: bool,
     pub editor: Editor,
+    /// The names a link can point to, and the notes that link to the open one.
+    pub names: Vec<String>,
+    pub backlinks: Vec<(PathBuf, String)>,
+    /// The notes left behind by following links, the latest last.
+    pub history: Vec<PathBuf>,
+    /// The title of the open note when it was opened: links to it are kept up if it changes.
+    called: Option<String>,
     pub focus_editor: bool,
     pub focus_search: bool,
     pub show_selected: bool,
@@ -214,6 +208,10 @@ impl Notes {
             waiting: None,
             dialogs: Dialogs::default(),
             editor: Editor::default(),
+            names: Vec::new(),
+            backlinks: Vec::new(),
+            history: Vec::new(),
+            called: None,
             focus_editor: false,
             focus_search: false,
             show_selected: false,
@@ -296,6 +294,7 @@ impl Notes {
         }
         self.reload_if_changed(shell);
         self.refresh_rows();
+        self.refresh_links();
         if !std::mem::replace(&mut self.scanned, true) {
             let first = self
                 .waiting
@@ -348,7 +347,7 @@ impl Notes {
             .map(|(pinned, note)| {
                 let mut meta = when(note);
                 if !note.snippet.is_empty() {
-                    meta = format!("{meta}  {}", plain(&note.snippet));
+                    meta = format!("{meta}  {}", note.snippet);
                 }
                 Row {
                     path: note.path.clone(),
@@ -358,6 +357,138 @@ impl Notes {
                 }
             })
             .collect();
+    }
+
+    /// Works out what links can point to, and what points to the open note.
+    fn refresh_links(&mut self) {
+        let open = self.open.as_ref().map(|o| o.path.clone());
+        let current = self.notes.iter().find(|n| Some(&n.path) == open.as_ref());
+        self.names = self
+            .notes
+            .iter()
+            .filter(|n| Some(&n.path) != open.as_ref())
+            .map(|n| n.title.clone())
+            .collect();
+        self.backlinks = current.map_or_else(Vec::new, |current| {
+            self.notes
+                .iter()
+                .filter(|n| n.path != current.path)
+                .filter(|n| n.links.iter().any(|name| links::names_note(name, current)))
+                .map(|n| (n.path.clone(), n.title.clone()))
+                .collect()
+        });
+    }
+
+    /// Opens a note chosen in the list: the trail of followed links ends there.
+    pub fn choose(&mut self, shell: &mut Shell, path: &Path) {
+        self.history.clear();
+        self.edit(shell, path);
+    }
+
+    /// Opens `path`, remembering where one was.
+    pub fn go(&mut self, shell: &mut Shell, path: &Path) {
+        let from = self.open.as_ref().map(|o| o.path.clone());
+        self.edit(shell, path);
+        if let Some(from) = from {
+            if self.open.as_ref().is_some_and(|o| o.path != from) {
+                self.history.push(from);
+            }
+        }
+    }
+
+    pub fn back(&mut self, shell: &mut Shell) {
+        while let Some(path) = self.history.pop() {
+            if path.is_file() {
+                self.edit(shell, &path);
+                return;
+            }
+        }
+    }
+
+    /// Goes where a link says. A note that is not there yet is made.
+    pub fn follow(&mut self, shell: &mut Shell, target: &Target) {
+        let name = match target {
+            Target::Web(address) => {
+                shell.desktop.open_uri(address);
+                return;
+            }
+            Target::Note(name) => name,
+        };
+        self.flush();
+        let folder = self
+            .open
+            .as_ref()
+            .and_then(|o| self.notes.iter().find(|n| n.path == o.path))
+            .map_or_else(String::new, |n| n.folder.clone());
+        if let Some(note) = links::resolve(&self.notes, name, &folder) {
+            let path = note.path.clone();
+            self.go(shell, &path);
+            return;
+        }
+        let dir = self
+            .open
+            .as_ref()
+            .and_then(|o| o.path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| self.shelf_dir());
+        let made = Open::create(&dir, name).and_then(|mut open| {
+            open.save(name, tr("conflict"))?;
+            Ok(open)
+        });
+        match made {
+            Ok(open) => {
+                self.go(shell, &open.path);
+                self.focus_editor = true;
+                self.scan(shell);
+            }
+            Err(error) => self
+                .dialogs
+                .notice(tr("Can't save the note"), error.to_string()),
+        }
+    }
+
+    /// Points the links that named the open note at its new title.
+    fn keep_links(&mut self, shell: &mut Shell) {
+        let Some(old) = self.called.take() else {
+            return;
+        };
+        let Some(open) = &self.open else { return };
+        let Some(new) = store::title_of(&self.text) else {
+            return;
+        };
+        let path = open.path.clone();
+        // A name that another note also answers to still leads somewhere: it is left alone.
+        if links::same(&old, &new)
+            || self
+                .notes
+                .iter()
+                .any(|n| n.path != path && links::names_note(&old, n))
+        {
+            return;
+        }
+        let linking: Vec<PathBuf> = self
+            .notes
+            .iter()
+            .filter(|n| n.path != path && n.links.iter().any(|l| links::same(l, &old)))
+            .map(|n| n.path.clone())
+            .collect();
+        if linking.is_empty() {
+            return;
+        }
+        for other in linking {
+            let kept = Open::read(other.clone()).and_then(|mut open| {
+                match links::retarget(&open.saved, &old, &new) {
+                    Some(text) => open.save(&text, tr("conflict")).map(|_| ()),
+                    None => Ok(()),
+                }
+            });
+            if let Err(error) = kept {
+                self.dialogs.notice(
+                    tr("Can't update a link"),
+                    format!("{}\n{error}", other.display()),
+                );
+            }
+        }
+        self.scan(shell);
     }
 
     /// When the open note was last changed, as its first line says.
@@ -428,7 +559,7 @@ impl Notes {
                 if let Some(note) = self.notes.iter_mut().find(|n| n.path == before) {
                     note.path = after;
                     if let Some(title) = store::title_of(&self.text) {
-                        note.title = title.to_string();
+                        note.title = title;
                     }
                 }
                 self.refresh_rows();
@@ -442,7 +573,7 @@ impl Notes {
 
     /// Before leaving the open note: save it, or drop it if nothing was ever written in it.
     /// `false` when it could not be saved, and must stay.
-    pub fn leave(&mut self) -> bool {
+    pub fn leave(&mut self, shell: &mut Shell) -> bool {
         self.flush();
         let Some(open) = &self.open else {
             return true;
@@ -459,6 +590,7 @@ impl Notes {
                 self.refresh_rows();
             }
         }
+        self.keep_links(shell);
         true
     }
 
@@ -467,15 +599,19 @@ impl Notes {
         self.open = Some(open);
         self.changed_at = None;
         self.opened += 1;
+        self.called = store::title_of(&self.text);
         self.opened_at = shell.ctx.input(|i| i.time);
         editor::forget(
             &shell.ctx,
             ui::Id::unique(("note", self.opened.wrapping_sub(1))),
         );
+        self.refresh_links();
     }
 
     fn close_note(&mut self) {
         self.open = None;
+        self.called = None;
+        self.backlinks.clear();
         self.text.clear();
         self.changed_at = None;
     }
@@ -484,7 +620,7 @@ impl Notes {
         if self.open.as_ref().is_some_and(|o| o.path == path) {
             return;
         }
-        if !self.leave() {
+        if !self.leave(shell) {
             return;
         }
         match Open::read(path.to_path_buf()) {
@@ -510,7 +646,7 @@ impl Notes {
     }
 
     pub fn new_note(&mut self, shell: &mut Shell) {
-        if !self.leave() {
+        if !self.leave(shell) {
             return;
         }
         match Open::create(&self.shelf_dir(), tr("New note")) {
@@ -612,7 +748,7 @@ impl Notes {
     }
 
     fn set_root(&mut self, shell: &mut Shell, path: PathBuf) {
-        if !self.leave() {
+        if !self.leave(shell) {
             return;
         }
         self.close_note();
@@ -648,6 +784,7 @@ impl Notes {
             Command::Save => self.flush(),
             Command::Find => self.focus_search = true,
             Command::Refresh => self.scan(shell),
+            Command::Back => self.back(shell),
             Command::Sidebar => {
                 self.sidebar = !self.sidebar;
                 self.settings.set_flag("sidebar", self.sidebar);
@@ -837,14 +974,15 @@ impl Screen for Notes {
                     Failed::Choose => tr("Can't choose a folder"),
                     Failed::Print => tr("Can't print"),
                     Failed::Reveal => tr("Show in folder"),
+                    Failed::Open => tr("Can't open this address"),
                 };
                 self.dialogs.notice(heading, error);
             }
         }
     }
 
-    fn close(&mut self, _shell: &mut Shell) -> bool {
-        self.leave()
+    fn close(&mut self, shell: &mut Shell) -> bool {
+        self.leave(shell)
     }
 
     fn title(&self) -> String {
