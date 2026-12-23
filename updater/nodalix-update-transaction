@@ -29,7 +29,8 @@ def recommend_reboot(before,after,path=Path('/run/nodalix-updater/reboot-recomme
 COMMANDS = {'nodalix': [['/usr/bin/nodalix-updater','update','--json']],
             'system': [['/usr/bin/pacman','-Syu','--noconfirm','--ignore','linux-nodalix']],
             'firmware': [['/usr/bin/fwupdmgr','refresh','--force'],['/usr/bin/fwupdmgr','update','-y','--no-reboot-check']],
-            'flatpak': [['/usr/bin/python','/usr/lib/nodalix-updater/flatpak_updates.py','update','--scope','system']]}
+            'flatpak': [['/usr/bin/python','/usr/lib/nodalix-updater/flatpak_updates.py','update','--scope','system']],
+            'independent': [['/usr/bin/python','/usr/lib/nodalix-updater/independent_apps.py','update']]}
 
 
 class PackageManagerBusy(RuntimeError):
@@ -37,7 +38,7 @@ class PackageManagerBusy(RuntimeError):
 
 
 def preflight(kind):
-    if kind in ('nodalix','system'):
+    if kind in ('nodalix','system','independent'):
         if Path('/var/lib/pacman/db.lck').exists():
             raise PackageManagerBusy('El gestor de paquetes está ocupado. Se reintentará cuando termine la otra operación; no borres el bloqueo.')
         if shutil.disk_usage('/').free < 512*1024**2:
@@ -61,7 +62,7 @@ def main():
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             if Path('/run/nodalix-updater/reboot-required').exists():
                 raise RuntimeError('Reinicia para terminar la actualización anterior antes de continuar.')
-            if automatic and kind in ('system','nodalix'):
+            if automatic and kind in ('system','nodalix','independent'):
                 if subprocess.run(['/usr/bin/getent','ahosts','archlinux.org'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
                     return 75
             preflight(kind)

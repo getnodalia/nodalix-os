@@ -59,5 +59,35 @@ class BrujulaReleaseSyncTests(unittest.TestCase):
             self.assertEqual(sync.release_commit("v0.11.0"), NEW_PIN)
 
 
+    def test_applies_a_pin_resolved_by_an_earlier_job_without_the_network(self):
+        output = Path(self.work.name) / "github-output"
+        with patch.object(sync, "PKGBUILD", self.pkg), patch.object(sync, "COMPONENTS", self.components), \
+                patch.object(sync, "fetch_json", side_effect=AssertionError("network")), \
+                patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}):
+            sync.main(["--version", "v0.11.0", "--commit", NEW_PIN])
+        self.assertEqual(output.read_text(), f"version=0.11.0\ncommit={NEW_PIN}\n")
+
+    def test_outputs_the_pin_in_the_file_when_upstream_is_older(self):
+        output = Path(self.work.name) / "github-output"
+        with patch.object(sync, "PKGBUILD", self.pkg), patch.object(sync, "COMPONENTS", self.components), \
+                patch.object(sync, "latest_release", return_value=("v0.9.0", NEW_PIN)), \
+                patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}):
+            sync.main([])
+        self.assertEqual(output.read_text(), f"version=0.10.0\ncommit={PIN}\n")
+
+
+class RepositoryBehindTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("behind", SCRIPT.parent / "ci-brujula-behind.py")
+        self.behind = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.behind)
+
+    def test_only_a_newer_upstream_release_triggers_a_build(self):
+        self.assertTrue(self.behind.is_behind("0.10.3", "v0.12.1"))
+        self.assertTrue(self.behind.is_behind("0.9.9", "v0.10.0"))
+        self.assertFalse(self.behind.is_behind("0.12.1", "v0.12.1"))
+        self.assertFalse(self.behind.is_behind("0.13.0", "v0.12.1"))
+
+
 if __name__ == "__main__":
     unittest.main()

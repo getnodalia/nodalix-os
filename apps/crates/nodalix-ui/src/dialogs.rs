@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use ndl::gtk::{self, prelude::*};
+use ndl::gtk::{self, glib, prelude::*};
 use nodalia_gtk as ndl;
 
 /// An app's translation function.
@@ -12,6 +12,23 @@ pub type Tr = fn(&'static str) -> &'static str;
 
 /// One block of the shortcut list: its title, then each action with its accelerator.
 pub type Section = (&'static str, &'static [(&'static str, &'static str)]);
+
+/// Shows `dialog` over `parent` and gives the focus back to where it was when it closes. NDL
+/// takes the focus off the window while a dialog is up and does not return it: what is typed next
+/// would go to whatever button gets it.
+pub fn present(dialog: &ndl::Dialog, parent: &impl IsA<gtk::Widget>) {
+    let before = parent
+        .as_ref()
+        .root()
+        .and_then(|root| root.focus())
+        .map(|widget| widget.downgrade());
+    dialog.connect_closed(move |_| {
+        if let Some(widget) = before.as_ref().and_then(glib::WeakRef::upgrade) {
+            widget.grab_focus();
+        }
+    });
+    dialog.present(Some(parent));
+}
 
 /// Shows the shortcut list over `parent`.
 pub fn shortcuts(parent: &impl IsA<gtk::Widget>, tr: Tr, sections: &[Section]) {

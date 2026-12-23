@@ -18,6 +18,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.new-folder", &["<Control><Shift>n"]),
     ("win.find", &["<Control>f"]),
     ("win.save", &["<Control>s"]),
+    ("win.print", &["<Control>p"]),
     ("win.pin", &["<Control>d"]),
     ("win.bold", &["<Control>b"]),
     ("win.italic", &["<Control>i"]),

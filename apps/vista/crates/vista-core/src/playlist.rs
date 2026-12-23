@@ -63,6 +63,22 @@ impl Playlist {
         self.items.get(at).map(PathBuf::as_path)
     }
 
+    /// Moves to the next file `wanted` says yes to, going round to the start after the last.
+    /// Whether it moved.
+    pub fn advance(&mut self, wanted: impl Fn(&Path) -> bool) -> bool {
+        let len = self.items.len();
+        let next = (1..len)
+            .map(|by| (self.at + by) % len)
+            .find(|&at| wanted(&self.items[at]));
+        match next {
+            Some(at) => {
+                self.at = at;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Moves `by` steps; stops at the ends. Whether it moved.
     pub fn step(&mut self, by: isize) -> bool {
         match self
@@ -119,6 +135,24 @@ mod tests {
         assert_eq!(p.peek(1), Some(dir.join("b.png").as_path()));
         assert_eq!(p.peek(-1), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn advancing_skips_what_is_not_wanted_and_goes_round() {
+        let files: Vec<PathBuf> = ["a.png", "b.txt", "c.png", "d.txt"]
+            .iter()
+            .map(|n| Path::new("/x").join(n))
+            .collect();
+        let mut p = Playlist::for_paths(&files).unwrap();
+        let png = |path: &Path| path.extension().is_some_and(|e| e == "png");
+        assert!(p.advance(png));
+        assert_eq!(p.current(), files[2]);
+        assert!(p.advance(png));
+        assert_eq!(p.current(), files[0]);
+        // Nothing else to go to: it stays.
+        assert!(!p.advance(|path| path == files[0]));
+        assert!(!p.advance(|_| false));
+        assert_eq!(p.current(), files[0]);
     }
 
     #[test]

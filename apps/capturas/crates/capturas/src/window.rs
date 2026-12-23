@@ -43,7 +43,10 @@ impl ShotWindow {
         let this = Rc::new(Self {
             window,
             app: app.clone(),
-            stack: gtk::Stack::new(),
+            stack: gtk::Stack::builder()
+                .transition_type(gtk::StackTransitionType::Crossfade)
+                .transition_duration(160)
+                .build(),
             status: gtk::Label::new(None),
             delay: gtk::DropDown::from_strings(&[
                 tr("No delay"),
@@ -166,14 +169,7 @@ impl ShotWindow {
         // Two short rows rather than one long one, so that the window can be narrow.
         let actions = gtk::Box::new(gtk::Orientation::Vertical, 8);
         actions.set_margin_top(4);
-        self.copy.connect_clicked({
-            let weak = self.weak();
-            move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.copy_to_clipboard();
-                }
-            }
-        });
+        self.copy.set_action_name(Some("win.copy"));
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         top.set_halign(gtk::Align::Center);
         top.append(&self.copy);
@@ -227,7 +223,13 @@ impl ShotWindow {
                 env!("CARGO_PKG_VERSION"),
             );
         });
-        self.action("again", |t| t.show_start(""));
+        self.action("copy", |t| t.copy_to_clipboard());
+        self.action("again", |t| {
+            // Not while a picture is on its way.
+            if !t.busy.get() {
+                t.show_start("");
+            }
+        });
         self.action("preview", |t| {
             if let Some(path) = t.last.borrow().clone() {
                 open_in_preview(&path);

@@ -73,6 +73,17 @@ impl Player {
         }
     }
 
+    /// How long what is playing lasts, once the player knows.
+    pub fn seconds(&self) -> Option<i64> {
+        let stream = match (&self.video, &self.media) {
+            (Some(video), _) => video.media_stream()?,
+            (None, Some(media)) => media.clone().upcast(),
+            (None, None) => return None,
+        };
+        let micros = stream.duration();
+        (micros > 0).then_some(micros / 1_000_000)
+    }
+
     /// Whether a piece can be cut out of what is playing.
     pub fn can_trim(&self) -> bool {
         self.trim.is_some()

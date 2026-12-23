@@ -11,6 +11,8 @@ the others.
 
 - Month, week and day views, a small month to jump around, search, and calendars you can show,
   hide, create, rename, recolour and delete.
+- A line at the bottom adds an event as you would say it: "Lunch with Ana friday at 14:00",
+  "Comida mañana a las 14:00", "Gym every monday" (Ctrl+Shift+N).
 - Events with title, place, notes, all day or times, repetition and an alarm (Evolution Data
   Server shows the notification). Editing a repeating event asks: this one, or all.
 - Opens and imports `.ics` files (`text/calendar`).

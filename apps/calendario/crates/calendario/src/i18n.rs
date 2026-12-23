@@ -23,6 +23,11 @@ pub const ES: &[(&str, &str)] = &[
     ("New event", "Nuevo evento"),
     ("Event", "Evento"),
     ("Search", "Buscar"),
+    (
+        "New event. Try “Lunch with Ana friday at 14:00”",
+        "Evento nuevo. Prueba «Comida con Ana el viernes a las 14:00»",
+    ),
+    ("Quick event", "Evento rápido"),
     ("Search events", "Buscar eventos"),
     ("No events found.", "No se han encontrado eventos."),
     ("New calendar", "Nuevo calendario"),
@@ -110,6 +115,7 @@ const SECTIONS: &[nodalix_ui::Section] = &[
         "General",
         &[
             ("New event", "<Control>n"),
+            ("Quick event", "<Control><Shift>n"),
             ("Search", "<Control>f"),
             ("Refresh", "<Control>r"),
             ("Sidebar", "F9"),

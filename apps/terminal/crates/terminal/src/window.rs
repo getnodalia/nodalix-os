@@ -15,6 +15,31 @@ use crate::pane::{self, Pane, Start};
 use crate::prefs;
 use crate::tab::Tab;
 
+/// The command palette's list: `(name, action)`.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("New tab", "win.new-tab"),
+    ("New window", "app.new-window"),
+    ("Split right", "win.split-right"),
+    ("Split down", "win.split-down"),
+    ("Enlarge split", "win.zoom-pane"),
+    ("Close split or tab", "win.close-pane"),
+    ("Fullscreen", "win.fullscreen"),
+    ("Copy", "win.copy"),
+    ("Paste", "win.paste"),
+    ("Select all", "win.select-all"),
+    ("Find", "win.find"),
+    ("Next match", "win.find-next"),
+    ("Previous match", "win.find-previous"),
+    ("Zoom in", "win.zoom-in"),
+    ("Zoom out", "win.zoom-out"),
+    ("Reset zoom", "win.zoom-reset"),
+    ("Next tab", "win.next-tab"),
+    ("Previous tab", "win.previous-tab"),
+    ("Preferences", "win.preferences"),
+    ("Keyboard shortcuts", "win.shortcuts"),
+    ("About", "win.about"),
+];
+
 pub struct TermWindow {
     pub window: ndl::ApplicationWindow,
     stack: gtk::Stack,
@@ -252,6 +277,11 @@ impl TermWindow {
         menu.append_section(None, &edit);
         let app = gio::Menu::new();
         app.append_item(&ndl::menu_item(
+            tr("Command palette"),
+            "win.palette",
+            "system-search-symbolic",
+        ));
+        app.append_item(&ndl::menu_item(
             tr("Preferences"),
             "win.preferences",
             "preferences-system-symbolic",
@@ -282,6 +312,9 @@ impl TermWindow {
     }
 
     fn actions(self: &Rc<Self>) {
+        self.action("palette", |t| {
+            nodalix_ui::palette(&t.window, tr, t.commands());
+        });
         self.action("new-tab", |t| t.new_tab());
         self.action("close-tab", |t| t.close_current());
         self.action("close-pane", |t| t.close_pane());
@@ -364,6 +397,21 @@ impl TermWindow {
         });
         self.action("shortcuts", |t| prefs::shortcuts(&t.window));
         self.action("about", |t| prefs::about(&t.window));
+    }
+
+    /// What the command palette offers, with the open tabs to jump to.
+    fn commands(&self) -> Vec<nodalix_ui::Command> {
+        let mut commands: Vec<_> = COMMANDS
+            .iter()
+            .map(|(label, action)| nodalix_ui::Command::new(tr(label), *action))
+            .collect();
+        for (at, tab) in self.tabs.borrow().iter().take(9).enumerate() {
+            commands.push(nodalix_ui::Command::new(
+                format!("{}: {}", tr("Go to tab"), tab.title()),
+                format!("win.tab-{}", at + 1),
+            ));
+        }
+        commands
     }
 
     // ----- tabs ----------------------------------------------------------------------------

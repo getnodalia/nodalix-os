@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic update of Nodalix apps that follow their own releases
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

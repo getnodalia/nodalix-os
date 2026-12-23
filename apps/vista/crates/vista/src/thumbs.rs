@@ -7,9 +7,12 @@ use std::rc::{Rc, Weak};
 
 use ndl::gtk::{self, gdk, glib, prelude::*};
 use nodalia_gtk as ndl;
+use vista_core::lazy;
 
 use crate::pdf::PdfView;
 use crate::pdf_pages::page_menu;
+use crate::sharp;
+use crate::turns::Turns;
 
 /// How wide a small page is drawn.
 const WIDTH: i32 = 132;
@@ -23,7 +26,10 @@ pub struct Thumbs {
     model: gtk::StringList,
     /// Set while the strip follows the pages, so that following is not taken for a click.
     following: Cell<bool>,
-    cache: RefCell<HashMap<i32, gdk::Texture>>,
+    /// The small pages drawn so far; `None` for one that could not be drawn.
+    cache: RefCell<HashMap<i32, Option<gdk::Texture>>>,
+    /// Draws the small pages in view, one for each turn of the main loop.
+    drawing: Turns,
     /// The pictures showing a page now, by page.
     shown: RefCell<HashMap<i32, glib::WeakRef<gtk::Picture>>>,
     view: Weak<PdfView>,
@@ -50,10 +56,24 @@ impl Thumbs {
             model,
             following: Cell::new(false),
             cache: RefCell::new(HashMap::new()),
+            drawing: Turns::default(),
             shown: RefCell::new(HashMap::new()),
             view: Rc::downgrade(view),
         });
         this.factory();
+        let adjustment = this.widget.vadjustment();
+        let weak = Rc::downgrade(&this);
+        adjustment.connect_value_changed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.draw_soon();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        adjustment.connect_changed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.draw_soon();
+            }
+        });
         let weak = Rc::downgrade(&this);
         this.list.connect_activate(move |_, position| {
             let Some(this) = weak.upgrade() else { return };
@@ -92,7 +112,8 @@ impl Thumbs {
 
     fn factory(self: &Rc<Self>) {
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
+        let weak = Rc::downgrade(self);
+        factory.connect_setup(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
@@ -101,6 +122,12 @@ impl Thumbs {
             picture.set_can_shrink(false);
             picture.set_content_fit(gtk::ContentFit::Fill);
             picture.set_halign(gtk::Align::Center);
+            let weak = weak.clone();
+            picture.connect_map(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.draw_soon();
+                }
+            });
             let number = gtk::Label::new(None);
             number.add_css_class("caption");
             let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -226,38 +253,68 @@ impl Thumbs {
             .thumbnail_shape(index, WIDTH)
             .unwrap_or((WIDTH, WIDTH * 4 / 3));
         picture.set_size_request(w, h);
-        if let Some(texture) = self.cache.borrow().get(&index) {
-            picture.set_paintable(Some(texture));
-            return;
+        let cached = self.cache.borrow().get(&index).cloned().flatten();
+        picture.set_paintable(
+            cached
+                .as_ref()
+                .map(|t| sharp::at_scale(t, picture.scale_factor()))
+                .as_ref(),
+        );
+        if cached.is_none() {
+            self.draw_soon();
         }
-        let (weak, picture) = (Rc::downgrade(self), picture.downgrade());
-        glib::idle_add_local_once(move || {
-            let (Some(this), Some(picture)) = (weak.upgrade(), picture.upgrade()) else {
-                return;
-            };
-            // The row may have been given to another page since.
-            let still = this
-                .shown
-                .borrow()
-                .get(&index)
-                .and_then(glib::WeakRef::upgrade)
-                .is_some_and(|p| p == picture);
-            let Some(view) = this.view.upgrade() else {
-                return;
-            };
-            if !still {
-                return;
-            }
-            let scale = picture.scale_factor().max(1);
-            if let Some(texture) = view.thumbnail(index, WIDTH * scale) {
-                let mut cache = this.cache.borrow_mut();
-                if cache.len() >= KEPT {
-                    cache.clear();
-                }
-                cache.insert(index, texture.clone());
-                picture.set_paintable(Some(&texture));
-            }
-        });
+    }
+
+    fn draw_soon(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.drawing
+            .run(move || weak.upgrade().is_some_and(|this| this.draw_next()));
+    }
+
+    /// Draws the small page most worth drawing. `false` when there was nothing to draw.
+    fn draw_next(&self) -> bool {
+        let Some(view) = self.view.upgrade() else {
+            return false;
+        };
+        let height = self.widget.vadjustment().page_size() as f32;
+        let pictures: Vec<(i32, gtk::Picture)> = self
+            .shown
+            .borrow()
+            .iter()
+            .filter_map(|(&page, picture)| Some((page, picture.upgrade()?)))
+            .collect();
+        let showing: Vec<i32> = pictures
+            .iter()
+            .filter(|(_, picture)| picture.is_mapped())
+            .filter(|(_, picture)| {
+                picture
+                    .compute_bounds(&self.list)
+                    .is_some_and(|b| b.y() < height && b.y() + b.height() > 0.0)
+            })
+            .map(|(page, _)| *page)
+            .collect();
+        let undrawn: Vec<i32> = pictures
+            .iter()
+            .filter(|(page, picture)| {
+                picture.paintable().is_none() && !self.cache.borrow().contains_key(page)
+            })
+            .map(|(page, _)| *page)
+            .collect();
+        let Some(index) = lazy::next(&showing, &undrawn) else {
+            return false;
+        };
+        let Some((_, picture)) = pictures.iter().find(|(page, _)| *page == index) else {
+            return false;
+        };
+        let scale = picture.scale_factor().max(1);
+        let texture = view.thumbnail(index, WIDTH * scale);
+        picture.set_paintable(texture.as_ref().map(|t| sharp::at_scale(t, scale)).as_ref());
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() >= KEPT {
+            cache.clear();
+        }
+        cache.insert(index, texture);
+        true
     }
 
     /// A page changed (it was marked up): draw its small picture again.

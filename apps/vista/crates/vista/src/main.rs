@@ -5,6 +5,7 @@ mod card;
 mod fsutil;
 mod i18n;
 mod image;
+mod info_panel;
 mod markup;
 mod media;
 mod pdf;
@@ -13,9 +14,12 @@ mod pdf_pages;
 mod pdf_select;
 mod photo;
 mod prefs;
+mod print;
+mod sharp;
 mod text;
 mod thumbs;
 mod trim_bar;
+mod turns;
 mod window;
 
 use std::cell::RefCell;
@@ -39,7 +43,10 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
-    app.connect_startup(|_| nodalix_ui::init(STYLE));
+    app.connect_startup(|app| {
+        nodalix_ui::init(STYLE);
+        nodalix_ui::closing_keys(app);
+    });
     // The one window. Held here, not in a thread-local, so that it is let go of while GTK is
     // still running.
     let slot: Rc<RefCell<Option<Rc<VistaWindow>>>> = Rc::new(RefCell::new(None));

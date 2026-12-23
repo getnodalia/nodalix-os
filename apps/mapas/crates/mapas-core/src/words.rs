@@ -1,6 +1,6 @@
 //! Distances, durations and turn instructions, in English and Spanish.
 
-use crate::route::{Step, Turn};
+use crate::route::{Route, Step, Turn};
 
 /// `850 m`, `3,4 km`, `120 km`; feet and miles when `imperial`.
 pub fn distance(metres: f64, imperial: bool, spanish: bool) -> String {
@@ -71,4 +71,29 @@ pub fn instruction(step: &Step, spanish: bool) -> String {
         _ => say("onto", "en"),
     };
     format!("{what} {onto} {}", step.street)
+}
+
+/// A route as lines of text, to copy or print: where from and to, how far and long, and each step.
+pub fn itinerary(from: &str, to: &str, route: &Route, imperial: bool, spanish: bool) -> String {
+    let ends = if spanish {
+        format!("De {from} a {to}")
+    } else {
+        format!("From {from} to {to}")
+    };
+    let total = format!(
+        "{} · {}",
+        distance(route.distance, imperial, spanish),
+        duration(route.duration)
+    );
+    let steps = route.steps.iter().enumerate().map(|(n, step)| {
+        let what = instruction(step, spanish);
+        if step.distance > 0.0 {
+            let far = distance(step.distance, imperial, spanish);
+            format!("{}. {what} ({far})", n + 1)
+        } else {
+            format!("{}. {what}", n + 1)
+        }
+    });
+    let steps: Vec<String> = steps.collect();
+    format!("{ends}\n{total}\n\n{}", steps.join("\n"))
 }

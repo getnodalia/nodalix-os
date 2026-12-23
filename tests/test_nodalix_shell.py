@@ -119,6 +119,20 @@ class NativeShellOverlayTests(unittest.TestCase):
         for name in set(re.findall(r"\$([a-z_]+)", rules)) - {"contrast"}:
             self.assertTrue(f"${name}:" in metrics or f"${name}:" in colors, name)
 
+    def test_dock_corners_match_the_ndl_dialog_radius(self):
+        # St ranks a module's stylesheet above the theme, so the value lives in Dash to Dock's own stylesheet.
+        radius = re.search(
+            r"\$ndl_radius_dialog: (\d+px);", (self.overlay / "theme/ndl-metrics.scss").read_text())[1]
+        css = (ROOT / "gnome/extensions/dash-to-dock@micxgx.gmail.com/stylesheet.css").read_text()
+        found = set()
+        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", css, flags=re.S)):
+            value = re.search(r"(?<![\w-])border-radius:\s*([^;\s}]+)", body)
+            if value and ".dash-background" in selectors:
+                square = ".extended" in selectors or ".straight-corner" in selectors
+                self.assertEqual(value[1].removesuffix("px") if square else value[1], "0" if square else radius, selectors.strip())
+                found.add(square)
+        self.assertEqual(found, {False, True})
+
     def test_blur_radii_match_the_ndl_popup_radii(self):
         metrics = dict(re.findall(
             r"\$(ndl_radius_\w+): (\d+)px;", (self.overlay / "theme/ndl-metrics.scss").read_text()))

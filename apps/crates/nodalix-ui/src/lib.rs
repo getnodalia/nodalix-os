@@ -12,16 +12,20 @@ mod form;
 mod i18n;
 mod icons;
 mod icons_settings;
+mod palette;
+mod print;
 mod settings;
 
 pub use app::{
-    action, ask_text, background, color_dot, color_picker, confirm, date_button, format_time,
-    icon_button, menu_button, parse_time, rgb, run, time_entry, AppWindow, Debounce, MenuLine,
-    COLORS,
+    action, ask_entry, ask_text, background, closing_keys, color_dot, color_picker, confirm,
+    date_button, format_time, icon_button, menu_button, parse_time, rgb, run, time_entry,
+    AppWindow, Debounce, MenuLine, COLORS,
 };
-pub use dialogs::{about, ask_unsaved, notice, shortcuts, texts, Section, Tr, Unsaved};
+pub use dialogs::{about, ask_unsaved, notice, present, shortcuts, texts, Section, Tr, Unsaved};
 pub use form::{form, Form, Words};
 pub use i18n::{lacking, redundant, untranslated, COMMON_ES};
+pub use palette::{palette, Command};
+pub use print::{print_text, run_print};
 pub use settings::Settings;
 
 const BASE: &str = include_str!("base.css");
@@ -115,5 +119,28 @@ mod tests {
     #[test]
     fn an_untranslated_string_comes_back_as_it_is() {
         assert_eq!(translate("Hello", &[("Other", "Otro")]), "Hello");
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn gtk_reads_every_line_of_the_base_style() {
+        // Without a display (CI) there is nothing to parse with.
+        if gtk::init().is_err() {
+            return;
+        }
+        let wrong = Rc::new(RefCell::new(Vec::new()));
+        let provider = gtk::CssProvider::new();
+        let found = wrong.clone();
+        provider.connect_parsing_error(move |_, section, error| {
+            found.borrow_mut().push(format!("{section:?}: {error}"));
+        });
+        provider.load_from_string(BASE);
+        assert_eq!(*wrong.borrow(), Vec::<String>::new());
     }
 }
