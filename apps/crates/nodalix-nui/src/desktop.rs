@@ -93,6 +93,15 @@ impl Desktop {
     }
 }
 
+/// Where a file chooser starts: a byte string ending in zero, as the portal wants paths.
+fn start_in(options: &VariantDict, folder: Option<&Path>) {
+    if let Some(folder) = folder {
+        let mut bytes = folder.as_os_str().as_encoded_bytes().to_vec();
+        bytes.push(0);
+        options.insert_value("current_folder", &bytes.to_variant());
+    }
+}
+
 /// A file or address as it was typed, made absolute so that another process reads it the same.
 pub fn absolute(argument: &str) -> String {
     let file = gio::File::for_commandline_arg(argument);
@@ -342,10 +351,7 @@ impl Desktop {
             let options = VariantDict::new(None);
             options.insert("directory", true);
             options.insert("modal", true);
-            // A byte string ending in zero, as the portal wants paths.
-            let mut bytes = current.as_os_str().as_encoded_bytes().to_vec();
-            bytes.push(0);
-            options.insert_value("current_folder", &bytes.to_variant());
+            start_in(&options, Some(&current));
             let done = send.clone();
             request(
                 send,
@@ -370,19 +376,50 @@ impl Desktop {
     /// Asks for files of the kinds in `types` (MIME types), shown as `kind`. Answered with
     /// [`Reply::Files`].
     pub fn choose_files(&self, title: &str, kind: &str, types: &'static [&'static str]) {
-        let (title, kind) = (title.to_string(), kind.to_string());
-        self.on_thread(move |send| {
-            let options = VariantDict::new(None);
+        let kind = kind.to_string();
+        self.file_chooser("OpenFile", title, move |options| {
             options.insert("multiple", true);
-            options.insert("modal", true);
             let patterns: Vec<(u32, String)> = types.iter().map(|t| (1, t.to_string())).collect();
             options.insert_value("filters", &vec![(kind, patterns)].to_variant());
+        });
+    }
+
+    /// Asks for files of any kind, starting in `folder`. Answered with [`Reply::Files`].
+    pub fn open_documents(&self, title: &str, folder: Option<&Path>) {
+        let folder = folder.map(Path::to_path_buf);
+        self.file_chooser("OpenFile", title, move |options| {
+            options.insert("multiple", true);
+            start_in(options, folder.as_deref());
+        });
+    }
+
+    /// Asks where to save, suggesting `name` in `folder`. Answered with [`Reply::Files`]: the
+    /// place chosen, or none. The dialog asks before an existing file is replaced.
+    pub fn save_document(&self, title: &str, name: &str, folder: Option<&Path>) {
+        let (name, folder) = (name.to_string(), folder.map(Path::to_path_buf));
+        self.file_chooser("SaveFile", title, move |options| {
+            options.insert("current_name", name.as_str());
+            start_in(options, folder.as_deref());
+        });
+    }
+
+    fn file_chooser(
+        &self,
+        method: &'static str,
+        title: &str,
+        set: impl FnOnce(&VariantDict) + Send + 'static,
+    ) {
+        let title = title.to_string();
+        self.on_thread(move |send| {
+            let options = VariantDict::new(None);
+            options.insert("modal", true);
+            set(&options);
             let done = send.clone();
             request(
                 send,
                 Failed::Choose,
                 "org.freedesktop.portal.FileChooser",
-                "OpenFile",
+                method,
                 options,
                 None,
                 move |options| {

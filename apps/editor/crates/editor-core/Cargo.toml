@@ -5,3 +5,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+[dependencies]
+ropey.workspace = true
+syntect.workspace = true
+two-face.workspace = true
+unicode-width.workspace = true

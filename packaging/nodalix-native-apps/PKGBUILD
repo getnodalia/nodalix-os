@@ -15,8 +15,8 @@
 #   nodalix-weather     Weather
 #   nodalix-maps        Maps
 #
-# Calculator, Screenshot, Calendar, Reminders, Notes, Weather and Maps are built with Nodalia UI
-# (Rust 1.95 or later); the others are still GTK.
+# Calculator, Text Editor, Screenshot, Calendar, Reminders, Notes, Weather and Maps are built with
+# Nodalia UI (Rust 1.95 or later); the others are still GTK.
 #
 # Ajustes, Monitor and Archivador each provide the GNOME package it replaces, so nothing that depends on those by name is
 # removed, and ships the small compatibility files other software still calls them by. The other
@@ -252,10 +252,16 @@ package_nodalix-calculator() {
 }
 
 package_nodalix-editor() {
-  pkgdesc="Nodalix Text Editor: plain text and code, on the Nodalia Design Language"
-  depends=("gtk4" "pango" "cairo" "glib2" "gtksourceview5")
+  pkgdesc="Nodalix Text Editor: plain text and code, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-editor editor os.nodalix.Editor
   _licenses
+  _nui_licenses
+  # The syntax definitions and colour themes compiled into the highlighter.
+  install -Dm644 "$srcdir/apps/editor/licenses/syntax-definitions.md" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE-syntax-definitions.md"
 }
 
 package_nodalix-screenshot() {
