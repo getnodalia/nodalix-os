@@ -47,6 +47,8 @@ def fixture(path: Path, version: str = "51.1") -> None:
         "            const uuid = info.get_name();\n"
         "            const existing = this.lookup(uuid);\n"
         "        return extensions.filter(item => !disabledExtensions.includes(item));\n")
+    for name in MODULE.CLOSE_BUTTONS:
+        (path / name).write_text(f"new St.Button({{\n    {MODULE.CLOSE_ICON}\n}});\n")
     sass = path / "data/theme/gnome-shell-sass"
     sass.mkdir(parents=True, exist_ok=True)
     for entry, anchor, _ in MODULE.THEME_ENTRIES:
@@ -119,6 +121,20 @@ class NativeShellOverlayTests(unittest.TestCase):
         colors = (self.overlay / "theme/ndl-colors-dark.scss").read_text()
         for name in set(re.findall(r"\$([a-z_]+)", rules)) - {"contrast"}:
             self.assertTrue(f"${name}:" in metrics or f"${name}:" in colors, name)
+
+    def test_the_shell_close_buttons_are_the_ones_of_the_ndl_apps(self):
+        MODULE.prepare(self.source, self.overlay)
+        for name in MODULE.CLOSE_BUTTONS:
+            self.assertIn(MODULE.NDL_CLOSE_ICON, (self.source / name).read_text())
+        rules = (self.overlay / "theme" / MODULE.THEME_WIDGETS).read_text()
+        block = rules[rules.index("\n.window-close {"):]
+        for value in ("$window_control_bg_color", "$window_close_color", "$ndl_window_control_size",
+                      "$ndl_window_control_icon"):
+            self.assertIn(value, block)
+        colors = (self.overlay / "theme/ndl-colors-dark.scss").read_text()
+        sheet = (ROOT / "gnome/control-center/ndl/nodalia-dark.css").read_text()
+        close = re.search(r"--ndl-component-window-close: (#[0-9a-f]+);", sheet)[1]
+        self.assertIn(f"$window_close_color: {close};", colors)
 
     def test_dock_corners_match_the_ndl_dialog_radius(self):
         # St ranks a module's stylesheet above the theme, so the value lives in Dash to Dock's own stylesheet.
