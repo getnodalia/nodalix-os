@@ -408,42 +408,24 @@ impl Document {
     }
 
     pub fn ask_line(&self) {
-        let dialog = ndl::AlertDialog::new(Some(tr("Go to line")), None);
         let entry = gtk::Entry::new();
         entry.set_input_purpose(gtk::InputPurpose::Digits);
         entry.set_placeholder_text(Some(&format!("1 – {}", self.buffer.line_count())));
-        dialog.set_extra_child(Some(&entry));
-        dialog.add_response("cancel", tr("Cancel"));
-        dialog.add_response("accept", tr("Go to line"));
-        dialog.set_response_appearance("accept", ndl::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("accept"));
-        dialog.set_close_response("cancel");
-        // The alert's buttons only hold weak references to it: keep it until it is answered.
-        let keep = Rc::new(RefCell::new(Some(dialog.clone())));
-        entry.connect_activate({
-            let keep = keep.clone();
-            move |_| {
-                // Let go of the slot first: answering empties it.
-                let dialog = keep.borrow().clone();
-                if let Some(dialog) = dialog {
-                    dialog.activate_default();
-                }
-            }
-        });
         let weak = self.weak();
-        let typed = entry.clone();
-        dialog.connect_response(None, move |_, id| {
-            keep.borrow_mut().take();
-            if id != "accept" {
-                return;
-            }
-            if let (Some(this), Ok(line)) = (weak.upgrade(), typed.text().trim().parse::<u32>()) {
-                this.jump(line);
-                this.view.grab_focus();
-            }
-        });
-        dialog.present(Some(&self.window));
-        entry.grab_focus();
+        nodalix_ui::ask_entry(
+            &self.window,
+            tr("Go to line"),
+            &entry,
+            tr("Cancel"),
+            tr("Go to line"),
+            None,
+            move |typed| {
+                if let (Some(this), Ok(line)) = (weak.upgrade(), typed.parse::<u32>()) {
+                    this.jump(line);
+                    this.view.grab_focus();
+                }
+            },
+        );
     }
 
     // ----- saving --------------------------------------------------------------------------

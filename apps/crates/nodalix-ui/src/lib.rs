@@ -17,9 +17,9 @@ mod print;
 mod settings;
 
 pub use app::{
-    action, ask_text, background, closing_keys, color_dot, color_picker, confirm, date_button,
-    format_time, icon_button, menu_button, parse_time, rgb, run, time_entry, AppWindow, Debounce,
-    MenuLine, COLORS,
+    action, ask_entry, ask_text, background, closing_keys, color_dot, color_picker, confirm,
+    date_button, format_time, icon_button, menu_button, parse_time, rgb, run, time_entry,
+    AppWindow, Debounce, MenuLine, COLORS,
 };
 pub use dialogs::{about, ask_unsaved, notice, present, shortcuts, texts, Section, Tr, Unsaved};
 pub use form::{form, Form, Words};

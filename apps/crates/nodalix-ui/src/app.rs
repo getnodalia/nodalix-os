@@ -242,11 +242,24 @@ pub fn ask_text(
     extra: Option<&gtk::Widget>,
     done: impl Fn(String) + 'static,
 ) {
-    let dialog = ndl::AlertDialog::new(Some(heading), None);
     let entry = gtk::Entry::new();
     entry.set_text(initial);
+    ask_entry(parent, heading, &entry, cancel, accept, extra, done);
+}
+
+/// [`ask_text`] with an entry the caller has set up, for a placeholder or a kind of input.
+pub fn ask_entry(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    entry: &gtk::Entry,
+    cancel: &str,
+    accept: &str,
+    extra: Option<&gtk::Widget>,
+    done: impl Fn(String) + 'static,
+) {
+    let dialog = ndl::AlertDialog::new(Some(heading), None);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    body.append(&entry);
+    body.append(entry);
     if let Some(extra) = extra {
         body.append(extra);
     }
