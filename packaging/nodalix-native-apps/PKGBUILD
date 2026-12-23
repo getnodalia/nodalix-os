@@ -15,8 +15,8 @@
 #   nodalix-weather     Weather
 #   nodalix-maps        Maps
 #
-# Calculator, Reminders, Notes and Weather are built with Nodalia UI (Rust 1.95 or later); the
-# others are still GTK.
+# Calculator, Screenshot, Reminders, Notes and Weather are built with Nodalia UI (Rust 1.95 or
+# later); the others are still GTK.
 #
 # Ajustes, Monitor and Archivador each provide the GNOME package it replaces, so nothing that depends on those by name is
 # removed, and ships the small compatibility files other software still calls them by. The other
@@ -260,9 +260,12 @@ package_nodalix-editor() {
 
 package_nodalix-screenshot() {
   pkgdesc="Nodalix Screenshot: pictures of the screen through the desktop portal"
-  depends=("gtk4" "pango" "cairo" "glib2" "xdg-desktop-portal")
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-screenshot capturas os.nodalix.Screenshot
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-calendar() {

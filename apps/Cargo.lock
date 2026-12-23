@@ -2513,8 +2513,12 @@ name = "nodalix-screenshot"
 version = "0.7.0"
 dependencies = [
  "capturas-core",
- "nodalia-gtk",
- "nodalix-ui",
+ "egui_kittest",
+ "gio",
+ "glib",
+ "image",
+ "nodalix-base",
+ "nodalix-nui",
 ]
 
 [[package]]

@@ -1,7 +1,10 @@
-//! Screenshot's Spanish strings.
+//! Screenshot's words: its Spanish and its shortcut list.
 
 pub(crate) const ES: &[(&str, &str)] = &[
     ("Screenshot", "Capturas"),
+    ("Menu", "Menú"),
+    ("General", "General"),
+    ("Copy the picture", "Copiar la imagen"),
     ("Take a screenshot", "Hacer una captura"),
     ("Entire screen", "Toda la pantalla"),
     ("Area or window…", "Zona o ventana…"),
@@ -36,7 +39,26 @@ pub(crate) const ES: &[(&str, &str)] = &[
 
 /// The text in the user's language.
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
-nodalix_ui::translation_tests!(ES, include_str!("main.rs"), include_str!("window.rs"));
+pub const SECTIONS: &[nodalix_base::Section] = &[(
+    "General",
+    &[
+        ("Copy the picture", "<Control>c"),
+        ("Move to trash", "Delete"),
+        ("New screenshot", "<Control>n"),
+        ("Close", "<Control>w"),
+    ],
+)];
+
+nodalix_base::translation_tests!(ES, include_str!("main.rs"), include_str!("app.rs"));
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_shortcuts_are_translated() {
+        let missing = nodalix_base::lacking(nodalix_base::texts(super::SECTIONS), super::ES);
+        assert!(missing.is_empty(), "no Spanish for {missing:?}");
+    }
+}

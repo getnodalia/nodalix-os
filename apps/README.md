@@ -4,7 +4,8 @@ Apps written for Nodalix OS in Rust with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design), so that every core app
 looks and behaves the same. They are moving from GTK 4 (`nodalia-gtk`, no libadwaita) to
 [Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite, one at
-a time. Notes, Calculator, Reminders and Weather are on it already.
+a time. Notes, Calculator, Reminders, Weather and Screenshot are on it
+already.
 
 | App | Directory | Replaces |
 | --- | --- | --- |

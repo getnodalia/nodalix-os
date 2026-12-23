@@ -173,6 +173,30 @@ fn hand_over(bus: &gio::DBusConnection, app_id: &str, arguments: &[String]) {
     }
 }
 
+/// Hands `arguments` to the copy of `app_id` that is running, if one is, without becoming it.
+/// `false` when none is.
+pub fn tell_running(app_id: &str, arguments: &[String]) -> bool {
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        return false;
+    };
+    let owned = bus.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        Some(&(app_id,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        2000,
+        gio::Cancellable::NONE,
+    );
+    let running = owned.is_ok_and(|answer| answer.child_value(0).get::<bool>() == Some(true));
+    if running {
+        hand_over(&bus, app_id, arguments);
+    }
+    running
+}
+
 fn read_system(bus: &gio::DBusConnection) -> System {
     let mut system = System::default();
     let answer = bus.call_sync(
