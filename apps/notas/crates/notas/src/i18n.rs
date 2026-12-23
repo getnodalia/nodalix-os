@@ -1,9 +1,4 @@
-//! Notes' words: its Spanish, its shortcut list and About.
-
-use ndl::gtk::{self, prelude::*};
-use nodalia_gtk as ndl;
-
-use crate::ICON;
+//! Notes' words: its Spanish and its shortcut list.
 
 pub const ES: &[(&str, &str)] = &[
     ("Notes", "Notas"),
@@ -23,7 +18,14 @@ pub const ES: &[(&str, &str)] = &[
     ("All notes", "Todas las notas"),
     ("Choose the notes folder…", "Elegir la carpeta de notas…"),
     ("Refresh", "Actualizar"),
+    ("Menu", "Menú"),
     ("Search notes", "Buscar en las notas"),
+    ("Note", "Nota"),
+    ("No notes here yet.", "Aquí todavía no hay notas."),
+    (
+        "No note has those words.",
+        "Ninguna nota tiene esas palabras.",
+    ),
     (
         "Choose a note, or write a new one.",
         "Elige una nota o escribe una nueva.",
@@ -56,6 +58,8 @@ pub const ES: &[(&str, &str)] = &[
     ("Create", "Crear"),
     ("Can't create the folder", "No se puede crear la carpeta"),
     ("Can't move the note", "No se puede mover la nota"),
+    ("Can't choose a folder", "No se puede elegir una carpeta"),
+    ("Cut", "Cortar"),
     ("General", "General"),
     ("Writing", "Escritura"),
     ("Bold", "Negrita"),
@@ -63,10 +67,10 @@ pub const ES: &[(&str, &str)] = &[
 ];
 
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
-const SECTIONS: &[nodalix_ui::Section] = &[
+pub const SECTIONS: &[nodalix_base::Section] = &[
     (
         "General",
         &[
@@ -76,6 +80,8 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("Save", "<Control>s"),
             ("Print…", "<Control>p"),
             ("Pin or unpin", "<Control>d"),
+            ("Sidebar", "F9"),
+            ("Refresh", "<Control>r"),
             ("Close", "<Control>w"),
         ],
     ),
@@ -91,27 +97,19 @@ const SECTIONS: &[nodalix_ui::Section] = &[
     ),
 ];
 
-pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::shortcuts(parent, tr, SECTIONS);
-}
-
-pub fn about(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::about(
-        parent,
-        ICON,
-        tr("Notes"),
-        tr("Notes as plain Markdown files, for Nodalix."),
-        env!("CARGO_PKG_VERSION"),
-    );
-}
-
-nodalix_ui::translation_tests!(ES, include_str!("window.rs"), include_str!("i18n.rs"));
+nodalix_base::translation_tests!(
+    ES,
+    include_str!("app.rs"),
+    include_str!("panes.rs"),
+    include_str!("editor.rs"),
+    include_str!("main.rs"),
+);
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn the_shortcut_list_is_translated() {
-        let missing = nodalix_ui::lacking(nodalix_ui::texts(super::SECTIONS), super::ES);
+        let missing = nodalix_base::lacking(nodalix_base::texts(super::SECTIONS), super::ES);
         assert!(missing.is_empty(), "no Spanish for {missing:?}");
     }
 }

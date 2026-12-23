@@ -2,9 +2,6 @@
 
 use std::path::PathBuf;
 
-use ndl::gtk::glib;
-use nodalia_gtk as ndl;
-
 const GROUP: &str = "Settings";
 
 pub struct Settings {
@@ -21,7 +18,8 @@ impl Settings {
         )
     }
 
-    fn at(path: PathBuf) -> Self {
+    /// The choices kept in the file at `path`.
+    pub fn at(path: PathBuf) -> Self {
         let file = glib::KeyFile::new();
         // A missing or damaged file means nothing was chosen yet.
         let _ = file.load_from_file(&path, glib::KeyFileFlags::NONE);

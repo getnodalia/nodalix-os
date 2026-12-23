@@ -2,5 +2,6 @@
 //! any editor reads them, and any cloud folder syncs them.
 
 pub mod change;
+pub mod edit;
 pub mod markdown;
 pub mod store;

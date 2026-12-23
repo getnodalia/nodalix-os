@@ -8,6 +8,10 @@ pub enum Style {
     Bold,
     Italic,
     Code,
+    /// `==marked like this==`.
+    Highlight,
+    /// `~~struck out~~`.
+    Strike,
     /// The signs themselves (`#`, `**`, `- [ ]`), drawn faintly.
     Mark,
     Quote,
@@ -86,8 +90,9 @@ pub fn spans(line: &str) -> Vec<Span> {
         for slot in used.iter_mut().take(end) {
             *slot = true;
         }
-        if done && end < chars.len() {
-            out.push((end, chars.len(), Style::Done));
+        // The space after the box is not struck through.
+        if done && end + 1 < chars.len() {
+            out.push((end + 1, chars.len(), Style::Done));
         }
     } else if chars.starts_with(&['>', ' ']) {
         out.push((0, 2, Style::Mark));
@@ -102,6 +107,8 @@ pub fn spans(line: &str) -> Vec<Span> {
     }
     delimited(&chars, &['`'], Style::Code, &mut used, &mut out);
     delimited(&chars, &['*', '*'], Style::Bold, &mut used, &mut out);
+    delimited(&chars, &['=', '='], Style::Highlight, &mut used, &mut out);
+    delimited(&chars, &['~', '~'], Style::Strike, &mut used, &mut out);
     delimited(&chars, &['*'], Style::Italic, &mut used, &mut out);
     delimited(&chars, &['_'], Style::Italic, &mut used, &mut out);
     out
@@ -177,7 +184,8 @@ fn tagged(styles: &[Style], text: &str) -> String {
             Style::Heading(_) | Style::Bold => ("<b>", "</b>"),
             Style::Italic | Style::Quote => ("<i>", "</i>"),
             Style::Code => ("<tt>", "</tt>"),
-            Style::Done => ("<s>", "</s>"),
+            Style::Done | Style::Strike => ("<s>", "</s>"),
+            Style::Highlight => (r##"<span background="#fff0a0">"##, "</span>"),
             Style::Mark => continue,
         };
         out = format!("{open}{out}{close}");
@@ -242,6 +250,14 @@ mod tests {
     }
 
     #[test]
+    fn highlighting_and_striking_out() {
+        let line = "a ==marked== and ~~gone~~ but a == b";
+        assert_eq!(text_of(line, Style::Highlight), ["marked"]);
+        assert_eq!(text_of(line, Style::Strike), ["gone"]);
+        assert!(printed(line).contains("<s>gone</s>"));
+    }
+
+    #[test]
     fn headings_lists_and_boxes() {
         assert_eq!(text_of("## Two", Style::Heading(2)), ["## Two"]);
         assert!(spans("#not").is_empty());
@@ -249,7 +265,7 @@ mod tests {
         assert_eq!(checkbox("- [ ] open"), Some((2, false)));
         assert_eq!(checkbox("- [y] no"), None);
         assert_eq!(checkbox("-"), None);
-        assert_eq!(text_of("- [x] done", Style::Done), [" done"]);
+        assert_eq!(text_of("- [x] done", Style::Done), ["done"]);
     }
 
     #[test]

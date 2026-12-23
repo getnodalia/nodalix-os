@@ -97,7 +97,7 @@ pub fn redundant(es: &[(&'static str, &'static str)]) -> Vec<&'static str> {
 /// Spanish line, and nothing is listed twice or repeats the common table.
 ///
 /// ```ignore
-/// nodalix_ui::translation_tests!(ES, include_str!("main.rs"), include_str!("window.rs"));
+/// nodalix_base::translation_tests!(ES, include_str!("main.rs"), include_str!("window.rs"));
 /// ```
 #[macro_export]
 macro_rules! translation_tests {

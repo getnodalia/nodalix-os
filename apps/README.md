@@ -1,8 +1,10 @@
 # Native Nodalix apps
 
-Apps written for Nodalix OS in Rust on GTK 4 with the
-[Nodalia Design Language](https://github.com/getnodalia/nodalia-design) (`nodalia-gtk`,
-no libadwaita), so that every core app looks and behaves the same.
+Apps written for Nodalix OS in Rust with the
+[Nodalia Design Language](https://github.com/getnodalia/nodalia-design), so that every core app
+looks and behaves the same. They are moving from GTK 4 (`nodalia-gtk`, no libadwaita) to
+[Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite, one at
+a time. Notes is the first one on it.
 
 | App | Directory | Replaces |
 | --- | --- | --- |
@@ -20,14 +22,17 @@ no libadwaita), so that every core app looks and behaves the same.
 | Weather | `tiempo/` | GNOME Weather |
 | Maps | `mapas/` | GNOME Maps |
 
-`crates/nodalix-ui` is what they all share; `crates/nodalix-pim` (calendars and tasks in Evolution
+`crates/nodalix-ui` is what the GTK apps share and `crates/nodalix-nui` what the Nodalia UI apps
+share (window, theme, dialogs, portals, printing); `crates/nodalix-base` is the part both use, with
+no interface in it (settings, translations, dates). `crates/nodalix-pim` (calendars and tasks in Evolution
 Data Server) and `crates/nodalix-online` (online services) are shared by the apps that need them. One Cargo workspace (this directory) holds them all, so
-there is one lock file and one NDL revision: `nodalia-gtk` is pinned to an exact commit in
-`Cargo.toml`, and bumping it moves every app together.
+there is one lock file and one revision of each Nodalia library: `nodalia-gtk`, `nodalia-theme` and
+Nodalia UI are pinned to exact commits in `Cargo.toml`, and bumping one moves every app that uses
+it together.
 
 ```sh
 cd apps
-cargo test --workspace            # needs GTK 4.20 or newer
+cargo test --workspace            # needs GTK 4.20 or newer, and Rust 1.95
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p nodalix-monitor
 cargo run -p nodalix-settings

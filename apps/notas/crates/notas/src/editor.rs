@@ -1,0 +1,558 @@
+//! The editor: Nodalia UI's text field with Markdown drawn as it is written. The signs hide
+//! away from the line being written, lists get real bullets and boxes, the first line is the
+//! title, boxes are ticked on a click and lists are carried on by Enter.
+
+use nodalix_nui::theme::{Look, ITALIC, STRONG};
+use nodalix_nui::ui::text::{LayoutJob, TextFormat};
+use nodalix_nui::ui::text_edit::TextEditState;
+use nodalix_nui::ui::{
+    self, text::CCursor, text::CCursorRange, Color32, FontFamily, FontId, Id, Key, Modifiers,
+    Stroke, Ui,
+};
+use notas_core::edit;
+use notas_core::markdown::{self, Style};
+
+/// Above this many bytes the styling is left off: typing matters more.
+const STYLE_LIMIT: usize = 200_000;
+const BODY: f32 = 15.0;
+/// A sign that is not shown still has its characters, too small to take room.
+const HIDDEN: f32 = 0.1;
+
+/// The style of each character of one line, the later of two winning a property they share.
+fn styles(line: &str) -> Vec<Vec<Style>> {
+    let mut out: Vec<Vec<Style>> = vec![Vec::new(); line.chars().count()];
+    for (from, to, style) in markdown::spans(line) {
+        for slot in out.iter_mut().take(to).skip(from) {
+            slot.push(style);
+        }
+    }
+    out
+}
+
+fn format(styles: &[Style], look: &Look) -> TextFormat {
+    let ink = look.ink();
+    let faint = ink.gamma_multiply(0.42);
+    let mut size = BODY;
+    let mut family = FontFamily::Proportional;
+    let mut color = ink;
+    let mut italics = false;
+    let mut strikethrough = Stroke::NONE;
+    let mut background = Color32::TRANSPARENT;
+    for style in styles {
+        match style {
+            Style::Heading(level) => {
+                size = BODY
+                    * match level {
+                        1 => 1.75,
+                        2 => 1.4,
+                        _ => 1.15,
+                    };
+                family = FontFamily::Name(STRONG.into());
+            }
+            Style::Bold => family = FontFamily::Name(STRONG.into()),
+            Style::Italic => family = FontFamily::Name(ITALIC.into()),
+            Style::Code => {
+                family = FontFamily::Monospace;
+                background = look.color(look.palette.surface_sunken);
+            }
+            Style::Quote => {
+                family = FontFamily::Name(ITALIC.into());
+                color = look.quiet();
+            }
+            Style::Highlight => {
+                // A warm marker that keeps the ink readable in light and dark.
+                background = Color32::from_rgba_unmultiplied(255, 204, 0, 80);
+            }
+            Style::Strike => strikethrough = Stroke::new(1.0, ink),
+            Style::Done => {
+                color = look.faint();
+                strikethrough = Stroke::new(1.0, look.faint());
+            }
+            Style::Mark => {}
+        }
+    }
+    // The signs themselves stay faint whatever surrounds them.
+    if styles.contains(&Style::Mark) {
+        color = faint;
+        italics = false;
+        strikethrough = Stroke::NONE;
+    }
+    let size = look.size(size);
+    TextFormat {
+        font_id: FontId::new(size, family),
+        color,
+        italics,
+        strikethrough,
+        background,
+        line_height: Some((size * 1.5).round()),
+        ..Default::default()
+    }
+}
+
+/// What stands in place of a line's signs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sign {
+    Box { done: bool },
+    Bullet,
+    Quote,
+}
+
+/// The sign to paint on `line`, and the character it starts at.
+pub fn sign(line: &str) -> Option<(usize, Sign)> {
+    if let Some((at, done)) = markdown::checkbox(line) {
+        return Some((at, Sign::Box { done }));
+    }
+    let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let mut rest = line.chars().skip(indent);
+    match (rest.next(), rest.next()) {
+        (Some('-' | '*'), Some(' ')) => Some((indent, Sign::Bullet)),
+        (Some('>'), Some(' ')) if indent == 0 => Some((0, Sign::Quote)),
+        _ => None,
+    }
+}
+
+/// How each character of a line is drawn: its styles, and whether it is shown, keeps its room
+/// without showing, or takes none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Yes,
+    Blank,
+    No,
+}
+
+fn shown(line: &str, styles: &[Vec<Style>], revealed: bool) -> Vec<Shown> {
+    let mut out = vec![Shown::Yes; styles.len()];
+    let sign = sign(line);
+    // Lists always look like lists: their signs are drawn, never spelled.
+    let spelled = |at: usize| match sign {
+        Some((from, Sign::Box { .. })) => (from - 2..from + 3).contains(&at),
+        Some((from, Sign::Bullet)) => at == from,
+        _ => false,
+    };
+    for (at, (slot, here)) in out.iter_mut().zip(styles).enumerate() {
+        if !here.contains(&Style::Mark) {
+            continue;
+        }
+        *slot = match sign {
+            Some((from, Sign::Box { .. })) if spelled(at) && at >= from => Shown::Blank,
+            Some((from, Sign::Box { .. })) if spelled(at) && at < from => Shown::No,
+            Some((_, Sign::Bullet)) if spelled(at) => Shown::Blank,
+            _ if revealed => Shown::Yes,
+            Some((_, Sign::Quote)) if at < 2 => Shown::Blank,
+            _ => Shown::No,
+        };
+    }
+    out
+}
+
+/// The text laid out with its Markdown drawn. `revealed` is the line whose signs are shown.
+pub fn job(text: &str, look: &Look, revealed: Option<usize>) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let plain = format(&[], look);
+    if text.len() > STYLE_LIMIT {
+        job.append(text, 0.0, plain);
+        return job;
+    }
+    for (number, line) in text.split('\n').enumerate() {
+        if number > 0 {
+            job.append("\n", 0.0, plain.clone());
+        }
+        let mut styles = styles(line);
+        // The first line names the note, and looks like it.
+        let title = number == 0 && sign(line).is_none();
+        if title {
+            for here in &mut styles {
+                here.insert(0, Style::Heading(1));
+            }
+        }
+        let shown = shown(line, &styles, revealed == Some(number));
+        let drawn = |at: usize| {
+            let mut format = format(&styles[at], look);
+            match shown[at] {
+                Shown::Yes => {}
+                Shown::Blank => format.color = Color32::TRANSPARENT,
+                Shown::No => {
+                    format.color = Color32::TRANSPARENT;
+                    format.background = Color32::TRANSPARENT;
+                    format.font_id.size = HIDDEN;
+                }
+            }
+            format
+        };
+        let mut start = 0;
+        let mut from = 0;
+        for (count, (at, _)) in line.char_indices().enumerate() {
+            if count > start
+                && (&styles[count], shown[count] as u8) != (&styles[start], shown[start] as u8)
+            {
+                job.append(&line[from..at], 0.0, drawn(start));
+                from = at;
+                start = count;
+            }
+        }
+        if from < line.len() {
+            job.append(&line[from..], 0.0, drawn(start));
+        }
+    }
+    job
+}
+
+/// Draws the bullets, boxes and quote bars over the characters that keep their room.
+fn paint_signs(ui: &Ui, look: &Look, text: &str, galley: &ui::Galley, origin: ui::Pos2) {
+    if text.len() > STYLE_LIMIT {
+        return;
+    }
+    let clip = ui.clip_rect();
+    let place = |at: usize| {
+        galley
+            .pos_from_cursor(CCursor::new(at))
+            .translate(origin.to_vec2())
+    };
+    let mut start = 0;
+    for line in text.split('\n') {
+        let here = start;
+        start += line.chars().count() + 1;
+        let Some((from, sign)) = sign(line) else {
+            continue;
+        };
+        let left = place(here + from);
+        if left.bottom() < clip.top() {
+            continue;
+        }
+        if left.top() > clip.bottom() {
+            break;
+        }
+        match sign {
+            Sign::Bullet => {
+                let right = place(here + from + 1);
+                let middle = ui::pos2((left.left() + right.left()) / 2.0, left.center().y);
+                ui.painter()
+                    .circle_filled(middle, look.size(2.6), look.quiet());
+            }
+            Sign::Quote => {
+                let bar = ui::Rect::from_min_max(
+                    ui::pos2(left.left(), left.top() + 2.0),
+                    ui::pos2(left.left() + 3.0, left.bottom() - 2.0),
+                );
+                ui.painter().rect_filled(bar, 1.5, look.faint());
+            }
+            Sign::Box { done } => {
+                let right = place(here + from + 3);
+                let side = look.size(15.0);
+                let middle = ui::pos2((left.left() + right.left()) / 2.0, left.center().y);
+                let rect = ui::Rect::from_center_size(middle, ui::vec2(side, side));
+                let ticked = ui
+                    .ctx()
+                    .animate_bool_responsive(Id::unique(("box", here)), done);
+                let accent = look.color(look.palette.accent_default);
+                ui.painter().rect(
+                    rect,
+                    side * 0.3,
+                    accent.gamma_multiply(ticked),
+                    Stroke::new(1.5, if done { accent } else { look.faint() }),
+                    ui::StrokeKind::Inside,
+                );
+                if ticked > 0.0 {
+                    let at = |x: f32, y: f32| rect.min + ui::vec2(x, y) * side;
+                    ui.painter().add(ui::Shape::line(
+                        vec![at(0.25, 0.53), at(0.43, 0.70), at(0.76, 0.33)],
+                        Stroke::new(
+                            1.8,
+                            look.color(look.palette.text_on_accent)
+                                .gamma_multiply(ticked),
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// The job of the text as it was last drawn: laying out is asked for on every frame, and the
+/// text changes on few of them.
+#[derive(Default)]
+struct Cache {
+    text: String,
+    dark: bool,
+    scale: f32,
+    revealed: Option<usize>,
+    job: Option<LayoutJob>,
+}
+
+/// The editor of one note.
+#[derive(Default)]
+pub struct Editor {
+    cache: Cache,
+}
+
+/// What happened in the editor this frame.
+#[derive(Default)]
+pub struct Edited {
+    pub changed: bool,
+    pub lost_focus: bool,
+}
+
+fn selection(ui: &Ui, id: Id) -> Option<(usize, usize)> {
+    let range = TextEditState::load(ui.ctx(), id)?.cursor.char_range()?;
+    let [a, b] = range.sorted_cursors();
+    Some((a.index.0, b.index.0))
+}
+
+/// Places the cursor, or a selection, and keeps the keyboard in the editor.
+pub fn select(ui: &Ui, id: Id, a: usize, b: usize) {
+    let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+    state.store(ui.ctx(), id);
+    ui.memory_mut(|m| m.request_focus(id));
+}
+
+/// Drops what the field remembered of a note that is no longer open: its undo history would
+/// otherwise be kept until the app ends.
+pub fn forget(ctx: &ui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<TextEditState>(id));
+}
+
+/// A change the keyboard asked for.
+#[derive(Clone, Copy)]
+pub enum Command {
+    Checklist,
+    Bold,
+    Italic,
+}
+
+/// Does `command` at the cursor of the editor `id`.
+pub fn apply(ui: &Ui, id: Id, text: &mut String, command: Command) {
+    let (a, b) = selection(ui, id).unwrap_or_else(|| {
+        let end = text.chars().count();
+        (end, end)
+    });
+    let (new, a, b) = match command {
+        Command::Checklist => {
+            let (new, cursor) = edit::checklist(text, b);
+            (new, cursor, cursor)
+        }
+        Command::Bold => edit::wrap(text, a, b, "**"),
+        Command::Italic => edit::wrap(text, a, b, "*"),
+    };
+    *text = new;
+    select(ui, id, a, b);
+}
+
+impl Editor {
+    /// Draws the text of the note `id` and takes what is typed.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look,
+        id: Id,
+        text: &mut String,
+        height: f32,
+    ) -> Edited {
+        let mut edited = Edited::default();
+        // Enter at the end of a list item is read before the field sees it.
+        let focused = ui.memory(|m| m.has_focus(id));
+        let mut scroll_to_cursor = false;
+        if focused {
+            if let Some((a, b)) = selection(ui, id).filter(|(a, b)| a == b) {
+                if let Some((new, cursor)) = edit::enter(text, b.max(a)) {
+                    if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                        *text = new;
+                        select(ui, id, cursor, cursor);
+                        edited.changed = true;
+                        scroll_to_cursor = true;
+                    }
+                }
+            }
+        }
+        // The line being written shows its signs.
+        let written = |ui: &Ui, text: &str| {
+            ui.memory(|m| m.has_focus(id))
+                .then(|| TextEditState::load(ui.ctx(), id)?.cursor.char_range())
+                .flatten()
+                .map(|range| edit::line_of(text, range.primary.index.0))
+        };
+        let revealed = written(ui, text);
+        let cache = &mut self.cache;
+        let dark = look.mode.is_dark();
+        let scale = look.system.text_scale;
+        let mut layouter = |ui: &Ui, buffer: &dyn ui::TextBuffer, width: f32| {
+            let text = buffer.as_str();
+            if cache.job.is_none()
+                || cache.dark != dark
+                || cache.scale != scale
+                || cache.revealed != revealed
+                || cache.text != text
+            {
+                *cache = Cache {
+                    text: text.to_string(),
+                    dark,
+                    scale,
+                    revealed,
+                    job: Some(job(text, look, revealed)),
+                };
+            }
+            let mut job = cache.job.clone().unwrap_or_default();
+            job.wrap.max_width = width;
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let output = ui::TextEdit::multiline(text)
+            .id(id)
+            .frame(ui::Frame::NONE)
+            .margin(ui::Margin::ZERO)
+            .desired_width(f32::INFINITY)
+            .min_size(ui::vec2(0.0, height))
+            .lock_focus(true)
+            .layouter(&mut layouter)
+            .show(ui);
+        edited.changed |= output.response.changed();
+        edited.lost_focus = output.response.lost_focus();
+
+        paint_signs(ui, look, text, &output.galley, output.galley_pos);
+        if written(ui, text) != revealed {
+            ui.ctx().request_repaint();
+        }
+
+        // A click on a box ticks it.
+        let over_box = output
+            .response
+            .hover_pos()
+            .map(|pos| output.galley.cursor_from_pos(pos - output.galley_pos))
+            .and_then(|cursor| {
+                let at = cursor.index.0;
+                let line = edit::line_of(text, at);
+                let column = at
+                    - text
+                        .split_inclusive('\n')
+                        .take(line)
+                        .map(|l| l.chars().count())
+                        .sum::<usize>();
+                edit::box_at(text, line, column).then_some(line)
+            });
+        if let Some(line) = over_box {
+            ui.ctx().set_cursor_icon(ui::CursorIcon::PointingHand);
+            if output.response.clicked() {
+                if let Some(new) = edit::toggle_box(text, line) {
+                    *text = new;
+                    edited.changed = true;
+                }
+            }
+        }
+        if scroll_to_cursor {
+            if let Some((_, b)) = selection(ui, id) {
+                let cursor = output
+                    .galley
+                    .pos_from_cursor(CCursor::new(b))
+                    .translate(output.galley_pos.to_vec2());
+                ui.scroll_to_rect(cursor.expand(24.0), None);
+            }
+        }
+        ui.ctx()
+            .accesskit_node_builder(id, |node| node.set_label(crate::i18n::tr("Note")));
+        context_menu(&output.response, id);
+        edited
+    }
+}
+
+/// Copy and paste for the pointer, as every text field of the desktop has.
+fn context_menu(response: &ui::Response, id: Id) {
+    response.context_menu(|ui| {
+        let send = |ui: &mut Ui, command| {
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+            ui.ctx().send_viewport_cmd(command);
+            ui.close();
+        };
+        if ui.button(crate::i18n::tr("Cut")).clicked() {
+            send(ui, ui::ViewportCommand::RequestCut);
+        }
+        if ui.button(crate::i18n::tr("Copy")).clicked() {
+            send(ui, ui::ViewportCommand::RequestCopy);
+        }
+        if ui.button(crate::i18n::tr("Paste")).clicked() {
+            send(ui, ui::ViewportCommand::RequestPaste);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodalix_nui::ndl::{Accent, Mode};
+
+    fn look() -> Look {
+        Look {
+            mode: Mode::Light,
+            palette: Mode::Light.palette_with(Accent::Nodalix),
+            system: Default::default(),
+        }
+    }
+
+    fn sections(text: &str) -> Vec<(String, f32, bool)> {
+        let job = job(text, &look(), None);
+        job.sections
+            .iter()
+            .map(|s| {
+                let part = job.text[s.byte_range.start.0..s.byte_range.end.0].to_string();
+                let strong = s.format.font_id.family == FontFamily::Name(STRONG.into());
+                (part, s.format.font_id.size, strong)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_job_holds_the_whole_text_whatever_is_in_it() {
+        for text in [
+            "",
+            "\n",
+            "# Título\n\nñ **negrita** y *cursiva* `código`\n- [x] hecho\n> cita\n",
+            "**",
+            "a\n\n\nb",
+        ] {
+            assert_eq!(job(text, &look(), None).text, text);
+            assert_eq!(job(text, &look(), Some(0)).text, text);
+        }
+    }
+
+    #[test]
+    fn signs_take_no_room_away_from_the_line_being_written() {
+        let text = "a\n**b** c\n- [x] d\n> e";
+        let size = |line: Option<usize>, part: &str| {
+            let job = job(text, &look(), line);
+            job.sections
+                .iter()
+                .find(|s| job.text[s.byte_range.start.0..s.byte_range.end.0] == *part)
+                .map(|s| (s.format.font_id.size, s.format.color.a() > 0))
+                .expect("the part")
+        };
+        assert_eq!(size(None, "**"), (HIDDEN, false));
+        assert_eq!(size(Some(1), "**"), (BODY, true));
+        // A list's box keeps its room, to be painted over.
+        assert_eq!(
+            size(Some(2), "[ ]".replace(' ', "x").as_str()),
+            (BODY, false)
+        );
+        assert_eq!(size(None, "> "), (BODY, false));
+        assert_eq!(sign("  - [ ] x"), Some((4, Sign::Box { done: false })));
+        assert_eq!(sign("- x"), Some((0, Sign::Bullet)));
+        assert_eq!(sign("-x"), None);
+    }
+
+    #[test]
+    fn the_first_line_is_the_title() {
+        let parts = sections("Uno\ndos");
+        let title = parts.iter().find(|p| p.0 == "Uno").expect("the title");
+        assert!(title.1 > BODY && title.2);
+    }
+
+    #[test]
+    fn headings_are_larger_and_bold_is_strong() {
+        let parts = sections("# Uno\n**dos** tres");
+        let heading = parts.iter().find(|p| p.0 == "Uno").expect("the heading");
+        assert!(heading.1 > BODY && heading.2);
+        let bold = parts.iter().find(|p| p.0 == "dos").expect("the bold");
+        assert!(bold.1 == BODY && bold.2);
+        let rest = parts.iter().find(|p| p.0 == " tres").expect("the rest");
+        assert!(!rest.2);
+    }
+}

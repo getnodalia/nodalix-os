@@ -1,9 +1,9 @@
 [package]
 name = "nodalix-notes"
-description = "Nodalix Notes, built with the Nodalia Design Language."
+description = "Nodalix Notes, built with Nodalia UI and the Nodalia Design Language."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.95"
 license.workspace = true
 
 [[bin]]
@@ -11,6 +11,11 @@ name = "nodalix-notes"
 path = "src/main.rs"
 
 [dependencies]
+glib.workspace = true
+gio.workspace = true
+nodalix-base.workspace = true
+nodalix-nui.workspace = true
 notas-core.workspace = true
-nodalia-gtk.workspace = true
-nodalix-ui.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true

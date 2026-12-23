@@ -15,6 +15,8 @@
 #   nodalix-weather     Weather
 #   nodalix-maps        Maps
 #
+# Notes is built with Nodalia UI (Rust 1.95 or later); the others are still GTK.
+#
 # Ajustes, Monitor and Archivador each provide the GNOME package it replaces, so nothing that depends on those by name is
 # removed, and ships the small compatibility files other software still calls them by. The other
 # others are installed beside their GNOME counterparts and replace nothing.
@@ -29,7 +31,7 @@ arch=("x86_64")
 url="https://github.com/getnodalia/nodalix-os"
 license=("GPL-3.0-or-later" "MIT")
 makedepends=("rust" "pkgconf" "gtk4" "pango" "cairo" "glib2" "vte4" "poppler-glib" "gtksourceview5"
-             "libsoup3" "libshumate")
+             "libsoup3" "libshumate" "fontconfig")
 source=("nodalix-native-apps-$pkgver.tar.zst")
 sha256sums=("SKIP")
 # The Rust code is built from the lock file, not from whatever is newest.
@@ -52,6 +54,13 @@ build() {
 _licenses() {
   # The NDL style sheets compiled into the apps are MIT-licensed.
   install -Dm644 "$srcdir/ndl/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-NDL"
+}
+
+_nui_licenses() {
+  # Nodalia UI, the framework linked into the apps built with it, is MIT OR Apache-2.0.
+  local from="$srcdir/apps/crates/nodalix-nui/licenses"
+  install -Dm644 "$from/nodalia-ui-LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-Nodalia-UI"
+  install -Dm644 "$from/nodalia-ui-NOTICE" "$pkgdir/usr/share/licenses/$pkgname/NOTICE-Nodalia-UI"
 }
 
 _app() { # binary crate-directory desktop-id
@@ -267,10 +276,14 @@ package_nodalix-reminders() {
 }
 
 package_nodalix-notes() {
-  pkgdesc="Nodalix Notes: Markdown files in a folder"
-  depends=("gtk4" "pango" "cairo" "glib2")
+  pkgdesc="Nodalix Notes: Markdown files in a folder, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts, so nothing links
+  # them for pacman to see.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-notes notas os.nodalix.Notes
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-weather() {
