@@ -1,11 +1,11 @@
 //! The services, asked from a thread of their own so that the window never waits.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use nodalix_nui::ui;
+use nodalix_nui::worker::{self, Teller, Worker};
 use nodalix_online::location::{self, Accuracy};
 use nodalix_online::places::{self, Place, Problem};
 use nodalix_online::{encode, services, Client, Rules};
@@ -64,22 +64,9 @@ pub enum Event {
     },
 }
 
-#[derive(Clone)]
-struct Teller {
-    events: mpsc::Sender<Event>,
-    window: ui::Context,
-}
-
-impl Teller {
-    fn tell(&self, event: Event) {
-        if self.events.send(event).is_ok() {
-            self.window.request_repaint();
-        }
-    }
-}
-
-thread_local! {
-    static CLIENT: RefCell<Option<(Rc<Client>, Teller)>> = const { RefCell::new(None) };
+struct State {
+    client: Rc<Client>,
+    teller: Teller<Event>,
 }
 
 fn language() -> &'static str {
@@ -149,7 +136,7 @@ async fn locate(client: &Client, app: &str) -> Option<Place> {
     })
 }
 
-async fn run(client: Rc<Client>, teller: Teller, job: Job) {
+async fn run(client: Rc<Client>, teller: Teller<Event>, job: Job) {
     let event = match job {
         Job::Fetch { key, place, zone } => Event::Fetched {
             key,
@@ -173,37 +160,23 @@ async fn run(client: Rc<Client>, teller: Teller, job: Job) {
 }
 
 pub struct Net {
-    context: glib::MainContext,
+    worker: Worker<State>,
 }
 
 impl Net {
     pub fn start(window: ui::Context) -> (Self, mpsc::Receiver<Event>) {
-        let context = glib::MainContext::new();
-        let (events, receive) = mpsc::channel();
-        let teller = Teller { events, window };
-        let run = context.clone();
-        std::thread::spawn(move || {
-            let inner = run.clone();
-            let ran = run.with_thread_default(move || {
-                CLIENT.set(Some((Rc::new(Client::new("Weather")), teller)));
-                glib::MainLoop::new(Some(&inner), false).run();
-            });
-            if let Err(error) = ran {
-                eprintln!("weather: {error}");
-            }
+        let (teller, receive) = worker::teller(window);
+        let worker = Worker::start(move |_| State {
+            client: Rc::new(Client::new("Weather")),
+            teller,
         });
-        (Self { context }, receive)
+        (Self { worker }, receive)
     }
 
     /// Hands a job to the thread. They are answered as each one finishes.
     pub fn send(&self, job: Job) {
-        // Spawned rather than invoked: it must never run on the caller's thread.
-        drop(self.context.spawn(async move {
-            CLIENT.with_borrow(|ready| {
-                if let Some((client, teller)) = ready {
-                    glib::spawn_future_local(run(client.clone(), teller.clone(), job));
-                }
-            });
-        }));
+        self.worker.send(move |state| {
+            glib::spawn_future_local(run(state.client.clone(), state.teller.clone(), job));
+        });
     }
 }

@@ -15,8 +15,8 @@
 #   nodalix-weather     Weather
 #   nodalix-maps        Maps
 #
-# Calculator, Screenshot, Calendar, Reminders, Notes and Weather are built with Nodalia UI (Rust
-# 1.95 or later); the others are still GTK.
+# Calculator, Screenshot, Calendar, Reminders, Notes, Weather and Maps are built with Nodalia UI
+# (Rust 1.95 or later); the others are still GTK.
 #
 # Ajustes, Monitor and Archivador each provide the GNOME package it replaces, so nothing that depends on those by name is
 # removed, and ships the small compatibility files other software still calls them by. The other
@@ -32,7 +32,7 @@ arch=("x86_64")
 url="https://github.com/getnodalia/nodalix-os"
 license=("GPL-3.0-or-later" "MIT")
 makedepends=("rust" "pkgconf" "gtk4" "pango" "cairo" "glib2" "vte4" "poppler-glib" "gtksourceview5"
-             "libsoup3" "libshumate" "fontconfig")
+             "libsoup3" "fontconfig")
 source=("nodalix-native-apps-$pkgver.tar.zst")
 sha256sums=("SKIP")
 # The Rust code is built from the lock file, not from whatever is newest.
@@ -310,8 +310,11 @@ package_nodalix-weather() {
 }
 
 package_nodalix-maps() {
-  pkgdesc="Nodalix Maps: OpenStreetMap with search and routes"
-  depends=("gtk4" "pango" "cairo" "glib2" "libshumate" "libsoup3" "glib-networking" "geoclue")
+  pkgdesc="Nodalix Maps: OpenStreetMap with search and routes, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "libsoup3" "glib-networking" "geoclue")
   _app nodalix-maps mapas os.nodalix.Maps
   _licenses
+  _nui_licenses
 }
