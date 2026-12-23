@@ -9,10 +9,10 @@ license=("LGPL-3.0-or-later")
 depends=("adwaita-cursors" "python" "glib2")
 makedepends=("python" "librsvg" "xorg-xcursorgen")
 install=nodalix-cursor-theme.install
-_theme_commit=8f3f5b131a77ca2778113168604273b28cada456
+_theme_commit=9d0c1e7c574c9f54153fc1a6970e2e24ee726f0e
 source=("nodalix-icon-theme-$_theme_commit.tar.gz::https://codeload.github.com/getnodalia/nodalix-icon-theme/tar.gz/$_theme_commit"
         "nodalix-cursor.conf" "UPSTREAM.md" "migrate-cursor-theme" "sync-session-cursor.py" "nodalix-cursor-sync.desktop" "default.index.theme")
-sha256sums=("010a5f813b9160ef99cebaf94ea00b24f49d9ab6a358545cac22cfb5490dfd80"
+sha256sums=("53ddecbdea94a6e75a164fc24230b6c10f0c8491c715953ad5a43aec65768586"
             "940bccb9b018c6bd360f0c18ccdd8669662e02c0ade0e4e51c44578c56eecb7a"
             "61aebd040d6abdd597999f3cb6fef2ddd33074527cadeba4fbbe28eb56715c34"
             "85589b27c7ed21f831d3958189a635f56c0572bdbe38308305d8eb380785e1f9"
