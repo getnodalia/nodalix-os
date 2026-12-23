@@ -252,12 +252,14 @@ async fn run(state: Rc<State>, job: Job) {
         Job::Index(text) => {
             // Without it the overview offers nothing new, which is no reason to bother anyone.
             let file = crate::search_provider::path();
-            let written = file
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&file, text));
-            if let Err(error) = written {
-                eprintln!("nodalix-store: {}: {error}", file.display());
+            let written = gio::spawn_blocking(move || {
+                file.parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&file, text))
+            })
+            .await;
+            if let Ok(Err(error)) = written {
+                eprintln!("nodalix-store: the search index was not written: {error}");
             }
         }
     }
