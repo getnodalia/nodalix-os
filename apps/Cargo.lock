@@ -2654,6 +2654,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nodalix-icons"
+version = "0.7.0"
+dependencies = [
+ "egui",
+ "gdk-pixbuf",
+ "gio",
+ "glib",
+]
+
+[[package]]
 name = "nodalix-maps"
 version = "0.7.0"
 dependencies = [
@@ -2671,9 +2681,12 @@ dependencies = [
 name = "nodalix-monitor"
 version = "0.7.0"
 dependencies = [
+ "egui_kittest",
+ "gio",
  "monitor-core",
- "nodalia-gtk",
- "nodalix-ui",
+ "nodalix-base",
+ "nodalix-icons",
+ "nodalix-nui",
 ]
 
 [[package]]

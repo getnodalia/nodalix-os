@@ -109,8 +109,11 @@ package_nodalix-ajustes() {
 }
 
 package_nodalix-monitor() {
-  pkgdesc="Nodalix System Monitor: processes, resources and file systems, on NDL"
-  depends=("gtk4" "pango" "cairo" "glib2")
+  pkgdesc="Nodalix System Monitor: processes, resources and file systems, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts. gdk-pixbuf and
+  # librsvg read the icons of the processes.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "gdk-pixbuf2" "librsvg")
   provides=("gnome-system-monitor=51.0")
   conflicts=("gnome-system-monitor")
   replaces=("gnome-system-monitor")
@@ -124,6 +127,7 @@ package_nodalix-monitor() {
       "$srcdir/apps/monitor/data/os.nodalix.Monitor.desktop" \
     > "$pkgdir/usr/share/applications/org.gnome.SystemMonitor.desktop"
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-archivador() {
