@@ -93,7 +93,7 @@ def ar_bytes(members: dict) -> bytes:
     return out
 
 
-def deb(version: str, extra_links=None) -> bytes:
+def deb(version: str, extra_links=None, extra_files=None) -> bytes:
     program = f"#!/bin/sh\necho {version}\n".encode()
     data = tar_bytes(
         {
@@ -101,6 +101,7 @@ def deb(version: str, extra_links=None) -> bytes:
             "usr/share/applications/claude-desktop.desktop": (DESKTOP.encode(), 0o644),
             "usr/share/icons/hicolor/48x48/apps/claude-desktop.png": (b"small", 0o644),
             "usr/share/icons/hicolor/256x256/apps/claude-desktop.png": (b"large", 0o644),
+            **(extra_files or {}),
         },
         {"usr/bin/claude-desktop": "/usr/lib/claude-desktop/claude-desktop", **(extra_links or {})},
     )
@@ -110,8 +111,9 @@ def deb(version: str, extra_links=None) -> bytes:
 class Vendor:
     """The repository's files by URL; tests change them to play an attacker."""
 
-    def __init__(self, signer, versions=("1.0.0",), header=""):
+    def __init__(self, signer, versions=("1.0.0",), header="", files=None):
         self.signer = signer
+        self.extra = files
         self.header = header
         self.files = {KEY_URL: signer.public}
         self.publish(versions)
@@ -119,7 +121,7 @@ class Vendor:
     def publish(self, versions):
         stanzas = []
         for version in versions:
-            package = deb(version)
+            package = deb(version, extra_files=self.extra)
             name = f"pool/main/c/claude-desktop/claude-desktop_{version}_amd64.deb"
             self.files[f"{URL}/{name}"] = package
             stanzas.append(
@@ -194,7 +196,7 @@ def test_install_unpacks_and_keeps_the_vendor_menu_entry(catalog, signer):
 
     entry = desktop_path("vendor-claude").read_text()
     assert f'Exec="{current}/usr/lib/claude-desktop/claude-desktop" %U' in entry
-    assert "MimeType=x-scheme-handler/claude;" in entry
+    assert "MimeType=x-scheme-handler/claude;\n" in entry, "never offers to be the web browser"
     assert f"Icon={current}/usr/share/icons/hicolor/256x256/apps/claude-desktop.png" in entry
     assert "Not the app name" not in entry
 
@@ -279,6 +281,67 @@ def test_a_release_past_its_date_is_refused(catalog, signer, until, installs):
         assert load_catalog()["apps"] == {}
 
 
+def test_a_hidden_link_handler_keeps_its_arguments(catalog, signer):
+    handler = (
+        "[Desktop Entry]\nName=Claude Links\nNoDisplay=true\n"
+        "Exec=/usr/lib/claude-desktop/claude-desktop --open-url %U\n"
+        "MimeType=x-scheme-handler/claude-cb;x-scheme-handler/https;\n"
+    )
+    # Sorted before the program's own entry, so it must not be taken for it.
+    files = {"usr/share/applications/a-handler.desktop": (handler.encode(), 0o644)}
+    store = backend(catalog, Vendor(signer, files=files))
+    store.apply("vendor:claude", "install", quiet)
+
+    current = applications_dir() / "vendor" / "claude" / "current"
+    assert "Name=Claude\n" in desktop_path("vendor-claude").read_text()
+    links = desktop_path("vendor-claude-links").read_text()
+    assert f'Exec="{current}/usr/lib/claude-desktop/claude-desktop" --open-url %U\n' in links
+    assert "MimeType=x-scheme-handler/claude-cb;\n" in links and "NoDisplay=true" in links
+
+    store.apply("vendor:claude", "remove", quiet)
+    assert not desktop_path("vendor-claude-links").exists()
+
+
+@pytest.fixture
+def terminal_program(catalog, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    data = json.loads(catalog.read_text())
+    data["apps"][0].update(command="claude", env={"DISABLE_UPDATES": "1 $(false)"})
+    catalog.write_text(json.dumps(data))
+    return tmp_path / "home" / ".local" / "bin" / "claude"
+
+
+def test_a_terminal_program_gets_a_command_instead_of_a_menu_entry(catalog, signer, terminal_program):
+    store = backend(catalog, Vendor(signer))
+    store.apply("vendor:claude", "install", quiet)
+
+    assert not desktop_path("vendor-claude").exists()
+    assert subprocess.run([str(terminal_program)], capture_output=True, text=True, check=True).stdout == "1.0.0\n"
+    assert "export DISABLE_UPDATES='1 $(false)'" in terminal_program.read_text()
+    assert store.list_catalog()[0].kind == "tool"
+
+    store.apply("vendor:claude", "remove", quiet)
+    assert not terminal_program.exists()
+
+
+def test_a_command_that_is_someone_elses_is_left_alone(catalog, signer, terminal_program):
+    terminal_program.parent.mkdir(parents=True)
+    terminal_program.write_text("#!/bin/sh\necho mine\n")
+    store = backend(catalog, Vendor(signer))
+    with pytest.raises(NxpmError, match="left alone"):
+        store.apply("vendor:claude", "install", quiet)
+    assert terminal_program.read_text() == "#!/bin/sh\necho mine\n"
+    assert not store.list_catalog()[0].installed
+
+
+def test_removing_keeps_a_command_the_user_replaced(catalog, signer, terminal_program):
+    store = backend(catalog, Vendor(signer))
+    store.apply("vendor:claude", "install", quiet)
+    terminal_program.write_text("#!/bin/sh\necho mine\n")
+    store.apply("vendor:claude", "remove", quiet)
+    assert terminal_program.exists()
+
+
 def test_catalogue_rejects_entries_without_a_pinned_key_or_https(tmp_path):
     good = {
         "id": "claude",
@@ -289,6 +352,8 @@ def test_catalogue_rejects_entries_without_a_pinned_key_or_https(tmp_path):
         {**good, "id": "plain", "apt": {**good["apt"], "url": "http://vendor.example"}},
         {**good, "id": "nokey", "apt": {**good["apt"], "fingerprint": ""}},
         {**good, "id": "escape", "program": "usr/../../bin/sh"},
+        {**good, "id": "command-path", "command": "../claude"},
+        {**good, "id": "env-name", "env": {"X=1; rm": "1"}},
         {"id": "noapt"},
     ]
     path = tmp_path / "c.json"
@@ -300,7 +365,8 @@ def test_the_shipped_catalogue_is_read():
     from pathlib import Path
 
     shipped = Path(__file__).resolve().parents[1] / "share" / "vendor-apps.json"
-    assert "claude" in load_entries(shipped)
+    rows = json.loads(shipped.read_text())["apps"]
+    assert list(load_entries(shipped)) == [row["id"] for row in rows]
 
 
 @pytest.mark.parametrize(

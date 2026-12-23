@@ -28,6 +28,36 @@
         "architecture": "amd64",
         "package": "chatgpt"
       }
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "vendor": "Anthropic",
+      "summary": "El agente de programación de Anthropic, en la terminal.",
+      "note": "Se instala solo para tu cuenta. Se actualiza desde la Tienda.",
+      "command": "claude",
+      "program": "usr/bin/claude",
+      "env": {"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"},
+      "apt": {
+        "url": "https://downloads.claude.ai/claude-code/apt/stable",
+        "key": "https://downloads.claude.ai/keys/claude-code.asc",
+        "fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+        "package": "claude-code"
+      }
+    },
+    {
+      "id": "vscode",
+      "name": "Visual Studio Code",
+      "vendor": "Microsoft",
+      "summary": "El editor de código de Microsoft, en su versión oficial.",
+      "note": "Microsoft lo publica para Linux. Aquí se instala solo para tu cuenta, desde su paquete para Debian.",
+      "program": "usr/share/code/code",
+      "apt": {
+        "url": "https://packages.microsoft.com/repos/code",
+        "key": "https://packages.microsoft.com/keys/microsoft.asc",
+        "fingerprint": "BC528686B50D79E339D3721CEB3E94ADBE1229CF",
+        "package": "code"
+      }
     }
   ]
 }

@@ -7,6 +7,9 @@ the menu entry from the one the vendor ships, so links such as ``claude://``
 keep opening the program. Nothing is installed into the system, no maintainer
 script runs, and the program is removed by deleting that folder.
 
+An entry with ``command`` is a terminal program: instead of a menu entry it
+gets a small launcher of that name in ``~/.local/bin``.
+
 These programs are built for Debian and Ubuntu. NXPM installs what the vendor
 publishes; the Store says so where the vendor does not support this system.
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -41,6 +45,8 @@ _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 _NAME = re.compile(r"^[a-z0-9][a-z0-9+.-]{1,80}$")
 _FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
 _PROGRAM = re.compile(r"^(usr|opt)/[A-Za-z0-9._+ /-]{1,200}$")
+_COMMAND = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}$")
+_VARIABLE = re.compile(r"^[A-Z][A-Z0-9_]{0,60}$")
 _BROWSER_TYPES = {"x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml"}
 _KEPT_KEYS = ("Name", "GenericName", "Comment", "MimeType", "StartupWMClass", "Categories", "Keywords")
 
@@ -82,6 +88,12 @@ def load_entries(path: Path | None = None) -> dict[str, dict]:
             continue
         if program and (not _PROGRAM.match(program) or ".." in program.split("/")):
             continue
+        command = str(row.get("command") or "")
+        if command and not _COMMAND.match(command):
+            continue
+        env = row.get("env") or {}
+        if not (isinstance(env, dict) and all(_VARIABLE.match(str(name)) for name in env)):
+            continue
         entries[slug] = {
             "id": slug,
             "name": str(row.get("name") or slug),
@@ -90,6 +102,8 @@ def load_entries(path: Path | None = None) -> dict[str, dict]:
             "note": str(row.get("note") or ""),
             "package": package,
             "program": program,
+            "command": command,
+            "env": {str(name): str(value) for name, value in env.items()},
             "repository": aptrepo.Repository(
                 url=url,
                 key_url=key_url,
@@ -180,6 +194,9 @@ class VendorBackend:
                 # Never go back to an older version, even if the repository offers one.
                 progress(1.0, "Already up to date")
                 return
+        if entry["command"]:
+            # Fail before downloading if the name is already someone else's.
+            _refuse_taken(entry)
         home = vendor_dir() / slug
         home.mkdir(parents=True, exist_ok=True)
         folder = home / _folder_name(candidate.version)
@@ -207,8 +224,12 @@ class VendorBackend:
             if staging.exists():
                 remove_tree(staging, home)
         _point(home / "current", folder.name)
-        progress(0.95, "Adding it to the menu")
-        _write_entry(entry, home / "current", program)
+        if entry["command"]:
+            progress(0.95, "Adding the command")
+            _write_command(entry, home / "current", program)
+        else:
+            progress(0.95, "Adding it to the menu")
+            _write_entry(entry, home / "current", program)
         data = {
             "name": entry["name"],
             "format": "vendor",
@@ -217,6 +238,7 @@ class VendorBackend:
             "slug": slug,
             "version": candidate.version,
             "program": program,
+            "command": entry["command"],
         }
         update_catalog(lambda catalog: catalog["apps"].__setitem__(_key(slug), data))
         # The version that was running can still be open; older ones are dropped next time.
@@ -226,8 +248,12 @@ class VendorBackend:
         progress(1.0, "Installed" if operation == "install" else "Updated")
 
     def _remove(self, slug: str) -> None:
-        if self._record(slug) is None:
+        record = self._record(slug)
+        if record is None:
             raise NxpmError("not-found", "That application is not installed.")
+        command = str(record.get("command") or "")
+        if _COMMAND.match(command) and _is_ours(command_path(command), slug):
+            command_path(command).unlink()
         root = vendor_dir()
         home = root / slug
         if home.exists():
@@ -235,9 +261,8 @@ class VendorBackend:
             if current.is_symlink():
                 current.unlink()
             remove_tree(home, root)
-        menu = desktop_path(_key(slug))
-        if menu.is_file():
-            menu.unlink()
+        for menu in (desktop_path(_key(slug)), _handler_path(slug)):
+            menu.unlink(missing_ok=True)
         update_catalog(lambda catalog: catalog["apps"].pop(_key(slug), None))
         _refresh_menu()
 
@@ -286,7 +311,7 @@ class VendorBackend:
             summary=entry["summary"],
             version=version,
             available_version=available,
-            kind="app",
+            kind="tool" if entry["command"] else "app",
             installed=record is not None,
             update=bool(record and available and aptrepo.compare_versions(available, version) > 0),
             icon_name=entry["id"],
@@ -294,6 +319,48 @@ class VendorBackend:
             risk="medium",
             preferred=True,
         )
+
+
+def command_path(command: str) -> Path:
+    return Path.home() / ".local" / "bin" / command
+
+
+def _marker(slug: str) -> str:
+    return f"# Written by NXPM for {_key(slug)}. Removed with the application."
+
+
+def _is_ours(path: Path, slug: str) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        return _marker(slug) in path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return False
+
+
+def _refuse_taken(entry: dict) -> None:
+    path = command_path(entry["command"])
+    if (path.exists() or path.is_symlink()) and not _is_ours(path, entry["id"]):
+        raise NxpmError(
+            "failed",
+            f"There is already a «{entry['command']}» in ~/.local/bin that NXPM did not put there. It was left alone.",
+        )
+
+
+def _write_command(entry: dict, current: Path, program: str) -> Path:
+    """A launcher in ~/.local/bin, through ``current`` so it survives updates."""
+
+    _refuse_taken(entry)
+    path = command_path(entry["command"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["#!/bin/sh", _marker(entry["id"])]
+    lines += [f"export {name}={shlex.quote(value)}" for name, value in entry["env"].items()]
+    lines.append(f'exec {shlex.quote(str(current / program))} "$@"')
+    temporary = path.with_name(f".{entry['command']}.nxpm")
+    temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temporary.chmod(0o755)
+    temporary.replace(path)
+    return path
 
 
 def _key(slug: str) -> str:
@@ -324,17 +391,10 @@ def _point(link: Path, target: str) -> None:
     temporary.replace(link)
 
 
-def _vendor_entry(root: Path, package: str) -> dict[str, str]:
-    """The fields of the menu entry the vendor ships."""
-
-    directory = root / "usr" / "share" / "applications"
-    files = sorted(directory.glob("*.desktop")) if directory.is_dir() else []
-    preferred = [f for f in files if f.stem == package] or files
-    if not preferred or not preferred[0].resolve().is_relative_to(root.resolve()):
-        return {}
+def _desktop_fields(path: Path) -> dict[str, str]:
     fields: dict[str, str] = {}
     section = ""
-    for line in preferred[0].read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if line.startswith("["):
             section = line.strip()
             continue
@@ -342,6 +402,24 @@ def _vendor_entry(root: Path, package: str) -> dict[str, str]:
         if separator and section == "[Desktop Entry]":
             fields[key.strip()] = value.strip()
     return fields
+
+
+def _vendor_entries(root: Path) -> list[tuple[str, dict[str, str]]]:
+    """The menu entries the vendor ships, as ``(name without .desktop, fields)``."""
+
+    directory = root / "usr" / "share" / "applications"
+    files = sorted(directory.glob("*.desktop")) if directory.is_dir() else []
+    return [(f.stem, _desktop_fields(f)) for f in files if f.resolve().is_relative_to(root.resolve())]
+
+
+def _vendor_entry(root: Path, package: str) -> dict[str, str]:
+    """The fields of the program's own menu entry, not of a hidden helper."""
+
+    entries = _vendor_entries(root)
+    named = [fields for stem, fields in entries if stem == package]
+    visible = [fields for _stem, fields in entries if fields.get("NoDisplay", "").lower() != "true"]
+    chosen = named or visible or [fields for _stem, fields in entries]
+    return chosen[0] if chosen else {}
 
 
 def _find_program(root: Path, entry: dict) -> str:
@@ -409,8 +487,47 @@ def _write_entry(entry: dict, current: Path, program: str) -> Path:
     lines.append("X-Nodalix-Package-Manager=nxpm")
     path = desktop_path(_key(entry["id"]))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_link_handler(entry, current, program, icon)
     _refresh_menu()
     return path
+
+
+def _handler_path(slug: str) -> Path:
+    return desktop_path(f"{_key(slug)}-links")
+
+
+def _write_link_handler(entry: dict, current: Path, program: str, icon: str) -> None:
+    """A vendor's hidden entry that opens its links with extra arguments, kept as it is."""
+
+    handler = _handler_path(entry["id"])
+    handler.unlink(missing_ok=True)
+    for _stem, fields in _vendor_entries(current.parent / os.readlink(current)):
+        command = fields.get("Exec", "").split()
+        kinds = [k for k in fields.get("MimeType", "").split(";") if k and k not in _BROWSER_TYPES]
+        arguments = command[1:]
+        if fields.get("NoDisplay", "").lower() != "true" or not kinds or not command:
+            continue
+        if command[0].strip("\"'").lstrip("/") != program:
+            continue
+        if not all(re.match(r"^(--?[A-Za-z0-9=-]+|%[fFuU])$", word) for word in arguments):
+            continue
+        handler.write_text(
+            "\n".join(
+                [
+                    "[Desktop Entry]",
+                    "Type=Application",
+                    "NoDisplay=true",
+                    f"Name={' '.join(entry['name'].split())}",
+                    f"MimeType={''.join(kind + ';' for kind in kinds)}",
+                    f"Exec={' '.join([desktop_exec_escape(str(current / program)), *arguments])}",
+                    f"Icon={icon}",
+                    "X-Nodalix-Package-Manager=nxpm",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return
 
 
 def _refresh_menu() -> None:

@@ -12,6 +12,7 @@ _PACMAN_ID = re.compile(r"^pacman:[A-Za-z0-9@._+-]+$")
 _APPIMAGE_ID = re.compile(r"^appimage:[A-Za-z0-9][A-Za-z0-9._+-]{0,80}$")
 _NODALIA_ID = re.compile(r"^nodalia:[a-z0-9][a-z0-9-]{0,40}$")
 _VENDOR_ID = re.compile(r"^vendor:[a-z0-9][a-z0-9-]{0,40}$")
+_TOOL_ID = re.compile(r"^tool:[a-z0-9][a-z0-9-]{0,40}$")
 _QUERY = re.compile(r"^[\w .@+_:-]{1,200}$", re.UNICODE)
 
 
@@ -74,6 +75,8 @@ def parse_package_id(package_id: str) -> tuple[str, str]:
         return "pacman", package_id.split(":", 1)[1]
     if _APPIMAGE_ID.fullmatch(package_id or ""):
         return "appimage", package_id.split(":", 1)[1]
+    if _TOOL_ID.fullmatch(package_id or ""):
+        return "tool", package_id.split(":", 1)[1]
     if _NODALIA_ID.fullmatch(package_id or ""):
         return "nodalia", package_id.split(":", 1)[1]
     if _VENDOR_ID.fullmatch(package_id or ""):

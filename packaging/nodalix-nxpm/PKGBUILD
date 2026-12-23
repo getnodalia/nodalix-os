@@ -21,6 +21,8 @@ package() {
   find "$lib/lib" -name '__pycache__' -type d -prune -exec rm -rf {} +
   install -Dm755 "$srcdir/nxpm/share/upgrade-system" "$lib/upgrade-system"
   install -Dm755 "$srcdir/nxpm/share/remove-package" "$lib/remove-package"
+  install -Dm755 "$srcdir/nxpm/share/install-tool" "$lib/install-tool"
+  install -Dm755 "$srcdir/nxpm/share/remove-tool" "$lib/remove-tool"
   install -Dm755 "$srcdir/nxpm/share/nxpm" "$pkgdir/usr/bin/nxpm"
   install -Dm644 "$srcdir/nxpm/share/os.nodalix.nxpm.policy" \
     "$pkgdir/usr/share/polkit-1/actions/os.nodalix.nxpm.policy"
@@ -30,5 +32,8 @@ package() {
   install -Dm644 "$srcdir/nxpm/share/nxpm-check.timer" "$pkgdir/usr/lib/systemd/user/nxpm-check.timer"
   install -Dm644 "$srcdir/nxpm/share/nodalia-apps.json" "$pkgdir/usr/share/nodalix/nodalia-apps.json"
   install -Dm644 "$srcdir/nxpm/share/vendor-apps.json" "$pkgdir/usr/share/nodalix/vendor-apps.json"
+  install -Dm644 "$srcdir/nxpm/share/tools.json" "$pkgdir/usr/share/nodalix/tools.json"
+  install -Dm644 "$srcdir/nxpm/share/60-nodalix-local-bin.conf" \
+    "$pkgdir/usr/lib/environment.d/60-nodalix-local-bin.conf"
   install -Dm644 "$srcdir/docs/nxpm.md" "$pkgdir/usr/share/doc/nodalix-nxpm/nxpm.md"
 }

@@ -25,6 +25,11 @@ DEFAULT_SOURCES = {
         True,
         "Official apps from their makers' signed repositories, unpacked into ~/Applications.",
     ),
+    "tool": SourceSpec(
+        True,
+        True,
+        "Command line tools and system programs from the official repositories, chosen for the Store.",
+    ),
     "flatpak": SourceSpec(True, True, "Flatpak remotes, including Flathub."),
     "pacman": SourceSpec(True, True, "Official Arch repositories through libalpm."),
     "aur": SourceSpec(

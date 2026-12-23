@@ -12,7 +12,10 @@ class NxpmPackagingTests(unittest.TestCase):
         paths = re.findall(r'exec\.path">([^<]+)<', policy)
         self.assertEqual(
             sorted(paths),
-            ["/usr/lib/nodalix-nxpm/remove-package", "/usr/lib/nodalix-nxpm/upgrade-system"],
+            [
+                f"/usr/lib/nodalix-nxpm/{name}"
+                for name in ("install-tool", "remove-package", "remove-tool", "upgrade-system")
+            ],
         )
         pkgbuild = (ROOT / "packaging/nodalix-nxpm/PKGBUILD").read_text(encoding="utf-8")
         for path in paths:
@@ -21,7 +24,7 @@ class NxpmPackagingTests(unittest.TestCase):
             self.assertTrue((ROOT / "nxpm/share" / name).is_file())
 
     def test_helpers_ignore_the_user_environment(self):
-        for name in ("nxpm", "upgrade-system", "remove-package"):
+        for name in ("nxpm", "upgrade-system", "remove-package", "install-tool", "remove-tool"):
             first = (ROOT / "nxpm/share" / name).read_text(encoding="utf-8").splitlines()[0]
             self.assertEqual(first, "#!/usr/bin/python -I")
 
@@ -30,6 +33,14 @@ class NxpmPackagingTests(unittest.TestCase):
         self.assertIn('HELPER_DIR = "/usr/lib/nodalix-nxpm"', engine)
         for name in ("upgrade-system", "remove-package"):
             self.assertIn(f'("{name}", ', engine)
+        # The tool helpers are named from the operation.
+        self.assertIn('(f"{operation}-tool", ', engine)
+
+    def test_the_tool_catalogue_and_command_path_are_installed(self):
+        pkgbuild = (ROOT / "packaging/nodalix-nxpm/PKGBUILD").read_text(encoding="utf-8")
+        for name in ("tools.json", "60-nodalix-local-bin.conf"):
+            self.assertIn(f"nxpm/share/{name}", pkgbuild)
+            self.assertTrue((ROOT / "nxpm/share" / name).is_file())
 
     def test_package_is_part_of_the_release_and_the_installer(self):
         components = json.loads((ROOT / "release/components.json").read_text(encoding="utf-8"))
