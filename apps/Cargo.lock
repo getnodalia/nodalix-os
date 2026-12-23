@@ -2410,9 +2410,12 @@ name = "nodalix-calendar"
 version = "0.7.0"
 dependencies = [
  "calendario-core",
- "nodalia-gtk",
+ "egui_kittest",
+ "gio",
+ "glib",
+ "nodalix-base",
+ "nodalix-nui",
  "nodalix-pim",
- "nodalix-ui",
 ]
 
 [[package]]

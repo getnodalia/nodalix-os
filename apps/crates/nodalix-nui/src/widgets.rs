@@ -251,3 +251,59 @@ pub fn swatches(ui: &mut Ui, look: &Look, colors: &[&str], chosen: &mut String) 
     });
     changed
 }
+
+/// Choices side by side in one track, the chosen one raised. `true` when another was chosen.
+pub fn segmented(
+    ui: &mut Ui,
+    look: &Look,
+    size: egui::Vec2,
+    names: &[&str],
+    chosen: &mut usize,
+) -> bool {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(10),
+        look.color(look.palette.surface_sunken),
+    );
+    let each = size.x / names.len().max(1) as f32;
+    let id = ui.scope_id().with(("segmented", names.first().copied()));
+    let at = ui.ctx().animate_value_with_time(id, *chosen as f32, 0.14);
+    let raised = Rect::from_min_size(rect.min + vec2(at * each, 0.0), vec2(each, rect.height()));
+    ui.painter().rect_filled(
+        raised.shrink(3.0),
+        CornerRadius::same(8),
+        look.color(look.palette.surface_overlay),
+    );
+    let enabled = ui.is_enabled();
+    let mut changed = false;
+    for (index, name) in names.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            pos2(rect.left() + each * index as f32, rect.top()),
+            vec2(each, rect.height()),
+        );
+        let response = ui.interact(cell, id.with(index), Sense::click());
+        let on = *chosen == index;
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, *name));
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                cell.shrink(3.0),
+                CornerRadius::same(8),
+                focus_ring(look),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ui.painter().text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            name,
+            look.medium(12.5),
+            if on { look.ink() } else { look.quiet() },
+        );
+        if response.clicked() && enabled && !on {
+            *chosen = index;
+            changed = true;
+        }
+    }
+    changed
+}

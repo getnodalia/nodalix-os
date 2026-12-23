@@ -7,10 +7,11 @@ use std::time::Duration;
 use glib::TimeZone;
 use nodalix_base::{dates, format_time};
 use nodalix_nui::dialogs::{Answer, Dialog, Dialogs};
+use nodalix_nui::forms;
 use nodalix_nui::theme::{self, Look};
 use nodalix_nui::ui::{
-    self, pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Modifiers, Rect, Role,
-    Sense, Stroke, Ui, UiBuilder, ViewportCommand, WidgetInfo,
+    self, pos2, vec2, Align2, Color32, CornerRadius, Id, Key, Modifiers, Rect, Role, Sense, Stroke,
+    Ui, UiBuilder, ViewportCommand, WidgetInfo,
 };
 use nodalix_nui::widgets::{self, MenuLine};
 use nodalix_nui::{accel, window, Screen, Shell};
@@ -587,43 +588,18 @@ impl Reminders {
     }
 
     fn add_row(&mut self, ui: &mut Ui, look: &Look, row: Rect) {
-        ui.painter().rect_filled(
-            row,
-            CornerRadius::same(10),
-            look.color(look.palette.surface_sunken),
-        );
-        widgets::icon(
+        let (response, entered) = forms::add_line(
             ui,
-            Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), vec2(16.0, 16.0)),
-            "plus",
-            look.quiet(),
+            look,
+            row,
+            add_field(),
+            &mut self.adding,
+            tr("New reminder. Try “Call Ana friday at 18:00”"),
+            tr("New reminder"),
         );
-        let field = Rect::from_min_max(row.min + vec2(34.0, 0.0), row.max - vec2(10.0, 0.0));
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .id_salt("add")
-                .max_rect(field)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        let response = child.add(
-            ui::TextEdit::singleline(&mut self.adding)
-                .id(add_field())
-                .frame(ui::Frame::NONE)
-                .margin(ui::Margin::ZERO)
-                .align(Align2::LEFT_CENTER)
-                .hint_text(tr("New reminder. Try “Call Ana friday at 18:00”"))
-                .desired_width(field.width())
-                .min_size(vec2(field.width(), 22.0)),
-        );
-        child
-            .ctx()
-            .accesskit_node_builder(add_field(), |node| node.set_label(tr("New reminder")));
-        // Taken, not only read: a notice this opens must not be closed by the same Enter.
-        if response.lost_focus() && child.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
-        {
+        if entered {
             let text = self.adding.clone();
             self.add(&text);
-            response.request_focus();
         }
         if std::mem::take(&mut self.focus_add) {
             response.request_focus();

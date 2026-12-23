@@ -12,11 +12,13 @@ pub mod accel;
 pub mod calendar;
 pub mod desktop;
 pub mod dialogs;
+pub mod forms;
 pub mod print;
 pub mod system;
 pub mod theme;
 pub mod widgets;
 pub mod window;
+pub mod worker;
 
 pub use desktop::{Desktop, Reply};
 pub use eframe::egui as ui;

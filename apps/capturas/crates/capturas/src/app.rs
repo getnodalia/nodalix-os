@@ -288,47 +288,10 @@ impl Shot {
             tr("5 seconds"),
             tr("10 seconds"),
         ];
-        let width = (ui.available_width() - 16.0).min(400.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
-        let round = CornerRadius::same(10);
-        ui.painter()
-            .rect_filled(rect, round, look.color(look.palette.surface_sunken));
-        let each = width / names.len() as f32;
-        let at =
-            ui.ctx()
-                .animate_value_with_time(ui.scope_id().with("delay"), self.delay as f32, 0.14);
-        let chosen =
-            Rect::from_min_size(rect.min + vec2(at * each, 0.0), vec2(each, rect.height()));
-        ui.painter().rect_filled(
-            chosen.shrink(3.0),
-            CornerRadius::same(8),
-            look.color(look.palette.surface_overlay),
-        );
-        for (index, name) in names.iter().enumerate() {
-            let cell = Rect::from_min_size(
-                pos2(rect.left() + each * index as f32, rect.top()),
-                vec2(each, rect.height()),
-            );
-            let sense = if ready {
-                Sense::click()
-            } else {
-                Sense::hover()
-            };
-            let response = ui.interact(cell, ui.scope_id().with(("delay", index)), sense);
-            let on = self.delay == index;
-            response
-                .widget_info(|| ui::WidgetInfo::selected(ui::Role::RadioButton, ready, on, *name));
-            ui.painter().text(
-                cell.center(),
-                Align2::CENTER_CENTER,
-                name,
-                look.medium(12.5),
-                if on { look.ink() } else { look.quiet() },
-            );
-            if response.clicked() {
-                self.delay = index;
-            }
-        }
+        let size = vec2((ui.available_width() - 16.0).min(400.0), 32.0);
+        ui.add_enabled_ui(ready, |ui| {
+            widgets::segmented(ui, look, size, &names, &mut self.delay);
+        });
     }
 
     fn done_page(&mut self, ui: &mut Ui, look: &Look, area: Rect, shell_actions: &mut Vec<Act>) {

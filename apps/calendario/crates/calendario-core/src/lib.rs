@@ -1,8 +1,9 @@
-//! How the calendar's views are laid out.
+//! How the calendar's views are laid out, and what is done to events before they are written.
 
 use glib::TimeZone;
 use nodalix_pim::date::Date;
-use nodalix_pim::event::{Event, Occurrence};
+use nodalix_pim::event::{Draft, Event, Occurrence};
+use nodalix_pim::ical;
 
 /// The 42 days a month view shows, six weeks from the one holding the first of the month.
 /// `first_weekday` is 0 for Monday.
@@ -118,6 +119,38 @@ pub fn places(spans: &[(u16, u16)]) -> Vec<Place> {
     out
 }
 
+/// The draft moved by `minutes`, its length kept. All-day events move by whole days.
+pub fn shifted(draft: &Draft, minutes: i64) -> Draft {
+    let moved = |date: Date, minute: u16| {
+        let total = date.number() * 1440 + i64::from(minute) + minutes;
+        let day = Date::from_number(total.div_euclid(1440));
+        (day, total.rem_euclid(1440) as u16)
+    };
+    let mut out = draft.clone();
+    if draft.all_day {
+        let days = minutes.div_euclid(1440);
+        out.start = draft.start.plus_days(days);
+        out.end = draft.end.plus_days(days);
+    } else {
+        (out.start, out.start_minute) = moved(draft.start, draft.start_minute);
+        (out.end, out.end_minute) = moved(draft.end, draft.end_minute);
+    }
+    out
+}
+
+/// The events written in an `.ics` file, without the occurrences that only change another one.
+pub fn events_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    if let Some(tree) = ical::parse(text) {
+        tree.into_all("VEVENT", &mut found);
+    }
+    found
+        .into_iter()
+        .filter(|c| c.get("RECURRENCE-ID").is_none())
+        .map(|c| c.serialize())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +199,28 @@ mod tests {
         assert_eq!(got[0].minutes(d(1, 4)), (0, 1440));
         assert_eq!(got[0].minutes(d(1, 5)), (0, 600));
         assert!(got[1].touches(d(1, 4)) && !got[1].touches(d(1, 5)));
+    }
+
+    #[test]
+    fn a_moved_event_keeps_its_length_across_midnight() {
+        let mut draft = Draft::new(d(1, 4), Some(23 * 60));
+        draft.end = d(1, 4);
+        draft.end_minute = 23 * 60 + 30;
+        let moved = shifted(&draft, 45);
+        assert_eq!((moved.start, moved.start_minute), (d(1, 4), 23 * 60 + 45));
+        assert_eq!((moved.end, moved.end_minute), (d(1, 5), 15));
+        let back = shifted(&draft, -24 * 60 * 4);
+        assert_eq!(back.start, Date::new(2026, 12, 31).unwrap());
+        draft.all_day = true;
+        assert_eq!(shifted(&draft, 2 * 1440).start, d(1, 6));
+    }
+
+    #[test]
+    fn a_file_gives_its_events_without_changed_occurrences() {
+        let file = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nSUMMARY:a\nEND:VEVENT\nBEGIN:VEVENT\nUID:1\nRECURRENCE-ID:20270104T060000Z\nSUMMARY:b\nEND:VEVENT\nEND:VCALENDAR\n";
+        let found = events_in(file);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("SUMMARY:a"));
+        assert!(events_in("not a calendar").is_empty());
     }
 }
