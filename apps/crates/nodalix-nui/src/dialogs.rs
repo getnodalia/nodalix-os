@@ -94,41 +94,51 @@ impl<T: Copy> Dialogs<T> {
         let id = Id::unique(("nodalix-dialog", self.turn));
         let narrow = !matches!(dialog, Dialog::Shortcuts(_) | Dialog::About { .. });
         let width: f32 = if narrow { 380.0 } else { 460.0 };
-        let appear = ctx.animate_bool_responsive(id.with("appear"), true);
-        let frame = Frame::NONE
-            .fill(look.color(look.palette.surface_overlay))
-            .corner_radius(CornerRadius::same(16))
-            .shadow(egui::Shadow {
-                offset: [0, 10],
-                blur: 36,
-                spread: 0,
-                color: look.color(look.palette.elevation_overlay.color),
-            })
-            .inner_margin(Margin::same(20));
         let mut answer = None;
         let mut close = false;
-        let modal = egui::Modal::new(id)
-            .frame(frame)
-            .backdrop_color(
-                look.color(look.palette.scrim_default)
-                    .gamma_multiply(appear),
-            )
-            .show(ctx, |ui| {
-                ui.set_opacity(appear);
-                ui.set_width((width - 40.0).min(ctx.content_rect().width() - 80.0));
-                draw(ui, look, tr, dialog, &mut answer, &mut close);
-            });
-        if modal.should_close() {
+        if sheet(ctx, look, id, width, |ui| {
+            draw(ui, look, tr, dialog, &mut answer, &mut close);
+        }) {
             close = true;
         }
         if close || answer.is_some() {
             self.open = None;
+            // The card is still on screen until another frame is drawn.
+            ctx.request_repaint();
         }
         answer
     }
 }
 
-fn heading(ui: &mut Ui, look: &Look, text: &str) {
+/// A card over the window, dimmed behind, for a dialog of the app's own. `true` when the person
+/// asked to leave it, with Escape or a click outside.
+pub fn sheet(ctx: &Context, look: &Look, id: Id, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    let appear = ctx.animate_bool_responsive(id.with("appear"), true);
+    let frame = Frame::NONE
+        .fill(look.color(look.palette.surface_overlay))
+        .corner_radius(CornerRadius::same(16))
+        .shadow(egui::Shadow {
+            offset: [0, 10],
+            blur: 36,
+            spread: 0,
+            color: look.color(look.palette.elevation_overlay.color),
+        })
+        .inner_margin(Margin::same(20));
+    egui::Modal::new(id)
+        .frame(frame)
+        .backdrop_color(
+            look.color(look.palette.scrim_default)
+                .gamma_multiply(appear),
+        )
+        .show(ctx, |ui| {
+            ui.set_opacity(appear);
+            ui.set_width((width - 40.0).min(ctx.content_rect().width() - 80.0));
+            add(ui);
+        })
+        .should_close()
+}
+
+pub fn heading(ui: &mut Ui, look: &Look, text: &str) {
     ui.label(
         RichText::new(text)
             .font(look.strong(16.0))

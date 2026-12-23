@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 pub mod accel;
+pub mod calendar;
 pub mod desktop;
 pub mod dialogs;
 pub mod print;

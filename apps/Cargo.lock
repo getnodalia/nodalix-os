@@ -2499,9 +2499,12 @@ dependencies = [
 name = "nodalix-reminders"
 version = "0.7.0"
 dependencies = [
- "nodalia-gtk",
+ "egui_kittest",
+ "gio",
+ "glib",
+ "nodalix-base",
+ "nodalix-nui",
  "nodalix-pim",
- "nodalix-ui",
  "recordatorios-core",
 ]
 

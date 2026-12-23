@@ -155,6 +155,9 @@ pub fn empty(ui: &Ui, look: &Look, rect: Rect, name: &str, text: &str) {
         rect.center().y + 8.0,
     );
     ui.painter().galley(at, galley, look.quiet());
+    // It is only painted, so a screen reader is told what it says.
+    ui.interact(rect, ui.scope_id().with("empty"), Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
 }
 
 /// How long a toast stays.
@@ -188,4 +191,63 @@ pub fn toast(ctx: &egui::Context, look: &Look, text: &str, since: f64) {
                 });
         });
     ctx.request_repaint();
+}
+
+/// A switch: on to the right, filled with the accent.
+pub fn switch(ui: &mut Ui, look: &Look, on: &mut bool, label: &str) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, *on, label));
+    let slide = ui.ctx().animate_bool_responsive(response.id, *on);
+    let off = look.color(look.palette.control_bg_pressed);
+    let accent = look.color(look.palette.accent_default);
+    let fill = off.lerp_to_gamma(accent, slide);
+    ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(11),
+            focus_ring(look),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let at = pos2(
+        rect.left() + 11.0 + slide * (rect.width() - 22.0),
+        rect.center().y,
+    );
+    ui.painter().circle_filled(at, 9.0, Color32::WHITE);
+    response
+}
+
+/// `#rrggbb` as a colour; grey for anything else.
+pub fn hex(text: &str) -> Color32 {
+    Color32::from_hex(text).unwrap_or(Color32::GRAY)
+}
+
+/// A row of colours to choose from. `true` when another was chosen.
+pub fn swatches(ui: &mut Ui, look: &Look, colors: &[&str], chosen: &mut String) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for color in colors {
+            let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+            let selected = chosen == color;
+            response
+                .widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, *color));
+            ui.painter().circle_filled(rect.center(), 9.0, hex(color));
+            if selected || response.has_focus() {
+                let ring = egui::Stroke::new(2.0, look.color(look.palette.border_focus));
+                ui.painter().circle_stroke(rect.center(), 13.0, ring);
+            }
+            if response.clicked() && !selected {
+                *chosen = (*color).to_string();
+                changed = true;
+            }
+        }
+    });
+    changed
 }

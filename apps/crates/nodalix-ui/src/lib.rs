@@ -13,14 +13,13 @@ mod print;
 
 pub use app::{
     action, ask_entry, ask_text, background, closing_keys, color_dot, color_picker, confirm,
-    date_button, format_time, icon_button, menu_button, parse_time, rgb, run, time_entry,
-    AppWindow, Debounce, MenuLine, COLORS,
+    date_button, icon_button, menu_button, rgb, run, time_entry, AppWindow, Debounce, MenuLine,
 };
 pub use dialogs::{about, ask_unsaved, notice, present, shortcuts, Unsaved};
 pub use form::{form, Form, Words};
 pub use nodalix_base::{
-    dates, lacking, page_breaks, redundant, spanish, texts, translate, translation_tests,
-    untranslated, Section, Settings, Tr, COMMON_ES,
+    dates, format_time, lacking, page_breaks, parse_time, redundant, spanish, texts, translate,
+    translation_tests, untranslated, Section, Settings, Tr, COLORS, COMMON_ES,
 };
 pub use palette::{palette, Command};
 pub use print::{print_text, run_print};

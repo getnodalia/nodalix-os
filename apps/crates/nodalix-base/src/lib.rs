@@ -8,10 +8,12 @@ pub mod dates;
 mod i18n;
 mod pages;
 mod settings;
+mod time;
 
 pub use i18n::{lacking, redundant, untranslated, COMMON_ES};
 pub use pages::page_breaks;
 pub use settings::Settings;
+pub use time::{format_time, parse_time, COLORS};
 
 /// An app's translation function.
 pub type Tr = fn(&'static str) -> &'static str;

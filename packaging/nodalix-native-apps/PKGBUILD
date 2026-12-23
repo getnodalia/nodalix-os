@@ -15,7 +15,8 @@
 #   nodalix-weather     Weather
 #   nodalix-maps        Maps
 #
-# Notes is built with Nodalia UI (Rust 1.95 or later); the others are still GTK.
+# Calculator, Reminders and Notes are built with Nodalia UI (Rust 1.95 or later); the others are
+# still GTK.
 #
 # Ajustes, Monitor and Archivador each provide the GNOME package it replaces, so nothing that depends on those by name is
 # removed, and ships the small compatibility files other software still calls them by. The other
@@ -272,10 +273,13 @@ package_nodalix-calendar() {
 }
 
 package_nodalix-reminders() {
-  pkgdesc="Nodalix Reminders: task lists kept in Evolution Data Server"
-  depends=("gtk4" "pango" "cairo" "glib2" "evolution-data-server")
+  pkgdesc="Nodalix Reminders: task lists kept in Evolution Data Server, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "evolution-data-server")
   _app nodalix-reminders recordatorios os.nodalix.Reminders
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-notes() {
