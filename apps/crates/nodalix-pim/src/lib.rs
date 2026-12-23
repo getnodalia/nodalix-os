@@ -8,6 +8,7 @@ pub mod date;
 pub mod eds;
 pub mod event;
 pub mod ical;
+pub mod quick;
 pub mod recur;
 pub mod task;
 pub mod when;

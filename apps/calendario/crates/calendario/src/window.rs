@@ -80,6 +80,8 @@ pub struct Window {
     list: gtk::ListBox,
     sidebar: gtk::ScrolledWindow,
     holder: gtk::Box,
+    /// Where an event is typed in one line.
+    add: gtk::Entry,
     search_bar: gtk::SearchBar,
     search: gtk::SearchEntry,
     /// The hours' scroll position, kept between redraws.
@@ -174,6 +176,7 @@ impl Window {
             holder: gtk::Box::new(gtk::Orientation::Vertical, 0),
             search_bar: gtk::SearchBar::new(),
             search: gtk::SearchEntry::new(),
+            add: gtk::Entry::new(),
             scrolled: Cell::new(None),
             scroll: RefCell::new(None),
             lines: RefCell::new(Vec::new()),
@@ -303,6 +306,17 @@ impl Window {
         let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
         right.append(&self.search_bar);
         right.append(&self.holder);
+        self.add
+            .set_placeholder_text(Some(tr("New event. Try “Lunch with Ana friday at 14:00”")));
+        self.add.set_primary_icon_name(Some("list-add-symbolic"));
+        self.add.add_css_class("calendar-add");
+        let weak = Rc::downgrade(self);
+        self.add.connect_activate(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.add_typed();
+            }
+        });
+        right.append(&self.add);
 
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         content.append(&self.sidebar);
@@ -318,6 +332,9 @@ impl Window {
         action(&self.window, self, "new", |t| {
             let day = t.date.get();
             t.new_event(day, None);
+        });
+        action(&self.window, self, "quick", |t| {
+            t.add.grab_focus();
         });
         action(&self.window, self, "today", |t| t.go(today()));
         action(&self.window, self, "previous", |t| t.step(-1));
@@ -756,6 +773,28 @@ impl Window {
                 this.write(move |eds| eds.create(Kind::Events, &calendar, &component));
             },
         );
+    }
+
+    /// Adds the event the typed line stands for, and shows its day.
+    fn add_typed(self: &Rc<Self>) {
+        let text = self.add.text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(home) = self.home_calendar() else {
+            nodalix_ui::notice(
+                &self.window,
+                tr,
+                tr("Can't add an event"),
+                tr("There is no calendar here that can be written to."),
+            );
+            return;
+        };
+        let draft = Draft::quick(&text, today(), self.date.get());
+        let component = event::create(&draft, &local()).serialize();
+        self.add.set_text("");
+        self.go(draft.start);
+        self.write(move |eds| eds.create(Kind::Events, &home, &component));
     }
 
     fn open_event(self: &Rc<Self>, occurrence: &Occurrence) {
