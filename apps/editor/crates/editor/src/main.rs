@@ -4,7 +4,6 @@ mod app;
 mod i18n;
 #[cfg(test)]
 mod tests;
-mod view;
 
 use std::process::ExitCode;
 

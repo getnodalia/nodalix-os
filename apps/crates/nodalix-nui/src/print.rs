@@ -8,7 +8,7 @@ use nodalix_base::page_breaks;
 const MARGIN: f64 = 18.0 * 72.0 / 25.4;
 
 /// The paper the person's locale uses, in points.
-fn paper() -> (f64, f64) {
+pub fn paper() -> (f64, f64) {
     let locale = ["LC_ALL", "LC_PAPER", "LANG"]
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))

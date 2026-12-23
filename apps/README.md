@@ -42,7 +42,7 @@ cargo run -p nodalix-terminal
 cargo run -p nodalix-calculator
 cargo run -p nodalix-editor -- file.txt
 cargo run -p nodalix-screenshot   # needs a desktop with the screenshot portal
-cargo run -p nodalix-vista -- file.pdf   # also needs Poppler and GtkSourceView
+cargo run -p nodalix-vista -- file.pdf   # also needs Poppler, GdkPixbuf and GStreamer
 cargo run -p nodalix-calendar    # needs Evolution Data Server
 cargo run -p nodalix-reminders   # needs Evolution Data Server
 cargo run -p nodalix-notes

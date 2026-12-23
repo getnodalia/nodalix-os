@@ -27,7 +27,6 @@ pub const ES: &[(&str, &str)] = &[
     ("Untitled", "Sin título"),
     ("Plain text", "Texto sin formato"),
     ("Language…", "Lenguaje…"),
-    ("Text", "Texto"),
     ("Search", "Buscar"),
     ("Opening…", "Abriendo…"),
     ("Overwrite", "Sobrescribir"),
@@ -116,12 +115,7 @@ pub const SECTIONS: &[Section] = &[
     ),
 ];
 
-nodalix_base::translation_tests!(
-    ES,
-    include_str!("app.rs"),
-    include_str!("view.rs"),
-    include_str!("main.rs"),
-);
+nodalix_base::translation_tests!(ES, include_str!("app.rs"), include_str!("main.rs"),);
 
 #[cfg(test)]
 mod tests {

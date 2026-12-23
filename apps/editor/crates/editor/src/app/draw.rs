@@ -16,7 +16,7 @@ use nodalix_nui::{accel, window, Shell};
 
 use super::{Command, Editor, Line, Sheet, COMMANDS, KEYS, SIZES, STATUS, TABS};
 use crate::i18n::tr;
-use crate::view::Options;
+use nodalix_code::Options;
 
 impl Editor {
     // ----- showing ---------------------------------------------------------------------------
@@ -341,6 +341,7 @@ impl Editor {
         }
         doc.search();
         let options = Options {
+            read_only: false,
             wrap,
             numbers,
             size: SIZES[size],
@@ -408,7 +409,7 @@ impl Editor {
                 };
                 let body = tr("Your changes will be lost if you close without saving.");
                 let choices = [tr("Cancel"), tr("Discard"), tr("Save")];
-                match question(ctx, look, id, &heading, body, choices) {
+                match dialogs::question(ctx, look, id, &heading, body, choices) {
                     None => win.sheet = Some(sheet),
                     Some(1) => self.discard(doc, after),
                     Some(2) => self.save(doc, after, &shell.desktop),
@@ -422,7 +423,7 @@ impl Editor {
                 );
                 let choices = [tr("Cancel"), tr("Save as…"), tr("Overwrite")];
                 let heading = tr("The file changed on disk");
-                match question(ctx, look, id, heading, body, choices) {
+                match dialogs::question(ctx, look, id, heading, body, choices) {
                     None => win.sheet = Some(sheet),
                     Some(1) => self.save_as(doc, after, &shell.desktop),
                     Some(2) => self.write(doc, path, true, after),
@@ -516,39 +517,6 @@ impl Editor {
             });
         }
     }
-}
-
-/// A question with three answers; `choices` are cancel, the other way and the usual one.
-fn question(
-    ctx: &ui::Context,
-    look: &Look,
-    id: Id,
-    heading: &str,
-    body: &str,
-    choices: [&str; 3],
-) -> Option<usize> {
-    let mut answer = None;
-    let left = dialogs::sheet(ctx, look, id, 420.0, |ui| {
-        dialogs::heading(ui, look, heading);
-        ui.add(ui::Label::new(ui::RichText::new(body).color(look.quiet())).wrap());
-        ui.add_space(14.0);
-        let shared = look.shared();
-        use nodalix_nui::ndl::creator::{primary_button, secondary_button};
-        ui.horizontal(|ui| {
-            if secondary_button(ui, &shared, choices[0], true).clicked() {
-                answer = Some(0);
-            }
-            ui.with_layout(ui::Layout::right_to_left(ui::Align::Center), |ui| {
-                if primary_button(ui, &shared, choices[2], true).clicked() {
-                    answer = Some(2);
-                }
-                if secondary_button(ui, &shared, choices[1], true).clicked() {
-                    answer = Some(1);
-                }
-            });
-        });
-    });
-    answer.or(left.then_some(0))
 }
 
 /// A folder as the header shows it: `~` for the home folder.
