@@ -27,7 +27,7 @@ DESKTOP = """[Desktop Entry]
 Name=Claude
 Exec=claude-desktop %U
 Icon=claude-desktop
-MimeType=x-scheme-handler/claude;
+MimeType=x-scheme-handler/claude;x-scheme-handler/https;text/html;
 StartupWMClass=Claude
 [Desktop Action new]
 Name=Not the app name
@@ -57,8 +57,8 @@ class Signer:
         )
         return done.stdout
 
-    def clearsign(self, text: str) -> bytes:
-        return self._gpg("--passphrase", "", "--clearsign", data=text.encode())
+    def sign(self, text: str) -> bytes:
+        return self._gpg("--passphrase", "", "--armor", "--detach-sign", data=text.encode())
 
 
 @pytest.fixture(scope="module")
@@ -110,8 +110,9 @@ def deb(version: str, extra_links=None) -> bytes:
 class Vendor:
     """The repository's files by URL; tests change them to play an attacker."""
 
-    def __init__(self, signer, versions=("1.0.0",)):
+    def __init__(self, signer, versions=("1.0.0",), header=""):
         self.signer = signer
+        self.header = header
         self.files = {KEY_URL: signer.public}
         self.publish(versions)
 
@@ -130,10 +131,11 @@ class Vendor:
         packed = gzip.compress(index)
         self.files[f"{URL}/dists/stable/main/binary-amd64/Packages.gz"] = packed
         release = (
-            "Origin: Vendor\nSuite: stable\nSHA256:\n"
+            f"Origin: Vendor\nSuite: stable\n{self.header}SHA256:\n"
             f" {hashlib.sha256(packed).hexdigest()} {len(packed)} main/binary-amd64/Packages.gz\n"
         )
-        self.files[f"{URL}/dists/stable/InRelease"] = self.signer.clearsign(release)
+        self.files[f"{URL}/dists/stable/Release"] = release.encode()
+        self.files[f"{URL}/dists/stable/Release.gpg"] = self.signer.sign(release)
 
     def open(self, request, timeout=30):
         url = request.full_url
@@ -246,7 +248,7 @@ def test_anything_tampered_with_is_refused(catalog, signer, tmp_path, tamper):
     elif tamper == "index":
         vendor.files[f"{URL}/dists/stable/main/binary-amd64/Packages.gz"] = gzip.compress(b"Package: claude-desktop\n")
     elif tamper == "release":
-        path = f"{URL}/dists/stable/InRelease"
+        path = f"{URL}/dists/stable/Release"
         vendor.files[path] = vendor.files[path].replace(b"Origin: Vendor", b"Origin: Vendur")
     else:
         other = Signer(tmp_path / "other")
@@ -260,6 +262,21 @@ def test_anything_tampered_with_is_refused(catalog, signer, tmp_path, tamper):
     assert load_catalog()["apps"] == {}
     home = applications_dir() / "vendor" / "claude"
     assert not home.exists() or list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("until", "installs"),
+    [("Thu, 21 Jan 2100 23:16:44 UTC", True), ("Tue, 21 Jan 2020 23:16:44 UTC", False), ("soon", False)],
+)
+def test_a_release_past_its_date_is_refused(catalog, signer, until, installs):
+    store = backend(catalog, Vendor(signer, header=f"Valid-Until: {until}\n"))
+    if installs:
+        store.apply("vendor:claude", "install", quiet)
+        assert desktop_path("vendor-claude").exists()
+    else:
+        with pytest.raises(NxpmError):
+            store.apply("vendor:claude", "install", quiet)
+        assert load_catalog()["apps"] == {}
 
 
 def test_catalogue_rejects_entries_without_a_pinned_key_or_https(tmp_path):

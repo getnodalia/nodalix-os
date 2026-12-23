@@ -41,6 +41,7 @@ _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 _NAME = re.compile(r"^[a-z0-9][a-z0-9+.-]{1,80}$")
 _FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
 _PROGRAM = re.compile(r"^(usr|opt)/[A-Za-z0-9._+ /-]{1,200}$")
+_BROWSER_TYPES = {"x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml"}
 _KEPT_KEYS = ("Name", "GenericName", "Comment", "MimeType", "StartupWMClass", "Categories", "Keywords")
 
 
@@ -398,6 +399,9 @@ def _write_entry(entry: dict, current: Path, program: str) -> Path:
     fields.setdefault("Name", entry["name"])
     for key in _KEPT_KEYS:
         value = " ".join(fields.get(key, "").split())
+        if key == "MimeType":
+            # An assistant with a built-in browser must not offer to be the desktop's browser.
+            value = "".join(f"{kind};" for kind in value.split(";") if kind and kind not in _BROWSER_TYPES)
         if value:
             lines.append(f"{key}={value}")
     lines.append(f"Exec={desktop_exec_escape(str(current / program))} %U")

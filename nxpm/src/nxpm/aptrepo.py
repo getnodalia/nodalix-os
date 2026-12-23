@@ -2,14 +2,16 @@
 
 Some programs that are not on Flathub are published by their own makers as
 Debian packages in a signed apt repository. NXPM reads that repository the way
-apt does, without installing anything into the system: the ``InRelease`` file
-must carry a valid signature of the pinned key, the package index must match
-the hash in ``InRelease``, and the package must match the hash in the index.
+apt does, without installing anything into the system: ``Release`` must carry a
+valid signature of the pinned key, the package index must match the hash in
+``Release``, and the package must match the hash in the index.
 Nothing is executed and no maintainer script is run.
 """
 
 from __future__ import annotations
 
+import datetime
+import email.utils
 import gzip
 import hashlib
 import io
@@ -72,13 +74,19 @@ def fetch(url: str, limit: int, opener) -> bytes:
 
 
 def verify_release(repository: Repository, opener) -> str:
-    """The text of ``InRelease`` as the pinned key signed it."""
+    """The text of ``Release``, checked against ``Release.gpg`` and the pinned key.
+
+    The detached pair is read rather than ``InRelease``: some vendors (Anthropic) build the
+    latter so that apt accepts it and ``gpg`` calls its signature bad.
+    """
 
     gpg = shutil.which("gpg")
     if gpg is None:
         raise NxpmError("unsupported", "GnuPG is needed to check the vendor's signature.")
     key = fetch(repository.key_url, _MAX_KEY, opener)
-    signed = fetch(f"{repository.url}/dists/{repository.suite}/InRelease", _MAX_RELEASE, opener)
+    directory = f"{repository.url}/dists/{repository.suite}"
+    body = fetch(f"{directory}/Release", _MAX_RELEASE, opener)
+    signature = fetch(f"{directory}/Release.gpg", _MAX_KEY, opener)
     with tempfile.TemporaryDirectory(prefix="nxpm-gpg-") as home:
         base = [gpg, "--homedir", home, "--batch", "--no-tty", "--no-autostart"]
         try:
@@ -88,10 +96,11 @@ def verify_release(repository: Repository, opener) -> str:
             if imported.returncode != 0:
                 raise NxpmError("failed", "The vendor's signing key could not be read.")
             release = Path(home) / "Release"
-            release_in = Path(home) / "InRelease"
-            release_in.write_bytes(signed)
+            release.write_bytes(body)
+            detached = Path(home) / "Release.gpg"
+            detached.write_bytes(signature)
             verified = subprocess.run(
-                [*base, "--status-fd", "1", "--output", str(release), "--verify", str(release_in)],
+                [*base, "--status-fd", "1", "--verify", str(detached), str(release)],
                 capture_output=True,
                 check=False,
                 timeout=30,
@@ -100,10 +109,29 @@ def verify_release(repository: Repository, opener) -> str:
             raise NxpmError("failed", "Checking the vendor's signature took too long.") from exc
         if verified.returncode != 0 or not _signed_by(verified.stdout, repository.fingerprint):
             raise NxpmError("failed", "The vendor's repository is not signed with the expected key.")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeError as exc:
+        raise NxpmError("failed", "The signed release file could not be read.") from exc
+    _refuse_expired(text)
+    return text
+
+
+def _refuse_expired(release: str) -> None:
+    """A release past its ``Valid-Until`` may be an old one served on purpose."""
+
+    for line in release.splitlines():
+        name, separator, value = line.partition(":")
+        if not (separator and name == "Valid-Until"):
+            continue
         try:
-            return release.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
-            raise NxpmError("failed", "The signed release file could not be read.") from exc
+            until = email.utils.parsedate_to_datetime(value.strip())
+        except (TypeError, ValueError) as exc:
+            raise NxpmError("failed", "The vendor's release file has an unreadable date.") from exc
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=datetime.timezone.utc)
+        if until < datetime.datetime.now(datetime.timezone.utc):
+            raise NxpmError("failed", "The vendor's repository has not been renewed and may be stale.")
 
 
 def _signed_by(status: bytes, fingerprint: str) -> bool:

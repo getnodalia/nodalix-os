@@ -12,6 +12,22 @@
         "fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
         "package": "claude-desktop"
       }
+    },
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT",
+      "vendor": "OpenAI",
+      "summary": "El asistente de OpenAI, con Codex, en el escritorio.",
+      "note": "OpenAI lo publica para Linux. Aquí se instala solo para tu cuenta, desde su paquete para Debian, sin tocar el sistema.",
+      "apt": {
+        "url": "https://persistent.oaistatic.com/codex-app-prod/linux/deb",
+        "key": "https://persistent.oaistatic.com/codex-app-prod/linux/repository-signing-key.gpg",
+        "fingerprint": "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4",
+        "suite": "stable",
+        "component": "main",
+        "architecture": "amd64",
+        "package": "chatgpt"
+      }
     }
   ]
 }
