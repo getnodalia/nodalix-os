@@ -1,0 +1,32 @@
+//! Nodalix Store: every app in one place, to install, open and keep up to date. The Nodalia
+//! suite, Flathub, official apps of other makers and web apps, over NXPM.
+
+mod app;
+mod cards;
+mod detail;
+mod i18n;
+mod nxpm;
+mod pictures;
+mod service;
+#[cfg(test)]
+mod tests;
+
+use std::process::ExitCode;
+
+use nodalix_nui::Spec;
+
+/// Not yet `os.nodalix.Store`: the current Store stays installed until this one does all it
+/// does, and two apps cannot answer to one name.
+const APP_ID: &str = "os.nodalix.Tienda";
+
+fn main() -> ExitCode {
+    nodalix_nui::run(
+        Spec {
+            app_id: APP_ID,
+            title: i18n::tr("Store"),
+            size: [1120.0, 760.0],
+            min_size: [720.0, 480.0],
+        },
+        app::Store::new,
+    )
+}

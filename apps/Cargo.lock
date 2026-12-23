@@ -2535,6 +2535,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nodalix-store-app"
+version = "0.7.0"
+dependencies = [
+ "egui_kittest",
+ "gio",
+ "glib",
+ "image",
+ "nodalix-base",
+ "nodalix-nui",
+ "nodalix-online",
+ "serde_json",
+ "tienda-core",
+]
+
+[[package]]
 name = "nodalix-terminal"
 version = "0.7.0"
 dependencies = [
@@ -3957,6 +3972,15 @@ version = "0.7.0"
 dependencies = [
  "glib",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tienda-core"
+version = "0.7.0"
+dependencies = [
+ "flate2",
+ "quick-xml",
  "serde_json",
 ]
 

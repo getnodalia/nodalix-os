@@ -5,7 +5,7 @@ Apps written for Nodalix OS in Rust with the
 looks and behaves the same. They are moving from GTK 4 (`nodalia-gtk`, no libadwaita) to
 [Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite, one at
 a time. Notes, Calculator, Calendar, Reminders, Weather and Screenshot are
-on it already.
+on it already, and the new Store was written on it.
 
 | App | Directory | Replaces |
 | --- | --- | --- |
@@ -22,6 +22,7 @@ on it already.
 | Notes | `notas/` | GNOME Notes |
 | Weather | `tiempo/` | GNOME Weather |
 | Maps | `mapas/` | GNOME Maps |
+| Store (not packaged yet) | `tienda/` | the Bazaar-based Store |
 
 `crates/nodalix-ui` is what the GTK apps share and `crates/nodalix-nui` what the Nodalia UI apps
 share (window, theme, dialogs, portals, printing); `crates/nodalix-base` is the part both use, with
@@ -48,6 +49,7 @@ cargo run -p nodalix-reminders   # needs Evolution Data Server
 cargo run -p nodalix-notes
 cargo run -p nodalix-weather     # needs libsoup 3
 cargo run -p nodalix-maps        # needs libsoup 3 and libshumate
+cargo run -p nodalix-store-app   # needs NXPM on the session bus
 ```
 
 Nodalix uses the system font (Adwaita Sans) and ships no other. `crates/nodalix-ui/src/base.css`

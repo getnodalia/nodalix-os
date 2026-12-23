@@ -1,0 +1,407 @@
+//! The window driven as a person would, without a display, NXPM or a network.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use nodalix_nui::{ui, Screen, Shell};
+use tienda_core::appstream::Component;
+use tienda_core::catalog::Row;
+use tienda_core::model::{Category, Info};
+use tienda_core::webapps;
+
+use crate::app::{Command, Flathub, Page, Store};
+use crate::i18n::tr;
+use crate::service::{Change, Event, Job, SYSTEM};
+
+struct State {
+    store: Store,
+    shell: Option<Shell>,
+}
+
+type Sent = Rc<RefCell<Vec<Job>>>;
+
+/// A data folder of its own for each test.
+fn data() -> PathBuf {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let folder = std::env::temp_dir().join(format!(
+        "nodalix-store-test-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    folder
+}
+
+fn window() -> (Harness<'static, State>, Sent) {
+    let sent = Sent::default();
+    let jobs = sent.clone();
+    let store = Store::with(Box::new(move |job| jobs.borrow_mut().push(job)), data());
+    let state = State { store, shell: None };
+    let mut harness = Harness::builder()
+        .with_size([1120.0, 760.0])
+        .build_ui_state(
+            |ui, state: &mut State| {
+                let shell = state
+                    .shell
+                    .get_or_insert_with(|| Shell::detached(ui.ctx().clone()));
+                state.store.ui(ui, shell);
+            },
+            state,
+        );
+    settle(&mut harness);
+    (harness, sent)
+}
+
+fn settle(harness: &mut Harness<'static, State>) {
+    for _ in 0..4 {
+        harness.step();
+    }
+}
+
+fn click(harness: &mut Harness<'static, State>, label: &str) {
+    harness.get_by_label(label).click();
+    settle(harness);
+}
+
+fn shows(harness: &Harness<'static, State>, label: &str) -> bool {
+    harness.query_all_by_label(label).next().is_some()
+}
+
+fn tell(harness: &mut Harness<'static, State>, event: Event) {
+    let ctx = harness.ctx.clone();
+    harness.state_mut().store.handle(&ctx, event);
+    settle(harness);
+}
+
+fn run(harness: &mut Harness<'static, State>, command: Command) {
+    let ctx = harness.ctx.clone();
+    harness.state_mut().store.run(&ctx, command);
+    settle(harness);
+}
+
+fn row(id: &str, name: &str, installed: bool) -> Row {
+    Row {
+        id: id.into(),
+        name: name.into(),
+        source: id.split(':').next().unwrap_or("").into(),
+        summary: format!("About {name}."),
+        installed,
+        version: if installed {
+            "1.0".into()
+        } else {
+            String::new()
+        },
+        ..Row::default()
+    }
+}
+
+/// What NXPM answers on a computer with nothing of ours installed.
+fn state() -> Event {
+    Event::State {
+        listed: vec![
+            row("nodalia:brujula", "Brújula", false),
+            row("nodalia:letra", "Letra", false),
+            row("vendor:claude", "Claude", false),
+        ],
+        installed: Vec::new(),
+    }
+}
+
+fn components() -> Vec<Component> {
+    (0..300)
+        .map(|n| Component {
+            id: format!("org.example.App{n:03}"),
+            name: format!("Example {n:03}"),
+            summary: "An app.".into(),
+            categories: vec![Category::Games],
+            bundle: format!("app/org.example.App{n:03}/x86_64/stable"),
+            info: Info::default(),
+            ..Component::default()
+        })
+        .collect()
+}
+
+fn ready(harness: &mut Harness<'static, State>) {
+    tell(harness, state());
+    tell(harness, Event::Web(webapps::apps(&data())));
+    tell(harness, Event::Updates(Vec::new()));
+}
+
+fn label(verb: &'static str, name: &str) -> String {
+    format!("{} {name}", tr(verb))
+}
+
+fn changes(sent: &Sent) -> Vec<(String, Change)> {
+    sent.borrow()
+        .iter()
+        .filter_map(|job| match job {
+            Job::Change { id, change } => Some((id.clone(), change.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_suite_and_other_makers_are_installed_one_after_another() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    click(&mut harness, &label("Install", "Claude"));
+    click(&mut harness, &label("Install", "Letra"));
+    assert_eq!(
+        changes(&sent),
+        [("vendor:claude".to_string(), Change::Install)],
+        "the second waits its turn"
+    );
+    assert!(harness.state().store.queued("nodalia:letra"));
+    tell(
+        &mut harness,
+        Event::Progress {
+            id: "vendor:claude".into(),
+            progress: 0.5,
+            message: "Downloading".into(),
+        },
+    );
+    assert!(shows(&harness, &format!("{} Claude", tr("Installing…"))));
+    tell(
+        &mut harness,
+        Event::Finished {
+            id: "vendor:claude".into(),
+            error: None,
+        },
+    );
+    assert_eq!(changes(&sent).len(), 2);
+    assert_eq!(changes(&sent)[1].0, "nodalia:letra");
+    assert!(shows(
+        &harness,
+        &tr("{name} is installed").replace("{name}", "Claude")
+    ));
+}
+
+#[test]
+fn a_failure_says_why() {
+    let (mut harness, _) = window();
+    ready(&mut harness);
+    click(&mut harness, &label("Install", "Claude"));
+    tell(
+        &mut harness,
+        Event::Finished {
+            id: "vendor:claude".into(),
+            error: Some("The signature does not match.".into()),
+        },
+    );
+    assert!(shows(&harness, "The signature does not match."));
+    assert!(harness.state().store.busy.is_empty());
+}
+
+#[test]
+fn the_search_finds_and_the_page_of_an_app_opens() {
+    let (mut harness, _) = window();
+    ready(&mut harness);
+    harness.state_mut().store.query = "letr".into();
+    settle(&mut harness);
+    assert!(!shows(&harness, "Claude"));
+    click(&mut harness, "Letra");
+    assert_eq!(
+        harness.state().store.current_app().map(|a| a.id.as_str()),
+        Some("nodalia:letra")
+    );
+    assert!(shows(&harness, &format!("Letra, {}", tr("Nodalia"))));
+    click(&mut harness, tr("Back"));
+    assert!(harness.state().store.detail.is_none());
+}
+
+#[test]
+fn removing_is_asked_first() {
+    let (mut harness, sent) = window();
+    tell(
+        &mut harness,
+        Event::State {
+            listed: vec![row("nodalia:letra", "Letra", true)],
+            installed: Vec::new(),
+        },
+    );
+    run(&mut harness, Command::Show("nodalia:letra".into()));
+    click(&mut harness, &label("Remove", "Letra"));
+    assert!(changes(&sent).is_empty());
+    click(&mut harness, tr("Remove"));
+    assert_eq!(
+        changes(&sent),
+        [("nodalia:letra".to_string(), Change::Remove)]
+    );
+}
+
+#[test]
+fn updates_of_apps_and_of_the_system_are_applied_from_one_page() {
+    let (mut harness, sent) = window();
+    tell(
+        &mut harness,
+        Event::State {
+            listed: vec![
+                row("nodalia:letra", "Letra", true),
+                row("nodalia:celdas", "Celdas", true),
+            ],
+            installed: Vec::new(),
+        },
+    );
+    tell(
+        &mut harness,
+        Event::Updates(vec![
+            row("nodalia:letra", "Letra", true),
+            row("nodalia:celdas", "Celdas", true),
+            row("pacman:linux", "linux", true),
+        ]),
+    );
+    assert_eq!(harness.state().store.update_count(), 3);
+    run(&mut harness, Command::Page(Page::Updates));
+    click(&mut harness, tr("Update all"));
+    assert_eq!(changes(&sent).len(), 1);
+    click(&mut harness, tr("Update system"));
+    for id in ["nodalia:celdas", "nodalia:letra"] {
+        tell(
+            &mut harness,
+            Event::Finished {
+                id: id.into(),
+                error: None,
+            },
+        );
+    }
+    assert_eq!(changes(&sent).len(), 2);
+    assert_eq!(sent.borrow().last(), Some(&Job::UpgradeSystem));
+    tell(
+        &mut harness,
+        Event::Finished {
+            id: SYSTEM.into(),
+            error: None,
+        },
+    );
+    assert_eq!(harness.state().store.update_count(), 0);
+    assert!(shows(&harness, tr("Everything is up to date")));
+}
+
+#[test]
+fn a_check_that_failed_does_not_say_everything_is_up_to_date() {
+    let (mut harness, _) = window();
+    tell(&mut harness, state());
+    run(&mut harness, Command::Page(Page::Updates));
+    run(&mut harness, Command::CheckUpdates);
+    tell(&mut harness, Event::CheckFailed);
+    assert!(shows(&harness, tr("Couldn't look for updates.")));
+    assert!(!shows(&harness, tr("Everything is up to date")));
+}
+
+#[test]
+fn a_web_app_asks_for_brujula_first() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    run(&mut harness, Command::Page(Page::Web));
+    click(&mut harness, &label("Add", "WhatsApp"));
+    assert!(shows(&harness, tr("Web apps need Brújula")));
+    click(&mut harness, tr("Install Brújula"));
+    assert_eq!(
+        changes(&sent),
+        [("nodalia:brujula".to_string(), Change::Install)]
+    );
+}
+
+#[test]
+fn a_web_app_is_added_when_brujula_is_there() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    harness.state_mut().store.browser_present = true;
+    run(&mut harness, Command::Page(Page::Web));
+    click(&mut harness, &label("Add", "WhatsApp"));
+    assert!(matches!(
+        sent.borrow().last(),
+        Some(Job::AddWeb { url, .. }) if url == "https://web.whatsapp.com/"
+    ));
+    run(&mut harness, Command::AddWeb);
+    harness.event(ui::Event::Text("example.org/app".into()));
+    settle(&mut harness);
+    harness.key_press(ui::Key::Enter);
+    settle(&mut harness);
+    assert!(matches!(
+        sent.borrow().last(),
+        Some(Job::AddWeb { url, .. }) if url == "https://example.org/app"
+    ));
+}
+
+#[test]
+fn flathub_is_turned_on_and_a_long_category_only_draws_what_is_seen() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    tell(&mut harness, Event::NoFlathub);
+    click(&mut harness, tr("Turn on Flathub"));
+    assert_eq!(sent.borrow().last(), Some(&Job::SetUpFlathub));
+    assert_eq!(harness.state().store.flathub, Flathub::SettingUp);
+    tell(
+        &mut harness,
+        Event::Flathub(components(), PathBuf::from("/nowhere")),
+    );
+    assert_eq!(harness.state().store.flathub, Flathub::Ready);
+    run(&mut harness, Command::Page(Page::Category(Category::Games)));
+    assert!(shows(&harness, "Example 000"));
+    assert!(!shows(&harness, "Example 299"), "far below");
+}
+
+#[test]
+fn an_installed_app_opens_the_way_its_source_does() {
+    let (mut harness, _) = window();
+    tell(
+        &mut harness,
+        Event::State {
+            listed: vec![
+                row("vendor:claude", "Claude", true),
+                row("nodalia:brujula", "Brújula", true),
+            ],
+            installed: vec![Row {
+                appstream_id: "org.example.Thing".into(),
+                ..row(
+                    "flatpak:system:app/org.example.Thing/x86_64/stable",
+                    "Thing",
+                    true,
+                )
+            }],
+        },
+    );
+    let store = &harness.state().store;
+    let launch = |id: &str| {
+        store
+            .catalog
+            .get(id)
+            .and_then(|app| store.launcher(app))
+            .expect("a command")
+    };
+    assert_eq!(
+        launch("flatpak:system:app/org.example.Thing/x86_64/stable"),
+        ["flatpak", "run", "org.example.Thing"]
+    );
+    assert!(
+        launch("vendor:claude")[2].ends_with("applications/os.nodalix.nxpm.vendor-claude.desktop")
+    );
+    assert_eq!(launch("nodalia:brujula"), ["brujula"]);
+    assert!(store.has_browser());
+}
+
+#[test]
+fn a_link_from_the_desktop_opens_the_app_once_it_is_read() {
+    let (mut harness, _) = window();
+    {
+        let state = harness.state_mut();
+        let shell = state.shell.as_mut().expect("drawn");
+        state
+            .store
+            .open(&["appstream://org.example.App007".into()], shell);
+    }
+    tell(
+        &mut harness,
+        Event::Flathub(components(), PathBuf::from("/nowhere")),
+    );
+    assert_eq!(
+        harness.state().store.current_app().map(|a| a.name.as_str()),
+        Some("Example 007")
+    );
+}

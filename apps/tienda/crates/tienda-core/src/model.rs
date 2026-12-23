@@ -1,0 +1,143 @@
+//! One shape for an app, wherever it comes from.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Where an app comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Source {
+    /// The Nodalia suite, from its GitHub releases.
+    Nodalia,
+    /// Another maker's official package, such as Claude.
+    Vendor,
+    /// Flathub, or another Flatpak remote.
+    Flatpak,
+    /// An official package of the system.
+    System,
+    /// An AppImage or Debian package the person added.
+    AppImage,
+    /// A site as an app of Brújula.
+    Web,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Category {
+    Internet,
+    Office,
+    Graphics,
+    AudioVideo,
+    Development,
+    Games,
+    Science,
+    Utility,
+}
+
+impl Category {
+    pub const ALL: [Category; 8] = [
+        Category::Internet,
+        Category::Office,
+        Category::Graphics,
+        Category::AudioVideo,
+        Category::Development,
+        Category::Games,
+        Category::Science,
+        Category::Utility,
+    ];
+
+    /// The category of the freedesktop menu specification, or the one of our own catalogues.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "Network" | "internet" => Category::Internet,
+            "Office" | "office" => Category::Office,
+            "Graphics" | "graphics" => Category::Graphics,
+            "AudioVideo" | "Audio" | "Video" | "audiovideo" => Category::AudioVideo,
+            "Development" | "development" => Category::Development,
+            "Game" | "games" => Category::Games,
+            "Science" | "Education" | "science" => Category::Science,
+            "Utility" | "System" | "utility" => Category::Utility,
+            _ => return None,
+        })
+    }
+}
+
+/// Where the picture of an app is.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum Icon {
+    File(PathBuf),
+    /// One of the suite's icons shipped with the Store, by its id.
+    Suite(String),
+    /// A name of the icon theme.
+    Theme(String),
+    #[default]
+    None,
+}
+
+/// A piece of a long description.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Block {
+    Paragraph(String),
+    Item(String),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Shot {
+    /// A picture around 750 pixels wide, for the carousel.
+    pub thumbnail: String,
+    pub full: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Release {
+    pub version: String,
+    /// Unix time, 0 when unknown.
+    pub timestamp: i64,
+    pub notes: Vec<Block>,
+}
+
+/// What the page of an app says, when a source knows it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Info {
+    pub description: Vec<Block>,
+    pub developer: String,
+    pub license: String,
+    pub homepage: String,
+    pub screenshots: Vec<Shot>,
+    pub releases: Vec<Release>,
+    pub keywords: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct App {
+    /// The id NXPM knows it by, or `web:<id>`.
+    pub id: String,
+    /// The AppStream or desktop id, to open it.
+    pub app_id: String,
+    pub name: String,
+    pub summary: String,
+    pub source: Option<Source>,
+    pub installed: bool,
+    pub update: bool,
+    pub version: String,
+    pub available: String,
+    pub size: u64,
+    pub icon: Icon,
+    pub categories: Vec<Category>,
+    /// Said on the page, such as that the maker does not support this system.
+    pub note: String,
+    /// Who publishes it, when it is not said by `info`.
+    pub maker: String,
+    pub info: Option<Arc<Info>>,
+}
+
+impl App {
+    pub fn source(&self) -> Source {
+        self.source.unwrap_or(Source::System)
+    }
+
+    pub fn developer(&self) -> &str {
+        match &self.info {
+            Some(info) if !info.developer.is_empty() => &info.developer,
+            _ => &self.maker,
+        }
+    }
+}
