@@ -17,6 +17,7 @@ pub const SECTIONS: &[(&str, &[Page])] = &[
         "",
         &[
             native("appearance", "Appearance", "applications-graphics-symbolic"),
+            native("desktop", "Desktop and dock", "user-desktop-symbolic"),
             native("updates", "Updates", "software-update-available-symbolic"),
         ],
     ),
@@ -132,6 +133,7 @@ pub fn resolve(name: &str) -> Option<&'static Page> {
         "share" | "remote-desktop" => "sharing",
         "storage-cloud" | "disks" => "storage",
         "workspaces" | "windows" | "multi-tasking" => "multitasking",
+        "dock" | "taskbar" | "tiling" => "desktop",
         "update" | "software-updates" => "updates",
         "notification" => "notifications",
         _ => return None,
