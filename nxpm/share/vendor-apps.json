@@ -2,6 +2,8 @@
   "apps": [
     {
       "id": "claude",
+      "group": "ai",
+      "category": "utility",
       "name": "Claude",
       "vendor": "Anthropic",
       "summary": "El asistente de Anthropic: chat, Cowork y Claude Code en el escritorio.",
@@ -15,6 +17,8 @@
     },
     {
       "id": "chatgpt",
+      "group": "ai",
+      "category": "utility",
       "name": "ChatGPT",
       "vendor": "OpenAI",
       "summary": "El asistente de OpenAI, con Codex, en el escritorio.",
@@ -48,6 +52,8 @@
     },
     {
       "id": "vscode",
+      "group": "dev",
+      "category": "development",
       "name": "Visual Studio Code",
       "vendor": "Microsoft",
       "summary": "El editor de código de Microsoft, en su versión oficial.",

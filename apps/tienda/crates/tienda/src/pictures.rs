@@ -43,6 +43,49 @@ const SUITE: &[(&str, &[u8])] = suite!(
     "lienzo"
 );
 
+/// The icons of the apps of other makers, taken from their own packages (`nxpm/share/app-icons`).
+macro_rules! makers {
+    ($($name:literal),*) => {
+        &[$((
+            $name,
+            include_bytes!(concat!("../../../../../nxpm/share/app-icons/", $name, ".png")) as &[u8],
+        )),*]
+    };
+}
+const MAKERS: &[(&str, &[u8])] = makers!(
+    "anytype",
+    "audacity",
+    "beekeeper",
+    "bruno",
+    "chatgpt",
+    "cherry-studio",
+    "claude",
+    "ferdium",
+    "freecad",
+    "godot",
+    "heroic",
+    "jan",
+    "joplin",
+    "keepassxc",
+    "localsend",
+    "logseq",
+    "moonlight",
+    "musescore",
+    "nextcloud",
+    "obsidian",
+    "orcaslicer",
+    "pcsx2",
+    "prism",
+    "rpi-imager",
+    "rustdesk",
+    "shotcut",
+    "telegram",
+    "upscayl",
+    "vscode",
+    "zed",
+    "zen"
+);
+
 /// Where installed themes keep an app's icon.
 fn theme_icon(name: &str) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
@@ -56,10 +99,12 @@ fn theme_icon(name: &str) -> Option<PathBuf> {
         PathBuf::from("/usr/share/icons/hicolor"),
     ];
     roots.iter().find_map(|root| {
-        ["128x128", "256x256", "192x192", "96x96", "64x64", "48x48"]
-            .iter()
-            .map(|size| root.join(size).join("apps").join(format!("{name}.png")))
-            .find(|p| p.is_file())
+        [
+            "128x128", "256x256", "192x192", "512x512", "96x96", "64x64", "48x48",
+        ]
+        .iter()
+        .map(|size| root.join(size).join("apps").join(format!("{name}.png")))
+        .find(|p| p.is_file())
     })
 }
 
@@ -89,6 +134,7 @@ impl Pictures {
             Icon::File(path) => std::fs::read(path).ok(),
             Icon::Suite(name) => SUITE
                 .iter()
+                .chain(MAKERS)
                 .find(|(n, _)| n == name)
                 .map(|(_, bytes)| bytes.to_vec()),
             Icon::Theme(name) => theme_icon(name).and_then(|p| std::fs::read(p).ok()),
@@ -177,7 +223,7 @@ mod tests {
 
     #[test]
     fn every_suite_icon_decodes() {
-        for (name, bytes) in SUITE {
+        for (name, bytes) in SUITE.iter().chain(MAKERS) {
             assert!(decode(bytes).is_some(), "{name}");
         }
     }

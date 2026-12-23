@@ -1,4 +1,4 @@
-//! The Discover page and the Terminal page.
+//! The Discover page, the Terminal page and the page of AppImages and binaries.
 //!
 //! Discover opens on one app of the suite, in that app's own Nodalia colour, with the whole
 //! suite on a shelf under it: choosing an icon there puts that app up front.
@@ -12,6 +12,7 @@ use tienda_core::model::{App, Source};
 use crate::app::{Command, Flathub, Page};
 use crate::cards::{self, cut, Cards, Tone};
 use crate::i18n::tr;
+use crate::service::IMPORT;
 
 /// The height of the app up front.
 const SPOTLIGHT: f32 = 196.0;
@@ -26,6 +27,18 @@ const PICKED_TOOLS: [&str; 6] = [
     "tool:nodejs",
     "tool:docker",
     "tool:ollama",
+];
+
+/// The apps of other makers shown on Discover, best known first.
+const PICKED_DIRECT: [&str; 8] = [
+    "vendor:claude",
+    "vendor:chatgpt",
+    "vendor:vscode",
+    "release:obsidian",
+    "release:telegram",
+    "release:zed",
+    "release:localsend",
+    "release:heroic",
 ];
 
 /// The colour a suite app is known by.
@@ -222,10 +235,13 @@ pub fn discover(
                 cards.grid(ui, &tools);
                 cards.chips = false;
             }
-            let vendor = catalog.vendor_apps();
-            if !vendor.is_empty() {
-                heading(cards, ui, tr("Official apps of other makers"), None);
-                cards.grid(ui, &vendor);
+            let direct: Vec<&App> = PICKED_DIRECT
+                .iter()
+                .filter_map(|id| catalog.get(id))
+                .collect();
+            if !direct.is_empty() {
+                heading(cards, ui, tr("AppImage and binaries"), Some(Page::Direct));
+                cards.grid(ui, &direct);
             }
             let popular: Vec<&App> = catalog::PICKS
                 .iter()
@@ -251,18 +267,30 @@ pub fn discover(
 fn group_name(group: &str) -> &'static str {
     match group {
         "ai" => tr("Artificial intelligence"),
-        "code" => tr("Programming"),
+        "code" | "dev" => tr("Programming"),
         "terminal" => tr("Everyday terminal"),
         "containers" => tr("Containers and virtual machines"),
         "media" => tr("Video and audio"),
         "network" => tr("Network and sync"),
+        "work" => tr("Notes and office"),
+        "chat" => tr("Messages and files"),
+        "create" => tr("Creation"),
+        "games" => tr("Games"),
+        "tools" => tr("Utilities"),
         _ => tr("More"),
     }
 }
 
-/// Everything run from a terminal, by what it is for.
-pub fn tools(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, loaded: bool) {
-    let found = catalog.tools();
+/// A page of apps in groups, under one line saying what it is.
+fn grouped(
+    ui: &mut Ui,
+    cards: &mut Cards,
+    name: &str,
+    said: &str,
+    found: &[&App],
+    loaded: bool,
+    before: impl FnOnce(&mut Ui, &mut Cards),
+) {
     if found.is_empty() {
         let rect = ui.available_rect_before_wrap();
         let text = if loaded {
@@ -270,27 +298,19 @@ pub fn tools(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, loaded: bool) {
         } else {
             tr("Reading the catalogue…")
         };
-        nodalix_nui::widgets::empty(ui, cards.look, rect, "terminal", text);
+        nodalix_nui::widgets::empty(ui, cards.look, rect, "package", text);
         return;
     }
     ui::ScrollArea::vertical()
-        .id_salt("tools")
+        .id_salt(name)
         .auto_shrink(false)
         .show(ui, |ui| {
             cards::clear_of_the_bar(ui);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.add(
-                    ui::Label::new(
-                        ui::RichText::new(tr(
-                            "What you would install by typing commands, with one button.",
-                        ))
-                        .color(cards.look.quiet()),
-                    )
-                    .wrap(),
-                );
+                ui.add(ui::Label::new(ui::RichText::new(said).color(cards.look.quiet())).wrap());
             });
-            cards.chips = true;
+            before(ui, cards);
             let mut start = 0;
             // The list is already in the groups' order.
             for end in 1..=found.len() {
@@ -301,7 +321,49 @@ pub fn tools(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, loaded: bool) {
                 cards.grid(ui, &found[start..end]);
                 start = end;
             }
-            cards.chips = false;
             ui.add_space(12.0);
         });
+}
+
+/// Everything run from a terminal, by what it is for.
+pub fn tools(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, loaded: bool) {
+    cards.chips = true;
+    let said = tr("What you would install by typing commands, with one button.");
+    grouped(
+        ui,
+        cards,
+        "tools",
+        said,
+        &catalog.tools(),
+        loaded,
+        |_, _| {},
+    );
+    cards.chips = false;
+}
+
+/// Apps you would otherwise download from their websites, and the file you already did.
+pub fn direct(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, loaded: bool) {
+    let said = tr("Downloaded from the people who make them, with their own icons, and kept up to date from here.");
+    grouped(
+        ui,
+        cards,
+        "direct",
+        said,
+        &catalog.direct(),
+        loaded,
+        |ui, cards| {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                if cards::link(ui, cards.look, tr("Add a file you downloaded")) {
+                    cards.commands.push(Command::ImportFile);
+                }
+                let adding = cards.busy.keys().any(|id| id.starts_with(IMPORT));
+                if adding {
+                    ui.add_space(8.0);
+                    ui.label(ui::RichText::new(tr("Installing…")).color(cards.look.quiet()));
+                }
+            });
+        },
+    );
 }

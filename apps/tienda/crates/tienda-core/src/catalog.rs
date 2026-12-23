@@ -37,7 +37,11 @@ pub struct Extra {
 /// The groups of the tools page, in the order shown.
 pub const GROUPS: [&str; 6] = ["ai", "code", "terminal", "containers", "media", "network"];
 
-/// The catalogue of our own (`nodalia-apps.json`, `vendor-apps.json`, `tools.json`), by NXPM id.
+/// The groups of the page of AppImages and binaries, in the order shown.
+pub const DIRECT_GROUPS: [&str; 7] = ["ai", "work", "chat", "dev", "create", "games", "tools"];
+
+/// The catalogue of our own (`nodalia-apps.json`, `vendor-apps.json`, `release-apps.json`,
+/// `tools.json`), by NXPM id.
 pub fn extras(json: &str, source: &str) -> HashMap<String, Extra> {
     let data: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
     let list = if source == "tool" { "tools" } else { "apps" };
@@ -71,6 +75,7 @@ fn source_of(name: &str) -> Source {
     match name {
         "nodalia" => Source::Nodalia,
         "vendor" => Source::Vendor,
+        "release" => Source::Release,
         "flatpak" => Source::Flatpak,
         "appimage" => Source::AppImage,
         "tool" => Source::Tool,
@@ -88,7 +93,8 @@ pub fn from_row(row: &Row, extra: Option<&Extra>) -> App {
         Source::Vendor if row.icon_name.starts_with('/') => {
             Icon::File(PathBuf::from(&row.icon_name))
         }
-        Source::Vendor => Icon::Suite(format!("vendor-{slug}")),
+        // Their icons come with the Store, taken from their own packages.
+        Source::Vendor | Source::Release => Icon::Suite(slug.to_string()),
         Source::Tool => Icon::None,
         _ if !row.icon_name.is_empty() => Icon::Theme(row.icon_name.clone()),
         _ => Icon::None,
@@ -267,12 +273,23 @@ impl Catalog {
         self.apps.iter().filter(|a| a.source() == source).collect()
     }
 
-    /// Apps of other makers that open a window.
-    pub fn vendor_apps(&self) -> Vec<&App> {
-        self.apps
+    /// Apps with windows that come from their makers, as their own packages, AppImages or
+    /// binaries, by group.
+    pub fn direct(&self) -> Vec<&App> {
+        let mut found: Vec<&App> = self
+            .apps
             .iter()
-            .filter(|a| a.source() == Source::Vendor && a.command.is_empty())
-            .collect()
+            .filter(|a| {
+                matches!(a.source(), Source::Vendor | Source::Release) && a.command.is_empty()
+            })
+            .collect();
+        found.sort_by_key(|a| {
+            DIRECT_GROUPS
+                .iter()
+                .position(|g| *g == a.group)
+                .unwrap_or(DIRECT_GROUPS.len())
+        });
+        found
     }
 
     /// Programs that are run from a terminal, by group, in the catalogue's order.
@@ -347,7 +364,7 @@ impl Catalog {
 fn order(app: &App) -> u8 {
     match app.source() {
         Source::Nodalia => 0,
-        Source::Vendor | Source::Tool => 1,
+        Source::Vendor | Source::Release | Source::Tool => 1,
         _ => 2,
     }
 }

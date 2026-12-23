@@ -42,6 +42,16 @@ class NxpmPackagingTests(unittest.TestCase):
             self.assertIn(f"nxpm/share/{name}", pkgbuild)
             self.assertTrue((ROOT / "nxpm/share" / name).is_file())
 
+    def test_the_app_catalogues_their_icons_and_what_appimages_need_are_installed(self):
+        pkgbuild = (ROOT / "packaging/nodalix-nxpm/PKGBUILD").read_text(encoding="utf-8")
+        for name in ("nodalia-apps.json", "vendor-apps.json", "release-apps.json"):
+            self.assertIn(f"nxpm/share/{name}", pkgbuild)
+            self.assertTrue((ROOT / "nxpm/share" / name).is_file())
+        self.assertIn('"$srcdir/nxpm/share/app-icons/"*.png', pkgbuild)
+        depends = re.search(r"^depends=\((.*?)\)$", pkgbuild, re.M | re.S).group(1)
+        for name in ("fuse2", "squashfs-tools"):
+            self.assertIn(f"'{name}'", depends)
+
     def test_package_is_part_of_the_release_and_the_installer(self):
         components = json.loads((ROOT / "release/components.json").read_text(encoding="utf-8"))
         row = next(item for item in components["components"] if item["package"] == "nodalix-nxpm")

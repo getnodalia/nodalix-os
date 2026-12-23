@@ -10,6 +10,8 @@ pub enum Source {
     Nodalia,
     /// Another maker's official package, such as Claude.
     Vendor,
+    /// An AppImage or binary its makers publish with their releases.
+    Release,
     /// Flathub, or another Flatpak remote.
     Flatpak,
     /// An official package of the system.

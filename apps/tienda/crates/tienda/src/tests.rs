@@ -519,3 +519,123 @@ fn every_shipped_tool_has_a_group_the_page_knows() {
         );
     }
 }
+
+/// NXPM's release source, beside a maker's own package.
+fn with_direct(harness: &mut Harness<'static, State>) {
+    tell(
+        harness,
+        Event::State {
+            listed: vec![
+                row("vendor:claude", "Claude", false),
+                row("release:obsidian", "Obsidian", false),
+                row("release:zed", "Zed", true),
+            ],
+            installed: Vec::new(),
+        },
+    );
+}
+
+#[test]
+fn appimages_and_binaries_have_a_page_and_their_own_icons() {
+    let (mut harness, sent) = window();
+    with_direct(&mut harness);
+    run(&mut harness, Command::Page(Page::Direct));
+    let store = &harness.state().store;
+    let names: Vec<&str> = store
+        .catalog
+        .direct()
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(names, ["Claude", "Obsidian", "Zed"], "by group");
+    for id in ["vendor:claude", "release:obsidian", "release:zed"] {
+        let app = store.catalog.get(id).expect(id);
+        assert!(
+            matches!(app.icon, tienda_core::model::Icon::Suite(_)),
+            "{id}"
+        );
+    }
+    let zed = store.catalog.get("release:zed").expect("zed");
+    assert!(store.launcher(zed).expect("opens")[2]
+        .ends_with("applications/os.nodalix.nxpm.release-zed.desktop"));
+    click(&mut harness, &label("Install", "Obsidian"));
+    assert_eq!(
+        changes(&sent),
+        [("release:obsidian".to_string(), Change::Install)]
+    );
+}
+
+#[test]
+fn a_downloaded_file_is_asked_about_before_it_is_added() {
+    let (mut harness, sent) = window();
+    with_direct(&mut harness);
+    {
+        let state = harness.state_mut();
+        let shell = state.shell.as_mut().expect("drawn");
+        state.store.reply(
+            nodalix_nui::Reply::Files(vec![PathBuf::from("/home/x/Downloads/Thing.AppImage")]),
+            shell,
+        );
+    }
+    settle(&mut harness);
+    assert!(changes(&sent).is_empty(), "asked first");
+    assert!(shows(
+        &harness,
+        &tr("Add {name} to your apps?").replace("{name}", "Thing.AppImage")
+    ));
+    click(&mut harness, tr("Add"));
+    assert_eq!(
+        changes(&sent),
+        [(
+            "import:/home/x/Downloads/Thing.AppImage".to_string(),
+            Change::Install
+        )]
+    );
+}
+
+#[test]
+fn other_files_are_not_added() {
+    let (mut harness, sent) = window();
+    harness
+        .state_mut()
+        .store
+        .ask_import(std::path::Path::new("/home/x/setup.sh"));
+    settle(&mut harness);
+    assert!(shows(
+        &harness,
+        tr("Only AppImage files and Debian packages can be added.")
+    ));
+    assert!(changes(&sent).is_empty());
+    assert_eq!(
+        crate::service::import_kind("/a/B.APPIMAGE"),
+        Some("appimage")
+    );
+    assert_eq!(crate::service::import_kind("/a/b.deb"), Some("deb"));
+    assert_eq!(crate::service::import_kind("/a/b.tar.gz"), None);
+}
+
+#[test]
+fn every_shipped_appimage_has_a_group_the_page_knows() {
+    for (json, source) in [
+        (
+            include_str!("../../../../../nxpm/share/release-apps.json"),
+            "release",
+        ),
+        (
+            include_str!("../../../../../nxpm/share/vendor-apps.json"),
+            "vendor",
+        ),
+    ] {
+        for (id, extra) in tienda_core::catalog::extras(json, source) {
+            if !extra.command.is_empty() {
+                continue;
+            }
+            assert!(
+                tienda_core::catalog::DIRECT_GROUPS.contains(&extra.group.as_str()),
+                "{id}: {}",
+                extra.group
+            );
+            assert!(!extra.categories.is_empty(), "{id}");
+        }
+    }
+}

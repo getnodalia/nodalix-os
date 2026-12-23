@@ -15,6 +15,7 @@ use tienda_core::appstream::{self, Component};
 use tienda_core::catalog::Row;
 use tienda_core::{flathub, webapps};
 
+use crate::i18n::tr;
 use crate::nxpm::Nxpm;
 
 /// Screenshots rarely change.
@@ -91,6 +92,8 @@ pub enum Event {
 /// The id the system upgrade goes by.
 pub const SYSTEM: &str = "system";
 pub const BRUJULA: &str = "brujula-native";
+/// Before the path of a file being added: its change is queued like any other.
+pub const IMPORT: &str = "import:";
 
 struct State {
     teller: Teller<Event>,
@@ -282,7 +285,7 @@ async fn load_state(state: &State) {
         return;
     };
     let mut listed = Vec::new();
-    for source in ["nodalia", "vendor", "tool"] {
+    for source in ["nodalia", "vendor", "release", "tool"] {
         match nxpm.catalog(source).await {
             Ok(rows) => listed.extend(rows),
             // An older NXPM has fewer sources: the rest still works.
@@ -300,7 +303,11 @@ async fn load_state(state: &State) {
     }
     let mut installed = Vec::new();
     for source in ["flatpak", "appimage"] {
-        if let Ok(rows) = nxpm.installed(source).await {
+        if let Ok(mut rows) = nxpm.installed(source).await {
+            // NXPM's own words for a file the person added are in English only.
+            for row in rows.iter_mut().filter(|r| r.source == "appimage") {
+                row.summary = tr("Added from a file").to_string();
+            }
             installed.extend(rows);
         }
     }
@@ -370,8 +377,25 @@ fn system_flatpak<'a>(id: &'a str, change: &Change) -> Option<Vec<&'a str>> {
     ])
 }
 
+/// How a file the person chose is added: the kind NXPM imports it as.
+pub fn import_kind(path: &str) -> Option<&'static str> {
+    let lower = path.to_lowercase();
+    if lower.ends_with(".appimage") {
+        Some("appimage")
+    } else if lower.ends_with(".deb") {
+        Some("deb")
+    } else {
+        None
+    }
+}
+
 async fn change_app(state: &State, id: &str, change: Change) -> Result<(), String> {
     let teller = &state.teller;
+    if let Some(path) = id.strip_prefix(IMPORT) {
+        let kind = import_kind(path).ok_or("NXPM")?;
+        let nxpm = state.nxpm.as_ref().ok_or("NXPM")?;
+        return follow(teller, nxpm, id, "Import", Some((kind, path).to_variant())).await;
+    }
     if let Some(arguments) = system_flatpak(id, &change) {
         teller.tell(Event::Progress {
             id: id.to_string(),

@@ -30,6 +30,15 @@ const SEARCH: &str = "store-search";
 
 const NODALIA_JSON: &str = include_str!("../../../../../nxpm/share/nodalia-apps.json");
 const VENDOR_JSON: &str = include_str!("../../../../../nxpm/share/vendor-apps.json");
+const RELEASE_JSON: &str = include_str!("../../../../../nxpm/share/release-apps.json");
+/// What "add a file" offers to choose.
+const IMPORTABLE: &[&str] = &[
+    "application/vnd.appimage",
+    "application/x-appimage",
+    "application/x-iso9660-appimage",
+    "application/vnd.debian.binary-package",
+    "application/x-deb",
+];
 const TOOLS_JSON: &str = include_str!("../../../../../nxpm/share/tools.json");
 /// How long a page takes to appear.
 const ARRIVE: f64 = 0.16;
@@ -40,7 +49,8 @@ pub enum Page {
     Discover,
     Nodalia,
     Tools,
-    Vendor,
+    /// AppImages, binaries and the official packages of other makers.
+    Direct,
     Web,
     Category(Category),
     Installed,
@@ -65,6 +75,8 @@ pub enum Command {
     SetUpFlathub,
     CheckUpdates,
     AddWeb,
+    /// Asks for an AppImage or a Debian package to add.
+    ImportFile,
     Screenshot(String),
     Website(String),
     Shortcuts,
@@ -101,6 +113,7 @@ pub struct Progress {
 enum Ask {
     Remove,
     Tool,
+    Import,
     Browser,
     Website,
 }
@@ -163,6 +176,10 @@ impl Store {
         extras.extend(catalog::extras(
             &shipped("vendor-apps.json", VENDOR_JSON),
             "vendor",
+        ));
+        extras.extend(catalog::extras(
+            &shipped("release-apps.json", RELEASE_JSON),
+            "release",
         ));
         extras.extend(catalog::extras(&shipped("tools.json", TOOLS_JSON), "tool"));
         catalog.set_extras(extras);
@@ -280,6 +297,10 @@ impl Store {
         match id {
             SYSTEM => tr("System").to_string(),
             BRUJULA => "Brújula".to_string(),
+            _ if id.starts_with(service::IMPORT) => std::path::Path::new(id)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             _ => self
                 .catalog
                 .get(id)
@@ -436,6 +457,7 @@ impl Store {
             }
             Source::Web => Some(entry(format!("brujula-webapp-{rest}.desktop"))),
             Source::Vendor => Some(entry(format!("os.nodalix.nxpm.vendor-{rest}.desktop"))),
+            Source::Release => Some(entry(format!("os.nodalix.nxpm.release-{rest}.desktop"))),
             Source::Nodalia | Source::AppImage => {
                 let file = format!("os.nodalix.nxpm.{rest}.desktop");
                 // The system's own Brújula has no entry of NXPM's.
@@ -525,6 +547,8 @@ impl Store {
                 accept: tr("Add").into(),
                 ask: Ask::Website,
             }),
+            // The window asks the desktop for the file; see `draw`.
+            Command::ImportFile => {}
             Command::Screenshot(address) => self.viewer = Some(address),
             Command::Website(address) => {
                 // It comes from a catalogue: only a web page is opened.
@@ -558,6 +582,12 @@ impl Store {
                 let id = std::mem::take(&mut self.asked);
                 self.change(&id, Change::Install);
             }
+            Reply::Yes(Ask::Import) => {
+                let id = std::mem::take(&mut self.asked);
+                self.change(&id, Change::Install);
+                self.page = Page::Installed;
+                self.detail = None;
+            }
             Reply::Yes(Ask::Browser) => self.change("nodalia:brujula", Change::Install),
             Reply::Text(Ask::Website, typed) => match webapps::address(&typed) {
                 Some(url) => {
@@ -589,6 +619,33 @@ impl Store {
         }
     }
 
+    /// Asks before a file of the person's is added to their apps.
+    pub fn ask_import(&mut self, path: &std::path::Path) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let text = path.to_string_lossy();
+        let body = match service::import_kind(&text) {
+            Some("appimage") => tr("It is copied to your Applications folder and gets a place in the menu with its own icon. Only add files from someone you trust."),
+            Some(_) => tr("It is unpacked into your Applications folder without running its scripts, and nothing is installed into the system. Only add files from someone you trust."),
+            None => {
+                self.dialogs.notice(
+                    tr("Add a file you downloaded"),
+                    tr("Only AppImage files and Debian packages can be added."),
+                );
+                return;
+            }
+        };
+        self.asked = format!("{}{text}", service::IMPORT);
+        self.dialogs.present(Dialog::Confirm {
+            heading: tr("Add {name} to your apps?").replace("{name}", &name),
+            body: body.into(),
+            accept: tr("Add").into(),
+            ask: Ask::Import,
+        });
+    }
+
     // ----- showing --------------------------------------------------------------------------
 
     fn title_of_page(&self) -> &'static str {
@@ -596,7 +653,7 @@ impl Store {
             Page::Discover => tr("Discover"),
             Page::Nodalia => tr("Nodalia"),
             Page::Tools => tr("Terminal"),
-            Page::Vendor => tr("Other makers"),
+            Page::Direct => tr("AppImage and binaries"),
             Page::Web => tr("Web apps"),
             Page::Category(category) => category_name(category),
             Page::Installed => tr("Installed"),
@@ -640,7 +697,7 @@ impl Store {
                 entry(ui, "sparkle", Page::Discover, tr("Discover"), "");
                 entry(ui, "star", Page::Nodalia, tr("Nodalia"), "");
                 entry(ui, "terminal", Page::Tools, tr("Terminal"), "");
-                entry(ui, "package", Page::Vendor, tr("Other makers"), "");
+                entry(ui, "package", Page::Direct, tr("AppImage and binaries"), "");
                 entry(ui, "globe", Page::Web, tr("Web apps"), "");
                 ui.add_space(10.0);
                 ui.label(
@@ -717,10 +774,7 @@ impl Store {
                     let found = self.catalog.of_source(Source::Nodalia);
                     cards.list(ui, "nodalia", &found, tr("Reading the catalogue…"));
                 }
-                Page::Vendor => {
-                    let found = self.catalog.vendor_apps();
-                    cards.list(ui, "vendor", &found, tr("Nothing here yet."));
-                }
+                Page::Direct => home::direct(ui, &mut cards, &self.catalog, self.loaded),
                 Page::Web => {
                     if cards::link(ui, look, tr("Add a website as an app")) {
                         cards.commands.push(Command::AddWeb);
@@ -905,6 +959,11 @@ impl Store {
         let main = Rect::from_min_max(pos2(side.right() + window::GAP, content.top()), content.max);
         self.content(ui, look, main, &mut commands);
         for command in commands {
+            if command == Command::ImportFile {
+                shell
+                    .desktop
+                    .choose_files(tr("Add a file you downloaded"), tr("Apps"), IMPORTABLE);
+            }
             self.run(&ctx, command);
             ctx.request_repaint();
         }
@@ -934,12 +993,23 @@ impl Screen for Store {
 
     fn open(&mut self, arguments: &[String], _shell: &mut Shell) {
         for argument in arguments {
+            if service::import_kind(argument).is_some() {
+                self.ask_import(std::path::Path::new(argument));
+            }
             if let Some(named) = argument.strip_prefix("appstream:") {
                 let named = named.trim_start_matches('/').trim_end_matches(".desktop");
                 match self.catalog.by_app_id(named) {
                     Some(app) => self.detail = Some((app.id.clone(), named.to_string())),
                     None => self.wanted = Some(named.to_string()),
                 }
+            }
+        }
+    }
+
+    fn reply(&mut self, reply: nodalix_nui::Reply, _shell: &mut Shell) {
+        if let nodalix_nui::Reply::Files(files) = reply {
+            if let Some(path) = files.first() {
+                self.ask_import(path);
             }
         }
     }

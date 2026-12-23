@@ -25,6 +25,11 @@ DEFAULT_SOURCES = {
         True,
         "Official apps from their makers' signed repositories, unpacked into ~/Applications.",
     ),
+    "release": SourceSpec(
+        True,
+        True,
+        "Applications their makers publish as AppImages or archives on GitHub, installed into ~/Applications.",
+    ),
     "tool": SourceSpec(
         True,
         True,
@@ -68,7 +73,7 @@ def load_config(path: Path | None = None) -> Config:
         name: SourceSpec(spec.enabled, spec.implemented, spec.reason)
         for name, spec in DEFAULT_SOURCES.items()
     }
-    preference = ["nodalia", "vendor", "flatpak", "pacman", "appimage"]
+    preference = ["nodalia", "vendor", "flatpak", "pacman", "release", "appimage"]
     check_updates = True
     notify = True
     location = path if path is not None else config_path()

@@ -9,7 +9,9 @@ install, removal and update.
 | Source | What | How it is installed |
 | --- | --- | --- |
 | Nodalia | The whole suite | AppImage from each app's releases, checked against its SHA-256 (NXPM) |
-| Other makers | Official packages that are not on Flathub: Claude, ChatGPT, VS Code | The maker's signed apt repository, into the user's home (NXPM `vendor`) |
+| Makers' packages | Official packages that are not on Flathub: Claude, ChatGPT, VS Code | The maker's signed apt repository, into the user's home (NXPM `vendor`) |
+| AppImage and binaries | Obsidian, Telegram, Zed, Godot, Heroic and more, from their makers' releases | AppImage or archive into `~/Applications`, with the app's own icon (NXPM `release`); no root |
+| Your own file | An AppImage or Debian package you downloaded | Added from the Store with its icon (NXPM `Import`) |
 | Terminal | What is usually installed by typing: Claude Code, Codex, Git, Node, Docker, Ollama… | Claude Code as above; the rest from the official repositories with a full upgrade (NXPM `tool`) |
 | Flathub | Everything on it | Flatpak, in the user's installation (NXPM) |
 | Web | Sites as apps: WhatsApp, Notion, any address | Brújula's web apps |
@@ -39,4 +41,5 @@ network.
 | `tienda-core` | Apps of every source in one shape, Flathub's catalogue, search, web apps |
 | `tienda` | The window, NXPM over D-Bus and the thread that does the slow work |
 
-The icons in `data/icons/` are the suite's own, resized from the Nodalia website.
+The icons in `data/icons/` are the suite's own, resized from the Nodalia website. Those of other
+makers' apps are in `nxpm/share/app-icons/`, taken from each app's own package.

@@ -219,7 +219,7 @@ class Engine:
             )
         if parsed_source == "tool":
             return self._change_tool(operation, package_id)
-        if parsed_source not in {"flatpak", "appimage", "nodalia", "vendor"}:
+        if parsed_source not in {"flatpak", "appimage", "nodalia", "vendor", "release"}:
             raise NxpmError("unsupported", "That software source cannot be changed.")
         backend = self._backend(parsed_source)
 
@@ -305,6 +305,10 @@ def build_engine(config: Config | None = None) -> Engine:
         from nxpm.backends.vendor import VendorBackend
 
         backends["vendor"] = VendorBackend()
+    if loaded.sources["release"].enabled and loaded.sources["release"].implemented:
+        from nxpm.backends.releases import ReleaseBackend
+
+        backends["release"] = ReleaseBackend()
     for name, spec in loaded.sources.items():
         if spec.enabled and not spec.implemented:
             log.warning("%s was requested but stays disabled: %s", name, spec.reason)

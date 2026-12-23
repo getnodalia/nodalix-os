@@ -17,7 +17,7 @@ La interfaz `os.nodalix.Nxpm1` ofrece:
 | `ApiVersion` | | `u` |
 | `ListSources` | | `aa{sv}` |
 | `ListInstalled` | `s` fuente, vacía para todas | `aa{sv}` |
-| `ListCatalog` | `s` fuente (`nodalia`, `vendor` o `tool`) | `aa{sv}` |
+| `ListCatalog` | `s` fuente (`nodalia`, `vendor`, `release` o `tool`) | `aa{sv}` |
 | `Search` | `s` texto | `aa{sv}` |
 | `GetDetails` | `s` id | `a{sv}` |
 | `ListUpdates` | | `aa{sv}` |
@@ -107,6 +107,12 @@ NXPM lee el repositorio como lo haría apt, sin instalar nada en el sistema: com
 Una entrada con `command` es un programa de terminal: en lugar de una entrada de menú recibe un lanzador con ese nombre en `~/.local/bin`, con las variables de `env` (Claude Code lleva desactivada su actualización propia, para que se actualice desde la Tienda). Si ya hay un archivo con ese nombre que NXPM no puso, no se toca y la instalación falla. El paquete añade `~/.local/bin` al `PATH` de la sesión (`/usr/lib/environment.d/60-nodalix-local-bin.conf`); hace falta volver a entrar la primera vez.
 
 Que un programa se instale así no significa que su fabricante admita este sistema: los enlaces con bibliotecas del sistema dependen de Arch. La Tienda lo dice en la ficha.
+
+## AppImage y binarios
+
+La fuente `release` ofrece aplicaciones que sus autores publican en GitHub como AppImage o como archivo comprimido (Obsidian, Telegram, Zed, Godot, Heroic y otras). El catálogo es `nxpm/share/release-apps.json` (instalado en `/usr/share/nodalix/release-apps.json`; `NXPM_RELEASE_CATALOG` apunta a otro, para pruebas). Cada entrada fija el repositorio y el nombre del archivo, con `{version}` donde lleva la versión, así que no se confunde con la compilación para otra arquitectura.
+
+NXPM descarga el archivo de la última versión estable por HTTPS y, cuando la página de la versión publica su SHA-256, exige que coincida. Ninguna de estas apps publica una firma que NXPM compruebe: se confía en el repositorio de su autor, como al descargarla a mano. Todo queda en `~/Applications` sin root y sin ejecutar nada al instalar; los archivos comprimidos se rechazan si algo en ellos apunta fuera de su carpeta. El icono del menú es el de la propia aplicación, leído del AppImage con `unsquashfs` sin arrancarlo; la Tienda lleva una copia de cada uno en `nxpm/share/app-icons/`, tomada de esos mismos paquetes (son marcas de sus autores).
 
 ## Herramientas de terminal y del sistema
 

@@ -299,6 +299,7 @@ pub fn source_name(source: Source) -> &'static str {
     match source {
         Source::Nodalia => tr("Nodalia"),
         Source::Vendor => tr("Official package"),
+        Source::Release => tr("Official download"),
         Source::Flatpak => tr("Flathub"),
         Source::System => tr("System"),
         Source::Tool => tr("Official repository"),
