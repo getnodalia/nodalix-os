@@ -2,6 +2,7 @@
 //! Enter does in a list.
 
 use crate::links::Target;
+use crate::table;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
@@ -211,10 +212,28 @@ pub fn spans(line: &str) -> Vec<Span> {
 
 /// A note as it goes to the printer: Pango markup, with the signs turned into what they mean.
 pub fn printed(text: &str) -> String {
-    text.split('\n')
-        .map(printed_line)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = Vec::new();
+    let mut next = 0;
+    for found in table::tables(text) {
+        out.extend(
+            lines[next..found.from]
+                .iter()
+                .map(|line| printed_line(line)),
+        );
+        for line in table::plain(&found) {
+            out.push(format!("<tt>{}</tt>", escaped(&line)));
+        }
+        next = found.to;
+    }
+    out.extend(lines[next..].iter().map(|line| printed_line(line)));
+    out.join("\n")
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn printed_line(line: &str) -> String {
@@ -378,6 +397,10 @@ mod tests {
         );
         // What is typed is never read as markup.
         assert_eq!(printed("a < b & c\n\n"), "a &lt; b &amp; c\n\n");
+        assert_eq!(
+            printed("x\n| a<b |\n|---|\n| c |\ny"),
+            "x\n<tt>a&lt;b</tt>\n<tt>───</tt>\n<tt>c</tt>\ny"
+        );
     }
 
     #[test]

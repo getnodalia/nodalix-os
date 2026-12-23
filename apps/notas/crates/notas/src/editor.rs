@@ -2,7 +2,7 @@
 //! away from the line being written, lists get real bullets and boxes, the first line is the
 //! title, boxes are ticked on a click and lists are carried on by Enter.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,9 +16,10 @@ use nodalix_nui::ui::{
 use nodalix_nui::widgets;
 use notas_core::links::{self, Target};
 use notas_core::markdown::{self, Style};
-use notas_core::{attach, edit};
+use notas_core::{attach, edit, table};
 
 use crate::pictures::Pictures;
+use crate::tables::{self, Grid};
 
 /// Above this many bytes the styling is left off: typing matters more.
 const STYLE_LIMIT: usize = 200_000;
@@ -186,13 +187,66 @@ impl Frame {
     }
 }
 
+/// The room a line keeps for what is painted over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Room {
+    /// A picture of this height, under the line's own text when it is being written.
+    Picture(f32),
+    /// A row of a table.
+    Row(f32),
+}
+
+/// Appends one line with its Markdown drawn; `lead` is a style the whole line has besides.
+pub fn append_line(
+    job: &mut LayoutJob,
+    line: &str,
+    look: &Look,
+    lead: Option<Style>,
+    revealed: bool,
+) {
+    let mut styles = styles(line);
+    if let Some(lead) = lead {
+        for here in &mut styles {
+            here.insert(0, lead);
+        }
+    }
+    let shown = shown(line, &styles, revealed);
+    let drawn = |at: usize| {
+        let mut format = format(&styles[at], look);
+        match shown[at] {
+            Shown::Yes => {}
+            Shown::Blank => format.color = Color32::TRANSPARENT,
+            Shown::No => {
+                format.color = Color32::TRANSPARENT;
+                format.background = Color32::TRANSPARENT;
+                format.font_id.size = HIDDEN;
+            }
+        }
+        format
+    };
+    let mut start = 0;
+    let mut from = 0;
+    for (count, (at, _)) in line.char_indices().enumerate() {
+        if count > start
+            && (&styles[count], shown[count] as u8) != (&styles[start], shown[start] as u8)
+        {
+            job.append(&line[from..at], 0.0, drawn(start));
+            from = at;
+            start = count;
+        }
+    }
+    if from < line.len() {
+        job.append(&line[from..], 0.0, drawn(start));
+    }
+}
+
 /// The text laid out with its Markdown drawn. `revealed` is the line whose signs are shown, and
-/// `room` the height each picture line keeps for its picture.
+/// `room` what the lines with pictures and tables keep.
 pub fn job(
     text: &str,
     look: &Look,
     revealed: Option<usize>,
-    room: &HashMap<usize, f32>,
+    room: &HashMap<usize, Room>,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = format(&[], look);
@@ -200,59 +254,58 @@ pub fn job(
         job.append(text, 0.0, plain);
         return job;
     }
+    // A table being written is shown as it is, in a face that keeps its columns.
+    let spelled: HashSet<usize> = if text.contains('|') {
+        table::tables(text)
+            .iter()
+            .flat_map(|t| t.from..t.to)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let mut hidden = plain.clone();
+    hidden.color = Color32::TRANSPARENT;
+    hidden.font_id.size = HIDDEN;
+    hidden.valign = ui::Align::TOP;
     for (number, line) in text.split('\n').enumerate() {
         if number > 0 {
             job.append("\n", 0.0, plain.clone());
         }
-        if let Some(height) = room.get(&number) {
-            let mut format = plain.clone();
-            format.valign = ui::Align::TOP;
-            if revealed == Some(number) {
-                format.color = look.faint();
-                format.line_height = Some(height + SPELLED);
-            } else {
-                format.color = Color32::TRANSPARENT;
-                format.font_id.size = HIDDEN;
-                format.line_height = Some(height + 8.0);
+        match room.get(&number) {
+            Some(Room::Row(height)) => {
+                let mut format = hidden.clone();
+                format.line_height = Some(*height);
+                job.append(line, 0.0, format);
             }
-            job.append(line, 0.0, format);
-            continue;
-        }
-        let mut styles = styles(line);
-        // The first line names the note, and looks like it.
-        let title = number == 0 && sign(line).is_none();
-        if title {
-            for here in &mut styles {
-                here.insert(0, Style::Heading(1));
-            }
-        }
-        let shown = shown(line, &styles, revealed == Some(number));
-        let drawn = |at: usize| {
-            let mut format = format(&styles[at], look);
-            match shown[at] {
-                Shown::Yes => {}
-                Shown::Blank => format.color = Color32::TRANSPARENT,
-                Shown::No => {
-                    format.color = Color32::TRANSPARENT;
-                    format.background = Color32::TRANSPARENT;
-                    format.font_id.size = HIDDEN;
+            Some(Room::Picture(height)) => {
+                let mut format = hidden.clone();
+                if revealed == Some(number) {
+                    format = plain.clone();
+                    format.valign = ui::Align::TOP;
+                    format.color = look.faint();
+                    format.line_height = Some(height + SPELLED);
+                } else {
+                    format.line_height = Some(height + 8.0);
                 }
+                job.append(line, 0.0, format);
             }
-            format
-        };
-        let mut start = 0;
-        let mut from = 0;
-        for (count, (at, _)) in line.char_indices().enumerate() {
-            if count > start
-                && (&styles[count], shown[count] as u8) != (&styles[start], shown[start] as u8)
-            {
-                job.append(&line[from..at], 0.0, drawn(start));
-                from = at;
-                start = count;
+            None if spelled.contains(&number) => {
+                let mut format = plain.clone();
+                format.font_id = FontId::new(look.size(BODY - 1.0), FontFamily::Monospace);
+                job.append(line, 0.0, format);
             }
-        }
-        if from < line.len() {
-            job.append(&line[from..], 0.0, drawn(start));
+            None => {
+                // The first line names the note, and looks like it.
+                let title = (number == 0 && sign(line).is_none()).then_some(
+                    // A line that already says its size keeps it.
+                    if line.starts_with('#') {
+                        Style::Bold
+                    } else {
+                        Style::Heading(1)
+                    },
+                );
+                append_line(&mut job, line, look, title, revealed == Some(number));
+            }
         }
     }
     job
@@ -337,7 +390,7 @@ struct Cache {
     dark: bool,
     scale: f32,
     revealed: Option<usize>,
-    frames: Vec<Frame>,
+    room: HashMap<usize, Room>,
     width: f32,
     job: Option<LayoutJob>,
 }
@@ -370,6 +423,8 @@ pub struct Editor {
     list: Option<ui::Rect>,
     /// The press now held began on a link that was drawn as one.
     pressed_rendered: bool,
+    /// The line and column of the table cell a press began on.
+    pressed_cell: Option<(usize, usize)>,
     pub pictures: Pictures,
 }
 
@@ -449,20 +504,21 @@ pub fn cursor(ctx: &ui::Context, id: Id) -> Option<usize> {
 
 /// Puts the cursor at character `at`.
 pub fn place(ctx: &ui::Context, id: Id, at: usize) {
+    mark(ctx, id, at, at);
+}
+
+/// Places a selection the next time the field is drawn.
+pub fn mark(ctx: &ui::Context, id: Id, a: usize, b: usize) {
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     state
         .cursor
-        .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+        .set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
     state.store(ctx, id);
 }
 
 /// Places the cursor, or a selection, and keeps the keyboard in the editor.
 pub fn select(ui: &Ui, id: Id, a: usize, b: usize) {
-    let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
-    state
-        .cursor
-        .set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
-    state.store(ui.ctx(), id);
+    mark(ui.ctx(), id, a, b);
     ui.memory_mut(|m| m.request_focus(id));
 }
 
@@ -696,6 +752,10 @@ impl Editor {
         // Enter at the end of a list item is read before the field sees it.
         let focused = ui.memory(|m| m.has_focus(id));
         let mut scroll_to_cursor = false;
+        if focused && table_keys(ui, id, text) {
+            edited.changed = true;
+            scroll_to_cursor = true;
+        }
         if focused {
             if let Some((a, b)) = selection(ui, id).filter(|(a, b)| a == b) {
                 if let Some((new, cursor)) = edit::enter(text, b.max(a)) {
@@ -716,7 +776,19 @@ impl Editor {
                 .map(|range| edit::line_of(text, range.primary.index.0))
         };
         let revealed = written(ui, text);
+        let width = ui.available_width();
         let frames = self.frames(ui.ctx(), text, dir);
+        let mut grids = tables::grids(ui, look, text, width, revealed);
+        let room: HashMap<usize, Room> = frames
+            .iter()
+            .map(|f| (f.line, Room::Picture(f.fit(width).y)))
+            .chain(
+                grids
+                    .iter()
+                    .flat_map(Grid::room)
+                    .map(|(line, height)| (line, Room::Row(height))),
+            )
+            .collect();
         let cache = &mut self.cache;
         let dark = look.mode.is_dark();
         let scale = look.system.text_scale;
@@ -727,7 +799,7 @@ impl Editor {
                 || cache.scale != scale
                 || cache.revealed != revealed
                 || cache.width != width
-                || cache.frames != frames
+                || cache.room != room
                 || cache.text != text
             {
                 *cache = Cache {
@@ -736,13 +808,8 @@ impl Editor {
                     scale,
                     revealed,
                     width,
-                    frames: frames.clone(),
-                    job: Some(job(
-                        text,
-                        look,
-                        revealed,
-                        &frames.iter().map(|f| (f.line, f.fit(width).y)).collect(),
-                    )),
+                    room: room.clone(),
+                    job: Some(job(text, look, revealed, &room)),
                 };
             }
             let mut job = cache.job.clone().unwrap_or_default();
@@ -770,6 +837,12 @@ impl Editor {
                 revealed,
             };
             self.paint_pictures(ui, look, &frames, text, laid);
+            for grid in &mut grids {
+                grid.paint(ui, look, output.galley_pos.x, |line| {
+                    let start = CCursor::new(line_start(text, line));
+                    output.galley_pos.y + output.galley.pos_from_cursor(start).top()
+                });
+            }
         }
         if written(ui, text) != revealed {
             ui.ctx().request_repaint();
@@ -815,6 +888,26 @@ impl Editor {
             None => self.list = None,
         }
 
+        // A click on a cell of a table brings the table back with the cursor in that cell. The
+        // press already brings it back, so the cell is the one that was there as it began.
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            self.pressed_cell = output.response.interact_pointer_pos().and_then(|pos| {
+                grids.iter().find_map(|g| {
+                    let (row, column) = g.cell_at(pos)?;
+                    Some((table::line_of_row(&g.table, row), column))
+                })
+            });
+        }
+        if output.response.clicked() {
+            if let Some((line, column)) = self.pressed_cell.take() {
+                if let Some(words) = text.split('\n').nth(line) {
+                    let at = line_start(text, line) + table::cell_end(words, column);
+                    place(ui.ctx(), id, at);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
         // A click on a box ticks it.
         let over_box = output
             .response
@@ -855,6 +948,42 @@ impl Editor {
         context_menu(&output.response, id);
         edited
     }
+}
+
+/// The character line `number` starts at.
+fn line_start(text: &str, number: usize) -> usize {
+    text.split_inclusive('\n')
+        .take(number)
+        .map(|l| l.chars().count())
+        .sum()
+}
+
+/// Tab and Enter inside a table move through its cells and add its rows. `true` when the text
+/// changed.
+fn table_keys(ui: &Ui, id: Id, text: &mut String) -> bool {
+    if !text.contains('|') {
+        return false;
+    }
+    let Some(cursor) = cursor(ui.ctx(), id) else {
+        return false;
+    };
+    for (modifiers, back) in [(Modifiers::SHIFT, true), (Modifiers::NONE, false)] {
+        if let Some((new, a, b)) = table::step(text, cursor, back) {
+            if ui.input_mut(|i| i.consume_key(modifiers, Key::Tab)) {
+                *text = new;
+                select(ui, id, a, b);
+                return true;
+            }
+        }
+    }
+    if let Some((new, at)) = table::enter(text, cursor) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            *text = new;
+            select(ui, id, at, at);
+            return true;
+        }
+    }
+    false
 }
 
 /// Copy and paste for the pointer, as every text field of the desktop has.

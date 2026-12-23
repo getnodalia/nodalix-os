@@ -13,7 +13,7 @@ use nodalix_nui::{accel, print, ui, Reply, Screen, Shell};
 use notas_core::links::{self, Target};
 use notas_core::markdown;
 use notas_core::store::{self, Note, Open, Saved};
-use notas_core::{attach, edit};
+use notas_core::{attach, edit, table};
 
 use crate::editor::{self, Editor};
 use crate::i18n::{tr, SECTIONS};
@@ -68,6 +68,7 @@ pub enum Command {
     Sidebar,
     Back,
     Picture,
+    Table,
     Close,
 }
 
@@ -863,6 +864,22 @@ impl Notes {
             Command::Find => self.focus_search = true,
             Command::Refresh => self.scan(shell),
             Command::Back => self.back(shell),
+            Command::Table => {
+                if self.open.is_some() {
+                    let headings = [tr("Column 1"), tr("Column 2")];
+                    let ctx = shell.ctx.clone();
+                    let new = table::new(&headings);
+                    self.insert(&ctx, &new);
+                    // The first heading is left selected, to be typed over.
+                    let id = self.editor_id();
+                    if let Some(after) = editor::cursor(&ctx, id) {
+                        let start = after.saturating_sub(new.chars().count() + 1) + 2;
+                        editor::mark(&ctx, id, start, start + headings[0].chars().count());
+                        // A field without the keyboard forgets what is selected in it.
+                        ctx.memory_mut(|m| m.request_focus(id));
+                    }
+                }
+            }
             Command::Picture => {
                 if self.open.is_some() {
                     shell.desktop.choose_files(
@@ -979,6 +996,7 @@ impl Notes {
                     Command::Checklist,
                 ),
                 line("image", tr("Insert a picture…"), "", Command::Picture),
+                line("grid", tr("Insert a table"), "", Command::Table),
                 line("folder", tr("Move to…"), "", Command::Move),
             ],
             vec![

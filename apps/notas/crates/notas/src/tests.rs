@@ -322,6 +322,52 @@ fn links_follow_a_note_that_is_renamed() {
     assert_eq!(folder.read("New name.md"), "New name");
 }
 
+#[test]
+fn a_table_is_inserted_filled_with_tab_and_left_with_enter() {
+    let folder = Folder::new("table");
+    folder.write("Shop.md", "Shop");
+    let mut harness = window(&folder);
+    click(&mut harness, tr("Menu"));
+    click(&mut harness, tr("Insert a table"));
+    for (words, then) in [
+        ("Item", ui::Key::Tab),
+        ("Qty", ui::Key::Tab),
+        ("Bread", ui::Key::Tab),
+        ("2", ui::Key::Enter),
+    ] {
+        type_text(&mut harness, words);
+        press(&mut harness, ui::Modifiers::NONE, then);
+    }
+    // Enter on the empty row ends the table.
+    press(&mut harness, ui::Modifiers::NONE, ui::Key::Enter);
+    type_text(&mut harness, "done");
+    assert_eq!(
+        harness.state().notes.text,
+        "Shop\n| Item  | Qty |\n| ----- | --- |\n| Bread | 2   |\ndone\n"
+    );
+}
+
+#[test]
+fn a_clicked_cell_takes_the_cursor_to_its_words() {
+    let folder = Folder::new("cell");
+    folder.write(
+        "Trip.md",
+        "Trip\n| Place | Days |\n| --- | --- |\n| Porto | 2 |",
+    );
+    let mut harness = window(&folder);
+    let field = harness.get_by_label(tr("Note")).rect();
+    // The header cell of the first column, under the title.
+    let at = ui::pos2(field.left() + 14.0, field.top() + 39.0 + 12.0);
+    harness.hover_at(at);
+    settle(&mut harness);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    settle(&mut harness);
+    type_text(&mut harness, "s");
+    let text = &harness.state().notes.text;
+    assert!(text.contains("| Places | Days |"), "{text:?}");
+}
+
 /// Where the pictures of a note are kept, in the language the tests run in.
 fn attachments(folder: &Folder) -> PathBuf {
     let spanish = folder.0.join("adjuntos");

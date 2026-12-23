@@ -168,7 +168,7 @@ fn fonts() -> FontDefinitions {
         ),
         (
             "mono",
-            read("AdwaitaMono-Regular.ttf", "Adwaita Mono"),
+            read("AdwaitaMono-Regular.ttf", "Adwaita Mono,monospace"),
             vec![(FontFamily::Monospace, None)],
         ),
     ];

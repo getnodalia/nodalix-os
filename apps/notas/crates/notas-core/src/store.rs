@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::{attach, links, markdown};
+use crate::{attach, links, markdown, table};
 
 /// A note larger than this is listed but not opened.
 pub const LIMIT: u64 = 2 * 1024 * 1024;
@@ -71,7 +71,10 @@ fn words(line: &str) -> String {
 fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
     text.lines()
         .filter(|l| attach::picture(l).is_none())
-        .map(|l| words(plain(l)))
+        .map(|l| match table::words(l) {
+            Some(cells) => words(&cells),
+            None => words(plain(l)),
+        })
         .filter(|l| !l.is_empty())
 }
 

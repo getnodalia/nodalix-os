@@ -16,12 +16,14 @@ any editor, backup or sync service can handle them. There is no database.
 - `[[Links]]` between notes, completed as they are typed, with the list of notes that link to the
   open one; web addresses open in the browser.
 - Pictures: pasted, dropped or chosen, kept in `adjuntos/` (or `attachments/`) beside the note.
+- Tables, drawn as tables and written as Markdown: Tab moves between cells, Enter adds a row and
+  Enter on an empty row ends the table.
 - A file changed elsewhere is not overwritten: your version is saved beside it. Deleting moves to
   the trash.
 - Printing through the desktop portal, a second launch opens the file in the running window, and
   the desktop's light, dark, contrast, text size and animation choices are followed.
 
-Not done yet: other attachments, tables, handwriting, Apple Notes (no way
+Not done yet: other attachments, handwriting, Apple Notes (no way
 to reach them), an icon of its own.
 
 | Crate | What it is |

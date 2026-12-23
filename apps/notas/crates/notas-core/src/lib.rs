@@ -7,3 +7,4 @@ pub mod edit;
 pub mod links;
 pub mod markdown;
 pub mod store;
+pub mod table;
