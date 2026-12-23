@@ -190,7 +190,8 @@ const MultiMonitorsEventsSection = (() => {
         _appInstalledChanged() {
             // Fallback implementation when base class doesn't provide it
             // This method checks for calendar app availability
-            this._calendarApp = this._appSys.lookup_app('org.gnome.Calendar.desktop') ||
+            this._calendarApp = this._appSys.lookup_app('os.nodalix.Calendar.desktop') ||
+                this._appSys.lookup_app('org.gnome.Calendar.desktop') ||
                 this._appSys.lookup_app('evolution.desktop') ||
                 this._appSys.lookup_app('gnome-calendar.desktop');
 
