@@ -5,13 +5,15 @@ use std::rc::{Rc, Weak};
 
 use ndl::gtk::{self, gdk, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
+use terminal_core::panes::Direction;
 use terminal_core::{shell, zoom_step, Settings};
 use vte4::TerminalExt;
 
 use crate::colors::{Palette, Swatches};
 use crate::i18n::tr;
+use crate::pane::{self, Pane, Start};
 use crate::prefs;
-use crate::tab::{self, Start, Tab};
+use crate::tab::Tab;
 
 pub struct TermWindow {
     pub window: ndl::ApplicationWindow,
@@ -141,10 +143,17 @@ impl TermWindow {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&self.search_bar);
         content.append(&self.stack);
-        content.append(self.swatches.widget());
+        // The colour labels sit over the terminals, not under them: they are never seen, and as
+        // one more row of the box their lines of text took a band at the bottom of the window.
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&content));
+        let swatches = self.swatches.widget();
+        swatches.set_halign(gtk::Align::Start);
+        swatches.set_valign(gtk::Align::Start);
+        overlay.add_overlay(swatches);
         let toolbar = ndl::ToolbarView::new();
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&content));
+        toolbar.set_content(Some(&overlay));
         self.window.set_content(Some(&toolbar));
 
         self.actions();
@@ -202,6 +211,23 @@ impl TermWindow {
             "window-new-symbolic",
         ));
         menu.append_section(None, &tabs);
+        let split = gio::Menu::new();
+        split.append_item(&ndl::menu_item(
+            tr("Split right"),
+            "win.split-right",
+            "view-dual-symbolic",
+        ));
+        split.append_item(&ndl::menu_item(
+            tr("Split down"),
+            "win.split-down",
+            "view-paged-symbolic",
+        ));
+        split.append_item(&ndl::menu_item(
+            tr("Fullscreen"),
+            "win.fullscreen",
+            "view-fullscreen-symbolic",
+        ));
+        menu.append_section(None, &split);
         let edit = gio::Menu::new();
         edit.append_item(&ndl::menu_item(
             tr("Find"),
@@ -258,19 +284,43 @@ impl TermWindow {
     fn actions(self: &Rc<Self>) {
         self.action("new-tab", |t| t.new_tab());
         self.action("close-tab", |t| t.close_current());
-        self.action("copy", |t| {
+        self.action("close-pane", |t| t.close_pane());
+        self.action("split-right", |t| t.split(gtk::Orientation::Horizontal));
+        self.action("split-down", |t| t.split(gtk::Orientation::Vertical));
+        for (name, direction) in [
+            ("focus-left", Direction::Left),
+            ("focus-right", Direction::Right),
+            ("focus-up", Direction::Up),
+            ("focus-down", Direction::Down),
+        ] {
+            self.action(name, move |t| {
+                if let Some(tab) = t.current() {
+                    tab.move_focus(direction);
+                }
+            });
+        }
+        self.action("zoom-pane", |t| {
             if let Some(tab) = t.current() {
-                tab.copy();
+                tab.toggle_zoom();
+                tab.active().terminal.grab_focus();
+            }
+        });
+        self.action("fullscreen", |t| {
+            t.window.set_fullscreened(!t.window.is_fullscreen());
+        });
+        self.action("copy", |t| {
+            if let Some(pane) = t.current_pane() {
+                pane.copy();
             }
         });
         self.action("paste", |t| {
-            if let Some(tab) = t.current() {
-                tab.paste();
+            if let Some(pane) = t.current_pane() {
+                pane.paste();
             }
         });
         self.action("select-all", |t| {
-            if let Some(tab) = t.current() {
-                tab.terminal.select_all();
+            if let Some(pane) = t.current_pane() {
+                pane.terminal.select_all();
             }
         });
         self.action("find", |t| {
@@ -294,7 +344,7 @@ impl TermWindow {
         }
         self.action("open-link", |t| {
             if let Some(url) = t.context_link.borrow().as_deref() {
-                tab::open_link(url);
+                pane::open_link(url);
             }
         });
         self.action("copy-link", |t| {
@@ -327,18 +377,31 @@ impl TermWindow {
             .cloned()
     }
 
+    fn current_pane(&self) -> Option<Rc<Pane>> {
+        self.current().map(|t| t.active())
+    }
+
+    fn panes(&self) -> Vec<Rc<Pane>> {
+        self.tabs.borrow().iter().flat_map(|t| t.panes()).collect()
+    }
+
     pub fn new_tab(self: &Rc<Self>) {
-        let dir = self.current().and_then(|t| t.current_dir());
+        let dir = self.current_pane().and_then(|p| p.current_dir());
         self.add_tab(&default_start(dir.as_deref()));
     }
 
-    pub fn add_tab(self: &Rc<Self>, start: &Start) {
-        let tab = Tab::new(
+    fn new_pane(&self, start: &Start) -> Rc<Pane> {
+        Pane::new(
             start,
             &self.settings.borrow(),
             &self.swatches.read(),
             self.scale.get(),
-        );
+        )
+    }
+
+    pub fn add_tab(self: &Rc<Self>, start: &Start) {
+        let pane = self.new_pane(start);
+        let tab = Tab::new(pane.clone(), start.title.clone());
         self.stack.add_child(&tab.page);
         self.strip.append(&tab.chip);
 
@@ -367,31 +430,55 @@ impl TermWindow {
                 }
             });
         }
-        {
-            let (weak, tab_weak) = (self.weak(), Rc::downgrade(&tab));
-            tab.connect_exit(move || {
-                if let (Some(this), Some(tab)) = (weak.upgrade(), tab_weak.upgrade()) {
-                    this.remove(&tab);
-                }
-            });
-        }
-        {
-            let (weak, tab_weak) = (self.weak(), Rc::downgrade(&tab));
-            tab.connect_title(move |title| {
-                if let (Some(this), Some(tab)) = (weak.upgrade(), tab_weak.upgrade()) {
-                    if this.is_current(&tab) {
-                        this.window.set_title(Some(title));
-                    }
-                }
-            });
-        }
-        self.context_menu(&tab);
+        self.wire_pane(&tab, &pane);
 
         self.tabs.borrow_mut().push(tab.clone());
         self.select(&tab);
     }
 
-    fn context_menu(self: &Rc<Self>, tab: &Rc<Tab>) {
+    fn wire_pane(self: &Rc<Self>, tab: &Rc<Tab>, pane: &Rc<Pane>) {
+        let refs = || (self.weak(), Rc::downgrade(tab), Rc::downgrade(pane));
+        let (weak, tab_weak, pane_weak) = refs();
+        pane.connect_exit(move || {
+            if let (Some(this), Some(tab), Some(pane)) =
+                (weak.upgrade(), tab_weak.upgrade(), pane_weak.upgrade())
+            {
+                this.drop_pane(&tab, &pane);
+            }
+        });
+        let (weak, tab_weak, _) = refs();
+        pane.connect_title(move || {
+            if let (Some(this), Some(tab)) = (weak.upgrade(), tab_weak.upgrade()) {
+                tab.refresh_title();
+                if this.is_current(&tab) {
+                    this.window.set_title(Some(&tab.title()));
+                }
+            }
+        });
+        let (weak, tab_weak, pane_weak) = refs();
+        pane.connect_focus(move || {
+            if let (Some(this), Some(tab), Some(pane)) =
+                (weak.upgrade(), tab_weak.upgrade(), pane_weak.upgrade())
+            {
+                tab.set_active(&pane);
+                if this.is_current(&tab) {
+                    this.window.set_title(Some(&tab.title()));
+                    this.update_search();
+                }
+            }
+        });
+        self.context_menu(pane);
+    }
+
+    fn split(self: &Rc<Self>, orientation: gtk::Orientation) {
+        let Some(tab) = self.current() else { return };
+        let dir = tab.active().current_dir();
+        let pane = self.new_pane(&default_start(dir.as_deref()));
+        self.wire_pane(&tab, &pane);
+        tab.split(pane, orientation);
+    }
+
+    fn context_menu(self: &Rc<Self>, pane: &Rc<Pane>) {
         let menu = gio::Menu::new();
         let link = gio::Menu::new();
         link.append_item(&ndl::menu_item(
@@ -421,6 +508,18 @@ impl TermWindow {
             "edit-select-all-symbolic",
         ));
         menu.append_section(None, &edit);
+        let split = gio::Menu::new();
+        split.append_item(&ndl::menu_item(
+            tr("Split right"),
+            "win.split-right",
+            "view-dual-symbolic",
+        ));
+        split.append_item(&ndl::menu_item(
+            tr("Split down"),
+            "win.split-down",
+            "view-paged-symbolic",
+        ));
+        menu.append_section(None, &split);
         let tabs = gio::Menu::new();
         tabs.append_item(&ndl::menu_item(
             tr("New tab"),
@@ -444,16 +543,18 @@ impl TermWindow {
             ndl::menu_rows(p);
             p.set_has_arrow(false);
             p.set_halign(gtk::Align::Start);
-            p.set_parent(&tab.terminal);
+            pane.add_menu(p);
         }
         let click = gtk::GestureClick::new();
         click.set_button(gdk::BUTTON_SECONDARY);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let (weak, terminal) = (self.weak(), tab.terminal.clone());
+        let (weak, terminal) = (self.weak(), pane.terminal.clone());
         click.connect_pressed(move |gesture, _, x, y| {
             let Some(this) = weak.upgrade() else { return };
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            let link = tab::link_at(&terminal, x, y);
+            // The menu acts on the pane under the pointer.
+            terminal.grab_focus();
+            let link = pane::link_at(&terminal, x, y);
             let popover = if link.is_some() {
                 &popover_link
             } else {
@@ -463,7 +564,7 @@ impl TermWindow {
             popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             popover.popup();
         });
-        tab.terminal.add_controller(click);
+        pane.terminal.add_controller(click);
     }
 
     fn is_current(&self, tab: &Rc<Tab>) -> bool {
@@ -480,7 +581,7 @@ impl TermWindow {
             }
         }
         self.window.set_title(Some(&tab.title()));
-        tab.terminal.grab_focus();
+        tab.active().terminal.grab_focus();
         self.update_search();
     }
 
@@ -500,6 +601,37 @@ impl TermWindow {
     fn close_current(self: &Rc<Self>) {
         if let Some(tab) = self.current() {
             self.request_close(&tab);
+        }
+    }
+
+    /// Closes the active pane of a split tab, or the tab when it has only one.
+    fn close_pane(self: &Rc<Self>) {
+        let Some(tab) = self.current() else { return };
+        if tab.panes().len() < 2 {
+            self.request_close(&tab);
+            return;
+        }
+        let pane = tab.active();
+        if !pane.is_busy() {
+            self.drop_pane(&tab, &pane);
+            return;
+        }
+        let weak = self.weak();
+        self.confirm(
+            tr("Close this split?"),
+            tr("A program is still running in it. Closing ends it."),
+            move || {
+                if let Some(this) = weak.upgrade() {
+                    this.drop_pane(&tab, &pane);
+                }
+            },
+        );
+    }
+
+    /// Takes a pane out; the tab goes with its last pane.
+    fn drop_pane(self: &Rc<Self>, tab: &Rc<Tab>, pane: &Rc<Pane>) {
+        if !tab.remove(pane) {
+            self.remove(tab);
         }
     }
 
@@ -534,6 +666,9 @@ impl TermWindow {
         let was_current = self.stack.visible_child().as_ref() == Some(tab.page.upcast_ref());
         self.strip.remove(&tab.chip);
         self.stack.remove(&tab.page);
+        for pane in tab.panes() {
+            pane.dispose();
+        }
         let next = {
             let tabs = self.tabs.borrow();
             tabs.get(at.min(tabs.len().saturating_sub(1))).cloned()
@@ -574,36 +709,38 @@ impl TermWindow {
     // ----- search, zoom, colours -----------------------------------------------------------
 
     fn update_search(&self) {
-        let Some(tab) = self.current() else { return };
+        let Some(pane) = self.current_pane() else {
+            return;
+        };
         let text = self.search_entry.text();
         if text.is_empty() || !self.search_bar.is_search_mode() {
-            tab.terminal.search_set_regex(None, 0);
+            pane.terminal.search_set_regex(None, 0);
             return;
         }
         let pattern = glib::Regex::escape_string(&text);
         match vte4::Regex::for_search(&pattern, 0x0000_0008 | 0x0000_0400) {
             Ok(regex) => {
-                tab.terminal.search_set_regex(Some(&regex), 0);
-                tab.terminal.search_set_wrap_around(true);
-                tab.terminal.search_find_previous();
+                pane.terminal.search_set_regex(Some(&regex), 0);
+                pane.terminal.search_set_wrap_around(true);
+                pane.terminal.search_find_previous();
             }
-            Err(_) => tab.terminal.search_set_regex(None, 0),
+            Err(_) => pane.terminal.search_set_regex(None, 0),
         }
     }
 
     fn find(&self, forward: bool) {
-        if let Some(tab) = self.current() {
+        if let Some(pane) = self.current_pane() {
             if forward {
-                tab.terminal.search_find_next();
+                pane.terminal.search_find_next();
             } else {
-                tab.terminal.search_find_previous();
+                pane.terminal.search_find_previous();
             }
         }
     }
 
     fn focus_terminal(&self) {
-        if let Some(tab) = self.current() {
-            tab.terminal.grab_focus();
+        if let Some(pane) = self.current_pane() {
+            pane.terminal.grab_focus();
         }
     }
 
@@ -613,22 +750,22 @@ impl TermWindow {
 
     fn set_zoom(&self, scale: f64) {
         self.scale.set(scale);
-        for tab in self.tabs.borrow().iter() {
-            tab.set_scale(scale);
+        for pane in self.panes() {
+            pane.set_scale(scale);
         }
     }
 
     fn recolor(&self) {
         let palette: Palette = self.swatches.read();
-        for tab in self.tabs.borrow().iter() {
-            palette.apply(&tab.terminal);
+        for pane in self.panes() {
+            palette.apply(&pane.terminal);
         }
     }
 
     fn settings_changed(&self) {
         let settings = *self.settings.borrow();
-        for tab in self.tabs.borrow().iter() {
-            tab.apply_settings(&settings, self.scale.get());
+        for pane in self.panes() {
+            pane.apply_settings(&settings, self.scale.get());
         }
     }
 }
@@ -637,7 +774,7 @@ impl TermWindow {
 pub fn default_start(dir: Option<&std::path::Path>) -> Start {
     let shell = shell::login_shell(std::env::var("SHELL").ok().as_deref());
     Start {
-        dir: tab::existing_dir(dir),
+        dir: pane::existing_dir(dir),
         argv: vec![shell.to_string_lossy().into_owned()],
         title: None,
         explicit_command: false,

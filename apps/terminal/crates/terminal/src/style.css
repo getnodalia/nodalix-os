@@ -14,6 +14,9 @@
 
 .terminal-page { background-color: var(--ndl-color-surface-window); }
 .terminal-page vte-terminal { padding: 6px 8px; }
+/* Split: the panes without the keyboard step back. */
+.terminal-page.unfocused vte-terminal { opacity: 0.65; }
+paned.terminal-split > separator { background: var(--ndl-color-border-strong); background-image: none; min-width: 1px; min-height: 1px; }
 
 /* The strip of tabs in the header. */
 .terminal-tabs { padding: 0; }

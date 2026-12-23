@@ -9,7 +9,11 @@ if [ "$#" -ne 1 ] || [ "$1" != --welcome ]; then
     printf '%s\n' 'Usage: nodalix-terminal-logo [--welcome]' >&2
     exit 2
 fi
-if [ "${NODALIX_TERMINAL_LOGO:-1}" = 0 ] || [ "${TERM_PROGRAM:-}" != ghostty ] ||
+case "${TERM_PROGRAM:-}" in
+    ghostty|nodalix-terminal) ;;
+    *) exit 0 ;;
+esac
+if [ "${NODALIX_TERMINAL_LOGO:-1}" = 0 ] ||
    [ -n "${SSH_CONNECTION:-}" ] || [ ! -t 0 ] || [ ! -t 1 ]; then
     exit 0
 fi

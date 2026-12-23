@@ -1,0 +1,6 @@
+#!/bin/sh
+# Usage: pdf-thumbnail SIZE FILE OUTPUT. The first page of a PDF, at most SIZE pixels on a side.
+set -eu
+# pdftocairo adds ".png" to the name it is given, so draw beside the output and rename.
+pdftocairo -png -singlefile -scale-to "$1" "$2" "$3.part"
+mv -f "$3.part.png" "$3"

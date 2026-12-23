@@ -15,7 +15,7 @@ switch-input-source=['XF86Keyboard']
 [org.gnome.shell.keybindings]
 toggle-application-view=['<Super>space']
 screenshot=['<Super><Shift>3']
-show-screenshot-ui=['<Super><Shift>4', 'Print']
+show-screenshot-ui=['<Super><Shift>4']
 toggle-message-tray=['<Super>n']
 [org.gnome.desktop.interface]
 color-scheme='prefer-dark'

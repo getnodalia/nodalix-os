@@ -1,6 +1,7 @@
 //! Cutting a piece out of a video: which piece is allowed, how it is shown, and the command that
-//! cuts it. The cut is copied, not encoded again, so it is fast and loses nothing; the price is
-//! that it can only begin on a key frame, and the player says so.
+//! cuts it. By default the piece is copied, not encoded again, so it is fast and loses nothing;
+//! the price is that it can only begin on a key frame, and the player says so. An exact cut begins
+//! where asked, by encoding the video again.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -42,6 +43,52 @@ impl Cut {
     }
 }
 
+/// How the piece is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// The video as it is: quick and lossless, beginning on a key frame.
+    Copy,
+    /// The video encoded again: slower, beginning exactly where asked.
+    Exact,
+}
+
+/// What to encode an exact cut with, for the kind of file it goes into: the video codec and its
+/// quality, and the sound codec and its rate. Only the first video stream is encoded, so that a
+/// cover picture stays as it is.
+fn encoders(output: &Path) -> &'static [&'static str] {
+    let ext = output
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("webm") => &[
+            "-c:v:0",
+            "libvpx-vp9",
+            "-crf:v:0",
+            "30",
+            "-b:v:0",
+            "0",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "160k",
+        ],
+        Some("ogv" | "ogg") => &[
+            "-c:v:0",
+            "libtheora",
+            "-q:v:0",
+            "7",
+            "-c:a",
+            "libvorbis",
+            "-q:a",
+            "5",
+        ],
+        _ => &[
+            "-c:v:0", "libx264", "-crf:v:0", "18", "-preset", "medium", "-c:a", "aac", "-b:a",
+            "192k",
+        ],
+    }
+}
+
 /// A time for people: `0:07.4`, `12:03.0`, `1:02:03.0`.
 pub fn clock(seconds: f64) -> String {
     let tenths = if seconds.is_finite() && seconds > 0.0 {
@@ -58,10 +105,10 @@ pub fn clock(seconds: f64) -> String {
     }
 }
 
-/// The arguments for `ffmpeg` that copy `cut` of `input` into `output`, with every stream and the
-/// file's tags kept. `-nostdin` so that it never waits for a key; `-y` because the person has
+/// The arguments for `ffmpeg` that write `cut` of `input` into `output`, with every stream and
+/// the file's tags kept. `-nostdin` so that it never waits for a key; `-y` because the person has
 /// already been asked about replacing the file.
-pub fn ffmpeg_args(input: &Path, output: &Path, cut: &Cut) -> Vec<OsString> {
+pub fn ffmpeg_args(input: &Path, output: &Path, cut: &Cut, method: Method) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-nostdin", "-y", "-loglevel", "error", "-ss"]
         .iter()
         .map(OsString::from)
@@ -71,16 +118,17 @@ pub fn ffmpeg_args(input: &Path, output: &Path, cut: &Cut) -> Vec<OsString> {
     args.push(input.into());
     args.push("-t".into());
     args.push(format!("{:.3}", cut.length()).into());
-    for word in [
-        "-map",
-        "0",
-        "-c",
-        "copy",
-        "-map_metadata",
-        "0",
-        "-avoid_negative_ts",
-        "make_zero",
-    ] {
+    // Everything is copied, and then the video and sound of an exact cut are encoded instead.
+    let encoded = match method {
+        Method::Copy => &[][..],
+        Method::Exact => encoders(output),
+    };
+    let keep = ["-map_metadata", "0", "-avoid_negative_ts", "make_zero"];
+    for word in ["-map", "0", "-c", "copy"]
+        .iter()
+        .chain(encoded)
+        .chain(&keep)
+    {
         args.push(word.into());
     }
     args.push(output.into());
@@ -156,7 +204,7 @@ fn temp_beside(dest: &Path) -> PathBuf {
 
 /// Writes `cut` of `input` into `output` with `ffmpeg`. Nothing is left at `output` unless the
 /// whole cut was made, and a file already there is replaced only then.
-pub fn run(input: &Path, output: &Path, cut: &Cut) -> Result<(), TrimError> {
+pub fn run(input: &Path, output: &Path, cut: &Cut, method: Method) -> Result<(), TrimError> {
     let same = match (fs::canonicalize(input), fs::canonicalize(output)) {
         (Ok(a), Ok(b)) => a == b,
         _ => input == output,
@@ -166,7 +214,7 @@ pub fn run(input: &Path, output: &Path, cut: &Cut) -> Result<(), TrimError> {
     }
     let temp = temp_beside(output);
     let done = Command::new("ffmpeg")
-        .args(ffmpeg_args(input, &temp, cut))
+        .args(ffmpeg_args(input, &temp, cut, method))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .output();
@@ -229,7 +277,12 @@ mod tests {
     #[test]
     fn the_command_copies_the_piece_and_keeps_everything() {
         let cut = Cut::new(2.5, 9.0, 20.0).expect("a piece");
-        let args = ffmpeg_args(Path::new("/v/in.mp4"), Path::new("/v/out.mp4"), &cut);
+        let args = ffmpeg_args(
+            Path::new("/v/in.mp4"),
+            Path::new("/v/out.mp4"),
+            &cut,
+            Method::Copy,
+        );
         let text: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -246,10 +299,54 @@ mod tests {
         assert!(text.contains(&"-nostdin".to_string()));
     }
 
+    fn words(cut: &Cut, output: &str, method: Method) -> String {
+        ffmpeg_args(Path::new("in.mp4"), Path::new(output), cut, method)
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn an_exact_cut_encodes_the_picture_and_the_sound_again() {
+        let cut = Cut::new(2.5, 9.0, 20.0).expect("a piece");
+        let mp4 = words(&cut, "out.mp4", Method::Exact);
+        assert!(mp4.contains("-c copy -c:v:0 libx264"), "{mp4}");
+        assert!(mp4.contains("-c:a aac"), "{mp4}");
+        let webm = words(&cut, "out.WebM", Method::Exact);
+        assert!(webm.contains("-c:v:0 libvpx-vp9"), "{webm}");
+        assert!(webm.contains("-c:a libopus"), "{webm}");
+        let ogv = words(&cut, "out.ogv", Method::Exact);
+        assert!(ogv.contains("-c:v:0 libtheora"), "{ogv}");
+        assert!(ogv.contains("-c:a libvorbis"), "{ogv}");
+        assert!(!words(&cut, "out.mp4", Method::Copy).contains("libx264"));
+    }
+
+    #[test]
+    fn an_exact_cut_is_as_long_as_asked_wherever_the_key_frames_are() {
+        if !ffmpeg_present() {
+            return;
+        }
+        let dir = folder("exact");
+        let (input, output) = (dir.join("in.mkv"), dir.join("out.mkv"));
+        // One key frame only, at the very start.
+        make_video(&input, "300");
+        let cut = Cut::new(1.0, 2.0, 3.0).expect("a piece");
+        run(&input, &output, &cut, Method::Exact).expect("the cut is made");
+        let length = length_of(&output);
+        assert!((0.8..=1.2).contains(&length), "{length}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_name_starting_with_a_dash_is_still_a_file() {
         let cut = Cut::new(0.0, 1.0, 2.0).expect("a piece");
-        let args = ffmpeg_args(Path::new("-in.mp4"), Path::new("out.mp4"), &cut);
+        let args = ffmpeg_args(
+            Path::new("-in.mp4"),
+            Path::new("out.mp4"),
+            &cut,
+            Method::Copy,
+        );
         let at = args.iter().position(|a| a == "-i").expect("present");
         assert_eq!(args[at + 1], OsString::from("-in.mp4"));
     }
@@ -312,16 +409,50 @@ mod tests {
             .is_ok()
     }
 
+    /// Three seconds of a test picture, with a key frame every `gop` frames of ten a second.
+    fn make_video(at: &Path, gop: &str) {
+        let made = Command::new("ffmpeg")
+            .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc=duration=3:size=64x48:rate=10")
+            .args(["-g", gop, "-c:v", "mpeg4"])
+            .arg(at)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(made.success(), "the test video could not be made");
+    }
+
+    fn length_of(video: &Path) -> f64 {
+        let probe = Command::new("ffmpeg")
+            .args(["-nostdin", "-i"])
+            .arg(video)
+            .args(["-f", "null", "-"])
+            .output()
+            .expect("ffmpeg runs");
+        let said = String::from_utf8_lossy(&probe.stderr).into_owned();
+        assert!(probe.status.success(), "{said}");
+        said.rsplit("time=")
+            .next()
+            .and_then(|t| t.get(..11))
+            .and_then(seconds_of)
+            .expect("a time was printed")
+    }
+
     #[test]
     fn the_original_is_never_the_destination() {
         let dir = folder("same");
         let video = dir.join("a.mp4");
         fs::write(&video, b"not really a video").expect("written");
         let cut = Cut::new(0.0, 1.0, 2.0).expect("a piece");
-        assert_eq!(run(&video, &video, &cut), Err(TrimError::SameFile));
+        assert_eq!(
+            run(&video, &video, &cut, Method::Copy),
+            Err(TrimError::SameFile)
+        );
         // The same file by another way of writing its name.
         let roundabout = dir.join(".").join("a.mp4");
-        assert_eq!(run(&video, &roundabout, &cut), Err(TrimError::SameFile));
+        assert_eq!(
+            run(&video, &roundabout, &cut, Method::Copy),
+            Err(TrimError::SameFile)
+        );
         assert_eq!(
             fs::read(&video).expect("still there"),
             b"not really a video"
@@ -337,36 +468,19 @@ mod tests {
         if !ffmpeg_present() {
             // Where there is no ffmpeg the failure has to be that, and leave nothing behind.
             fs::write(&input, b"x").expect("written");
-            assert_eq!(run(&input, &output, &cut), Err(TrimError::NoFfmpeg));
+            assert_eq!(
+                run(&input, &output, &cut, Method::Copy),
+                Err(TrimError::NoFfmpeg)
+            );
             assert!(!output.exists());
             assert_eq!(fs::read_dir(&dir).expect("listed").count(), 1);
             let _ = fs::remove_dir_all(dir);
             return;
         }
-        let made = Command::new("ffmpeg")
-            .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i"])
-            .arg("testsrc=duration=3:size=64x48:rate=10")
-            .args(["-g", "5", "-c:v", "mpeg4"])
-            .arg(&input)
-            .status()
-            .expect("ffmpeg runs");
-        assert!(made.success(), "the test video could not be made");
-        run(&input, &output, &cut).expect("the cut is made");
-        let probe = Command::new("ffmpeg")
-            .args(["-nostdin", "-i"])
-            .arg(&output)
-            .args(["-f", "null", "-"])
-            .output()
-            .expect("ffmpeg runs");
-        let said = String::from_utf8_lossy(&probe.stderr).into_owned();
-        assert!(probe.status.success(), "{said}");
+        make_video(&input, "5");
+        run(&input, &output, &cut, Method::Copy).expect("the cut is made");
         // About one second, give or take the key frame the cut had to begin on.
-        let length = said
-            .rsplit("time=")
-            .next()
-            .and_then(|t| t.get(..11))
-            .and_then(seconds_of)
-            .expect("a time was printed");
+        let length = length_of(&output);
         assert!((0.5..=2.0).contains(&length), "{length}");
         // Nothing but the two videos is left in the folder.
         assert_eq!(fs::read_dir(&dir).expect("listed").count(), 2);
@@ -383,7 +497,7 @@ mod tests {
         fs::write(&input, b"this is not a video").expect("written");
         let cut = Cut::new(0.0, 1.0, 2.0).expect("a piece");
         assert!(matches!(
-            run(&input, &output, &cut),
+            run(&input, &output, &cut, Method::Copy),
             Err(TrimError::Failed(_))
         ));
         assert!(!output.exists());

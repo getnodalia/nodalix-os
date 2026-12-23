@@ -57,6 +57,8 @@ class HardwareProfileTests(unittest.TestCase):
             (entries / '2026_linux.conf').write_text(original)
             (entries / '000_fallback.conf').write_text(original.replace('initramfs-linux.img', 'initramfs-linux-fallback.img'))
             (base / 'boot/loader/loader.conf').write_text('default 2026_linux.conf\n')
+            for name in ('vmlinuz-linux-cachyos-deckify', 'initramfs-linux-cachyos-deckify.img'):
+                (base / 'boot' / name).write_bytes(b'image')
             def target_path(value):
                 return base / str(value).lstrip('/')
             function = MODULE['write_systemd_boot_entry']
@@ -67,6 +69,25 @@ class HardwareProfileTests(unittest.TestCase):
             self.assertIn('initrd /initramfs-linux-cachyos-deckify.img', result)
             self.assertIn('rd.luks.name=uuid=root', result)
             self.assertEqual((entries / '2026_linux.conf').read_text(), original)
+
+    def test_a_missing_initramfs_leaves_the_boot_default_alone(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            entries = base / 'boot/loader/entries'
+            entries.mkdir(parents=True)
+            (entries / 'nodalix.conf').write_text(
+                'title Arch\nlinux /vmlinuz-linux\ninitrd /initramfs-linux.img\noptions rw\n')
+            (base / 'boot/loader/loader.conf').write_text('default nodalix.conf\n')
+            (base / 'boot/vmlinuz-linux-cachyos').write_bytes(b'image')
+            function = MODULE['write_systemd_boot_entry']
+            with mock.patch.dict(function.__globals__, {'Path': lambda value: base / str(value).lstrip('/')}), \
+                    mock.patch('subprocess.run') as run:
+                with self.assertRaises(SystemExit):
+                    function('linux-cachyos')
+            run.assert_not_called()
+            self.assertEqual((base / 'boot/loader/loader.conf').read_text(), 'default nodalix.conf\n')
+            self.assertFalse((entries / 'nodalix-cachyos.conf').exists())
 
     def test_polished_boot_options_replace_noisy_console_settings(self):
         options = MODULE["polished_boot_options"](

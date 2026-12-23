@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=/usr/lib/nodalix/pdf-thumbnail
+Exec=/usr/lib/nodalix/pdf-thumbnail %s %i %o
+MimeType=application/pdf;

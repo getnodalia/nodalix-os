@@ -307,16 +307,18 @@ y cada aplicación puede ocultar botones según la función de su ventana.
 
 | Atajo | Acción |
 |---|---|
-| Super+Enter | Terminal XDG (`xdg-terminal-exec`, Ghostty si no hay elección previa) |
+| Super+Enter | Terminal XDG (`xdg-terminal-exec`, Terminal de Nodalix si no hay elección previa) |
 | Super+B / Super+M | Navegador / correo según handler XDG actual |
 | Super+Q / Super+F | Cerrar / fullscreen |
 | Super+Shift+3 / Super+Shift+4 | Captura completa / interfaz de selección GNOME |
+| Impr Pant | Capturas, eligiendo la zona (`nodalix-screenshot --area`) |
 | Super+N | Calendario y message tray |
 
 Focus follows mouse usa sloppy y no auto-raise si el usuario no eligió otra
-opción. Ghostty recibe CSD GTK, titlebar con tabs arriba y copy performable para
-Ctrl+C: sin selección sigue enviando SIGINT. Las líneas gestionadas se deduplican
-y el resto se conserva con respaldo inicial `config.pre-gnome-030`.
+opción. La terminal es Nodalix Terminal: Ctrl+C copia cuando hay selección y sin
+ella sigue enviando SIGINT. Ghostty ya no se instala; si alguien lo vuelve a
+instalar y tiene configuración, sus líneas gestionadas se deduplican y el resto
+se conserva con respaldo inicial `config.pre-gnome-030`.
 
 Super+C/V/Z requiere la función opcional keyd; no se activa globalmente desde un
 paquete ni instala IDs universales. `nodalix-keyboard-remap` detecta teclados

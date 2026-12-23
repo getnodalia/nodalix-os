@@ -9,8 +9,6 @@ gnome-settings-daemon
 cups
 cups-pk-helper
 gnome-keyring
-gnome-console
-gnome-text-editor
 gdm
 nodalix-archivador
 nodalix-terminal
@@ -26,7 +24,6 @@ nodalix-maps
 nodalix-brujula
 gnome-online-accounts
 gnome-calendar
-sushi
 xdg-desktop-portal
 xdg-desktop-portal-gnome
 xdg-desktop-portal-gtk
@@ -97,11 +94,6 @@ xdg-terminal-exec
 gnome-contacts
 gnome-maps
 gnome-weather
-papers
-showtime
 snapshot
-gnome-calculator
 gnome-clocks
 baobab
-
-ghostty

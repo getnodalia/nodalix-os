@@ -42,6 +42,8 @@ pub struct Hooks {
     pub drop_into: Rc<dyn Fn(u32, Vec<std::path::PathBuf>, bool) -> bool>,
     /// Go into the folder at this position, because a drag rested on it.
     pub open_folder: Rc<dyn Fn(u32)>,
+    /// Open the folder at this position in a tab of its own: a middle click.
+    pub new_tab: Rc<dyn Fn(u32)>,
     /// A press on the file at this position, and whether Ctrl or Shift is held: select it if it is
     /// not selected already, and remember what is selected, which the list is about to collapse
     /// to this file, so that a drag that follows can still carry all of it.
@@ -87,6 +89,11 @@ fn attach_drag_and_drop(item: &gtk::ListItem, widget: &gtk::Widget, hooks: &Hook
         );
     });
     widget.add_controller(press);
+
+    let middle = gtk::GestureClick::builder().button(2).build();
+    let (position, new_tab) = (item.clone(), hooks.new_tab.clone());
+    middle.connect_released(move |_, _, _, _| new_tab(position.position()));
+    widget.add_controller(middle);
 
     let source = gtk::DragSource::new();
     source.set_actions(gdk::DragAction::COPY | gdk::DragAction::MOVE);

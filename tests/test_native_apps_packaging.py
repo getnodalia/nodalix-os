@@ -84,6 +84,34 @@ class NativeAppsPackagingTests(unittest.TestCase):
         # The hidden Nautilus alias must not claim any MIME type.
         self.assertIn("MimeType", body.split("org.gnome.Nautilus.desktop")[0].split("sed -e")[-1])
 
+    def test_nodalix_terminal_is_the_distribution_default_terminal(self):
+        body = package_function("nodalix-terminal")
+        # A distribution default: lower than what an administrator or the person lists, and in a
+        # place no other package or hand-written file is likely to hold.
+        self.assertIn('"$pkgdir/usr/share/xdg-terminal-exec/gnome-xdg-terminals.list"', body)
+        listed = body.split("<<'TERMINALS'\n")[1].split("\nTERMINALS")[0].splitlines()
+        self.assertEqual(listed, ["os.nodalix.Terminal.desktop", "com.mitchellh.ghostty.desktop"])
+
+    def test_vista_opens_what_the_gnome_viewers_opened(self):
+        desktop = (ROOT / "apps/vista/data/os.nodalix.Vista.desktop").read_text(encoding="utf-8")
+        claimed = re.search(r"^MimeType=(.+)$", desktop, re.M).group(1).split(";")
+        defaults = package_function("nodalix-archivador")
+        for mime in ("video/quicktime", "video/x-msvideo", "video/mpeg", "video/ogg", "video/3gpp",
+                     "video/x-flv", "audio/mp4", "audio/aac", "audio/x-m4a", "audio/opus",
+                     "audio/x-vorbis+ogg", "image/vnd.microsoft.icon", "image/heic", "image/x-tga"):
+            with self.subTest(mime=mime):
+                self.assertIn(mime, claimed)
+                self.assertIn(f"{mime}=os.nodalix.Vista.desktop\n", defaults)
+
+    def test_vista_draws_pdf_thumbnails(self):
+        body = package_function("nodalix-vista")
+        self.assertIn('"$pkgdir/usr/lib/nodalix/pdf-thumbnail"', body)
+        self.assertIn('"$pkgdir/usr/share/thumbnailers/nodalix-pdf.thumbnailer"', body)
+        self.assertIn('"poppler"', body)
+        entry = (ROOT / "apps/vista/data/nodalix-pdf.thumbnailer").read_text(encoding="utf-8")
+        self.assertIn("Exec=/usr/lib/nodalix/pdf-thumbnail %s %i %o\n", entry)
+        self.assertNotIn("papers", package_function("nodalix-archivador"))
+
     def test_every_package_ships_the_ndl_license(self):
         for app in ("ajustes", "monitor", "archivador", *NEW_APPS):
             self.assertIn("_licenses", package_function(f"nodalix-{app}"))

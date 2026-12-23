@@ -66,9 +66,10 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ("Saving…", "Guardando…"),
     ("Save trimmed copy…", "Guardar copia recortada…"),
     ("Use the time being shown", "Usar el momento que se ve"),
+    ("Exact cut (slower)", "Corte exacto (más lento)"),
     (
-        "The cut copies the video as it is, so it begins on the nearest key frame before the start.",
-        "El corte copia el vídeo tal cual, así que empieza en el fotograma clave más cercano anterior al inicio.",
+        "Without it, the video is copied as it is, so it begins on the nearest key frame before the start.",
+        "Sin marcarlo, el vídeo se copia tal cual y empieza en el fotograma clave más cercano anterior al inicio.",
     ),
     (
         "Move the handles to choose what to keep.",

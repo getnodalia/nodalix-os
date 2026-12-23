@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use ndl::gtk::{self, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
-use vista_core::trim::{self, Cut, TrimError};
+use vista_core::trim::{self, Cut, Method, TrimError};
 
 use crate::i18n::tr;
 
@@ -28,6 +28,8 @@ pub struct TrimBar {
     kept: gtk::Label,
     status: gtk::Label,
     save: gtk::Button,
+    /// Whether to encode the video again, to begin exactly where the handle is.
+    exact: gtk::CheckButton,
     /// The length the handles were last fitted to.
     fitted: Cell<f64>,
     /// Set while the program moves a handle, so that it is not taken for a hand moving it.
@@ -60,6 +62,7 @@ impl TrimBar {
             kept: gtk::Label::new(None),
             status: gtk::Label::new(None),
             save: gtk::Button::with_label(tr("Save trimmed copy…")),
+            exact: gtk::CheckButton::with_label(tr("Exact cut (slower)")),
             fitted: Cell::new(0.0),
             moving: Cell::new(false),
         });
@@ -109,8 +112,8 @@ impl TrimBar {
         self.status.set_xalign(0.0);
         self.status.set_wrap(true);
         self.save.add_css_class("suggested-action");
-        self.save.set_tooltip_text(Some(tr(
-            "The cut copies the video as it is, so it begins on the nearest key frame before the start.",
+        self.exact.set_tooltip_text(Some(tr(
+            "Without it, the video is copied as it is, so it begins on the nearest key frame before the start.",
         )));
         let weak = Rc::downgrade(self);
         self.save.connect_clicked(move |_| {
@@ -121,6 +124,7 @@ impl TrimBar {
         let foot = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         foot.append(&self.kept);
         foot.append(&self.status);
+        foot.append(&self.exact);
         foot.append(&self.save);
 
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -262,6 +266,11 @@ impl TrimBar {
 
     /// Makes the copy off the main thread and says how it went.
     fn write(self: &Rc<Self>, output: PathBuf, cut: Cut) {
+        let method = if self.exact.is_active() {
+            Method::Exact
+        } else {
+            Method::Copy
+        };
         self.save.set_sensitive(false);
         self.status.set_text(tr("Saving…"));
         let (this, input) = (self.clone(), self.file.clone());
@@ -269,7 +278,7 @@ impl TrimBar {
             let name = output
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let made = gio::spawn_blocking(move || trim::run(&input, &output, &cut)).await;
+            let made = gio::spawn_blocking(move || trim::run(&input, &output, &cut, method)).await;
             this.save.set_sensitive(true);
             let said = match made {
                 Ok(Ok(())) => format!("{} “{name}”", tr("Saved")),

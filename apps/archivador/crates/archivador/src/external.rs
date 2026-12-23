@@ -10,7 +10,8 @@ use archivador_core::launch::{self, Target};
 use ndl::gtk::{self, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
 
-use crate::browser::{Browser, RECENT, TRASH};
+use crate::browser::{RECENT, TRASH};
+use crate::window::Window;
 
 pub const BUS_NAME: &str = "org.freedesktop.FileManager1";
 const OBJECT_PATH: &str = "/org/freedesktop/FileManager1";
@@ -70,15 +71,15 @@ fn open(
     folder: PathBuf,
     selected: Vec<PathBuf>,
     startup_id: &str,
-) -> std::rc::Rc<Browser> {
+) -> std::rc::Rc<Window> {
     trace("show", &folder, &selected);
-    let browser = Browser::new(app, folder);
+    let window = Window::new(app, folder);
     if !selected.is_empty() {
-        browser.select_after_load(selected);
+        window.select_after_load(selected);
     }
-    browser.set_startup_id(startup_id);
-    browser.present();
-    browser
+    window.set_startup_id(startup_id);
+    window.present();
+    window
 }
 
 /// Opens each folder; a file opens the folder that holds it, with the file selected.
@@ -154,8 +155,8 @@ fn call(
                 } else {
                     selected.clone()
                 };
-                let browser = open(app, folder, selected, startup_id);
-                browser.show_properties(&shown);
+                let window = open(app, folder, selected, startup_id);
+                window.show_properties(&shown);
             }
         }
         other => return Err(format!("No method {other}")),
@@ -262,9 +263,9 @@ pub fn command_line(app: &gtk::Application, line: &gio::ApplicationCommandLine) 
         match app.active_window() {
             Some(window) if !command.new_window => window.present(),
             _ => {
-                let browser = Browser::new(app, glib::home_dir());
-                browser.set_startup_id(&startup_id);
-                browser.present();
+                let window = Window::new(app, glib::home_dir());
+                window.set_startup_id(&startup_id);
+                window.present();
             }
         }
         return glib::ExitCode::SUCCESS;

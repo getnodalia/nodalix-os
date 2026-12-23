@@ -21,9 +21,10 @@ The screenshot app of Nodalix OS (`os.nodalix.Screenshot`, "Capturas"), in Rust 
   appears afterwards with the result.
 - If the portal is missing or refuses, the window says so instead of doing nothing.
 
-Not done yet: wiring the Print key to it in the shell (that belongs to the shell, not to the
-app), recording the screen, drawing on the picture, the icon of its own (`os.nodalix.Screenshot`
-in `nodalix-icon-theme`; the window uses the theme's generic screenshot icon until then).
+Print runs `nodalix-screenshot --area` (a shortcut the login migration adds; Super+Shift+4 stays
+with the desktop's own picker). The icon, `os.nodalix.Screenshot`, comes with `nodalix-icon-theme`.
+
+Not done yet: recording the screen and drawing on the picture.
 
 ## Layout
 
@@ -38,4 +39,4 @@ cargo test -p capturas-core
 cargo run -p nodalix-screenshot
 ```
 
-Not packaged yet; see `apps/README.md`.
+Packaged as `nodalix-screenshot`; see `apps/README.md`.
