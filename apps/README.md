@@ -4,8 +4,8 @@ Apps written for Nodalix OS in Rust with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design), so that every core app
 looks and behaves the same. They are moving from GTK 4 (`nodalia-gtk`, no libadwaita) to
 [Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite, one at
-a time. Notes, Calculator, Calendar, Reminders, Weather, Maps and Screenshot
-are on it already, and the new Store was written on it.
+a time. Notes, Calculator, Calendar, Reminders, Weather, Maps, Screenshot, Terminal and
+the Text Editor are on it already, and the new Store was written on it.
 
 | App | Directory | Replaces |
 | --- | --- | --- |
@@ -39,9 +39,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p nodalix-monitor
 cargo run -p nodalix-settings
 cargo run -p nodalix-archivador
-cargo run -p nodalix-terminal   # also needs VTE
+cargo run -p nodalix-terminal
 cargo run -p nodalix-calculator
-cargo run -p nodalix-editor -- file.txt   # also needs GtkSourceView
+cargo run -p nodalix-editor -- file.txt
 cargo run -p nodalix-screenshot   # needs a desktop with the screenshot portal
 cargo run -p nodalix-vista -- file.pdf   # also needs Poppler and GtkSourceView
 cargo run -p nodalix-calendar    # needs Evolution Data Server

@@ -28,6 +28,11 @@ pub struct Look {
     pub system: System,
 }
 
+/// Where the choice an app made over the desktop's, dark or light, is remembered.
+fn forced() -> egui::Id {
+    egui::Id::unique("nodalix-forced-dark")
+}
+
 impl Look {
     pub(crate) fn install(ctx: &Context, system: System) -> Self {
         ctx.set_fonts(fonts());
@@ -46,7 +51,8 @@ impl Look {
     /// Takes a new desktop appearance.
     pub(crate) fn follow(&mut self, ctx: &Context, system: System) {
         self.system = system;
-        self.mode = match (system.dark, system.high_contrast) {
+        let dark = ctx.data(|d| d.get_temp::<bool>(forced()));
+        self.mode = match (dark.unwrap_or(system.dark), system.high_contrast) {
             (false, false) => Mode::Light,
             (true, false) => Mode::Dark,
             (false, true) => Mode::LightHc,
@@ -68,6 +74,19 @@ impl Look {
             style.interaction.selectable_labels = false;
             style.animation_time = if system.reduced_motion { 0.0 } else { 0.14 };
         });
+    }
+
+    /// Draws dark or light whatever the desktop says; `None` follows the desktop again.
+    pub fn force_dark(&mut self, ctx: &Context, dark: Option<bool>) {
+        if ctx.data(|d| d.get_temp::<bool>(forced())) != dark {
+            ctx.data_mut(|d| match dark {
+                Some(dark) => {
+                    d.insert_temp(forced(), dark);
+                }
+                None => d.remove::<bool>(forced()),
+            });
+            self.follow(ctx, self.system);
+        }
     }
 
     pub fn color(&self, value: Rgba) -> Color32 {

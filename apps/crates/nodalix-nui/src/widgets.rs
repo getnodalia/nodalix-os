@@ -140,6 +140,91 @@ pub fn menu_button<T: Copy>(
     chosen
 }
 
+/// What was done to a strip of [`tabs`].
+#[derive(Debug, Default)]
+pub struct TabsPressed {
+    pub show: Option<usize>,
+    pub close: Option<usize>,
+}
+
+/// A strip of tabs across `area`: the active one raised, each with a button that closes it (as a
+/// middle click does). `close` says what that button does, for those who cannot see it.
+pub fn tabs(
+    ui: &mut Ui,
+    look: &Look,
+    area: Rect,
+    names: &[String],
+    active: usize,
+    close: &str,
+) -> TabsPressed {
+    let mut pressed = TabsPressed::default();
+    let mut strip = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("tabs")
+            .max_rect(area)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    // The wheel moves the strip sideways.
+    strip.style_mut().always_scroll_the_only_direction = true;
+    egui::ScrollArea::horizontal()
+        .id_salt("tab scroll")
+        .show(&mut strip, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (at, name) in names.iter().enumerate() {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    name.clone(),
+                    look.medium(12.5),
+                    look.ink(),
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(180.0);
+                let galley = ui.painter().layout_job(job);
+                let size = vec2(galley.size().x + 40.0, area.height() - 6.0);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let selected = at == active;
+                response.widget_info(|| {
+                    WidgetInfo::selected(Role::Button, true, selected, name.as_str())
+                });
+                let hover = ui
+                    .ctx()
+                    .animate_bool_responsive(response.id, response.hovered());
+                let fill = if selected {
+                    look.color(look.palette.surface_panel)
+                } else {
+                    row_fill(look, hover, false)
+                };
+                ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+                let top = rect.center().y - galley.size().y / 2.0;
+                ui.painter()
+                    .galley(pos2(rect.left() + 10.0, top), galley, look.ink());
+                if response.clicked() {
+                    pressed.show = Some(at);
+                }
+                if response.middle_clicked() {
+                    pressed.close = Some(at);
+                }
+                let cross = Rect::from_center_size(
+                    pos2(rect.right() - 15.0, rect.center().y),
+                    vec2(20.0, 20.0),
+                );
+                let button = ui.interact(cross, response.id.with("close"), Sense::click());
+                let label = format!("{close} {name}");
+                button.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.as_str()));
+                if button.hovered() {
+                    ui.painter().rect_filled(
+                        cross,
+                        CornerRadius::same(10),
+                        row_fill(look, 1.0, false),
+                    );
+                }
+                icon(ui, cross.shrink(5.0), "close", look.quiet());
+                if button.clicked() {
+                    pressed.close = Some(at);
+                }
+            }
+        });
+    pressed
+}
+
 /// The middle of an empty pane: an icon and a line under it.
 pub fn empty(ui: &Ui, look: &Look, rect: Rect, name: &str, text: &str) {
     let glyph = Rect::from_center_size(rect.center() - vec2(0.0, 26.0), vec2(44.0, 44.0));

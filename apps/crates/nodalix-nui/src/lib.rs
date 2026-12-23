@@ -115,6 +115,25 @@ impl<S: Screen> eframe::App for Host<S> {
     }
 }
 
+/// How [`run_with`] starts an app.
+#[derive(Debug, Clone, Copy)]
+pub struct Start {
+    /// Each launch is a window of its own, in its own process, instead of being handed to the one
+    /// running. The first still answers to the app's name, for [`desktop::tell_running`].
+    pub apart: bool,
+    /// Ctrl+C, X and V become copy, cut and paste before the app sees them as keys.
+    pub clipboard_keys: bool,
+}
+
+impl Default for Start {
+    fn default() -> Self {
+        Self {
+            apart: false,
+            clipboard_keys: true,
+        }
+    }
+}
+
 /// Runs a one-window app. A second launch brings the first forward, hands it what it was started
 /// with and ends.
 pub fn run<S: Screen + 'static>(spec: Spec, new: fn(&mut Shell) -> S) -> ExitCode {
@@ -122,6 +141,16 @@ pub fn run<S: Screen + 'static>(spec: Spec, new: fn(&mut Shell) -> S) -> ExitCod
         .skip(1)
         .map(|a| desktop::absolute(&a.to_string_lossy()))
         .collect();
+    run_with(spec, Start::default(), arguments, new)
+}
+
+/// [`run`] for an app that reads its command line itself: `arguments` reach it as they are.
+pub fn run_with<S: Screen + 'static>(
+    spec: Spec,
+    start: Start,
+    arguments: Vec<String>,
+    new: fn(&mut Shell) -> S,
+) -> ExitCode {
     let waker: Arc<Mutex<Option<egui::Context>>> = Arc::default();
     let wake = {
         let waker = waker.clone();
@@ -131,7 +160,7 @@ pub fn run<S: Screen + 'static>(spec: Spec, new: fn(&mut Shell) -> S) -> ExitCod
             }
         }
     };
-    let Some((desktop, system)) = Desktop::start(spec.app_id, &arguments, wake) else {
+    let Some((desktop, system)) = Desktop::start(spec.app_id, &arguments, start.apart, wake) else {
         return ExitCode::SUCCESS;
     };
     let viewport = egui::ViewportBuilder::default()
@@ -143,6 +172,7 @@ pub fn run<S: Screen + 'static>(spec: Spec, new: fn(&mut Shell) -> S) -> ExitCod
         .with_transparent(true);
     let options = eframe::NativeOptions {
         viewport,
+        clipboard_shortcuts: start.clipboard_keys,
         ..Default::default()
     };
     let title = spec.title.to_string();
