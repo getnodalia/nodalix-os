@@ -241,10 +241,13 @@ package_nodalix-vista() {
 }
 
 package_nodalix-calculator() {
-  pkgdesc="Nodalix Calculator: basic and scientific, on the Nodalia Design Language"
-  depends=("gtk4" "pango" "cairo" "glib2")
+  pkgdesc="Nodalix Calculator: basic and scientific, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-calculator calculadora os.nodalix.Calculator
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-editor() {

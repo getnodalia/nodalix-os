@@ -156,3 +156,36 @@ pub fn empty(ui: &Ui, look: &Look, rect: Rect, name: &str, text: &str) {
     );
     ui.painter().galley(at, galley, look.quiet());
 }
+
+/// How long a toast stays.
+pub const TOAST: f64 = 1.8;
+
+/// A short line at the foot of the window that says something was done and goes away. `since` is
+/// when it was said, in the clock of the input.
+pub fn toast(ctx: &egui::Context, look: &Look, text: &str, since: f64) {
+    let age = ctx.input(|i| i.time) - since;
+    if !(0.0..TOAST).contains(&age) {
+        return;
+    }
+    let appear = ctx.animate_bool_responsive(egui::Id::unique(("toast", since.to_bits())), true);
+    let leaving = ((TOAST - age) / 0.25).clamp(0.0, 1.0) as f32;
+    egui::Area::new(egui::Id::unique("toast"))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -20.0 - 6.0 * appear))
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.set_opacity(appear.min(leaving));
+            egui::Frame::NONE
+                .fill(look.color(look.palette.surface_inverse))
+                .corner_radius(CornerRadius::same(18))
+                .inner_margin(egui::Margin::symmetric(16, 8))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(text)
+                            .font(look.medium(13.0))
+                            .color(look.color(look.palette.surface_panel)),
+                    );
+                });
+        });
+    ctx.request_repaint();
+}

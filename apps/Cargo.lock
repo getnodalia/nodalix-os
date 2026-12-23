@@ -2400,8 +2400,9 @@ name = "nodalix-calculator"
 version = "0.7.0"
 dependencies = [
  "calculadora-core",
- "nodalia-gtk",
- "nodalix-ui",
+ "egui_kittest",
+ "nodalix-base",
+ "nodalix-nui",
 ]
 
 [[package]]
