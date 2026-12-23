@@ -29,6 +29,8 @@ const APPLICATION: &str = r#"<node><interface name="org.freedesktop.Application"
 pub enum Reply {
     /// The folder chosen, if one was.
     Folder(Option<PathBuf>),
+    /// The files chosen; none when nothing was.
+    Files(Vec<PathBuf>),
     /// Something in a watched folder changed.
     Changed,
     /// A request could not be carried out.
@@ -336,6 +338,40 @@ impl Desktop {
                         .and_then(|r| r.lookup::<Vec<String>>("uris").ok().flatten())
                         .and_then(|uris| uris.first().and_then(|u| gio::File::for_uri(u).path()));
                     done.reply(Reply::Folder(folder));
+                },
+            );
+        });
+    }
+
+    /// Asks for files of the kinds in `types` (MIME types), shown as `kind`. Answered with
+    /// [`Reply::Files`].
+    pub fn choose_files(&self, title: &str, kind: &str, types: &'static [&'static str]) {
+        let (title, kind) = (title.to_string(), kind.to_string());
+        self.on_thread(move |send| {
+            let options = VariantDict::new(None);
+            options.insert("multiple", true);
+            options.insert("modal", true);
+            let patterns: Vec<(u32, String)> = types.iter().map(|t| (1, t.to_string())).collect();
+            options.insert_value("filters", &vec![(kind, patterns)].to_variant());
+            let done = send.clone();
+            request(
+                send,
+                Failed::Choose,
+                "org.freedesktop.portal.FileChooser",
+                "OpenFile",
+                options,
+                None,
+                move |options| {
+                    glib::Variant::tuple_from_iter(["".to_variant(), title.to_variant(), options])
+                },
+                move |results| {
+                    let files = results
+                        .and_then(|r| r.lookup::<Vec<String>>("uris").ok().flatten())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|u| gio::File::for_uri(u).path())
+                        .collect();
+                    done.reply(Reply::Files(files));
                 },
             );
         });

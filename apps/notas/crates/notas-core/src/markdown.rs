@@ -106,7 +106,9 @@ fn find_links(chars: &[char], used: &mut [bool], out: &mut Vec<Span>) -> Vec<Lin
         }
         // The characters shown as the link, where the whole of it ends, and where it goes.
         let mut link = None;
-        if chars[i..].starts_with(&['[', '[']) {
+        if i > 0 && chars[i - 1] == '!' && chars[i] == '[' {
+            // A picture, not a link.
+        } else if chars[i..].starts_with(&['[', '[']) {
             if let Some(end) = next(i + 2, ']') {
                 let inside = text(i + 2, end);
                 if chars.get(end + 1) == Some(&']') && !inside.contains('[') {

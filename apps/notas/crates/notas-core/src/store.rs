@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::{links, markdown};
+use crate::{attach, links, markdown};
 
 /// A note larger than this is listed but not opened.
 pub const LIMIT: u64 = 2 * 1024 * 1024;
@@ -70,6 +70,7 @@ fn words(line: &str) -> String {
 /// The lines of a note that say something, as they read.
 fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
     text.lines()
+        .filter(|l| attach::picture(l).is_none())
         .map(|l| words(plain(l)))
         .filter(|l| !l.is_empty())
 }
@@ -142,6 +143,9 @@ pub fn scan(root: &Path) -> io::Result<(Vec<String>, Vec<Note>)> {
         let path = entry.path();
         if path.is_dir() {
             let name = entry.file_name().to_string_lossy().into_owned();
+            if attach::FOLDERS.contains(&name.as_str()) {
+                continue;
+            }
             if let Ok(inside) = fs::read_dir(&path) {
                 notes.extend(
                     inside

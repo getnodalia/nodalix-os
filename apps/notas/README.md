@@ -13,12 +13,15 @@ any editor, backup or sync service can handle them. There is no database.
 - Markdown is drawn while you write, and its signs hide away from the line you are on: the first
   line is the title, then headings, bold, italic, highlight (`==`), struck out (`~~`), code,
   quotes, bullets and checkboxes. Boxes are ticked with a click and lists continue on Enter.
+- `[[Links]]` between notes, completed as they are typed, with the list of notes that link to the
+  open one; web addresses open in the browser.
+- Pictures: pasted, dropped or chosen, kept in `adjuntos/` (or `attachments/`) beside the note.
 - A file changed elsewhere is not overwritten: your version is saved beside it. Deleting moves to
   the trash.
 - Printing through the desktop portal, a second launch opens the file in the running window, and
   the desktop's light, dark, contrast, text size and animation choices are followed.
 
-Not done yet: images and attachments, tables, links between notes, handwriting, Apple Notes (no way
+Not done yet: other attachments, tables, handwriting, Apple Notes (no way
 to reach them), an icon of its own.
 
 | Crate | What it is |

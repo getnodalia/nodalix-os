@@ -97,6 +97,26 @@ pub fn enter(text: &str, cursor: usize) -> Option<(String, usize)> {
     }
 }
 
+/// Puts `block` on a line of its own at the cursor. Returns the text and where the cursor goes:
+/// the start of the line after it.
+pub fn insert_block(text: &str, cursor: usize, block: &str) -> (String, usize) {
+    let at = byte(text, cursor);
+    let before = if at == 0 || text[..at].ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let after = if text[at..].starts_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let mut out = text.to_string();
+    out.insert_str(at, &format!("{before}{block}{after}"));
+    let added = before.len() + block.chars().count() + 1;
+    (out, cursor + added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +156,13 @@ mod tests {
         );
         assert_eq!(wrap("ab", 2, 2, "*"), ("ab**".to_string(), 3, 3));
         assert_eq!(wrap("abc", 3, 1, "_"), ("a_bc_".to_string(), 2, 4));
+    }
+
+    #[test]
+    fn a_block_gets_a_line_of_its_own() {
+        assert_eq!(insert_block("ab", 1, "X"), ("a\nX\nb".to_string(), 4));
+        assert_eq!(insert_block("", 0, "X"), ("X\n".to_string(), 2));
+        assert_eq!(insert_block("a\n\nb", 2, "X"), ("a\nX\nb".to_string(), 4));
     }
 
     #[test]

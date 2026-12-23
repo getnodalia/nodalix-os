@@ -13,6 +13,7 @@ use nodalix_nui::{accel, print, ui, Reply, Screen, Shell};
 use notas_core::links::{self, Target};
 use notas_core::markdown;
 use notas_core::store::{self, Note, Open, Saved};
+use notas_core::{attach, edit};
 
 use crate::editor::{self, Editor};
 use crate::i18n::{tr, SECTIONS};
@@ -66,6 +67,7 @@ pub enum Command {
     Find,
     Sidebar,
     Back,
+    Picture,
     Close,
 }
 
@@ -599,6 +601,7 @@ impl Notes {
         self.open = Some(open);
         self.changed_at = None;
         self.opened += 1;
+        self.editor.pictures.clear();
         self.called = store::title_of(&self.text);
         self.opened_at = shell.ctx.input(|i| i.time);
         editor::forget(
@@ -733,6 +736,13 @@ impl Notes {
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         let to = store::free_path(dir, &name);
+        // Its pictures go first: a note that moves keeps showing them.
+        let from = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+        if let Err(error) = attach::carry(&self.text, &from, dir) {
+            self.dialogs
+                .notice(tr("Can't move the note"), error.to_string());
+            return;
+        }
         match std::fs::rename(&path, &to) {
             Ok(()) => {
                 self.repin(&path, Some(&to));
@@ -744,6 +754,74 @@ impl Notes {
             Err(error) => self
                 .dialogs
                 .notice(tr("Can't move the note"), error.to_string()),
+        }
+    }
+
+    /// The folder the open note is in.
+    pub fn note_dir(&self) -> PathBuf {
+        self.open
+            .as_ref()
+            .and_then(|o| o.path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| self.shelf_dir())
+    }
+
+    /// Writes `markdown` on a line of its own where the cursor is.
+    fn insert(&mut self, ctx: &ui::Context, markdown: &str) {
+        let id = self.editor_id();
+        let cursor = editor::cursor(ctx, id).unwrap_or_else(|| self.text.chars().count());
+        let (text, after) = edit::insert_block(&self.text, cursor, markdown);
+        self.text = text;
+        editor::place(ctx, id, after);
+        self.focus_editor = true;
+        self.edited();
+    }
+
+    /// Keeps a picture beside the open note and shows it at the cursor.
+    fn keep_picture(&mut self, ctx: &ui::Context, name: &str, bytes: &[u8]) {
+        let folder = if nodalix_base::spanish() {
+            attach::FOLDERS[0]
+        } else {
+            attach::FOLDERS[1]
+        };
+        match attach::keep(&self.note_dir(), folder, name, bytes) {
+            Ok(markdown) => self.insert(ctx, &markdown),
+            Err(error) => self
+                .dialogs
+                .notice(tr("Can't add the picture"), error.to_string()),
+        }
+    }
+
+    /// Takes a picture pasted from the clipboard.
+    pub fn paste_picture(&mut self, ctx: &ui::Context, image: &ui::ColorImage) {
+        match crate::pictures::png(image) {
+            Ok(bytes) => {
+                let name = glib::DateTime::now_local()
+                    .and_then(|now| now.format("%Y-%m-%d-%H%M%S.png"))
+                    .map_or_else(|_| "imagen.png".to_string(), |s| s.to_string());
+                self.keep_picture(ctx, &name, &bytes);
+            }
+            Err(error) => self
+                .dialogs
+                .notice(tr("Can't add the picture"), error.to_string()),
+        }
+    }
+
+    /// Copies pictures dropped on the window, or chosen, into the open note.
+    pub fn add_pictures(&mut self, shell: &mut Shell, files: &[PathBuf]) {
+        if self.open.is_none() {
+            return;
+        }
+        for file in files.iter().filter(|f| attach::is_picture(f)) {
+            let name = file
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            match std::fs::read(file) {
+                Ok(bytes) => self.keep_picture(&shell.ctx, &name, &bytes),
+                Err(error) => self.dialogs.notice(
+                    tr("Can't add the picture"),
+                    format!("{}\n{error}", file.display()),
+                ),
+            }
         }
     }
 
@@ -785,6 +863,15 @@ impl Notes {
             Command::Find => self.focus_search = true,
             Command::Refresh => self.scan(shell),
             Command::Back => self.back(shell),
+            Command::Picture => {
+                if self.open.is_some() {
+                    shell.desktop.choose_files(
+                        tr("Insert a picture…"),
+                        tr("Pictures"),
+                        &["image/png", "image/jpeg", "image/gif", "image/webp"],
+                    );
+                }
+            }
             Command::Sidebar => {
                 self.sidebar = !self.sidebar;
                 self.settings.set_flag("sidebar", self.sidebar);
@@ -891,6 +978,7 @@ impl Notes {
                     "<Control><Shift>l",
                     Command::Checklist,
                 ),
+                line("image", tr("Insert a picture…"), "", Command::Picture),
                 line("folder", tr("Move to…"), "", Command::Move),
             ],
             vec![
@@ -923,6 +1011,16 @@ impl Notes {
                     self.scan(shell);
                 }
             }
+        }
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty() && !self.dialogs.is_open() {
+            self.add_pictures(shell, &dropped);
         }
         if !self.dialogs.is_open() {
             if let Some(command) = accel::first(ui.ctx(), KEYS) {
@@ -965,6 +1063,7 @@ impl Screen for Notes {
         match reply {
             Reply::Folder(Some(path)) => self.set_root(shell, path),
             Reply::Folder(None) => {}
+            Reply::Files(files) => self.add_pictures(shell, &files),
             Reply::Changed => {
                 self.rescan_at = Some(Instant::now() + RESCAN_AFTER);
                 shell.ctx.request_repaint();

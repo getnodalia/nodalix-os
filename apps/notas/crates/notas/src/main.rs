@@ -4,6 +4,7 @@ mod app;
 mod editor;
 mod i18n;
 mod panes;
+mod pictures;
 #[cfg(test)]
 mod tests;
 

@@ -2,6 +2,10 @@
 //! away from the line being written, lists get real bullets and boxes, the first line is the
 //! title, boxes are ticked on a click and lists are carried on by Enter.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use nodalix_nui::theme::{Look, ITALIC, STRONG};
 use nodalix_nui::ui::text::{LayoutJob, TextFormat};
 use nodalix_nui::ui::text_edit::TextEditState;
@@ -10,9 +14,11 @@ use nodalix_nui::ui::{
     Stroke, Ui,
 };
 use nodalix_nui::widgets;
-use notas_core::edit;
 use notas_core::links::{self, Target};
 use notas_core::markdown::{self, Style};
+use notas_core::{attach, edit};
+
+use crate::pictures::Pictures;
 
 /// Above this many bytes the styling is left off: typing matters more.
 const STYLE_LIMIT: usize = 200_000;
@@ -154,8 +160,40 @@ fn shown(line: &str, styles: &[Vec<Style>], revealed: bool) -> Vec<Shown> {
     out
 }
 
-/// The text laid out with its Markdown drawn. `revealed` is the line whose signs are shown.
-pub fn job(text: &str, look: &Look, revealed: Option<usize>) -> LayoutJob {
+/// The room of the raw text above a picture whose line is being written.
+const SPELLED: f32 = 24.0;
+/// A picture is not drawn taller than this.
+const TALLEST: f32 = 420.0;
+
+/// A line that shows a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub line: usize,
+    pub file: PathBuf,
+    /// Its size, once read.
+    pub size: Option<[usize; 2]>,
+}
+
+impl Frame {
+    /// The size it is drawn at in a column `width` wide.
+    fn fit(&self, width: f32) -> ui::Vec2 {
+        let Some([w, h]) = self.size else {
+            return ui::vec2(width.min(320.0), 120.0);
+        };
+        let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+        let scale = (width / w).min(TALLEST / h).min(1.0);
+        ui::vec2((w * scale).floor(), (h * scale).floor())
+    }
+}
+
+/// The text laid out with its Markdown drawn. `revealed` is the line whose signs are shown, and
+/// `room` the height each picture line keeps for its picture.
+pub fn job(
+    text: &str,
+    look: &Look,
+    revealed: Option<usize>,
+    room: &HashMap<usize, f32>,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = format(&[], look);
     if text.len() > STYLE_LIMIT {
@@ -165,6 +203,20 @@ pub fn job(text: &str, look: &Look, revealed: Option<usize>) -> LayoutJob {
     for (number, line) in text.split('\n').enumerate() {
         if number > 0 {
             job.append("\n", 0.0, plain.clone());
+        }
+        if let Some(height) = room.get(&number) {
+            let mut format = plain.clone();
+            format.valign = ui::Align::TOP;
+            if revealed == Some(number) {
+                format.color = look.faint();
+                format.line_height = Some(height + SPELLED);
+            } else {
+                format.color = Color32::TRANSPARENT;
+                format.font_id.size = HIDDEN;
+                format.line_height = Some(height + 8.0);
+            }
+            job.append(line, 0.0, format);
+            continue;
         }
         let mut styles = styles(line);
         // The first line names the note, and looks like it.
@@ -285,7 +337,26 @@ struct Cache {
     dark: bool,
     scale: f32,
     revealed: Option<usize>,
+    frames: Vec<Frame>,
+    width: f32,
     job: Option<LayoutJob>,
+}
+
+/// What surrounds the text of a note.
+pub struct Around<'a> {
+    /// The least height the field takes.
+    pub height: f32,
+    /// The names links can point to.
+    pub names: &'a [String],
+    /// The folder the note is in, where its pictures are looked for.
+    pub dir: &'a Path,
+}
+
+/// The text as it has just been drawn.
+struct Laid<'a> {
+    galley: &'a ui::Galley,
+    origin: ui::Pos2,
+    revealed: Option<usize>,
 }
 
 /// The editor of one note.
@@ -299,6 +370,7 @@ pub struct Editor {
     list: Option<ui::Rect>,
     /// The press now held began on a link that was drawn as one.
     pressed_rendered: bool,
+    pub pictures: Pictures,
 }
 
 /// What happened in the editor this frame.
@@ -308,6 +380,8 @@ pub struct Edited {
     pub lost_focus: bool,
     /// A link that was clicked.
     pub follow: Option<Target>,
+    /// A picture pasted from the clipboard.
+    pub pasted: Option<Arc<ui::ColorImage>>,
 }
 
 /// The list of names to draw under a link being typed, from character `start` to `cursor`.
@@ -365,6 +439,21 @@ fn selection(ui: &Ui, id: Id) -> Option<(usize, usize)> {
     let range = TextEditState::load(ui.ctx(), id)?.cursor.char_range()?;
     let [a, b] = range.sorted_cursors();
     Some((a.index.0, b.index.0))
+}
+
+/// Where the cursor of the editor `id` is, if it has been anywhere.
+pub fn cursor(ctx: &ui::Context, id: Id) -> Option<usize> {
+    let range = TextEditState::load(ctx, id)?.cursor.char_range()?;
+    Some(range.primary.index.0)
+}
+
+/// Puts the cursor at character `at`.
+pub fn place(ctx: &ui::Context, id: Id, at: usize) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+    state.store(ctx, id);
 }
 
 /// Places the cursor, or a selection, and keeps the keyboard in the editor.
@@ -510,6 +599,75 @@ impl Editor {
         true
     }
 
+    /// The pictures of `text`, a note in `dir`.
+    fn frames(&mut self, ctx: &ui::Context, text: &str, dir: &Path) -> Vec<Frame> {
+        self.pictures.receive(ctx);
+        if text.len() > STYLE_LIMIT || !text.contains("![") {
+            return Vec::new();
+        }
+        text.split('\n')
+            .enumerate()
+            .filter_map(|(line, words)| {
+                let file = attach::file(dir, attach::picture(words)?)?;
+                let size = match self.pictures.get(ctx, &file) {
+                    Ok(texture) => Some(texture.size()),
+                    Err(true) => None,
+                    // A picture that cannot be shown stays as the text it is.
+                    Err(false) => return None,
+                };
+                Some(Frame { line, file, size })
+            })
+            .collect()
+    }
+
+    fn paint_pictures(&mut self, ui: &Ui, look: &Look, frames: &[Frame], text: &str, laid: Laid) {
+        let Laid {
+            galley,
+            origin,
+            revealed,
+        } = laid;
+        let mut start = 0;
+        let mut lines = text.split('\n').enumerate();
+        for frame in frames {
+            // The character each picture's line starts at.
+            for (number, words) in lines.by_ref() {
+                if number == frame.line {
+                    break;
+                }
+                start += words.chars().count() + 1;
+            }
+            let here = galley
+                .pos_from_cursor(CCursor::new(start))
+                .translate(origin.to_vec2());
+            let below = if revealed == Some(frame.line) {
+                SPELLED
+            } else {
+                4.0
+            };
+            let size = frame.fit(galley.job.wrap.max_width);
+            let rect = ui::Rect::from_min_size(ui::pos2(origin.x, here.top() + below), size);
+            start += text
+                .split('\n')
+                .nth(frame.line)
+                .map_or(0, |l| l.chars().count())
+                + 1;
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            match self.pictures.get(ui.ctx(), &frame.file) {
+                Ok(texture) => {
+                    ui::Image::new((texture.id(), size))
+                        .corner_radius(10)
+                        .paint_at(ui, rect);
+                }
+                Err(_) => {
+                    let fill = look.color(look.palette.surface_sunken);
+                    ui.painter().rect_filled(rect, 10.0, fill);
+                }
+            }
+        }
+    }
+
     /// Draws the text of the note `id` and takes what is typed.
     pub fn show(
         &mut self,
@@ -517,10 +675,21 @@ impl Editor {
         look: &Look,
         id: Id,
         text: &mut String,
-        height: f32,
-        names: &[String],
+        around: Around,
     ) -> Edited {
+        let Around { height, names, dir } = around;
         let mut edited = Edited::default();
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.input_mut(|i| {
+                i.events.retain(|event| match event {
+                    ui::Event::PasteImage(image) => {
+                        edited.pasted = Some(image.clone());
+                        false
+                    }
+                    _ => true,
+                });
+            });
+        }
         // The list of names takes its keys before anything else sees them.
         let (offered, completed) = self.completion(ui, id, text, names);
         edited.changed |= completed;
@@ -547,6 +716,7 @@ impl Editor {
                 .map(|range| edit::line_of(text, range.primary.index.0))
         };
         let revealed = written(ui, text);
+        let frames = self.frames(ui.ctx(), text, dir);
         let cache = &mut self.cache;
         let dark = look.mode.is_dark();
         let scale = look.system.text_scale;
@@ -556,6 +726,8 @@ impl Editor {
                 || cache.dark != dark
                 || cache.scale != scale
                 || cache.revealed != revealed
+                || cache.width != width
+                || cache.frames != frames
                 || cache.text != text
             {
                 *cache = Cache {
@@ -563,7 +735,14 @@ impl Editor {
                     dark,
                     scale,
                     revealed,
-                    job: Some(job(text, look, revealed)),
+                    width,
+                    frames: frames.clone(),
+                    job: Some(job(
+                        text,
+                        look,
+                        revealed,
+                        &frames.iter().map(|f| (f.line, f.fit(width).y)).collect(),
+                    )),
                 };
             }
             let mut job = cache.job.clone().unwrap_or_default();
@@ -583,6 +762,15 @@ impl Editor {
         edited.lost_focus = output.response.lost_focus();
 
         paint_signs(ui, look, text, &output.galley, output.galley_pos);
+        // Typing may have moved the lines since the frames were found; the next frame finds them.
+        if !output.response.changed() {
+            let laid = Laid {
+                galley: &output.galley,
+                origin: output.galley_pos,
+                revealed,
+            };
+            self.paint_pictures(ui, look, &frames, text, laid);
+        }
         if written(ui, text) != revealed {
             ui.ctx().request_repaint();
         }
@@ -703,7 +891,7 @@ mod tests {
     }
 
     fn sections(text: &str) -> Vec<(String, f32, bool)> {
-        let job = job(text, &look(), None);
+        let job = job(text, &look(), None, &HashMap::new());
         job.sections
             .iter()
             .map(|s| {
@@ -723,8 +911,8 @@ mod tests {
             "**",
             "a\n\n\nb",
         ] {
-            assert_eq!(job(text, &look(), None).text, text);
-            assert_eq!(job(text, &look(), Some(0)).text, text);
+            assert_eq!(job(text, &look(), None, &HashMap::new()).text, text);
+            assert_eq!(job(text, &look(), Some(0), &HashMap::new()).text, text);
         }
     }
 
@@ -732,7 +920,7 @@ mod tests {
     fn signs_take_no_room_away_from_the_line_being_written() {
         let text = "a\n**b** c\n- [x] d\n> e";
         let size = |line: Option<usize>, part: &str| {
-            let job = job(text, &look(), line);
+            let job = job(text, &look(), line, &HashMap::new());
             job.sections
                 .iter()
                 .find(|s| job.text[s.byte_range.start.0..s.byte_range.end.0] == *part)

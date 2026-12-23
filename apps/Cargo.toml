@@ -40,6 +40,7 @@ mapas-core = { path = "mapas/crates/mapas-core" }
 egui = "0.37"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui_system_font_provider = "0.37"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # Drives a window in tests, without a display. From the same commit as the patch below.
 egui_kittest = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
 # The Nodalia Design Language for Nodalia UI. This is the newest commit of its egui 0.37 line.

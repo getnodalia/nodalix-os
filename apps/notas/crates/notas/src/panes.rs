@@ -7,6 +7,7 @@ use nodalix_nui::ui::{self, pos2, vec2, Align2, CornerRadius, Rect, Sense, Ui, U
 use nodalix_nui::{widgets, window, Shell};
 
 use crate::app::{Command, Notes, Row, Shelf};
+use crate::editor::Around;
 use crate::i18n::tr;
 
 const SIDEBAR: f32 = 196.0;
@@ -252,6 +253,7 @@ impl Notes {
         }
         let id = self.editor_id();
         let stamp = self.stamp().unwrap_or_default();
+        let dir = self.note_dir();
         let now = ui.input(|i| i.time);
         let fade = if shell.look.system.reduced_motion {
             1.0
@@ -292,14 +294,16 @@ impl Notes {
                         } else {
                             120.0
                         };
-                        edited = Some(self.editor.show(
-                            ui,
-                            &shell.look,
-                            id,
-                            &mut self.text,
+                        let around = Around {
                             height,
-                            &self.names,
-                        ));
+                            names: &self.names,
+                            dir: &dir,
+                        };
+                        edited =
+                            Some(
+                                self.editor
+                                    .show(ui, &shell.look, id, &mut self.text, around),
+                            );
                         let rest = ui.allocate_response(vec2(column, 48.0), Sense::click());
                         below = rest.clicked();
                         linked = backlinks(ui, &shell.look, &self.backlinks);
@@ -319,6 +323,9 @@ impl Notes {
             }
             if edited.lost_focus {
                 self.flush();
+            }
+            if let Some(image) = edited.pasted {
+                self.paste_picture(ui.ctx(), &image);
             }
             if let Some(target) = edited.follow {
                 self.follow(shell, &target);

@@ -321,3 +321,61 @@ fn links_follow_a_note_that_is_renamed() {
     );
     assert_eq!(folder.read("New name.md"), "New name");
 }
+
+/// Where the pictures of a note are kept, in the language the tests run in.
+fn attachments(folder: &Folder) -> PathBuf {
+    let spanish = folder.0.join("adjuntos");
+    if spanish.is_dir() {
+        spanish
+    } else {
+        folder.0.join("attachments")
+    }
+}
+
+#[test]
+fn a_pasted_picture_is_kept_beside_the_note_and_shown() {
+    let folder = Folder::new("paste");
+    let mut harness = window(&folder);
+    press(&mut harness, ui::Modifiers::COMMAND, ui::Key::N);
+    type_text(&mut harness, "Map\n");
+    let image = ui::ColorImage::filled([20, 10], ui::Color32::RED);
+    harness.event(ui::Event::PasteImage(std::sync::Arc::new(image)));
+    until(&mut harness, |s| s.notes.text.contains("![]("));
+    type_text(&mut harness, "after");
+    let text = harness.state().notes.text.clone();
+    assert!(
+        text.starts_with("Map\n![](") && text.ends_with(".png)\nafter"),
+        "{text:?}"
+    );
+    let kept: Vec<_> = std::fs::read_dir(attachments(&folder))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(image::open(kept[0].path()).unwrap().width(), 20);
+    // The pictures' folder is not a notebook.
+    until(&mut harness, |s| s.notes.folders.is_empty());
+}
+
+#[test]
+fn a_picture_added_from_a_file_moves_with_its_note() {
+    let folder = Folder::new("drop");
+    folder.write("Trip.md", "Trip\n");
+    std::fs::create_dir(folder.0.join("Archive")).unwrap();
+    let outside = Folder::new("drop-source");
+    let picture = outside.0.join("Old town.png");
+    image::RgbaImage::new(8, 8).save(&picture).unwrap();
+    let mut harness = window(&folder);
+    let state = harness.state_mut();
+    let shell = state.shell.as_mut().unwrap();
+    state.notes.add_pictures(shell, &[picture]);
+    settle(&mut harness);
+    assert!(attachments(&folder).join("Old-town.png").is_file());
+    let state = harness.state_mut();
+    let shell = state.shell.as_mut().unwrap();
+    state.notes.move_to(shell, &folder.0.join("Archive"));
+    settle(&mut harness);
+    let moved = folder.read("Archive/Trip.md");
+    let address = notas_core::attach::picture(moved.lines().nth(1).unwrap()).unwrap();
+    assert!(folder.0.join("Archive").join(address).is_file());
+}
