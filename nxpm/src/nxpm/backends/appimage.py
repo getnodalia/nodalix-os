@@ -221,7 +221,6 @@ class AppImageBackend:
             version=str(record.get("version") or ""),
             kind="app",
             installed=True,
-            update=bool(describe_channel(str(record.get("update_info") or ""))),
             risk="medium" if record.get("origin") == "deb" else "low",
         )
 
