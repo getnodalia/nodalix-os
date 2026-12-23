@@ -4,6 +4,7 @@ use nodalix_base::dates;
 use nodalix_nui::theme::Look;
 use nodalix_nui::ui::{self, pos2, vec2, CornerRadius, Rect, Role, Sense, Ui, WidgetInfo};
 use tienda_core::model::{App, Block, Info, Source};
+use tienda_core::permissions::Permission;
 
 use crate::app::Command;
 use crate::cards::{self, Act, Cards};
@@ -13,7 +14,13 @@ use crate::i18n::tr;
 const COLUMN: f32 = 760.0;
 const SHOT: f32 = 240.0;
 
-pub fn show(ui: &mut Ui, cards: &mut Cards, app: &App, mut ask: impl FnMut(String)) {
+pub fn show(
+    ui: &mut Ui,
+    cards: &mut Cards,
+    app: &App,
+    permissions: Option<&[Permission]>,
+    mut ask: impl FnMut(String),
+) {
     ui::ScrollArea::vertical()
         .id_salt(("detail", app.id.as_str()))
         .auto_shrink(false)
@@ -24,13 +31,19 @@ pub fn show(ui: &mut Ui, cards: &mut Cards, app: &App, mut ask: impl FnMut(Strin
                 ui.add_space(((room - width) / 2.0).max(0.0));
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    body(ui, cards, app, &mut ask);
+                    body(ui, cards, app, permissions, &mut ask);
                 });
             });
         });
 }
 
-fn body(ui: &mut Ui, cards: &mut Cards, app: &App, ask: &mut dyn FnMut(String)) {
+fn body(
+    ui: &mut Ui,
+    cards: &mut Cards,
+    app: &App,
+    permissions: Option<&[Permission]>,
+    ask: &mut dyn FnMut(String),
+) {
     let look = cards.look;
     head(ui, cards, app);
     if !app.note.is_empty() {
@@ -71,10 +84,61 @@ fn body(ui: &mut Ui, cards: &mut Cards, app: &App, ask: &mut dyn FnMut(String)) 
         heading(ui, cards, &title);
         blocks(ui, cards, &release.notes);
     }
+    if let Some(permissions) = permissions {
+        ui.add_space(18.0);
+        heading(ui, cards, tr("What it can access"));
+        access(ui, cards, permissions);
+    }
     ui.add_space(18.0);
     heading(ui, cards, tr("Details"));
     details(ui, cards, app, info);
     ui.add_space(12.0);
+}
+
+/// What a Flatpak may reach, in plain words.
+fn access(ui: &mut Ui, cards: &Cards, permissions: &[Permission]) {
+    let look = cards.look;
+    if permissions.is_empty() {
+        let text = tr("Only its own files, and what you open with it.");
+        ui.add(ui::Label::new(ui::RichText::new(text).color(look.ink())).wrap());
+        return;
+    }
+    for permission in permissions {
+        let text = match permission {
+            Permission::Unrestricted => {
+                tr("Everything: it can run programs outside its sandbox").into()
+            }
+            Permission::AllFiles => tr("All the files on this computer").into(),
+            Permission::HomeFiles => tr("All your files").into(),
+            Permission::Folders(folders) => {
+                let names: Vec<&str> = folders.iter().map(|f| folder_name(f)).collect();
+                tr("Some folders: {folders}").replace("{folders}", &names.join(", "))
+            }
+            Permission::Devices => tr("Your devices, including the camera and microphone").into(),
+            Permission::Network => tr("The network").into(),
+            Permission::OldWindows => {
+                tr("Other windows: it uses the old X11 way of drawing").into()
+            }
+            Permission::SystemServices => tr("Services of the system").into(),
+        };
+        ui.horizontal_top(|ui| {
+            ui.label(ui::RichText::new("•").color(look.quiet()));
+            ui.add(ui::Label::new(ui::RichText::new(text).color(look.ink())).wrap());
+        });
+    }
+}
+
+/// The person's own folders by the name they know them by; any other as it is written.
+fn folder_name(folder: &str) -> &str {
+    match folder {
+        "xdg-desktop" => tr("Desktop"),
+        "xdg-documents" => tr("Documents"),
+        "xdg-download" => tr("Downloads"),
+        "xdg-music" => tr("Music"),
+        "xdg-pictures" => tr("Pictures"),
+        "xdg-videos" => tr("Videos"),
+        _ => folder,
+    }
 }
 
 /// A heading flush with the page's text, not inset like those over a list.
@@ -264,20 +328,32 @@ fn details(ui: &mut Ui, cards: &mut Cards, app: &App, info: &Info) {
         });
     }
     if !info.homepage.is_empty() {
-        field(ui, look, tr("Website"), |ui| {
-            let link = ui.add(
-                ui::Label::new(
-                    ui::RichText::new(&info.homepage)
-                        .color(look.color(look.palette.accent_default)),
-                )
+        link(ui, cards, tr("Website"), &info.homepage, &info.homepage);
+    }
+    if !info.donation.is_empty() {
+        link(
+            ui,
+            cards,
+            tr("Support"),
+            tr("Donate to its developer"),
+            &info.donation,
+        );
+    }
+}
+
+/// A detail that opens a web page.
+fn link(ui: &mut Ui, cards: &mut Cards, label: &str, text: &str, address: &str) {
+    let look = cards.look;
+    field(ui, look, label, |ui| {
+        let link = ui.add(
+            ui::Label::new(ui::RichText::new(text).color(look.color(look.palette.accent_default)))
                 .truncate()
                 .sense(Sense::click()),
-            );
-            if link.clicked() {
-                cards.commands.push(Command::Website(info.homepage.clone()));
-            }
-        });
-    }
+        );
+        if link.clicked() {
+            cards.commands.push(Command::Website(address.to_string()));
+        }
+    });
 }
 
 /// A line of the details: what it is in a column of its own, then what there is to say.

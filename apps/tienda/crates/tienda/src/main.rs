@@ -8,6 +8,7 @@ mod home;
 mod i18n;
 mod nxpm;
 mod pictures;
+mod search_provider;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -16,11 +17,12 @@ use std::process::ExitCode;
 
 use nodalix_nui::Spec;
 
-/// Not yet `os.nodalix.Store`: the current Store stays installed until this one does all it
-/// does, and two apps cannot answer to one name.
-const APP_ID: &str = "os.nodalix.Tienda";
+const APP_ID: &str = "os.nodalix.Store";
 
 fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--search-provider") {
+        return search_provider::run();
+    }
     nodalix_nui::run(
         Spec {
             app_id: APP_ID,

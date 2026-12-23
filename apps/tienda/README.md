@@ -26,12 +26,24 @@ official packages together (`UpgradeSystem`) and runs Brújula's own updater.
 Flathub is not configured on Nodalix by default: the Store offers to add it for the person's
 account only. Its catalogue is the AppStream file flatpak downloads, read on a thread of its own.
 
-## Not yet
+## Opening things
 
-It runs next to the current Store (`os.nodalix.Store`, a Bazaar fork) under the id
-`os.nodalix.Tienda`, and is not packaged: it takes the current Store's place once it does all
-that one does. Missing for that: reviews and ratings, donation links, permissions of a Flatpak,
-its own icon, and packaging.
+It is `os.nodalix.Store`, the default for `appstream:` and `flatpak+https:` links and for
+`.flatpakref`, `.flatpak` and AppStream files, and it can open AppImages and Debian packages. A
+file or link is always asked about first, naming the host it really comes from.
+
+The overview's search offers apps that are not installed yet: `nodalix-store --search-provider`
+answers it from a small index the Store writes each time it reads its catalogues.
+
+A Flatpak's page lists what it may reach (`flatpak info --show-permissions`, or what its metadata
+asks before it is installed) and where its developer takes donations.
+
+## The previous Store
+
+`nodalix-store` up to 0.7.0 was a fork of Bazaar. This one replaces it under the same package
+name. Not carried over: background updating of Flatpaks (it was off by default; NXPM still says
+when there are updates), Flatpak add-ons, clearing the data of removed apps, favourites with a
+Flathub account, parental controls and download statistics.
 
 `cargo test -p tienda-core -p nodalix-store-app` drives the window without a display, NXPM or a
 network.
@@ -39,7 +51,7 @@ network.
 | Crate | What it is |
 | --- | --- |
 | `tienda-core` | Apps of every source in one shape, Flathub's catalogue, search, web apps |
-| `tienda` | The window, NXPM over D-Bus and the thread that does the slow work |
+| `tienda` | The window, the overview's search, NXPM over D-Bus and the thread that does the slow work |
 
 The icons in `data/icons/` are the suite's own, resized from the Nodalia website. Those of other
 makers' apps are in `nxpm/share/app-icons/`, taken from each app's own package.

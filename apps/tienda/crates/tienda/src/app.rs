@@ -1,8 +1,8 @@
 //! The window: where to look on the left, the apps on the right, and everything that changes
 //! one of them.
 
-use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use nodalix_nui::dialogs::{sheet, Answer as Reply, Dialog, Dialogs};
@@ -13,14 +13,17 @@ use nodalix_nui::ui::{
 use nodalix_nui::widgets::{self, MenuLine};
 use nodalix_nui::{accel, window, Screen, Shell};
 use tienda_core::catalog::{self, Catalog, Row};
+use tienda_core::links::{self, Link};
 use tienda_core::model::{App, Category, Source};
-use tienda_core::webapps;
+use tienda_core::permissions::Permission;
+use tienda_core::{appstream, webapps};
 
 use crate::cards::{self, Cards};
 use crate::detail;
 use crate::home;
 use crate::i18n::{tr, SECTIONS};
 use crate::pictures::Pictures;
+use crate::search_provider;
 use crate::service::{self, Change, Event, Job, Service, BRUJULA, SYSTEM};
 
 /// Width of the sidebar.
@@ -42,6 +45,8 @@ const IMPORTABLE: &[&str] = &[
 const TOOLS_JSON: &str = include_str!("../../../../../nxpm/share/tools.json");
 /// How long a page takes to appear.
 const ARRIVE: f64 = 0.16;
+/// Far more than any app's description of itself.
+const METAINFO_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Page {
@@ -132,6 +137,10 @@ pub struct Store {
     pub flathub: Flathub,
     /// Changes under way, by app id.
     pub busy: HashMap<String, Progress>,
+    /// What each Flatpak whose page was opened may reach.
+    permissions: HashMap<String, Vec<Permission>>,
+    /// The ids flatpak has been asked about.
+    asked_permissions: HashSet<String>,
     /// Changes waiting for the one under way: NXPM makes one at a time.
     queue: VecDeque<(String, Change)>,
     pub checking: bool,
@@ -204,6 +213,8 @@ impl Store {
             pictures: Pictures::default(),
             viewer: None,
             toast: None,
+            permissions: HashMap::new(),
+            asked_permissions: HashSet::new(),
             dialogs: Dialogs::default(),
             asked: String::new(),
             data,
@@ -227,10 +238,39 @@ impl Store {
             self.updates.clone(),
         );
         if let Some(wanted) = self.wanted.clone() {
-            if let Some(app) = self.catalog.by_app_id(&wanted) {
+            if let Some(app) = self.find(&wanted) {
                 self.detail = Some((app.id.clone(), wanted));
                 self.wanted = None;
             }
+        }
+    }
+
+    /// An app by the Store's id or by its AppStream id.
+    fn find(&self, id: &str) -> Option<&App> {
+        self.catalog.get(id).or_else(|| self.catalog.by_app_id(id))
+    }
+
+    /// Opens the page of an app, now or once its catalogue has been read.
+    fn show_app(&mut self, id: String) {
+        self.query.clear();
+        match self.find(&id) {
+            Some(app) => self.detail = Some((app.id.clone(), id)),
+            None => self.wanted = Some(id),
+        }
+    }
+
+    /// Leaves the overview's search what it can offer.
+    fn write_index(&self) {
+        (self.send)(Job::Index(search_provider::index(&self.catalog)));
+    }
+
+    /// Asks once what the Flatpak on show may reach.
+    fn ask_permissions(&mut self, app: &App) {
+        if app.source() == Source::Flatpak && self.asked_permissions.insert(app.id.clone()) {
+            (self.send)(Job::Permissions {
+                id: app.id.clone(),
+                installed: app.installed,
+            });
         }
     }
 
@@ -297,10 +337,13 @@ impl Store {
         match id {
             SYSTEM => tr("System").to_string(),
             BRUJULA => "Brújula".to_string(),
-            _ if id.starts_with(service::IMPORT) => std::path::Path::new(id)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            _ if [service::IMPORT, service::REF, service::BUNDLE]
+                .iter()
+                .any(|prefix| id.starts_with(prefix)) =>
+            {
+                let name = id.rsplit('/').next().unwrap_or(id);
+                name.strip_suffix(".flatpakref").unwrap_or(name).to_string()
+            }
             _ => self
                 .catalog
                 .get(id)
@@ -311,6 +354,9 @@ impl Store {
     fn finished(&mut self, ctx: &ui::Context, id: String, error: Option<String>) {
         let name = self.name_of(&id);
         let done = self.busy.remove(&id);
+        // What is installed has what it was given, not what the catalogue says it would ask.
+        self.permissions.remove(&id);
+        self.asked_permissions.remove(&id);
         if let Some((next, change)) = self.queue.pop_front() {
             self.start(next, change);
         }
@@ -353,6 +399,7 @@ impl Store {
                 self.catalog.set_flathub(components, icons);
                 self.flathub = Flathub::Ready;
                 self.refresh_catalog();
+                self.write_index();
             }
             Event::NoFlathub => self.flathub = Flathub::Missing,
             Event::State { listed, installed } => {
@@ -360,6 +407,7 @@ impl Store {
                 self.installed = installed;
                 self.loaded = true;
                 self.refresh_catalog();
+                self.write_index();
             }
             Event::CheckFailed => {
                 self.checking = false;
@@ -391,6 +439,11 @@ impl Store {
             }
             Event::Finished { id, error } => self.finished(ctx, id, error),
             Event::Picture(address, picture) => self.pictures.arrived(ctx, address, picture),
+            Event::Permissions(id, found) => {
+                if let Some(found) = found {
+                    self.permissions.insert(id, found);
+                }
+            }
             Event::Trouble(error) => self.trouble = Some(error),
         }
     }
@@ -619,6 +672,85 @@ impl Store {
         }
     }
 
+    /// Asks before an app a web page offers is installed, saying who is really asked for it.
+    fn ask_remote_ref(&mut self, address: &str) {
+        let Some(host) = links::host(address) else {
+            return;
+        };
+        let name = address.rsplit('/').next().unwrap_or(address);
+        let name = name.strip_suffix(".flatpakref").unwrap_or(name).to_string();
+        let body = tr("It is downloaded from {host} and added only for your account. Only install from sites you trust.")
+            .replace("{host}", host);
+        self.ask_flatpak(format!("{}{address}", service::REF), &name, body);
+    }
+
+    /// Asks before a `.flatpakref` file is installed, saying where the app really comes from.
+    fn ask_ref_file(&mut self, path: &Path) {
+        let found = read_small(path, links::REF_LIMIT).and_then(|text| links::flatpak_ref(&text));
+        let Some(found) = found else {
+            self.cannot_open(path);
+            return;
+        };
+        let name = if found.title.is_empty() {
+            &found.name
+        } else {
+            &found.title
+        };
+        let from = links::host(&found.url).unwrap_or(&found.url);
+        let body = tr("It is downloaded from {host} and added only for your account. Only install from sites you trust.")
+            .replace("{host}", from);
+        let name = name.clone();
+        self.ask_flatpak(format!("{}{}", service::REF, path.display()), &name, body);
+    }
+
+    fn ask_bundle(&mut self, path: &Path) {
+        let name = path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let body = tr("Nobody has checked a file like this one. It is added only for your account; only install it if you trust where it came from.");
+        self.ask_flatpak(
+            format!("{}{}", service::BUNDLE, path.display()),
+            &name,
+            body.into(),
+        );
+    }
+
+    fn ask_flatpak(&mut self, id: String, name: &str, body: String) {
+        self.asked = id;
+        self.dialogs.present(Dialog::Confirm {
+            heading: tr("Install {name}?").replace("{name}", name),
+            body,
+            accept: tr("Install").into(),
+            ask: Ask::Import,
+        });
+    }
+
+    /// Shows the app a description file is about.
+    fn show_metainfo(&mut self, path: &Path) {
+        let id = read_small(path, METAINFO_LIMIT)
+            .map(|text| appstream::parse(text.as_bytes(), ""))
+            .and_then(|found| found.into_iter().next())
+            .map(|component| component.id);
+        match id {
+            Some(id) if !id.is_empty() => {
+                self.show_app(id.trim_end_matches(".desktop").to_string());
+            }
+            _ => self.cannot_open(path),
+        }
+    }
+
+    fn cannot_open(&mut self, path: &Path) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.dialogs.notice(
+            tr("Couldn't open {name}").replace("{name}", &name),
+            tr("The file is not what its name says, or it cannot be read."),
+        );
+    }
+
     /// Asks before a file of the person's is added to their apps.
     pub fn ask_import(&mut self, path: &std::path::Path) {
         let name = path
@@ -740,6 +872,9 @@ impl Store {
         let ui = &mut child;
         self.arrive(ui, look);
         let app = self.current_app().cloned();
+        if let Some(app) = &app {
+            self.ask_permissions(app);
+        }
         let mut cards = Cards {
             look,
             pictures: &mut self.pictures,
@@ -750,7 +885,8 @@ impl Store {
         };
         if let Some(app) = app {
             let ask = |address: String| (self.send)(Job::Picture(address));
-            detail::show(ui, &mut cards, &app, ask);
+            let permissions = self.permissions.get(&app.id).map(Vec::as_slice);
+            detail::show(ui, &mut cards, &app, permissions, ask);
         } else if !self.query.trim().is_empty() {
             let found = self.catalog.search(&self.query);
             cards.list(
@@ -993,15 +1129,18 @@ impl Screen for Store {
 
     fn open(&mut self, arguments: &[String], _shell: &mut Shell) {
         for argument in arguments {
-            if service::import_kind(argument).is_some() {
-                self.ask_import(std::path::Path::new(argument));
-            }
-            if let Some(named) = argument.strip_prefix("appstream:") {
-                let named = named.trim_start_matches('/').trim_end_matches(".desktop");
-                match self.catalog.by_app_id(named) {
-                    Some(app) => self.detail = Some((app.id.clone(), named.to_string())),
-                    None => self.wanted = Some(named.to_string()),
+            match links::parse(argument) {
+                Some(Link::App(id) | Link::Store(id)) => self.show_app(id),
+                Some(Link::Search(words)) => {
+                    self.detail = None;
+                    self.query = words;
                 }
+                Some(Link::RemoteRef(address)) => self.ask_remote_ref(&address),
+                Some(Link::RefFile(path)) => self.ask_ref_file(&path),
+                Some(Link::Bundle(path)) => self.ask_bundle(&path),
+                Some(Link::Metainfo(path)) => self.show_metainfo(&path),
+                Some(Link::Import(path)) => self.ask_import(&path),
+                None => {}
             }
         }
     }
@@ -1017,6 +1156,18 @@ impl Screen for Store {
     fn title(&self) -> String {
         tr("Store").to_string()
     }
+}
+
+/// A file of text no bigger than `limit`; anything else is not what it claims to be.
+fn read_small(path: &Path, limit: u64) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= limit).then_some(text)
 }
 
 /// The catalogue installed with the system, or the one built into the app.

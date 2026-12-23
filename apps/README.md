@@ -22,7 +22,7 @@ the Text Editor are on it already, and the new Store was written on it.
 | Notes | `notas/` | GNOME Notes |
 | Weather | `tiempo/` | GNOME Weather |
 | Maps | `mapas/` | GNOME Maps |
-| Store (not packaged yet) | `tienda/` | the Bazaar-based Store |
+| Store | `tienda/` | the Bazaar-based Store |
 
 `crates/nodalix-ui` is what the GTK apps share and `crates/nodalix-nui` what the Nodalia UI apps
 share (window, theme, dialogs, portals, printing); `crates/nodalix-base` is the part both use, with

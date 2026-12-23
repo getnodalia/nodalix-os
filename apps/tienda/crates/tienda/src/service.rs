@@ -13,6 +13,7 @@ use nodalix_nui::worker::{teller, Teller, Worker};
 use nodalix_online::{Client, Rules};
 use tienda_core::appstream::{self, Component};
 use tienda_core::catalog::Row;
+use tienda_core::permissions::{self, Permission};
 use tienda_core::{flathub, webapps};
 
 use crate::i18n::tr;
@@ -54,6 +55,13 @@ pub enum Job {
     },
     RemoveWeb(String),
     Picture(String),
+    /// What the Flatpak of this id may reach.
+    Permissions {
+        id: String,
+        installed: bool,
+    },
+    /// Leaves the overview's search what it can offer.
+    Index(String),
 }
 
 /// A picture ready to be drawn.
@@ -86,6 +94,8 @@ pub enum Event {
         error: Option<String>,
     },
     Picture(String, Option<Rgba>),
+    /// `None` when flatpak could not say.
+    Permissions(String, Option<Vec<Permission>>),
     Trouble(String),
 }
 
@@ -94,6 +104,10 @@ pub const SYSTEM: &str = "system";
 pub const BRUJULA: &str = "brujula-native";
 /// Before the path of a file being added: its change is queued like any other.
 pub const IMPORT: &str = "import:";
+/// Before the file or address of a `.flatpakref`.
+pub const REF: &str = "ref:";
+/// Before the path of a `.flatpak` bundle.
+pub const BUNDLE: &str = "bundle:";
 
 struct State {
     teller: Teller<Event>,
@@ -224,6 +238,27 @@ async fn run(state: Rc<State>, job: Job) {
                 Err(_) => None,
             };
             teller.tell(Event::Picture(address, picture));
+        }
+        Job::Permissions { id, installed } => {
+            let found = match permissions_command(&id, installed) {
+                Some(arguments) => command(&arguments).await.ok(),
+                None => None,
+            };
+            teller.tell(Event::Permissions(
+                id,
+                found.map(|text| permissions::read(&text)),
+            ));
+        }
+        Job::Index(text) => {
+            // Without it the overview offers nothing new, which is no reason to bother anyone.
+            let file = crate::search_provider::path();
+            let written = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, text));
+            if let Err(error) = written {
+                eprintln!("nodalix-store: {}: {error}", file.display());
+            }
         }
     }
 }
@@ -377,6 +412,56 @@ fn system_flatpak<'a>(id: &'a str, change: &Change) -> Option<Vec<&'a str>> {
     ])
 }
 
+/// How flatpak is asked what an app may reach: what it has if it is here, what it would get if not.
+fn permissions_command(id: &str, installed: bool) -> Option<Vec<&str>> {
+    let mut parts = id.strip_prefix("flatpak:")?.splitn(2, ':');
+    let scope = match parts.next()? {
+        "user" => "--user",
+        "system" => "--system",
+        _ => return None,
+    };
+    let reference = parts.next().filter(|r| !r.starts_with('-'))?;
+    Some(if installed {
+        vec!["flatpak", "info", scope, "--show-permissions", reference]
+    } else {
+        vec![
+            "flatpak",
+            "remote-info",
+            scope,
+            "--show-metadata",
+            "flathub",
+            reference,
+        ]
+    })
+}
+
+/// The command that installs a `.flatpakref` or a bundle for the person.
+fn flatpak_file(id: &str) -> Option<Vec<&str>> {
+    let (kind, target) = if let Some(target) = id.strip_prefix(REF) {
+        ("--from", target)
+    } else {
+        ("--bundle", id.strip_prefix(BUNDLE)?)
+    };
+    Some(vec![
+        "flatpak",
+        "install",
+        "--user",
+        "-y",
+        "--noninteractive",
+        kind,
+        target,
+    ])
+}
+
+/// Adds Flathub for the person if it is not there: apps and their runtimes come from it.
+async fn with_flathub() -> Result<(), String> {
+    let remotes = command(&["flatpak", "remotes", "--user", "--columns=name"]).await?;
+    if !flathub::lists_flathub(&remotes) {
+        command(&flathub::setup()[0]).await?;
+    }
+    Ok(())
+}
+
 /// How a file the person chose is added: the kind NXPM imports it as.
 pub fn import_kind(path: &str) -> Option<&'static str> {
     let lower = path.to_lowercase();
@@ -396,6 +481,15 @@ async fn change_app(state: &State, id: &str, change: Change) -> Result<(), Strin
         let nxpm = state.nxpm.as_ref().ok_or("NXPM")?;
         return follow(teller, nxpm, id, "Import", Some((kind, path).to_variant())).await;
     }
+    if let Some(arguments) = flatpak_file(id) {
+        teller.tell(Event::Progress {
+            id: id.to_string(),
+            progress: -1.0,
+            message: String::new(),
+        });
+        with_flathub().await?;
+        return command(&arguments).await.map(drop);
+    }
     if let Some(arguments) = system_flatpak(id, &change) {
         teller.tell(Event::Progress {
             id: id.to_string(),
@@ -406,10 +500,7 @@ async fn change_app(state: &State, id: &str, change: Change) -> Result<(), Strin
     }
     let nxpm = state.nxpm.as_ref().ok_or("NXPM")?;
     if id.starts_with("flatpak:user:") && change == Change::Install {
-        let remotes = command(&["flatpak", "remotes", "--user", "--columns=name"]).await?;
-        if !flathub::lists_flathub(&remotes) {
-            command(&flathub::setup()[0]).await?;
-        }
+        with_flathub().await?;
     }
     let source = id.split(':').next().unwrap_or("");
     let (method, arguments) = match change {
@@ -448,5 +539,33 @@ async fn follow(
             told.replace(Some(now));
         }
         glib::timeout_future(Duration::from_millis(350)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatpak_is_only_given_what_it_expects() {
+        assert_eq!(
+            flatpak_file("ref:/home/a/-x.flatpakref").unwrap().last(),
+            Some(&"/home/a/-x.flatpakref")
+        );
+        assert_eq!(
+            flatpak_file("bundle:/home/a/x.flatpak").unwrap()[5],
+            "--bundle"
+        );
+        assert_eq!(flatpak_file("flatpak:user:app/x"), None);
+        assert_eq!(
+            permissions_command("flatpak:user:app/org.x/x86_64/stable", true).unwrap()[1],
+            "info"
+        );
+        assert_eq!(
+            permissions_command("flatpak:system:app/org.x/x86_64/stable", false).unwrap()[2],
+            "--system"
+        );
+        assert_eq!(permissions_command("flatpak:user:--evil", true), None);
+        assert_eq!(permissions_command("nodalia:letra", true), None);
     }
 }

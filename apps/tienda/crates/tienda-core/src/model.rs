@@ -105,6 +105,8 @@ pub struct Info {
     pub developer: String,
     pub license: String,
     pub homepage: String,
+    /// Where the developer takes donations.
+    pub donation: String,
     pub screenshots: Vec<Shot>,
     pub releases: Vec<Release>,
     pub keywords: Vec<String>,

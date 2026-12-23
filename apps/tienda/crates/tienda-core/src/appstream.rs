@@ -268,10 +268,12 @@ impl<R: BufRead> Parser<R> {
                 }
                 b"project_license" if !empty => component.info.license = p.text(),
                 b"url" if !empty => {
-                    let homepage = attribute(element, "type").as_deref() == Some("homepage");
+                    let kind = attribute(element, "type");
                     let address = p.text();
-                    if homepage {
-                        component.info.homepage = address;
+                    match kind.as_deref() {
+                        Some("homepage") => component.info.homepage = address,
+                        Some("donation") => component.info.donation = address,
+                        _ => {}
                     }
                 }
                 b"bundle" if !empty => {
@@ -423,6 +425,7 @@ mod tests {
     <project_license>GPL-3.0-or-later</project_license>
     <url type="bugtracker">https://bugs.example</url>
     <url type="homepage">https://example.org</url>
+    <url type="donation">https://example.org/give</url>
     <screenshots>
       <screenshot type="default">
         <image type="source" width="1920">https://img.example/full.png</image>
@@ -462,6 +465,7 @@ mod tests {
         assert_eq!(paint.icon, "org.example.Paint.png");
         assert_eq!(paint.categories, vec![Category::Graphics]);
         assert_eq!(paint.info.homepage, "https://example.org");
+        assert_eq!(paint.info.donation, "https://example.org/give");
         assert_eq!(paint.info.screenshots.len(), 1);
         assert_eq!(
             paint.info.screenshots[0].thumbnail,

@@ -11,6 +11,7 @@ use nodalix_nui::{ui, Screen, Shell};
 use tienda_core::appstream::Component;
 use tienda_core::catalog::Row;
 use tienda_core::model::{Category, Info};
+use tienda_core::permissions::Permission;
 use tienda_core::webapps;
 
 use crate::app::{Command, Flathub, Page, Store};
@@ -638,4 +639,123 @@ fn every_shipped_appimage_has_a_group_the_page_knows() {
             assert!(!extra.categories.is_empty(), "{id}");
         }
     }
+}
+
+/// Writes `text` to a file of this name in a folder of the test's own.
+fn file(name: &str, text: &str) -> String {
+    let folder = data();
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(name);
+    std::fs::write(&path, text).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn open(harness: &mut Harness<'static, State>, argument: &str) {
+    let state = harness.state_mut();
+    let shell = state.shell.as_mut().unwrap();
+    state.store.open(&[argument.to_string()], shell);
+    settle(harness);
+}
+
+#[test]
+fn a_flatpakref_says_where_it_comes_from_and_is_installed_only_after_a_yes() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    let path = file(
+        "paint.flatpakref",
+        "[Flatpak Ref]\nName=org.x.Paint\nTitle=Paint\nUrl=https://repo.example/repo\n",
+    );
+    open(&mut harness, &path);
+    assert!(shows(
+        &harness,
+        &tr("Install {name}?").replace("{name}", "Paint")
+    ));
+    assert!(changes(&sent).is_empty());
+    click(&mut harness, tr("Install"));
+    assert_eq!(changes(&sent), [(format!("ref:{path}"), Change::Install)]);
+}
+
+#[test]
+fn a_link_to_install_names_the_host_really_asked() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    open(
+        &mut harness,
+        "flatpak+https://flathub.org@other.example/org.x.Paint.flatpakref",
+    );
+    let body = tr("It is downloaded from {host} and added only for your account. Only install from sites you trust.");
+    assert!(shows(&harness, &body.replace("{host}", "other.example")));
+    assert!(changes(&sent).is_empty());
+}
+
+#[test]
+fn a_file_that_is_not_what_it_says_is_not_installed() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    let path = file("paint.flatpakref", "nothing of the sort");
+    open(&mut harness, &path);
+    let heading = tr("Couldn't open {name}").replace("{name}", "paint.flatpakref");
+    assert!(shows(&harness, &heading));
+    assert!(changes(&sent).is_empty());
+}
+
+#[test]
+fn a_flatpak_page_says_what_the_app_may_reach() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    tell(
+        &mut harness,
+        Event::Flathub(components(), PathBuf::from("/nowhere")),
+    );
+    open(&mut harness, "appstream:org.example.App001");
+    let asked: Vec<String> = sent
+        .borrow()
+        .iter()
+        .filter_map(|job| match job {
+            Job::Permissions {
+                id,
+                installed: false,
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 1, "asked once");
+    tell(
+        &mut harness,
+        Event::Permissions(asked[0].clone(), Some(vec![Permission::AllFiles])),
+    );
+    assert!(shows(&harness, tr("All the files on this computer")));
+}
+
+#[test]
+fn reading_the_catalogues_leaves_the_overview_what_is_not_installed() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    let index = sent
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|job| match job {
+            Job::Index(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("an index");
+    let entries = crate::search_provider::load(&index);
+    assert_eq!(
+        crate::search_provider::find(&entries, &["claude"]),
+        ["vendor:claude"]
+    );
+}
+
+#[test]
+fn a_search_from_the_overview_is_typed_in_and_a_result_opens_its_page() {
+    let (mut harness, _sent) = window();
+    ready(&mut harness);
+    open(&mut harness, "search:claude");
+    assert_eq!(harness.state().store.query, "claude");
+    open(&mut harness, "store:vendor:claude");
+    assert_eq!(
+        harness.state().store.current_app().map(|a| a.id.as_str()),
+        Some("vendor:claude")
+    );
 }

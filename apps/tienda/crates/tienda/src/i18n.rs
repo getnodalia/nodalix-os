@@ -202,6 +202,49 @@ pub const ES: &[(&str, &str)] = &[
     ("Music from YouTube.", "Música de YouTube."),
     ("General", "General"),
     ("Go back", "Volver"),
+    ("Videos", "Vídeos"),
+    ("Pictures", "Imágenes"),
+    ("Music", "Música"),
+    ("Downloads", "Descargas"),
+    ("Documents", "Documentos"),
+    ("Desktop", "Escritorio"),
+    (
+        "It is downloaded from {host} and added only for your account. Only install from sites you trust.",
+        "Se descarga de {host} y se añade solo para tu cuenta. Instala solo desde sitios de confianza.",
+    ),
+    (
+        "Nobody has checked a file like this one. It is added only for your account; only install it if you trust where it came from.",
+        "Nadie ha revisado un archivo como este. Se añade solo para tu cuenta; instálalo solo si confías en su origen.",
+    ),
+    ("Couldn't open {name}", "No se ha podido abrir {name}"),
+    (
+        "The file is not what its name says, or it cannot be read.",
+        "El archivo no es lo que dice su nombre, o no se puede leer.",
+    ),
+    ("What it can access", "A qué puede acceder"),
+    (
+        "Only its own files, and what you open with it.",
+        "Solo a sus propios archivos y a lo que abras con ella.",
+    ),
+    (
+        "Everything: it can run programs outside its sandbox",
+        "A todo: puede ejecutar programas fuera de su espacio aislado",
+    ),
+    ("All the files on this computer", "A todos los archivos del equipo"),
+    ("All your files", "A todos tus archivos"),
+    ("Some folders: {folders}", "A algunas carpetas: {folders}"),
+    (
+        "Your devices, including the camera and microphone",
+        "A tus dispositivos, incluidos la cámara y el micrófono",
+    ),
+    ("The network", "A la red"),
+    (
+        "Other windows: it uses the old X11 way of drawing",
+        "A otras ventanas: usa la forma antigua X11 de dibujar",
+    ),
+    ("Services of the system", "A servicios del sistema"),
+    ("Support", "Apoyo"),
+    ("Donate to its developer", "Donar a su desarrollador"),
 ];
 
 pub fn tr(text: &'static str) -> &'static str {
