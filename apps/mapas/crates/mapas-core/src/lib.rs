@@ -2,5 +2,6 @@
 //! durations are written.
 
 pub mod link;
+pub mod recent;
 pub mod route;
 pub mod words;

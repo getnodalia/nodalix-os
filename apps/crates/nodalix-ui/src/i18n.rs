@@ -31,6 +31,11 @@ pub const COMMON_ES: &[(&str, &str)] = &[
     ("Undo", "Deshacer"),
     ("Redo", "Rehacer"),
     ("Sidebar", "Barra lateral"),
+    ("Print…", "Imprimir…"),
+    ("Can't print", "No se puede imprimir"),
+    ("Command palette", "Paleta de comandos"),
+    ("Search actions…", "Buscar acciones…"),
+    ("No actions found", "No se encontró ninguna acción"),
 ];
 
 /// The Spanish for `text` in `common` or `es`, in that order of preference: the app's own table

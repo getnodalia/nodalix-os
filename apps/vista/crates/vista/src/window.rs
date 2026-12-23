@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ndl::gtk::{self, gdk, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
-use vista_core::{classify, text as core_text, Kind, Playlist};
+use vista_core::{classify, info as core_info, text as core_text, Kind, Playlist};
 
 use crate::card::{self, Details};
 use crate::i18n::tr;
@@ -50,7 +50,12 @@ pub struct VistaWindow {
     generation: Cell<u64>,
     /// The generation that has finished loading.
     loaded: Cell<u64>,
+    /// The timer that turns the pictures, while a slideshow runs.
+    slideshow: RefCell<Option<glib::SourceId>>,
 }
+
+/// How long a slideshow stays on each picture.
+const SLIDE_SECONDS: u32 = 4;
 
 impl VistaWindow {
     pub fn new(app: &gtk::Application) -> Rc<Self> {
@@ -75,6 +80,7 @@ impl VistaWindow {
             current: RefCell::new(Current::None),
             generation: Cell::new(0),
             loaded: Cell::new(0),
+            slideshow: RefCell::new(None),
         });
         this.build();
         this
@@ -112,6 +118,16 @@ impl VistaWindow {
             tr("Open with…"),
             "win.open-with",
             "document-send-symbolic",
+        ));
+        file.append_item(&ndl::menu_item(
+            tr("Print…"),
+            "win.print",
+            "printer-symbolic",
+        ));
+        file.append_item(&ndl::menu_item(
+            tr("Information"),
+            "win.info",
+            "help-about-symbolic",
         ));
         file.append_item(&ndl::menu_item(
             tr("Show in folder"),
@@ -153,6 +169,11 @@ impl VistaWindow {
         menu.append_section(None, &edit);
         menu.append_section(Some(tr("Page")), &page_menu());
         let app = gio::Menu::new();
+        app.append_item(&ndl::menu_item(
+            tr("Slideshow"),
+            "win.slideshow",
+            "media-playback-start-symbolic",
+        ));
         app.append_item(&ndl::menu_item(
             tr("Full screen"),
             "win.fullscreen",
@@ -223,6 +244,15 @@ impl VistaWindow {
         self.action("open", |t| t.open_default());
         self.action("open-with", |t| t.open_with());
         self.action("show-in-folder", |t| t.show_in_folder());
+        self.action("info", |t| t.show_info());
+        self.action("print", |t| t.print());
+        self.action("slideshow", |t| {
+            if t.slideshow.borrow().is_some() {
+                t.stop_slideshow();
+            } else {
+                t.confirm(|t| t.start_slideshow());
+            }
+        });
         self.action("choose", |t| t.choose());
         self.action("fullscreen", |t| t.toggle_fullscreen());
         self.action("zoom-in", |t| match &*t.current.borrow() {
@@ -309,6 +339,10 @@ impl VistaWindow {
                 gtk::prelude::ActionGroupExt::activate_action(&this.window, action, None);
                 glib::Propagation::Stop
             };
+            // A dialog is up: Escape closes it, not the window, and the arrows are its own.
+            if this.in_dialog() {
+                return glib::Propagation::Proceed;
+            }
             // Words are being typed, in the find bar or a note: the keys are theirs.
             if this.typing() {
                 return if ctrl && matches!(key, gdk::Key::f | gdk::Key::F) {
@@ -329,6 +363,13 @@ impl VistaWindow {
                     run("copy")
                 }
                 gdk::Key::F9 => run("sidebar"),
+                gdk::Key::F5 => run("slideshow"),
+                gdk::Key::i | gdk::Key::I if ctrl => run("info"),
+                gdk::Key::p | gdk::Key::P if ctrl => run("print"),
+                gdk::Key::Escape | gdk::Key::space if this.slideshow.borrow().is_some() => {
+                    this.stop_slideshow();
+                    glib::Propagation::Stop
+                }
                 gdk::Key::Escape => {
                     if this.window.is_fullscreen() {
                         this.window.unfullscreen();
@@ -385,13 +426,120 @@ impl VistaWindow {
     }
 
     fn toggle_fullscreen(&self) {
-        if self.window.is_fullscreen() {
+        if self.slideshow.borrow().is_some() {
+            self.stop_slideshow();
+        } else if self.window.is_fullscreen() {
             self.window.unfullscreen();
             self.set_chrome(true);
         } else {
             self.window.fullscreen();
             self.set_chrome(false);
         }
+    }
+
+    // ----- the slideshow -------------------------------------------------------------------
+
+    /// Shows the pictures one after another, full screen, starting at this one or the next.
+    fn start_slideshow(self: &Rc<Self>) {
+        let on_picture = self.current_path().is_some_and(|p| is_picture(&p));
+        if !on_picture {
+            let moved = self
+                .playlist
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|p| p.advance(is_picture));
+            if !moved {
+                return;
+            }
+            self.show();
+        }
+        self.window.fullscreen();
+        self.set_chrome(false);
+        self.time_slides();
+    }
+
+    /// Starts, or starts over, the wait for the next picture.
+    fn time_slides(self: &Rc<Self>) {
+        let weak = self.weak();
+        let timer = glib::timeout_add_seconds_local(SLIDE_SECONDS, move || {
+            let Some(this) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            // A picture being changed is left on screen.
+            let moved = !this.modified()
+                && this
+                    .playlist
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|p| p.advance(is_picture));
+            if moved {
+                this.show();
+            }
+            glib::ControlFlow::Continue
+        });
+        if let Some(old) = self.slideshow.borrow_mut().replace(timer) {
+            old.remove();
+        }
+    }
+
+    fn stop_slideshow(&self) {
+        if let Some(timer) = self.slideshow.borrow_mut().take() {
+            timer.remove();
+            self.window.unfullscreen();
+            self.set_chrome(true);
+        }
+    }
+
+    fn print(&self) {
+        let Some(name) = self
+            .current_path()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        else {
+            return;
+        };
+        if let Some(view) = self.pdf() {
+            let document = view.document.borrow().clone();
+            crate::print::pdf(&self.window, &name, document);
+        } else if let Some(texture) = self.photo().and_then(|p| p.picture()) {
+            crate::print::picture(&self.window, &name, &texture);
+        }
+    }
+
+    // ----- information ---------------------------------------------------------------------
+
+    fn show_info(&self) {
+        let Some(path) = self.current_path() else {
+            return;
+        };
+        let comma = nodalix_ui::spanish();
+        let mut known = Vec::new();
+        match &*self.current.borrow() {
+            Current::Image(photo) => {
+                let (width, height) = photo.size();
+                let many = core_info::megapixels(width, height, comma)
+                    .map_or_else(String::new, |m| format!(" ({m})"));
+                known.push((tr("Dimensions"), format!("{width} × {height}{many}")));
+            }
+            Current::Pdf(view) => {
+                known.push((tr("Pages"), view.pages().to_string()));
+                let document = view.document.borrow();
+                for (label, value) in [
+                    (tr("Title"), document.title()),
+                    (tr("Author"), document.author()),
+                ] {
+                    if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+                        known.push((label, value.to_string()));
+                    }
+                }
+            }
+            Current::Media(player) => {
+                if let Some(seconds) = player.seconds() {
+                    known.push((tr("Duration"), core_info::duration(seconds)));
+                }
+            }
+            Current::None => {}
+        }
+        crate::info_panel::show(&self.window, path, known);
     }
 
     /// Dropping a file on the window previews it.
@@ -458,6 +606,9 @@ impl VistaWindow {
             .is_some_and(|p| p.step(by));
         if moved {
             self.show();
+            if self.slideshow.borrow().is_some() {
+                self.time_slides();
+            }
         }
     }
 
@@ -476,7 +627,7 @@ impl VistaWindow {
             .map_or((0, 0), Playlist::position);
         self.previous.set_sensitive(at > 1);
         self.next.set_sensitive(at > 0 && at < len);
-        for action in ["open", "open-with", "show-in-folder"] {
+        for action in ["open", "open-with", "show-in-folder", "info", "slideshow"] {
             if let Some(a) = self
                 .window
                 .lookup_action(action)
@@ -514,6 +665,7 @@ impl VistaWindow {
         }
         widget.set_hexpand(true);
         widget.set_vexpand(true);
+        widget.add_css_class("nodalix-appear");
         self.holder.append(widget);
     }
 
@@ -866,6 +1018,11 @@ impl VistaWindow {
         self.update_actions();
     }
 
+    fn in_dialog(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|w| w.ancestor(ndl::Dialog::static_type()).is_some())
+    }
+
     /// True while words are being typed in the find bar or a note.
     fn typing(&self) -> bool {
         if self.photo().is_some_and(|p| p.is_typing()) {
@@ -901,6 +1058,7 @@ impl VistaWindow {
         enable("find", view.is_some());
         enable("sidebar", view.is_some());
         enable("save-as", view.is_some() || photo.is_some());
+        enable("print", view.is_some() || photo.is_some());
         enable("save", self.modified());
         enable(
             "undo",
@@ -1091,4 +1249,10 @@ impl VistaWindow {
             launcher.open_containing_folder(Some(&self.window), gio::Cancellable::NONE, |_| {});
         }
     }
+}
+
+/// Whether a file is a picture, going by its name.
+fn is_picture(path: &Path) -> bool {
+    let (mime, _) = gio::content_type_guess(Some(path), None::<&[u8]>);
+    classify(&mime, false) == Kind::Image
 }

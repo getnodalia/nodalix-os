@@ -107,6 +107,84 @@ pub fn spans(line: &str) -> Vec<Span> {
     out
 }
 
+/// A note as it goes to the printer: Pango markup, with the signs turned into what they mean.
+pub fn printed(text: &str) -> String {
+    text.split('\n')
+        .map(printed_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn printed_line(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let found = spans(line);
+    let indent = chars
+        .iter()
+        .take_while(|c| **c == ' ' || **c == '\t')
+        .count();
+    // What stands in front of the text, and where the text starts.
+    let (lead, from) = if let Some((at, done)) = checkbox(line) {
+        // Squares that every text font has: the ballot boxes are in few.
+        let box_sign = if done { "■ " } else { "□ " };
+        (format!("{}{box_sign}", &line[..indent]), at + 4)
+    } else if chars.starts_with(&['>', ' ']) {
+        ("    ".to_string(), 2)
+    } else if matches!(chars.get(indent), Some('-' | '*')) && chars.get(indent + 1) == Some(&' ') {
+        (format!("{}• ", &line[..indent]), indent + 2)
+    } else {
+        (String::new(), 0)
+    };
+    // The styles of each character that is printed.
+    let styles = |at: usize| -> Vec<Style> {
+        found
+            .iter()
+            .filter(|(a, b, _)| (*a..*b).contains(&at))
+            .map(|s| s.2)
+            .collect()
+    };
+    let mut out = lead;
+    let mut run: (Vec<Style>, String) = (Vec::new(), String::new());
+    for (at, c) in chars.iter().enumerate().skip(from) {
+        let here = styles(at);
+        if here.contains(&Style::Mark) {
+            continue;
+        }
+        if here != run.0 {
+            out.push_str(&tagged(&run.0, &run.1));
+            run = (here, String::new());
+        }
+        match c {
+            '&' => run.1.push_str("&amp;"),
+            '<' => run.1.push_str("&lt;"),
+            '>' => run.1.push_str("&gt;"),
+            c => run.1.push(*c),
+        }
+    }
+    out.push_str(&tagged(&run.0, &run.1));
+    out
+}
+
+/// `text` inside the tags of its styles.
+fn tagged(styles: &[Style], text: &str) -> String {
+    let mut out = text.to_string();
+    if out.is_empty() {
+        return out;
+    }
+    for style in styles {
+        let (open, close) = match style {
+            Style::Heading(1) => (r#"<span size="x-large" weight="bold">"#, "</span>"),
+            Style::Heading(2) => (r#"<span size="large" weight="bold">"#, "</span>"),
+            Style::Heading(_) | Style::Bold => ("<b>", "</b>"),
+            Style::Italic | Style::Quote => ("<i>", "</i>"),
+            Style::Code => ("<tt>", "</tt>"),
+            Style::Done => ("<s>", "</s>"),
+            Style::Mark => continue,
+        };
+        out = format!("{open}{out}{close}");
+    }
+    out
+}
+
 /// What Enter at the end of `line` should do in a list.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Enter {
@@ -172,6 +250,22 @@ mod tests {
         assert_eq!(checkbox("- [y] no"), None);
         assert_eq!(checkbox("-"), None);
         assert_eq!(text_of("- [x] done", Style::Done), [" done"]);
+    }
+
+    #[test]
+    fn a_printed_note_shows_no_signs() {
+        assert_eq!(
+            printed("# Title\n## Part"),
+            "<span size=\"x-large\" weight=\"bold\">Title</span>\n\
+             <span size=\"large\" weight=\"bold\">Part</span>"
+        );
+        assert_eq!(printed("a **b** *c* `d`"), "a <b>b</b> <i>c</i> <tt>d</tt>");
+        assert_eq!(
+            printed("- milk\n  - [ ] eggs\n- [x] bread\n> said"),
+            "• milk\n  □ eggs\n■ <s>bread</s>\n    <i>said</i>"
+        );
+        // What is typed is never read as markup.
+        assert_eq!(printed("a < b & c\n\n"), "a &lt; b &amp; c\n\n");
     }
 
     #[test]

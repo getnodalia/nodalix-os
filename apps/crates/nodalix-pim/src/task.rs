@@ -3,7 +3,7 @@
 use glib::TimeZone;
 
 use crate::date::Date;
-use crate::event::{alarm_of, set_alarm, stamp};
+use crate::event::{alarm_of, set_alarm, stamp, Repeat};
 use crate::ical::{self, Component};
 use crate::recur;
 use crate::when::{instant, wall, When, Zone};
@@ -24,6 +24,8 @@ pub struct Draft {
     /// Minutes after midnight, when it is due at a time and not just on a day.
     pub due_minute: Option<u16>,
     pub flagged: bool,
+    /// Only a reminder with a day can repeat.
+    pub repeat: Repeat,
 }
 
 pub fn read(list: &str, objects: &[String]) -> Vec<Task> {
@@ -102,6 +104,12 @@ impl Task {
             due: due.map(|d| d.0),
             due_minute: due.and_then(|d| d.1),
             flagged: self.flagged(),
+            repeat: Repeat::from_rule(
+                &self
+                    .component
+                    .get("RRULE")
+                    .map_or_else(String::new, |rule| rule.value.clone()),
+            ),
         }
     }
 
@@ -111,8 +119,12 @@ impl Task {
         let mut c = self.component.clone();
         c.set_text("SUMMARY", draft.title.trim());
         c.set_text("DESCRIPTION", draft.notes.trim_end());
-        if draft.due != before.due || draft.due_minute != before.due_minute {
+        let moved = draft.due != before.due || draft.due_minute != before.due_minute;
+        if moved {
             set_due(&mut c, draft, local);
+        }
+        if moved || draft.repeat != before.repeat {
+            set_repeat(&mut c, draft);
         }
         if draft.flagged != before.flagged {
             if draft.flagged {
@@ -210,6 +222,18 @@ fn set_due(c: &mut Component, draft: &Draft, local: &TimeZone) {
     }
 }
 
+fn set_repeat(c: &mut Component, draft: &Draft) {
+    let due = c.get("DUE").cloned();
+    match due.filter(|_| draft.repeat != Repeat::Never) {
+        Some(due) => {
+            c.set("RRULE", "", draft.repeat.rule());
+            // A rule is counted from a start.
+            c.set("DTSTART", &due.params, &due.value);
+        }
+        None => c.remove("RRULE"),
+    }
+}
+
 fn touch(c: &mut Component) {
     let now = stamp(glib::real_time() / 1_000_000);
     c.set("DTSTAMP", "", &now);
@@ -223,6 +247,7 @@ pub fn create(draft: &Draft, local: &TimeZone) -> Component {
     c.set_text("SUMMARY", draft.title.trim());
     c.set_text("DESCRIPTION", draft.notes.trim_end());
     set_due(&mut c, draft, local);
+    set_repeat(&mut c, draft);
     if draft.flagged {
         c.set("PRIORITY", "", "1");
     }
@@ -273,6 +298,65 @@ mod tests {
         assert_eq!(alarm_of(&c), Some(0));
         let back = read("l", &[c.serialize()]).remove(0);
         assert_eq!(back.draft(&madrid()), draft);
+    }
+
+    #[test]
+    fn a_reminder_can_be_made_to_repeat() {
+        let draft = Draft {
+            title: "Bins".into(),
+            due: Some(d(1, 4)),
+            repeat: Repeat::Weekly,
+            ..Draft::default()
+        };
+        let c = create(&draft, &madrid());
+        assert_eq!(c.get("RRULE").unwrap().value, "FREQ=WEEKLY");
+        // A rule is counted from a start.
+        assert_eq!(c.get("DTSTART").unwrap().value, "20270104");
+        let task = read("l", &[c.serialize()]).remove(0);
+        assert_eq!(task.draft(&madrid()), draft);
+
+        let moved = task.edited(
+            &Draft {
+                due: Some(d(1, 6)),
+                ..draft.clone()
+            },
+            &madrid(),
+        );
+        assert_eq!(moved.get("RRULE").unwrap().value, "FREQ=WEEKLY");
+        assert_eq!(moved.get("DTSTART").unwrap().value, "20270106");
+
+        let once = task.edited(
+            &Draft {
+                repeat: Repeat::Never,
+                ..draft.clone()
+            },
+            &madrid(),
+        );
+        assert!(once.get("RRULE").is_none());
+    }
+
+    #[test]
+    fn a_rule_from_elsewhere_is_kept_and_none_stays_without_a_day() {
+        let t = task("SUMMARY:x\nDUE;VALUE=DATE:20270104\nRRULE:FREQ=WEEKLY;BYDAY=MO,FR\n");
+        let mut draft = t.draft(&madrid());
+        draft.title = "y".into();
+        let renamed = t.edited(&draft, &madrid());
+        assert_eq!(
+            renamed.get("RRULE").unwrap().value,
+            "FREQ=WEEKLY;BYDAY=MO,FR"
+        );
+
+        let undated = create(
+            &Draft {
+                title: "x".into(),
+                repeat: Repeat::Daily,
+                ..Draft::default()
+            },
+            &madrid(),
+        );
+        assert!(undated.get("RRULE").is_none());
+        draft.due = None;
+        assert!(t.edited(&draft, &madrid()).get("RRULE").is_none());
     }
 
     #[test]

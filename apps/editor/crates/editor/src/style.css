@@ -21,3 +21,20 @@
 }
 .editor-search { padding: 2px 4px; }
 .editor-count { color: var(--ndl-color-text-secondary); font-size: 9pt; }
+
+/* The strip of tabs under the header. */
+.editor-tabs { padding: 4px 8px; }
+.editor-tab {
+  min-height: 28px;
+  padding: 0 4px;
+  border-radius: var(--ndl-component-control-radius);
+  color: var(--ndl-color-text-secondary);
+}
+.editor-tab:hover { background-color: var(--ndl-color-control-bg-hover); }
+.editor-tab.active {
+  background-color: var(--ndl-color-control-bg);
+  color: var(--ndl-color-text-primary);
+}
+.editor-tab button { min-height: 22px; }
+.editor-tab button.circular { min-width: 20px; min-height: 20px; padding: 0; opacity: 0; }
+.editor-tab:hover button.circular, .editor-tab.active button.circular { opacity: 1; }

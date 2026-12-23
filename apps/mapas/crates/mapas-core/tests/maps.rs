@@ -1,4 +1,5 @@
 use mapas_core::link::{self, Target};
+use mapas_core::recent::remember;
 use mapas_core::route::{self, Mode, Turn};
 use mapas_core::words;
 
@@ -108,4 +109,30 @@ fn distances_and_times_are_short() {
     assert_eq!(words::distance(5000.0, true, false), "3.1 mi");
     assert_eq!(words::duration(29.0), "1 min");
     assert_eq!(words::duration(7500.0), "2 h 05 min");
+}
+
+#[test]
+fn a_route_can_be_taken_away_as_text() {
+    let found = route::parse(ROUTE.as_bytes()).unwrap().unwrap();
+    assert_eq!(
+        words::itinerary("Sol", "Retiro", &found, false, true),
+        "De Sol a Retiro\n1,5 km · 5 min\n\n\
+         1. Sal por Calle Mayor (900 m)\n\
+         2. Gira ligeramente a la derecha en M-30 (400 m)\n\
+         3. En la rotonda, toma la salida 2 hacia Plaza (220 m)\n\
+         4. Has llegado"
+    );
+    assert!(words::itinerary("A", "B", &found, true, false)
+        .starts_with("From A to B\n0.9 mi · 5 min\n\n1. Set off on Calle Mayor (0.6 mi)\n"));
+}
+
+#[test]
+fn the_places_looked_at_lately_come_first_and_once() {
+    let mut recent = vec!["b", "a"];
+    remember(&mut recent, "c", |x, y| x == y, 3);
+    assert_eq!(recent, ["c", "b", "a"]);
+    remember(&mut recent, "a", |x, y| x == y, 3);
+    assert_eq!(recent, ["a", "c", "b"]);
+    remember(&mut recent, "d", |x, y| x == y, 3);
+    assert_eq!(recent, ["d", "a", "c"]);
 }

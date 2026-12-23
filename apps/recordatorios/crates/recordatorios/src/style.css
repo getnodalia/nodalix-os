@@ -54,7 +54,3 @@
 .reminders-add {
   margin: 8px 16px 12px 16px;
 }
-
-.reminders-empty {
-  color: var(--ndl-color-text-secondary);
-}

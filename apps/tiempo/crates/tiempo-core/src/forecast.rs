@@ -128,6 +128,28 @@ impl Moment {
             .unwrap_or_default()
     }
 
+    /// The temperature as the skin takes it, from the damp and the wind (Steadman's apparent
+    /// temperature, as Australia's weather bureau writes it). The air's own without both.
+    pub fn feels_like(&self) -> f64 {
+        let (Some(humidity), Some(wind)) = (self.humidity, self.wind) else {
+            return self.temperature;
+        };
+        let vapour = humidity / 100.0
+            * 6.105
+            * (17.27 * self.temperature / (237.7 + self.temperature)).exp();
+        self.temperature + 0.33 * vapour - 0.70 * wind - 4.0
+    }
+
+    fn as_hour(&self) -> Hour {
+        Hour {
+            time: self.time,
+            temperature: self.temperature,
+            symbol: self.symbol().to_string(),
+            rain: self.short().and_then(|p| p.rain),
+            chance: self.short().and_then(|p| p.chance),
+        }
+    }
+
     fn short(&self) -> Option<&Period> {
         self.next_hour.as_ref().or(self.next_six.as_ref())
     }
@@ -164,6 +186,14 @@ pub struct Day {
     pub chance: Option<f64>,
     pub wind: Option<f64>,
     pub symbol: String,
+}
+
+/// What is about to change in the sky, for the next half day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Precipitation {
+    Starting { time: i64, snow: bool },
+    Stopping { time: i64, snow: bool },
+    Lasting { snow: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,19 +247,56 @@ impl Forecast {
 
     /// The next `count` steps from the one in force at `at`: hourly for the first days.
     pub fn hours(&self, at: i64, count: usize) -> Vec<Hour> {
+        self.ahead(at).take(count).map(Moment::as_hour).collect()
+    }
+
+    /// The steps not yet over at `at` that say what follows them.
+    fn ahead(&self, at: i64) -> impl Iterator<Item = &Moment> {
         let from = self.moments.iter().rposition(|m| m.time <= at).unwrap_or(0);
         self.moments[from..]
             .iter()
-            .filter(|m| m.short().is_some() && at < m.time + m.covers())
-            .take(count)
-            .map(|m| Hour {
-                time: m.time,
-                temperature: m.temperature,
-                symbol: m.symbol().to_string(),
-                rain: m.short().and_then(|p| p.rain),
-                chance: m.short().and_then(|p| p.chance),
-            })
+            .filter(move |m| m.short().is_some() && at < m.time + m.covers())
+    }
+
+    /// The hours left of one of [`Forecast::days`]; six hourly ones further out.
+    pub fn hours_of(&self, zone: &glib::TimeZone, day: &Day, at: i64) -> Vec<Hour> {
+        let date = |time: i64| {
+            let (year, month, day) = glib::DateTime::from_unix_utc(time)
+                .and_then(|d| d.to_timezone(zone))
+                .ok()?
+                .ymd();
+            Some((year, month.unsigned_abs(), day.unsigned_abs()))
+        };
+        let wanted = Some((day.year, day.month, day.day));
+        self.ahead(at)
+            .filter(|m| date(m.time) == wanted)
+            .map(Moment::as_hour)
             .collect()
+    }
+
+    /// Whether rain or snow is about to start or stop, hour by hour, in the next twelve.
+    pub fn precipitation(&self, at: i64) -> Option<Precipitation> {
+        // Less than a tenth of a millimetre is a trace.
+        let water = |m: &Moment| {
+            let next = m.next_hour.as_ref()?;
+            let snow = crate::sky(&next.symbol).sky == crate::Sky::Snow;
+            Some((m.time, next.rain.unwrap_or(0.0) >= 0.1, snow))
+        };
+        let mut hours = self
+            .ahead(at)
+            .take_while(|m| m.time < at + 12 * HOUR)
+            .map_while(water);
+        let (_, wet, snow) = hours.next()?;
+        if wet {
+            Some(match hours.find(|(_, wet, _)| !wet) {
+                Some((time, ..)) => Precipitation::Stopping { time, snow },
+                None => Precipitation::Lasting { snow },
+            })
+        } else {
+            hours
+                .find(|(_, wet, _)| *wet)
+                .map(|(time, _, snow)| Precipitation::Starting { time, snow })
+        }
     }
 
     /// The days of the forecast as they fall in `zone`, from the one of `at` on.

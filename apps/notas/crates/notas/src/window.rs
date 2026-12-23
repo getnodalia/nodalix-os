@@ -9,6 +9,7 @@ use nodalia_gtk as ndl;
 
 use nodalix_ui::{action, background, Debounce, Settings};
 use notas_core::store::{self, Note, Open, Saved};
+use notas_core::{change, markdown};
 
 use crate::i18n::tr;
 use crate::{text, ICON};
@@ -18,6 +19,69 @@ use crate::{text, ICON};
 enum Shelf {
     All,
     Folder(String),
+}
+
+/// What a row of the list shows.
+#[derive(Clone, PartialEq)]
+struct Row {
+    path: PathBuf,
+    title: String,
+    meta: String,
+    pinned: bool,
+}
+
+fn note_rows() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let title = gtk::Label::new(None);
+        title.set_xalign(0.0);
+        title.set_hexpand(true);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.add_css_class("heading");
+        let pin = gtk::Image::from_icon_name("view-pin-symbolic");
+        pin.update_property(&[gtk::accessible::Property::Label(tr("Pinned"))]);
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        top.append(&title);
+        top.append(&pin);
+        let meta = gtk::Label::new(None);
+        meta.set_xalign(0.0);
+        meta.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        meta.set_width_chars(1);
+        meta.add_css_class("notes-meta");
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        lines.append(&top);
+        lines.append(&meta);
+        item.set_child(Some(&lines));
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let (Some(row), Some(lines)) = (
+            item.item().and_downcast::<glib::BoxedAnyObject>(),
+            item.child(),
+        ) else {
+            return;
+        };
+        let row = row.borrow::<Row>();
+        let (Some(top), Some(meta)) = (
+            lines.first_child(),
+            lines.last_child().and_downcast::<gtk::Label>(),
+        ) else {
+            return;
+        };
+        if let Some(title) = top.first_child().and_downcast::<gtk::Label>() {
+            title.set_text(&row.title);
+        }
+        if let Some(pin) = top.last_child() {
+            pin.set_visible(row.pinned);
+        }
+        meta.set_text(&row.meta);
+    });
+    factory
 }
 
 pub struct Window {
@@ -30,9 +94,11 @@ pub struct Window {
     /// The note in the editor.
     open: RefCell<Option<Open>>,
     shelves: gtk::ListBox,
-    list: gtk::ListBox,
+    /// The notes listed: only the rows in view are made, so thousands of notes stay quick.
+    list: gtk::ListView,
+    rows: gio::ListStore,
+    selection: gtk::SingleSelection,
     /// The paths behind the rows of the list, in the same order.
-    listed: RefCell<Vec<PathBuf>>,
     search: gtk::SearchEntry,
     view: gtk::TextView,
     pages: gtk::Stack,
@@ -124,11 +190,15 @@ impl Window {
             shelf: RefCell::new(Shelf::All),
             open: RefCell::new(None),
             shelves: gtk::ListBox::new(),
-            list: gtk::ListBox::new(),
-            listed: RefCell::new(Vec::new()),
+            list: gtk::ListView::new(None::<gtk::NoSelection>, None::<gtk::ListItemFactory>),
+            rows: gio::ListStore::new::<glib::BoxedAnyObject>(),
+            selection: gtk::SingleSelection::new(None::<gio::ListStore>),
             search: gtk::SearchEntry::new(),
             view: text::new(),
-            pages: gtk::Stack::new(),
+            pages: gtk::Stack::builder()
+                .transition_type(gtk::StackTransitionType::Crossfade)
+                .transition_duration(160)
+                .build(),
             title: ndl::WindowTitle::new(tr("Notes"), ""),
             save: Debounce::default(),
             rescan: Debounce::default(),
@@ -161,6 +231,7 @@ impl Window {
                     "win.choose",
                     "folder-open-symbolic",
                 ),
+                (tr("Print…"), "win.print", "printer-symbolic"),
                 (tr("Show in folder"), "win.reveal", "folder-symbolic"),
                 (tr("Refresh"), "win.refresh", "view-refresh-symbolic"),
             ],
@@ -210,22 +281,22 @@ impl Window {
             }
         });
         self.list.add_css_class("notes-list");
-        self.list.set_selection_mode(gtk::SelectionMode::Single);
+        self.selection.set_autoselect(false);
+        self.selection.set_can_unselect(true);
+        self.selection.set_model(Some(&self.rows));
+        self.list.set_model(Some(&self.selection));
+        self.list.set_factory(Some(&note_rows()));
         let weak = Rc::downgrade(self);
-        self.list.connect_row_selected(move |_, row| {
-            let (Some(this), Some(row)) = (weak.upgrade(), row) else {
-                return;
-            };
-            if this.building.get() {
-                return;
-            }
-            let path = usize::try_from(row.index())
-                .ok()
-                .and_then(|i| this.listed.borrow().get(i).cloned());
-            if let Some(path) = path {
-                this.edit(&path);
-            }
-        });
+        self.selection
+            .connect_selected_item_notify(move |selection| {
+                let Some(this) = weak.upgrade() else { return };
+                if this.building.get() {
+                    return;
+                }
+                if let Some(path) = this.listed(selection.selected()) {
+                    this.edit(&path);
+                }
+            });
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_vexpand(true);
@@ -236,9 +307,10 @@ impl Window {
         middle.append(&self.search);
         middle.append(&scroll);
 
-        let empty = gtk::Label::new(Some(tr("Choose a note, or write a new one.")));
-        empty.add_css_class("notes-empty");
-        empty.set_wrap(true);
+        let empty = ndl::StatusPage::builder()
+            .icon_name("document-edit-symbolic")
+            .description(tr("Choose a note, or write a new one."))
+            .build();
         let writing = gtk::ScrolledWindow::new();
         writing.set_child(Some(&self.view));
         self.pages.add_named(&empty, Some("empty"));
@@ -326,6 +398,7 @@ impl Window {
         action(&self.window, self, "new-folder", |t| t.new_folder());
         action(&self.window, self, "choose", |t| t.choose_root());
         action(&self.window, self, "reveal", |t| t.reveal());
+        action(&self.window, self, "print", |t| t.print());
         action(&self.window, self, "refresh", |t| t.scan());
         action(&self.window, self, "shortcuts", |t| {
             crate::i18n::shortcuts(&t.window)
@@ -376,7 +449,7 @@ impl Window {
         self.reload_if_changed();
         if !self.scanned.replace(true) {
             let waiting = self.waiting.borrow_mut().take();
-            let first = waiting.or_else(|| self.listed.borrow().first().cloned());
+            let first = waiting.or_else(|| self.listed(0));
             if let Some(path) = first {
                 self.edit(&path);
             }
@@ -478,11 +551,16 @@ impl Window {
             .into_owned()
     }
 
+    /// The note in row `position` of the list.
+    fn listed(&self, position: u32) -> Option<PathBuf> {
+        self.rows
+            .item(position)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .map(|item| item.borrow::<Row>().path.clone())
+    }
+
     fn show_list(&self) {
         self.building.set(true);
-        while let Some(row) = self.list.row_at_index(0) {
-            self.list.remove(&row);
-        }
         let shelf = self.shelf.borrow().clone();
         let query = self.search.text().to_string();
         let pinned = self.settings.list("pinned");
@@ -498,42 +576,37 @@ impl Window {
             .collect();
         // Pinned ones first; each group keeps the newest first.
         shown.sort_by_key(|(pinned, _)| !*pinned);
-        let current = self.open.borrow().as_ref().map(|o| o.path.clone());
-        let mut listed = Vec::new();
-        for (pinned, note) in shown {
-            let title = gtk::Label::new(Some(&note.title));
-            title.set_xalign(0.0);
-            title.set_hexpand(true);
-            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            title.add_css_class("heading");
-            let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            top.append(&title);
-            if pinned {
-                let pin = gtk::Image::from_icon_name("view-pin-symbolic");
-                pin.update_property(&[gtk::accessible::Property::Label(tr("Pinned"))]);
-                top.append(&pin);
-            }
-            let mut meta = when(note);
-            if !note.snippet.is_empty() {
-                meta = format!("{meta}  {}", note.snippet);
-            }
-            let meta = gtk::Label::new(Some(&meta));
-            meta.set_xalign(0.0);
-            meta.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            meta.set_width_chars(1);
-            meta.add_css_class("notes-meta");
-            let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            lines.append(&top);
-            lines.append(&meta);
-            let row = gtk::ListBoxRow::new();
-            row.set_child(Some(&lines));
-            self.list.append(&row);
-            if current.as_deref() == Some(note.path.as_path()) {
-                self.list.select_row(Some(&row));
-            }
-            listed.push(note.path.clone());
+        let rows: Vec<Row> = shown
+            .into_iter()
+            .map(|(pinned, note)| {
+                let mut meta = when(note);
+                if !note.snippet.is_empty() {
+                    meta = format!("{meta}  {}", note.snippet);
+                }
+                Row {
+                    path: note.path.clone(),
+                    title: note.title.clone(),
+                    meta,
+                    pinned,
+                }
+            })
+            .collect();
+        let before: Vec<Row> = (0..self.rows.n_items())
+            .filter_map(|i| self.rows.item(i).and_downcast::<glib::BoxedAnyObject>())
+            .map(|item| item.borrow::<Row>().clone())
+            .collect();
+        if let Some((at, gone, added)) = change::between(&before, &rows) {
+            let added: Vec<glib::BoxedAnyObject> = rows[added]
+                .iter()
+                .cloned()
+                .map(glib::BoxedAnyObject::new)
+                .collect();
+            self.rows.splice(at as u32, gone as u32, &added);
         }
-        *self.listed.borrow_mut() = listed;
+        let current = self.open.borrow().as_ref().map(|o| o.path.clone());
+        let selected = current.and_then(|c| rows.iter().position(|r| r.path == c));
+        self.selection
+            .set_selected(selected.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
         self.building.set(false);
     }
 
@@ -604,9 +677,6 @@ impl Window {
     }
 
     fn update_listed(&self, before: &Path, after: &Path, new_text: &str) {
-        if let Some(path) = self.listed.borrow_mut().iter_mut().find(|p| *p == before) {
-            *path = after.to_path_buf();
-        }
         if let Some(note) = self
             .notes
             .borrow_mut()
@@ -906,6 +976,25 @@ impl Window {
             this.scanned.set(false);
             this.scan();
         });
+    }
+
+    fn print(&self) {
+        let title = match &*self.open.borrow() {
+            Some(open) => open
+                .path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned()),
+            None => return,
+        };
+        let buffer = self.view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        nodalix_ui::print_text(
+            &self.window,
+            tr,
+            title.as_deref().unwrap_or("note"),
+            markdown::printed(&text),
+            false,
+        );
     }
 
     fn reveal(&self) {

@@ -644,8 +644,7 @@ impl Window {
             return;
         }
         let Some(place) = current else {
-            self.say(tr("Add a town or use your location to see the weather."));
-            self.offer();
+            self.welcome();
             return;
         };
         let key = self.selected.borrow().clone();
@@ -699,8 +698,8 @@ impl Window {
         self.page.append(&label);
     }
 
-    /// The two ways to a first place.
-    fn offer(&self) {
+    /// What is shown before there is any place: the two ways to a first one.
+    fn welcome(&self) {
         let tr = crate::i18n::tr;
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.set_halign(gtk::Align::Center);
@@ -711,6 +710,13 @@ impl Window {
         here.set_action_name(Some("win.here"));
         row.append(&search);
         row.append(&here);
-        self.page.append(&row);
+        let status = ndl::StatusPage::builder()
+            .icon_name("weather-few-clouds-symbolic")
+            .title(tr("No places yet"))
+            .description(tr("Add a town or use your location to see the weather."))
+            .build();
+        status.set_child(Some(&row));
+        status.set_margin_top(48);
+        self.page.append(&status);
     }
 }

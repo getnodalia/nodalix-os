@@ -113,3 +113,81 @@ fn the_nearest_zone_of_the_country_is_chosen() {
     assert_eq!(zone("PT", 41.15, -8.61).as_deref(), Some("Europe/Lisbon"));
     assert_eq!(zone("FR", 48.85, 2.35), None);
 }
+
+/// Hourly steps from 2026-12-21T20:00Z, one for each amount of water, or of snow when negative.
+fn hourly(amounts: &[f64]) -> Vec<u8> {
+    let steps: Vec<String> = amounts
+        .iter()
+        .enumerate()
+        .map(|(n, mm)| {
+            let (day, hour) = (21 + (20 + n) / 24, (20 + n) % 24);
+            let symbol = if *mm < 0.0 { "snow" } else { "cloudy" };
+            format!(
+                r#"{{"time":"2026-12-{day:02}T{hour:02}:00:00Z","data":{{
+                    "instant":{{"details":{{"air_temperature":5.0}}}},
+                    "next_1_hours":{{"summary":{{"symbol_code":"{symbol}"}},
+                        "details":{{"precipitation_amount":{}}}}}}}}}"#,
+                mm.abs()
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"properties":{{"meta":{{"updated_at":"2026-12-21T19:00:00Z"}},"timeseries":[{}]}}}}"#,
+        steps.join(",")
+    )
+    .into_bytes()
+}
+
+#[test]
+fn what_it_feels_like_counts_the_wind_and_the_damp() {
+    let forecast = parse(FORECAST.as_bytes()).unwrap();
+    let mut moment = forecast.moments[0].clone();
+    (moment.temperature, moment.humidity, moment.wind) = (30.0, Some(50.0), Some(2.0));
+    assert!((moment.feels_like() - 31.6).abs() < 0.05);
+    (moment.temperature, moment.humidity, moment.wind) = (0.0, Some(80.0), Some(5.0));
+    assert!((moment.feels_like() + 5.9).abs() < 0.05);
+    // Without both there is nothing to correct it with.
+    moment.humidity = None;
+    assert_eq!(moment.feels_like(), 0.0);
+}
+
+#[test]
+fn rain_is_announced_before_it_starts_and_stops() {
+    use tiempo_core::Precipitation as P;
+    let at = |amounts: &[f64]| parse(&hourly(amounts)).unwrap().precipitation(NOW);
+    let nine = NOW + 1800;
+    assert_eq!(
+        at(&[0.0, 0.4, 0.0]),
+        Some(P::Starting {
+            time: nine,
+            snow: false
+        })
+    );
+    assert_eq!(
+        at(&[1.0, 0.0]),
+        Some(P::Stopping {
+            time: nine,
+            snow: false
+        })
+    );
+    assert_eq!(at(&[-0.5, -0.5]), Some(P::Lasting { snow: true }));
+    assert_eq!(at(&[0.0, 0.0]), None);
+    // A trace is not rain, and what comes after half a day is not news yet.
+    assert_eq!(at(&[0.0, 0.05]), None);
+    let mut far = [0.0; 14];
+    far[13] = 2.0;
+    assert_eq!(at(&far), None);
+}
+
+#[test]
+fn a_day_has_its_own_hours() {
+    let forecast = parse(FORECAST.as_bytes()).unwrap();
+    let utc = glib::TimeZone::utc();
+    let days = forecast.days(&utc, NOW);
+    // Today from the hour in force on, without what has passed.
+    assert_eq!(forecast.hours_of(&utc, &days[0], NOW).len(), 2);
+    assert_eq!(forecast.hours_of(&utc, &days[0], NOW + 3600).len(), 1);
+    let tomorrow = forecast.hours_of(&utc, &days[1], NOW);
+    assert_eq!(tomorrow.len(), 1);
+    assert_eq!(tomorrow[0].temperature, 3.0);
+}

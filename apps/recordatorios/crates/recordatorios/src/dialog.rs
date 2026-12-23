@@ -7,6 +7,7 @@ use ndl::gtk::{self, prelude::*};
 use nodalia_gtk as ndl;
 use nodalix_pim::date::Date;
 use nodalix_pim::eds::Source;
+use nodalix_pim::event::Repeat;
 use nodalix_pim::task::Draft;
 use nodalix_ui::Words;
 
@@ -69,9 +70,32 @@ pub fn edit(
     });
     let time_row = form.row(tr("Time"), &time);
 
+    let mut choices = vec![
+        tr("Never"),
+        tr("Every day"),
+        tr("Every week"),
+        tr("Every month"),
+        tr("Every year"),
+    ];
+    if matches!(draft.repeat, Repeat::Custom(_)) {
+        choices.push(tr("Custom"));
+    }
+    let repeat = gtk::DropDown::from_strings(&choices);
+    repeat.set_selected(match draft.repeat {
+        Repeat::Never => 0,
+        Repeat::Daily => 1,
+        Repeat::Weekly => 2,
+        Repeat::Monthly => 3,
+        Repeat::Yearly => 4,
+        Repeat::Custom(_) => 5,
+    });
+    let repeat_row = form.row(tr("Repeats"), &repeat);
+    let custom = draft.repeat.clone();
+
     let refresh = {
         let (has_date, has_time) = (has_date.clone(), has_time.clone());
         move || {
+            repeat_row.set_visible(has_date.is_active());
             date_row.set_visible(has_date.is_active());
             time_switch_row.set_visible(has_date.is_active());
             time_row.set_visible(has_date.is_active() && has_time.is_active());
@@ -123,6 +147,14 @@ pub fn edit(
             due,
             due_minute: (due.is_some() && has_time.is_active()).then(|| minute.get()),
             flagged: flag.is_active(),
+            repeat: match repeat.selected() {
+                1 => Repeat::Daily,
+                2 => Repeat::Weekly,
+                3 => Repeat::Monthly,
+                4 => Repeat::Yearly,
+                5 => custom.clone(),
+                _ => Repeat::Never,
+            },
         };
         let list = uids
             .get(picker.selected() as usize)

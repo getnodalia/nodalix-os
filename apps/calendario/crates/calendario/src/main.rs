@@ -18,6 +18,7 @@ const ICON: &str = "x-office-calendar";
 
 const ACCELS: &[(&str, &[&str])] = &[
     ("win.new", &["<Control>n"]),
+    ("win.quick", &["<Control><Shift>n"]),
     ("win.find", &["<Control>f"]),
     ("win.today", &["<Control>t"]),
     ("win.previous", &["<Alt>Left", "<Control>Page_Up"]),

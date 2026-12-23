@@ -14,6 +14,8 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("Next", "Right"),
             ("Open", "Return"),
             ("Open file…", "<Control>o"),
+            ("Information", "<Control>i"),
+            ("Print…", "<Control>p"),
             ("Close", "space"),
         ],
     ),
@@ -48,7 +50,7 @@ const SECTIONS: &[nodalix_ui::Section] = &[
             ("Save as…", "<Control><Shift>s"),
         ],
     ),
-    ("Window", &[("Full screen", "f")]),
+    ("Window", &[("Full screen", "f"), ("Slideshow", "F5")]),
 ];
 
 pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {

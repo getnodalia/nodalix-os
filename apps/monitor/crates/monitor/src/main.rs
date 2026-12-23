@@ -30,7 +30,10 @@ const STYLE: &str = include_str!("style.css");
 
 fn main() -> glib::ExitCode {
     let app = gtk::Application::builder().application_id(APP_ID).build();
-    app.connect_startup(|_| nodalix_ui::init(STYLE));
+    app.connect_startup(|app| {
+        nodalix_ui::init(STYLE);
+        nodalix_ui::closing_keys(app);
+    });
     app.connect_activate(build_window);
     app.run()
 }

@@ -147,6 +147,11 @@ impl Photo {
         self.view.size()
     }
 
+    /// The picture as it is on screen, with what was drawn on it.
+    pub fn picture(&self) -> Option<gdk::Texture> {
+        self.view.paintable().and_downcast::<gdk::Texture>()
+    }
+
     /// Calls `run` whenever the picture or what can be done to it changes.
     pub fn connect_changed(&self, run: impl Fn() + 'static) {
         *self.changed.borrow_mut() = Some(Rc::new(run));
