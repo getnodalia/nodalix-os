@@ -11,8 +11,9 @@ The forecast for Nodalix OS (`os.nodalix.Weather`, "Tiempo"), in Rust on GTK 4 w
 
 ## What it does today
 
-Several places, the current weather, the next 24 hours, about ten days, wind, humidity, pressure,
-UV, sunrise and sunset, in each place's local time; °C or °F. Without a connection it shows the
+Several places, the current weather, the next 24 hours, about ten days (press a day to see its
+hours), when rain or snow starts or stops, how warm it feels, wind, humidity, pressure, UV,
+sunrise and sunset, in each place's local time; °C or °F. Without a connection it shows the
 last forecast and says so.
 
 Not done yet: weather warnings, rain maps, notifications, the icon of its own.

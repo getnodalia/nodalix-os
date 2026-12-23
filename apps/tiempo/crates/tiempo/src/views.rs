@@ -3,7 +3,7 @@
 use ndl::gtk::{self, glib, prelude::*};
 use nodalia_gtk as ndl;
 use tiempo_core::units::{compass, Units};
-use tiempo_core::{sky, Day, Forecast, Hour, Look, Sky, Sun};
+use tiempo_core::{sky, Day, Forecast, Hour, Look, Precipitation, Sky, Sun};
 
 use crate::i18n::tr;
 
@@ -112,20 +112,40 @@ impl Page<'_> {
         }
         top.append(&words);
         into.append(&top);
+        if let Some(headline) = self.headline() {
+            let headline = gtk::Label::new(Some(&headline));
+            headline.add_css_class("title-4");
+            headline.add_css_class("weather-rain");
+            headline.set_wrap(true);
+            into.append(&headline);
+        }
 
         into.append(&card(
             tr("Next hours"),
-            &self.hours(&self.forecast.hours(self.now, 24)),
+            &self.hours(&self.forecast.hours(self.now, 24), true),
         ));
         into.append(&card(tr("Coming days"), &self.days(&days)));
         into.append(&self.details(days.first()));
     }
 
-    fn hours(&self, hours: &[Hour]) -> gtk::ScrolledWindow {
+    /// "Rain from 17:00", when rain or snow is coming, going or staying.
+    fn headline(&self) -> Option<String> {
+        let after = |words: &str, time| format!("{words} {}", clock(time, self.zone));
+        Some(match self.forecast.precipitation(self.now)? {
+            Precipitation::Starting { time, snow: false } => after(tr("Rain from"), time),
+            Precipitation::Starting { time, snow: true } => after(tr("Snow from"), time),
+            Precipitation::Stopping { time, snow: false } => after(tr("Rain until"), time),
+            Precipitation::Stopping { time, snow: true } => after(tr("Snow until"), time),
+            Precipitation::Lasting { snow: false } => tr("Rain for the next hours").to_string(),
+            Precipitation::Lasting { snow: true } => tr("Snow for the next hours").to_string(),
+        })
+    }
+
+    fn hours(&self, hours: &[Hour], first_is_now: bool) -> gtk::ScrolledWindow {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
         for (index, hour) in hours.iter().enumerate() {
             let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            let when = if index == 0 {
+            let when = if index == 0 && first_is_now {
                 tr("Now").to_string()
             } else {
                 clock(hour.time, self.zone)
@@ -193,11 +213,34 @@ impl Page<'_> {
             high.set_xalign(1.0);
             highs.add_widget(&high);
             row.append(&high);
+
+            // A day opens to show its own hours.
+            let inside = gtk::Revealer::new();
+            inside.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+            inside.set_transition_duration(160);
+            let hours = self.forecast.hours_of(self.zone, day, self.now);
+            if !hours.is_empty() {
+                let strip = self.hours(&hours, index == 0);
+                strip.set_margin_top(10);
+                inside.set_child(Some(&strip));
+            }
+            let both = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            both.append(&row);
+            both.append(&inside);
             let item = gtk::ListBoxRow::new();
-            item.set_activatable(false);
-            item.set_child(Some(&row));
+            item.set_activatable(!hours.is_empty());
+            item.set_child(Some(&both));
             list.append(&item);
         }
+        list.connect_row_activated(|_, row| {
+            let inside = row
+                .child()
+                .and_then(|both| both.last_child())
+                .and_downcast::<gtk::Revealer>();
+            if let Some(inside) = inside {
+                inside.set_reveal_child(!inside.reveals_child());
+            }
+        });
         list
     }
 
@@ -219,6 +262,11 @@ impl Page<'_> {
         let Some(now) = self.forecast.now(self.now) else {
             return grid;
         };
+        add(
+            tr("Feels like"),
+            self.units.degrees(now.feels_like()),
+            String::new(),
+        );
         if let Some(wind) = now.wind {
             let mut note = now
                 .wind_from

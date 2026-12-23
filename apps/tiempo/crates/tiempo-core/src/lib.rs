@@ -7,7 +7,7 @@ mod sun;
 pub mod units;
 pub mod zones;
 
-pub use forecast::{parse, Day, Forecast, Hour, Moment, Period};
+pub use forecast::{parse, Day, Forecast, Hour, Moment, Period, Precipitation};
 pub use sky::{sky, Look, Sky};
 pub use sun::{parse_sun, Sun};
 
