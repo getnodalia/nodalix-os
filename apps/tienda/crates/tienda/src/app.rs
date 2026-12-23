@@ -16,7 +16,7 @@ use tienda_core::catalog::{self, Catalog, Row};
 use tienda_core::links::{self, Link};
 use tienda_core::model::{App, Category, Source};
 use tienda_core::permissions::Permission;
-use tienda_core::{appstream, webapps};
+use tienda_core::{appstream, popular, webapps};
 
 use crate::cards::{self, Cards};
 use crate::detail;
@@ -43,6 +43,7 @@ const IMPORTABLE: &[&str] = &[
     "application/x-deb",
 ];
 const TOOLS_JSON: &str = include_str!("../../../../../nxpm/share/tools.json");
+const POPULAR_JSON: &str = include_str!("../../../data/popular.json");
 /// How long a page takes to appear.
 const ARRIVE: f64 = 0.16;
 /// Far more than any app's description of itself.
@@ -53,6 +54,8 @@ pub enum Page {
     #[default]
     Discover,
     Nodalia,
+    /// The well-known apps, by group.
+    Popular,
     Tools,
     /// AppImages, binaries and the official packages of other makers.
     Direct,
@@ -192,6 +195,10 @@ impl Store {
         ));
         extras.extend(catalog::extras(&shipped("tools.json", TOOLS_JSON), "tool"));
         catalog.set_extras(extras);
+        catalog.set_popular(popular::read(
+            &shipped("popular.json", POPULAR_JSON),
+            nodalix_base::spanish(),
+        ));
         Self {
             send,
             events: None,
@@ -784,6 +791,7 @@ impl Store {
         match self.page {
             Page::Discover => tr("Discover"),
             Page::Nodalia => tr("Nodalia"),
+            Page::Popular => tr("Popular"),
             Page::Tools => tr("Terminal"),
             Page::Direct => tr("AppImage and binaries"),
             Page::Web => tr("Web apps"),
@@ -828,6 +836,7 @@ impl Store {
                 };
                 entry(ui, "sparkle", Page::Discover, tr("Discover"), "");
                 entry(ui, "star", Page::Nodalia, tr("Nodalia"), "");
+                entry(ui, "grid", Page::Popular, tr("Popular"), "");
                 entry(ui, "terminal", Page::Tools, tr("Terminal"), "");
                 entry(ui, "package", Page::Direct, tr("AppImage and binaries"), "");
                 entry(ui, "globe", Page::Web, tr("Web apps"), "");
@@ -905,6 +914,7 @@ impl Store {
                     self.loaded,
                     self.chosen.as_deref(),
                 ),
+                Page::Popular => home::popular(ui, &mut cards, &self.catalog, self.loaded),
                 Page::Tools => home::tools(ui, &mut cards, &self.catalog, self.loaded),
                 Page::Nodalia => {
                     let found = self.catalog.of_source(Source::Nodalia);
@@ -1102,6 +1112,9 @@ impl Store {
             }
             self.run(&ctx, command);
             ctx.request_repaint();
+        }
+        for address in self.pictures.take_wanted() {
+            (self.send)(Job::Picture(address));
         }
         self.viewer(&ctx, look);
         if let Some(answer) = self.dialogs.show(&ctx, look, tr) {

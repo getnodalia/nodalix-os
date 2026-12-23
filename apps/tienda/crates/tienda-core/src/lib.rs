@@ -7,4 +7,5 @@ pub mod flathub;
 pub mod links;
 pub mod model;
 pub mod permissions;
+pub mod popular;
 pub mod webapps;

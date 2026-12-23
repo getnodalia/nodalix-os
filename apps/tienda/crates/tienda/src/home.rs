@@ -249,7 +249,7 @@ pub fn discover(
                 .take(8)
                 .collect();
             if !popular.is_empty() {
-                heading(cards, ui, tr("Popular"), None);
+                heading(cards, ui, tr("Popular"), Some(Page::Popular));
                 cards.grid(ui, &popular);
             } else if flathub == Flathub::Loading {
                 ui.add_space(18.0);
@@ -281,13 +281,13 @@ fn group_name(group: &str) -> &'static str {
     }
 }
 
-/// A page of apps in groups, under one line saying what it is.
+/// A page of apps in groups, under one line saying what it is. `page` is its name and that line.
 fn grouped(
     ui: &mut Ui,
     cards: &mut Cards,
-    name: &str,
-    said: &str,
+    page: (&str, &str),
     found: &[&App],
+    title: fn(&str) -> &'static str,
     loaded: bool,
     before: impl FnOnce(&mut Ui, &mut Cards),
 ) {
@@ -302,13 +302,13 @@ fn grouped(
         return;
     }
     ui::ScrollArea::vertical()
-        .id_salt(name)
+        .id_salt(page.0)
         .auto_shrink(false)
         .show(ui, |ui| {
             cards::clear_of_the_bar(ui);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.add(ui::Label::new(ui::RichText::new(said).color(cards.look.quiet())).wrap());
+                ui.add(ui::Label::new(ui::RichText::new(page.1).color(cards.look.quiet())).wrap());
             });
             before(ui, cards);
             let mut start = 0;
@@ -317,12 +317,42 @@ fn grouped(
                 if end < found.len() && found[end].group == found[start].group {
                     continue;
                 }
-                heading(cards, ui, group_name(&found[start].group), None);
+                heading(cards, ui, title(&found[start].group), None);
                 cards.grid(ui, &found[start..end]);
                 start = end;
             }
             ui.add_space(12.0);
         });
+}
+
+fn popular_group(group: &str) -> &'static str {
+    match group {
+        "chat" => tr("Messages and meetings"),
+        "internet" => tr("Internet"),
+        "media" => tr("Video and audio"),
+        "create" => tr("Creation"),
+        "office" => tr("Notes and office"),
+        "dev" => tr("Programming"),
+        "games" => tr("Games"),
+        "tools" => tr("Utilities"),
+        "science" => tr("Science and learning"),
+        "ai" => tr("Artificial intelligence"),
+        _ => tr("More"),
+    }
+}
+
+/// The well-known apps, ready to install.
+pub fn popular(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, loaded: bool) {
+    let said = tr("The best known apps, ready to install with one button. They come from Flathub.");
+    grouped(
+        ui,
+        cards,
+        ("popular", said),
+        &catalog.popular(),
+        popular_group,
+        loaded,
+        |_, _| {},
+    );
 }
 
 /// Everything run from a terminal, by what it is for.
@@ -332,9 +362,9 @@ pub fn tools(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, loaded: bool) {
     grouped(
         ui,
         cards,
-        "tools",
-        said,
+        ("tools", said),
         &catalog.tools(),
+        group_name,
         loaded,
         |_, _| {},
     );
@@ -347,9 +377,9 @@ pub fn direct(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, loaded: bool) {
     grouped(
         ui,
         cards,
-        "direct",
-        said,
+        ("direct", said),
         &catalog.direct(),
+        group_name,
         loaded,
         |ui, cards| {
             ui.add_space(10.0);

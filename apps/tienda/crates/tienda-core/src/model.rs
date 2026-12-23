@@ -112,6 +112,18 @@ pub struct Info {
     pub keywords: Vec<String>,
 }
 
+/// Makers' apps the theme knows by another name than the Store does.
+const THEME_NAMES: &[(&str, &str)] = &[
+    ("beekeeper", "beekeeper-studio"),
+    ("prism", "prismlauncher"),
+    ("rustdesk", "com.rustdesk.RustDesk"),
+    ("shotcut", "org.shotcut.Shotcut"),
+    ("upscayl", "org.upscayl.Upscayl"),
+    ("vscode", "visual-studio-code"),
+    ("zed", "dev.zed.Zed"),
+    ("zen", "app.zen_browser.zen"),
+];
+
 #[derive(Clone, Debug, Default)]
 pub struct App {
     /// The id NXPM knows it by, or `web:<id>`.
@@ -134,14 +146,48 @@ pub struct App {
     pub maker: String,
     /// What is typed in a terminal to run it; empty for apps with windows.
     pub command: String,
-    /// The group of the tools page it belongs to.
+    /// The group it goes in, on a page of groups.
     pub group: String,
+    /// What else the icon theme may call it.
+    pub alias: Option<String>,
+    /// One of the well-known apps the Store offers by name.
+    pub popular: bool,
     pub info: Option<Arc<Info>>,
 }
 
 impl App {
     pub fn source(&self) -> Source {
         self.source.unwrap_or(Source::System)
+    }
+
+    /// What the icon theme may call it, best first. Nodalix draws many apps in its own style,
+    /// and that picture is preferred to the maker's.
+    pub fn theme_names(&self) -> Vec<String> {
+        let slug = self.id.split_once(':').map_or("", |(_, s)| s);
+        let mut names = Vec::new();
+        match self.source() {
+            Source::Flatpak => names.push(self.app_id.clone()),
+            // The suite's are named as their desktop entries: `dev.danielmiguelt.Letra`.
+            Source::Nodalia => {
+                let mut letters = slug.chars();
+                if let Some(first) = letters.next() {
+                    let rest = letters.as_str();
+                    names.push(format!(
+                        "dev.danielmiguelt.{}{rest}",
+                        first.to_ascii_uppercase()
+                    ));
+                }
+            }
+            // A terminal program is shown by its command.
+            Source::Vendor | Source::Release if self.command.is_empty() => {
+                let known = THEME_NAMES.iter().find(|(s, _)| *s == slug);
+                names.push(known.map_or(slug, |(_, name)| name).to_string());
+            }
+            _ => {}
+        }
+        names.extend(self.alias.clone());
+        names.retain(|n| !n.is_empty());
+        names
     }
 
     pub fn developer(&self) -> &str {

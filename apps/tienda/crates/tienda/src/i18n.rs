@@ -97,6 +97,11 @@ pub const ES: &[(&str, &str)] = &[
     ("Added from a file", "Añadida desde un archivo"),
     ("Notes and office", "Notas y oficina"),
     ("Messages and files", "Mensajes y archivos"),
+    ("Messages and meetings", "Mensajes y reuniones"),
+    (
+        "The best known apps, ready to install with one button. They come from Flathub.",
+        "Las apps más conocidas, listas para instalar con un botón. Vienen de Flathub.",
+    ),
     ("Creation", "Creación"),
     ("Thousands of apps from Flathub", "Miles de apps de Flathub"),
     (

@@ -23,6 +23,17 @@ terminal program shows its command where an icon would be.
 One search covers all of them. One Updates page applies app updates one after another, updates
 official packages together (`UpgradeSystem`) and runs Brújula's own updater.
 
+## Popular apps and their icons
+
+`data/popular.json` names the best known apps of Flathub, with what they are in English and
+Spanish. They are offered from the first moment, before Flathub's catalogue has ever been read
+(installing one adds Flathub first), on the Popular page and at the top of their category. Once
+the catalogue is there, its name, text and screenshots are used and the list only says the group.
+
+An app's picture is the Nodalix icon theme's drawing of it, if it has one; otherwise its own,
+from the Store, the catalogue or Flathub; otherwise a letter. Theme drawings with text in them
+are not used, because no fonts are loaded to render them.
+
 Flathub is not configured on Nodalix by default: the Store offers to add it for the person's
 account only. Its catalogue is the AppStream file flatpak downloads, read on a thread of its own.
 

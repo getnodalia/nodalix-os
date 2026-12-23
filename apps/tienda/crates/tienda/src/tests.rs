@@ -336,6 +336,8 @@ fn a_web_app_is_added_when_brujula_is_there() {
 fn flathub_is_turned_on_and_a_long_category_only_draws_what_is_seen() {
     let (mut harness, sent) = window();
     ready(&mut harness);
+    // Without the apps known by name, which go first: this is about a long catalogue.
+    harness.state_mut().store.catalog.set_popular(Vec::new());
     tell(&mut harness, Event::NoFlathub);
     click(&mut harness, tr("Turn on Flathub"));
     assert_eq!(sent.borrow().last(), Some(&Job::SetUpFlathub));
@@ -348,6 +350,27 @@ fn flathub_is_turned_on_and_a_long_category_only_draws_what_is_seen() {
     run(&mut harness, Command::Page(Page::Category(Category::Games)));
     assert!(shows(&harness, "Example 000"));
     assert!(!shows(&harness, "Example 299"), "far below");
+}
+
+#[test]
+fn the_best_known_apps_are_offered_before_flathub_is_there() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    tell(&mut harness, Event::NoFlathub);
+    run(&mut harness, Command::Page(Page::Popular));
+    assert!(shows(&harness, tr("Messages and meetings")));
+    assert!(shows(&harness, "Discord"));
+    let id = harness
+        .state()
+        .store
+        .catalog
+        .by_app_id("com.discordapp.Discord");
+    let id = id.expect("Discord is listed").id.clone();
+    run(&mut harness, Command::Get(id.clone()));
+    assert!(matches!(
+        sent.borrow().last(),
+        Some(Job::Change { id: asked, .. }) if *asked == id
+    ));
 }
 
 #[test]

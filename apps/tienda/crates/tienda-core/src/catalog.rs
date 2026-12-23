@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::appstream::Component;
 use crate::model::{App, Category, Icon, Source};
+use crate::popular;
 
 /// A package as NXPM answers it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -126,6 +127,8 @@ pub fn from_row(row: &Row, extra: Option<&Extra>) -> App {
         maker: extra.maker,
         command: extra.command,
         group: extra.group,
+        alias: None,
+        popular: false,
         info: None,
     }
 }
@@ -161,6 +164,7 @@ pub fn from_component(component: Component, icons: &Path) -> App {
 #[derive(Default)]
 pub struct Catalog {
     flathub: Vec<App>,
+    popular: Vec<App>,
     own: Vec<App>,
     installed: Vec<Row>,
     updates: Vec<Row>,
@@ -176,6 +180,12 @@ impl Catalog {
             .into_iter()
             .map(|c| from_component(c, &icons))
             .collect();
+        self.merge();
+    }
+
+    /// The well-known apps offered by name, with or without Flathub's catalogue.
+    pub fn set_popular(&mut self, popular: Vec<App>) {
+        self.popular = popular;
         self.merge();
     }
 
@@ -204,6 +214,28 @@ impl Catalog {
         apps.extend(self.own.iter().cloned());
         apps.extend(self.web.iter().cloned());
         apps.extend(self.flathub.iter().cloned());
+        // Flathub's catalogue says more about an app than our list does: it wins, and our list
+        // only says which group it is in.
+        let listed: HashMap<String, usize> = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.source == Some(Source::Flatpak))
+            .map(|(at, a)| (a.app_id.clone(), at))
+            .collect();
+        for known in &self.popular {
+            match listed.get(&known.app_id) {
+                Some(&at) => {
+                    let app = &mut apps[at];
+                    app.popular = true;
+                    app.group = known.group.clone();
+                    app.alias = known.alias.clone();
+                    if app.categories.is_empty() {
+                        app.categories = known.categories.clone();
+                    }
+                }
+                None => apps.push(known.clone()),
+            }
+        }
         let mut by_id: HashMap<String, usize> = HashMap::new();
         // Flathub apps also answer by their AppStream id, which is what an installed copy has.
         let mut by_app: HashMap<String, usize> = HashMap::new();
@@ -292,6 +324,27 @@ impl Catalog {
         found
     }
 
+    /// The well-known apps, by group, in our list's order.
+    pub fn popular(&self) -> Vec<&App> {
+        let order: HashMap<&str, usize> = self
+            .popular
+            .iter()
+            .enumerate()
+            .map(|(at, a)| (a.app_id.as_str(), at))
+            .collect();
+        let mut found: Vec<&App> = self.apps.iter().filter(|a| a.popular).collect();
+        found.sort_by_key(|a| {
+            (
+                popular::GROUPS
+                    .iter()
+                    .position(|g| *g == a.group)
+                    .unwrap_or(popular::GROUPS.len()),
+                order.get(a.app_id.as_str()).copied(),
+            )
+        });
+        found
+    }
+
     /// Programs that are run from a terminal, by group, in the catalogue's order.
     pub fn tools(&self) -> Vec<&App> {
         let mut found: Vec<&App> = self.apps.iter().filter(|a| !a.command.is_empty()).collect();
@@ -333,7 +386,7 @@ impl Catalog {
             .iter()
             .filter(|a| a.categories.contains(&category))
             .collect();
-        found.sort_by_key(|a| (order(a), popularity(&a.app_id), fold(&a.name)));
+        found.sort_by_key(|a| (order(a), popularity(&a.app_id), !a.popular, fold(&a.name)));
         found
     }
 
@@ -354,6 +407,7 @@ impl Catalog {
                 std::cmp::Reverse(*s),
                 order(app),
                 popularity(&app.app_id),
+                !app.popular,
                 fold(&app.name),
             )
         });
