@@ -1,0 +1,17 @@
+{
+  "apps": [
+    {
+      "id": "claude",
+      "name": "Claude",
+      "vendor": "Anthropic",
+      "summary": "El asistente de Anthropic: chat, Cowork y Claude Code en el escritorio.",
+      "note": "Anthropic lo publica para Ubuntu y Debian. Aquí funciona sin su soporte oficial.",
+      "apt": {
+        "url": "https://downloads.claude.ai/claude-desktop/apt/stable",
+        "key": "https://downloads.claude.ai/claude-desktop/key.asc",
+        "fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+        "package": "claude-desktop"
+      }
+    }
+  ]
+}

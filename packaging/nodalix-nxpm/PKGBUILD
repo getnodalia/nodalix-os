@@ -5,7 +5,7 @@ pkgdesc="Nodalix Package Manager: one service and command for Flatpak, official 
 arch=('any')
 url="https://github.com/getnodalia/nodalix-os"
 license=('GPL-3.0-or-later')
-depends=('python' 'python-dbus' 'python-gobject' 'pyalpm' 'flatpak' 'polkit' 'appstream' 'libnotify')
+depends=('python' 'python-dbus' 'python-gobject' 'pyalpm' 'flatpak' 'polkit' 'appstream' 'libnotify' 'gnupg' 'zstd')
 optdepends=('squashfs-tools: read the name embedded in an imported AppImage'
             'appimagetool: pack imported Debian packages into an AppImage')
 # Early local builds were named `nxpm` and owned /usr/bin/nxpm.
@@ -29,5 +29,6 @@ package() {
   install -Dm644 "$srcdir/nxpm/share/nxpm-check.service" "$pkgdir/usr/lib/systemd/user/nxpm-check.service"
   install -Dm644 "$srcdir/nxpm/share/nxpm-check.timer" "$pkgdir/usr/lib/systemd/user/nxpm-check.timer"
   install -Dm644 "$srcdir/nxpm/share/nodalia-apps.json" "$pkgdir/usr/share/nodalix/nodalia-apps.json"
+  install -Dm644 "$srcdir/nxpm/share/vendor-apps.json" "$pkgdir/usr/share/nodalix/vendor-apps.json"
   install -Dm644 "$srcdir/docs/nxpm.md" "$pkgdir/usr/share/doc/nodalix-nxpm/nxpm.md"
 }

@@ -216,7 +216,7 @@ class Engine:
                 "authorization-required",
                 "Installing or updating one official package would leave the system partly updated. Use a full system update.",
             )
-        if parsed_source not in {"flatpak", "appimage", "nodalia"}:
+        if parsed_source not in {"flatpak", "appimage", "nodalia", "vendor"}:
             raise NxpmError("unsupported", "That software source cannot be changed.")
         backend = self._backend(parsed_source)
 
@@ -274,6 +274,10 @@ def build_engine(config: Config | None = None) -> Engine:
         from nxpm.backends.nodalia import NodaliaBackend
 
         backends["nodalia"] = NodaliaBackend()
+    if loaded.sources["vendor"].enabled and loaded.sources["vendor"].implemented:
+        from nxpm.backends.vendor import VendorBackend
+
+        backends["vendor"] = VendorBackend()
     for name, spec in loaded.sources.items():
         if spec.enabled and not spec.implemented:
             log.warning("%s was requested but stays disabled: %s", name, spec.reason)

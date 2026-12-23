@@ -48,8 +48,8 @@ class AppImageBackend:
     def list_installed(self) -> list[Package]:
         packages = []
         for key, record in load_catalog().get("apps", {}).items():
-            # Nodalia applications are listed, updated and removed by their own source.
-            if isinstance(record, dict) and record.get("origin") != "nodalia":
+            # Nodalia and vendor applications are listed, updated and removed by their own sources.
+            if isinstance(record, dict) and record.get("origin") not in {"nodalia", "vendor"}:
                 packages.append(self._package(str(key), record))
         return packages
 

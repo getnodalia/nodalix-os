@@ -48,6 +48,9 @@ from nxpm.updates_appimage import (
 )
 
 SYSTEM_CATALOG = "/usr/share/nodalix/nodalia-apps.json"
+# The Store ships a copy of each suite icon for apps whose theme icon is not there yet.
+STORE_ICONS = "/usr/share/nodalix/store-icons"
+ICON_THEMES = "/usr/share/icons"
 CACHE_SECONDS = 3600
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -124,6 +127,15 @@ def load_entries(path: Path | None = None) -> dict[str, dict]:
             "icon": str(row.get("icon") or ""),
         }
     return entries
+
+
+def _menu_icon(slug: str, themed: str) -> str:
+    """The icon for the menu: the theme's when it has one, otherwise the Store's copy."""
+
+    if themed and any(Path(ICON_THEMES).glob(f"*/*/apps/{themed}.*")):
+        return themed
+    bundled = Path(STORE_ICONS) / f"{slug}.png"
+    return str(bundled) if bundled.is_file() else themed
 
 
 def release_version(tag: str) -> str:
@@ -277,7 +289,7 @@ class NodaliaBackend:
             temporary.unlink(missing_ok=True)
             raise
         summary = entry["summary"] or "Nodalia application."
-        write_desktop(key, entry["name"], destination, summary, entry["icon"])
+        write_desktop(key, entry["name"], destination, summary, _menu_icon(slug, entry["icon"]))
         data = {
             "name": entry["name"],
             "format": "appimage",

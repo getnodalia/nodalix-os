@@ -17,7 +17,7 @@ La interfaz `os.nodalix.Nxpm1` ofrece:
 | `ApiVersion` | | `u` |
 | `ListSources` | | `aa{sv}` |
 | `ListInstalled` | `s` fuente, vacía para todas | `aa{sv}` |
-| `ListCatalog` | `s` fuente (hoy solo `nodalia`) | `aa{sv}` |
+| `ListCatalog` | `s` fuente (`nodalia` o `vendor`) | `aa{sv}` |
 | `Search` | `s` texto | `aa{sv}` |
 | `GetDetails` | `s` id | `a{sv}` |
 | `ListUpdates` | | `aa{sv}` |
@@ -41,6 +41,7 @@ Los identificadores válidos son:
 - `pacman:nombre`
 - `appimage:Nombre`
 - `nodalia:brujula`
+- `vendor:claude`
 
 Cualquier otro texto se rechaza antes de tocar el sistema.
 
@@ -95,6 +96,14 @@ La fuente `nodalia` ofrece las aplicaciones de la suite Nodalia para instalarlas
 - `nodalix-apps`: aplicaciones que Nodalix OS ya instala con `nodalix-apps` bajo `~/.local/opt/nodalix/apps` (Vinilo). NXPM lee la versión instalada de `current/version`, pregunta a GitHub por la última release y, para instalar o actualizar, ejecuta `nodalix-apps update <manager>`. Quitarlas se hace desde la biblioteca de aplicaciones.
 
 `Search` y `ListCatalog` no usan la red: muestran la última versión conocida si ya se consultó. La última release se consulta al pedir `GetDetails` o `ListUpdates` (y por tanto en `nxpm check`) y se recuerda una hora. Sin red, la comprobación de actualizaciones no da error: no ofrece nada. Las aplicaciones de Nodalia no aparecen además como AppImages sueltos.
+
+## Apps oficiales de otros fabricantes
+
+La fuente `vendor` ofrece programas que Flathub no tiene y que sus propios autores publican como paquetes Debian en un repositorio apt firmado (hoy, Claude de Anthropic). El catálogo es `nxpm/share/vendor-apps.json` (instalado en `/usr/share/nodalix/vendor-apps.json`; `NXPM_VENDOR_CATALOG` apunta a otro, para pruebas). Cada entrada fija la dirección del repositorio, la de la clave y la huella de la clave.
+
+NXPM lee el repositorio como lo haría apt, sin instalar nada en el sistema: comprueba la firma de `InRelease` contra la huella fijada, el índice `Packages` contra el SHA-256 firmado y el paquete contra el SHA-256 del índice. Lo desempaqueta en `~/Applications/vendor/<id>/v-<versión>/` sin ejecutar scripts de mantenedor ni conservar bits setuid, apunta `current` a esa versión y escribe la entrada de menú a partir de la del fabricante (conserva `MimeType`, para que enlaces como `claude://` sigan abriendo el programa). Nunca instala una versión anterior a la que ya hay. Quitarlo borra esa carpeta.
+
+Que un programa se instale así no significa que su fabricante admita este sistema: los enlaces con bibliotecas del sistema dependen de Arch. La Tienda lo dice en la ficha.
 
 ## Permisos Flatpak
 

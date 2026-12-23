@@ -20,6 +20,11 @@ DEFAULT_SOURCES = {
         True,
         "Nodalia applications published on GitHub, installed into ~/Applications and updated from their releases.",
     ),
+    "vendor": SourceSpec(
+        True,
+        True,
+        "Official apps from their makers' signed repositories, unpacked into ~/Applications.",
+    ),
     "flatpak": SourceSpec(True, True, "Flatpak remotes, including Flathub."),
     "pacman": SourceSpec(True, True, "Official Arch repositories through libalpm."),
     "aur": SourceSpec(
@@ -58,7 +63,7 @@ def load_config(path: Path | None = None) -> Config:
         name: SourceSpec(spec.enabled, spec.implemented, spec.reason)
         for name, spec in DEFAULT_SOURCES.items()
     }
-    preference = ["nodalia", "flatpak", "pacman", "appimage"]
+    preference = ["nodalia", "vendor", "flatpak", "pacman", "appimage"]
     check_updates = True
     notify = True
     location = path if path is not None else config_path()
