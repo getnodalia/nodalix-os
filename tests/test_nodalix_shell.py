@@ -128,8 +128,7 @@ class NativeShellOverlayTests(unittest.TestCase):
             self.assertIn(MODULE.NDL_CLOSE_ICON, (self.source / name).read_text())
         rules = (self.overlay / "theme" / MODULE.THEME_WIDGETS).read_text()
         block = rules[rules.index("\n.window-close {"):]
-        for value in ("$window_control_bg_color", "$window_close_color", "$ndl_window_control_size",
-                      "$ndl_window_control_icon"):
+        for value in ("$window_control_bg_color", "$window_close_color", "$ndl_window_control_size"):
             self.assertIn(value, block)
         colors = (self.overlay / "theme/ndl-colors-dark.scss").read_text()
         sheet = (ROOT / "gnome/control-center/ndl/nodalia-dark.css").read_text()

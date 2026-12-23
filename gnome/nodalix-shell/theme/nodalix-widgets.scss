@@ -107,6 +107,7 @@
 // --- Window controls -------------------------------------------------------------------------------------------
 // The shell's own close buttons (overview and screenshot) are the ones the NDL apps draw in their title bars: a
 // flat disc that turns coral under the pointer. The screenshot button extends .window-close in GNOME's rules.
+// Their glyph keeps GNOME's size, which is NDL's 24 px.
 .window-close {
   background-color: $window_control_bg_color;
   color: $window_control_fg_color;
@@ -117,10 +118,6 @@
   // High contrast keeps GNOME's border around it.
   @if $contrast != 'high' {
     border-width: 0;
-  }
-
-  StIcon {
-    icon-size: $ndl_window_control_icon;
   }
 
   &:hover {
