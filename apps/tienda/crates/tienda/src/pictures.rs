@@ -37,7 +37,10 @@ const SUITE: &[(&str, &[u8])] = suite!(
     "pulso",
     "toma",
     "torno",
-    "trama"
+    "trama",
+    "vinilo",
+    "vortia",
+    "lienzo"
 );
 
 /// Where installed themes keep an app's icon.
@@ -106,6 +109,15 @@ impl Pictures {
             return;
         }
         let corner = CornerRadius::same((rect.width() * 0.22) as u8);
+        if !app.command.is_empty() {
+            // A program without a window: the terminal it runs in.
+            ui.painter()
+                .rect_filled(rect, corner, look.ink().gamma_multiply(0.86));
+            let glyph = Rect::from_center_size(rect.center(), rect.size() * 0.55);
+            let ink = look.color(look.palette.surface_overlay);
+            nodalix_nui::widgets::icon(ui, glyph, "terminal", ink);
+            return;
+        }
         ui.painter().rect_filled(rect, corner, tile(&app.name));
         let initial: String = app
             .name

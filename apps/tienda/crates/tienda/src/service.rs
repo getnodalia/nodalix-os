@@ -282,12 +282,20 @@ async fn load_state(state: &State) {
         return;
     };
     let mut listed = Vec::new();
-    for source in ["nodalia", "vendor"] {
+    for source in ["nodalia", "vendor", "tool"] {
         match nxpm.catalog(source).await {
             Ok(rows) => listed.extend(rows),
-            // An older NXPM has no vendor source: the rest still works.
+            // An older NXPM has fewer sources: the rest still works.
             Err(error) if source == "nodalia" => state.teller.tell(Event::Trouble(error)),
             Err(_) => {}
+        }
+    }
+    for row in listed
+        .iter_mut()
+        .filter(|r| r.source == "vendor" && r.installed)
+    {
+        if let Some(icon) = installed_icon(&state.data, &row.id) {
+            row.icon_name = icon;
         }
     }
     let mut installed = Vec::new();
@@ -297,6 +305,17 @@ async fn load_state(state: &State) {
         }
     }
     state.teller.tell(Event::State { listed, installed });
+}
+
+/// The icon the menu entry of an installed vendor app points at.
+fn installed_icon(data: &Path, id: &str) -> Option<String> {
+    let slug = id.strip_prefix("vendor:")?;
+    let entry = data.join(format!(
+        "applications/os.nodalix.nxpm.vendor-{slug}.desktop"
+    ));
+    let text = std::fs::read_to_string(entry).ok()?;
+    let icon = text.lines().find_map(|line| line.strip_prefix("Icon="))?;
+    (icon.starts_with('/') && icon.ends_with(".png")).then(|| icon.to_string())
 }
 
 async fn load_flathub(state: &State) {

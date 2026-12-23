@@ -18,6 +18,8 @@ pub enum Source {
     AppImage,
     /// A site as an app of Brújula.
     Web,
+    /// A terminal tool or system program from the official repositories.
+    Tool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -126,6 +128,10 @@ pub struct App {
     pub note: String,
     /// Who publishes it, when it is not said by `info`.
     pub maker: String,
+    /// What is typed in a terminal to run it; empty for apps with windows.
+    pub command: String,
+    /// The group of the tools page it belongs to.
+    pub group: String,
     pub info: Option<Arc<Info>>,
 }
 

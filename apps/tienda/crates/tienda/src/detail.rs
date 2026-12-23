@@ -44,6 +44,10 @@ fn body(ui: &mut Ui, cards: &mut Cards, app: &App, ask: &mut dyn FnMut(String)) 
                 ui.label(ui::RichText::new(&app.note).color(look.ink()));
             });
     }
+    if !app.command.is_empty() {
+        ui.add_space(14.0);
+        terminal(ui, cards, app);
+    }
     let empty = Info::default();
     let info = app.info.as_deref().unwrap_or(&empty);
     if !info.screenshots.is_empty() {
@@ -64,13 +68,39 @@ fn body(ui: &mut Ui, cards: &mut Cards, app: &App, ask: &mut dyn FnMut(String)) 
                 title = format!("{title} · {date}");
             }
         }
-        cards.section(ui, &title, None);
+        heading(ui, cards, &title);
         blocks(ui, cards, &release.notes);
     }
     ui.add_space(18.0);
-    cards.section(ui, tr("Details"), None);
+    heading(ui, cards, tr("Details"));
     details(ui, cards, app, info);
     ui.add_space(12.0);
+}
+
+/// A heading flush with the page's text, not inset like those over a list.
+fn heading(ui: &mut Ui, cards: &Cards, title: &str) {
+    let text = ui::RichText::new(title)
+        .font(cards.look.strong(17.0))
+        .color(cards.look.ink());
+    ui.label(text);
+    ui.add_space(4.0);
+}
+
+/// The command that runs it, and where it goes.
+fn terminal(ui: &mut Ui, cards: &Cards, app: &App) {
+    let look = cards.look;
+    let room = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(room, look.size(44.0)), Sense::hover());
+    cards::command(ui, look, rect, &app.command, 16.0);
+    ui.interact(rect, ui.scope_id().with("command"), Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("$ {}", app.command)));
+    ui.add_space(6.0);
+    let how = if app.source() == Source::Tool {
+        tr("Type it in the Terminal once installed. It comes from the official repositories and is updated with the system.")
+    } else {
+        tr("Type it in the Terminal once installed. It is added only for your account; if the Terminal does not find it, sign out and back in once.")
+    };
+    ui.add(ui::Label::new(ui::RichText::new(how).color(look.quiet())).wrap());
 }
 
 fn head(ui: &mut Ui, cards: &mut Cards, app: &App) {
@@ -134,7 +164,19 @@ fn head(ui: &mut Ui, cards: &mut Cards, app: &App) {
         let spot = main.translate(vec2(0.0, 40.0));
         let spoken = format!("{} {}", tr("Remove"), app.name);
         let id = id.with("remove");
-        if cards::pill(ui, look, spot, id, tr("Remove"), &spoken, false).clicked() {
+        let tone = cards::Tone::Quiet;
+        if cards::pill(
+            ui,
+            look,
+            spot,
+            id,
+            tr("Remove"),
+            &spoken,
+            tone,
+            &look.palette,
+        )
+        .clicked()
+        {
             cards.commands.push(Command::Remove(app.id.clone()));
         }
     }
@@ -259,6 +301,7 @@ pub fn source_name(source: Source) -> &'static str {
         Source::Vendor => tr("Official package"),
         Source::Flatpak => tr("Flathub"),
         Source::System => tr("System"),
+        Source::Tool => tr("Official repository"),
         Source::AppImage => tr("AppImage"),
         Source::Web => tr("Web app"),
     }

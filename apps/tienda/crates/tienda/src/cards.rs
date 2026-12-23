@@ -1,27 +1,33 @@
-//! Apps as cards, the button that installs, opens or updates one, and the few boxes around them.
+//! Apps as rows of a list, the button that installs, opens or updates one, and the few boxes
+//! around them.
 
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
 
-use nodalix_nui::theme::{focus_ring, Look};
+use nodalix_nui::ndl::Palette;
+use nodalix_nui::theme::{focus_ring, row_fill, Look};
 use nodalix_nui::ui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Response, Role, Sense, TextureId, Ui,
-    UiBuilder, WidgetInfo,
+    self, pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Response, Role,
+    Sense, TextureId, Ui, UiBuilder, WidgetInfo,
 };
-use nodalix_nui::{widgets, window};
-use tienda_core::model::{App, Source};
+use nodalix_nui::widgets;
+use tienda_core::model::{App, Icon, Source};
 
 use crate::app::{Command, Flathub, Progress};
 use crate::i18n::tr;
 use crate::pictures::Pictures;
 use crate::service::{Change, SYSTEM};
 
-/// A card's height and narrowest width, before the system's text size.
-const CARD: f32 = 92.0;
-const NARROWEST: f32 = 290.0;
-/// The room the card's button takes.
-const BUTTON: ui::Vec2 = vec2(92.0, 28.0);
+/// A row's height and narrowest width, before the system's text size.
+const ROW: f32 = 68.0;
+const NARROWEST: f32 = 340.0;
+/// The room the row's button takes.
+pub const BUTTON: ui::Vec2 = vec2(96.0, 28.0);
+/// The room of a command on the terminal's pages.
+const CHIP: f32 = 128.0;
+/// Between the two columns of a list.
+const GUTTER: f32 = 24.0;
 
 /// What the button of an app offers.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -29,6 +35,8 @@ pub enum Act {
     Nothing,
     Install,
     Open,
+    /// There, and with nothing to open: a program for the terminal.
+    Installed,
     Update,
     Waiting,
     Working(f32),
@@ -40,6 +48,8 @@ pub struct Cards<'a> {
     pub busy: &'a HashMap<String, Progress>,
     pub queued: Vec<String>,
     pub commands: &'a mut Vec<Command>,
+    /// Terminal programs show the command itself where an icon would be.
+    pub chips: bool,
 }
 
 /// How a change under way is called.
@@ -52,10 +62,10 @@ pub fn doing(progress: &Progress) -> &'static str {
 }
 
 /// Text on one line, or `rows` of them, cut with an ellipsis.
-fn cut(
+pub fn cut(
     ui: &Ui,
     text: &str,
-    font: ui::FontId,
+    font: FontId,
     ink: Color32,
     width: f32,
     rows: usize,
@@ -64,6 +74,11 @@ fn cut(
     job.wrap.max_rows = rows;
     job.wrap.break_anywhere = rows == 1;
     ui.painter().layout_job(job)
+}
+
+/// The font commands are written in.
+pub fn mono(look: &Look, points: f32) -> FontId {
+    FontId::new(look.size(points), FontFamily::Monospace)
 }
 
 impl Cards<'_> {
@@ -76,6 +91,8 @@ impl Cards<'_> {
             Act::Update
         } else if app.source() == Source::System {
             Act::Nothing
+        } else if app.installed && !app.command.is_empty() {
+            Act::Installed
         } else if app.installed {
             Act::Open
         } else {
@@ -88,6 +105,7 @@ impl Cards<'_> {
             Act::Install if app.source() == Source::Web => tr("Add"),
             Act::Install => tr("Install"),
             Act::Open => tr("Open"),
+            Act::Installed => tr("Already installed"),
             Act::Update => tr("Update"),
             Act::Waiting => tr("Waiting"),
             Act::Working(_) => tr("Working…"),
@@ -97,6 +115,20 @@ impl Cards<'_> {
 
     /// Draws the app's button in `rect`, or how far its change is.
     pub fn button(&mut self, ui: &mut Ui, rect: Rect, id: ui::Id, app: &App) {
+        let palette = self.look.palette;
+        self.button_in(ui, rect, id, app, &palette, false);
+    }
+
+    /// The button in the colours of `palette`; `strong` fills "Install" with the accent.
+    pub fn button_in(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        id: ui::Id,
+        app: &App,
+        palette: &Palette,
+        strong: bool,
+    ) {
         let act = self.act(app);
         match act {
             Act::Nothing => {}
@@ -111,20 +143,33 @@ impl Cards<'_> {
                     &format!("{said} {}", app.name),
                 );
             }
-            Act::Waiting => {
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    tr("Waiting"),
+            Act::Waiting | Act::Installed => {
+                let label = Self::label(app, act);
+                let text = cut(
+                    ui,
+                    label,
                     self.look.regular(12.5),
                     self.look.quiet(),
+                    rect.width(),
+                    1,
                 );
+                let at = Align2::CENTER_CENTER.anchor_size(rect.center(), text.size());
+                ui.painter().galley(at.min, text, self.look.quiet());
+                ui.interact(rect, id, Sense::hover()).widget_info(|| {
+                    WidgetInfo::labeled(Role::Label, true, format!("{label}: {}", app.name))
+                });
             }
             Act::Install | Act::Open | Act::Update => {
                 let label = Self::label(app, act);
                 let spoken = format!("{label} {}", app.name);
-                let filled = act != Act::Open;
-                if pill(ui, self.look, rect, id, label, &spoken, filled).clicked() {
+                let tone = if act == Act::Open {
+                    Tone::Quiet
+                } else if strong || act == Act::Update {
+                    Tone::Filled
+                } else {
+                    Tone::Tinted
+                };
+                if pill(ui, self.look, rect, id, label, &spoken, tone, palette).clicked() {
                     let id = app.id.clone();
                     self.commands.push(match act {
                         Act::Open => Command::Launch(id),
@@ -136,55 +181,59 @@ impl Cards<'_> {
         }
     }
 
-    fn card(&mut self, ui: &mut Ui, rect: Rect, app: &App) {
+    /// One app in a list: what it is on the left, what can be done on the right.
+    fn line(&mut self, ui: &mut Ui, rect: Rect, app: &App, rule: bool) {
         let look = self.look;
-        let id = ui.scope_id().with(("card", app.id.as_str()));
+        let id = ui.scope_id().with(("row", app.id.as_str()));
         let response = ui.interact(rect, id, Sense::click());
         let enabled = ui.is_enabled();
         response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &app.name));
-        let lift = ui.ctx().animate_bool_responsive(
-            id.with("lift"),
+        let hover = ui.ctx().animate_bool_responsive(
+            id.with("hover"),
             ui.rect_contains_pointer(rect) || response.has_focus(),
         );
-        let shown = rect.translate(vec2(0.0, -2.0 * lift));
-        let corner = CornerRadius::same(14);
-        if lift > 0.0 {
-            let shadow = ui::Shadow {
-                offset: [0, 6],
-                blur: 18,
-                spread: 0,
-                color: look
-                    .color(look.palette.elevation_overlay.color)
-                    .gamma_multiply(0.45 * lift),
-            };
-            ui.painter().add(shadow.as_shape(shown, corner));
+        let corner = CornerRadius::same(10);
+        if hover > 0.0 {
+            ui.painter()
+                .rect_filled(rect, corner, row_fill(look, hover, false));
         }
-        let painter = ui.painter();
-        painter.rect_filled(shown, corner, look.color(look.palette.surface_overlay));
-        painter.rect_filled(
-            shown,
-            corner,
-            look.ink().gamma_multiply(0.025 + 0.02 * lift),
-        );
         if response.has_focus() {
-            painter.rect_stroke(shown, corner, focus_ring(look), ui::StrokeKind::Inside);
+            ui.painter()
+                .rect_stroke(rect, corner, focus_ring(look), ui::StrokeKind::Inside);
         }
-        let side = 52.0;
+        let chip = self.chips && !app.command.is_empty() && app.icon == Icon::None;
+        let side = look.size(44.0);
+        let size = if chip {
+            vec2(look.size(CHIP), look.size(30.0))
+        } else {
+            vec2(side, side)
+        };
         let icon = Rect::from_min_size(
-            pos2(shown.left() + 14.0, shown.center().y - side / 2.0),
-            vec2(side, side),
+            pos2(rect.left() + 8.0, rect.center().y - size.y / 2.0),
+            size,
         );
-        self.pictures.icon(ui, look, icon, app);
+        let left = icon.right() + 14.0;
+        if rule && hover == 0.0 {
+            ui.painter().hline(
+                left..=rect.right() - 8.0,
+                rect.bottom(),
+                (1.0, look.ink().gamma_multiply(0.07)),
+            );
+        }
+        if chip {
+            command(ui, look, icon, &app.command, 12.0);
+        } else {
+            self.pictures.icon(ui, look, icon, app);
+        }
 
         let button = Rect::from_min_size(
             pos2(
-                shown.right() - BUTTON.x - 12.0,
-                shown.center().y - BUTTON.y / 2.0,
+                rect.right() - BUTTON.x - 8.0,
+                rect.center().y - BUTTON.y / 2.0,
             ),
             BUTTON,
         );
-        let left = icon.right() + 12.0;
-        let width = (button.left() - 10.0 - left).max(40.0);
+        let width = (button.left() - 12.0 - left).max(40.0);
         let name = cut(ui, &app.name, look.medium(14.0), look.ink(), width, 1);
         let mut summary = app.summary.as_str();
         // An app of another maker says who it is from, so that it is not taken for ours.
@@ -193,7 +242,7 @@ impl Cards<'_> {
         }
         let summary = cut(ui, summary, look.regular(12.0), look.quiet(), width, 2);
         let height = name.size().y + 2.0 + summary.size().y;
-        let top = shown.center().y - height / 2.0;
+        let top = rect.center().y - height / 2.0;
         let second = top + name.size().y + 2.0;
         ui.painter().galley(pos2(left, top), name, look.ink());
         ui.painter()
@@ -205,50 +254,56 @@ impl Cards<'_> {
         }
     }
 
-    fn columns(ui: &Ui) -> usize {
+    fn columns(&self, ui: &Ui) -> usize {
+        if self.chips {
+            // Read down the commands, one program to a line.
+            return 1;
+        }
         let room = ui.available_width();
-        (((room + window::GAP) / (NARROWEST + window::GAP)) as usize).max(1)
+        (((room + GUTTER) / (NARROWEST + GUTTER)) as usize).clamp(1, 2)
     }
 
-    fn row(&mut self, ui: &mut Ui, apps: &[&App], columns: usize) {
+    fn row(&mut self, ui: &mut Ui, apps: &[&App], columns: usize, rule: bool) {
         let room = ui.available_width();
-        let (line, _) = ui.allocate_exact_size(vec2(room, self.look.size(CARD)), Sense::hover());
-        let width = (room - window::GAP * (columns - 1) as f32) / columns as f32;
+        let (line, _) = ui.allocate_exact_size(vec2(room, self.look.size(ROW)), Sense::hover());
+        let width = (room - GUTTER * (columns - 1) as f32) / columns as f32;
         for (at, app) in apps.iter().enumerate() {
-            let left = line.left() + at as f32 * (width + window::GAP);
+            let left = line.left() + at as f32 * (width + GUTTER);
             let rect = Rect::from_min_size(pos2(left, line.top()), vec2(width, line.height()));
-            self.card(ui, rect, app);
+            self.line(ui, rect, app, rule);
         }
     }
 
-    /// A few cards, as many columns as fit.
+    /// A few apps, in as many columns as fit, up to two.
     pub fn grid(&mut self, ui: &mut Ui, apps: &[&App]) {
-        let columns = Self::columns(ui);
-        ui.spacing_mut().item_spacing.y = window::GAP;
-        for chunk in apps.chunks(columns) {
-            self.row(ui, chunk, columns);
+        let columns = self.columns(ui);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let rows = apps.len().div_ceil(columns);
+        for (at, chunk) in apps.chunks(columns).enumerate() {
+            self.row(ui, chunk, columns, at + 1 < rows);
         }
     }
 
-    /// Any number of cards in a scrolled list; only the ones in sight are drawn.
+    /// Any number of apps in a scrolled list; only the ones in sight are drawn.
     pub fn list(&mut self, ui: &mut Ui, salt: impl Hash + Debug, apps: &[&App], empty: &str) {
         if apps.is_empty() {
             let rect = ui.available_rect_before_wrap();
             widgets::empty(ui, self.look, rect, "package", empty);
             return;
         }
-        let columns = Self::columns(ui);
-        let height = self.look.size(CARD);
-        ui.spacing_mut().item_spacing.y = window::GAP;
+        let columns = self.columns(ui);
+        let height = self.look.size(ROW);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let total = apps.len().div_ceil(columns);
         ui::ScrollArea::vertical()
             .id_salt(salt)
             .auto_shrink(false)
-            .show_rows(ui, height, apps.len().div_ceil(columns), |ui, rows| {
+            .show_rows(ui, height, total, |ui, rows| {
                 clear_of_the_bar(ui);
                 for row in rows {
                     let from = row * columns;
                     let to = (from + columns).min(apps.len());
-                    self.row(ui, &apps[from..to], columns);
+                    self.row(ui, &apps[from..to], columns, row + 1 < total);
                 }
             });
     }
@@ -257,13 +312,15 @@ impl Cards<'_> {
     pub fn section(&mut self, ui: &mut Ui, title: &str, more: Option<&str>) -> bool {
         let mut clicked = false;
         ui.horizontal(|ui| {
+            ui.add_space(8.0);
             ui.label(
                 ui::RichText::new(title)
-                    .font(self.look.strong(16.0))
+                    .font(self.look.strong(17.0))
                     .color(self.look.ink()),
             );
             if let Some(more) = more {
                 ui.with_layout(ui::Layout::right_to_left(ui::Align::Center), |ui| {
+                    ui.add_space(8.0);
                     let spoken = format!("{more}: {title}");
                     let response = ui.add(
                         ui::Label::new(
@@ -278,7 +335,7 @@ impl Cards<'_> {
                 });
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         clicked
     }
 
@@ -331,7 +388,7 @@ impl Cards<'_> {
         let body = cut(ui, text, look.regular(12.5), look.quiet(), width, 3);
         let height = heading.size().y + body.size().y + 28.0;
         let (rect, _) = ui.allocate_exact_size(vec2(room, height), Sense::hover());
-        let corner = CornerRadius::same(14);
+        let corner = CornerRadius::same(12);
         ui.painter()
             .rect_filled(rect, corner, look.color(look.palette.surface_sunken));
         let at = rect.min + vec2(16.0, 13.0);
@@ -347,7 +404,8 @@ impl Cards<'_> {
         match button {
             Some(label) => {
                 let id = ui.scope_id().with(("banner-button", salt));
-                pill(ui, look, spot, id, label, label, true).clicked()
+                let palette = look.palette;
+                pill(ui, look, spot, id, label, label, Tone::Filled, &palette).clicked()
             }
             None => {
                 let line = cut(
@@ -366,13 +424,39 @@ impl Cards<'_> {
     }
 }
 
+/// A command as it is typed, after the prompt.
+pub fn command(ui: &Ui, look: &Look, rect: Rect, text: &str, points: f32) {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(8), look.ink().gamma_multiply(0.06));
+    let mut job = ui::text::LayoutJob::default();
+    let font = mono(look, points);
+    let part = |ink| ui::TextFormat::simple(font.clone(), ink);
+    job.append("$ ", 0.0, part(look.faint()));
+    job.append(text, 0.0, part(look.ink()));
+    job.wrap = ui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
+    let line = ui.painter().layout_job(job);
+    let at = pos2(rect.left() + 10.0, rect.center().y - line.size().y / 2.0);
+    ui.painter().galley(at, line, look.ink());
+}
+
 /// The scroll bar floats over the content: this leaves it its own strip.
 pub fn clear_of_the_bar(ui: &mut Ui) {
     let width = ui.available_width() - 12.0;
     ui.set_max_width(width);
 }
 
+/// How much a button calls for attention.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// The accent, solid: the one thing to do here.
+    Filled,
+    /// The accent's text on a soft ground: one of many in a list.
+    Tinted,
+    Quiet,
+}
+
 /// A round-ended button painted at a fixed place.
+#[allow(clippy::too_many_arguments)]
 pub fn pill(
     ui: &mut Ui,
     look: &Look,
@@ -380,7 +464,8 @@ pub fn pill(
     id: ui::Id,
     label: &str,
     spoken: &str,
-    filled: bool,
+    tone: Tone,
+    palette: &Palette,
 ) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     let enabled = ui.is_enabled();
@@ -390,16 +475,26 @@ pub fn pill(
         .animate_bool_responsive(id.with("hover"), response.hovered());
     let pressed = response.is_pointer_button_down_on();
     let corner = CornerRadius::same((rect.height() / 2.0) as u8);
-    let (fill, ink) = if filled {
-        let accent = look.color(look.palette.accent_default);
-        let strength = if pressed { 0.8 } else { 1.0 - 0.1 * hover };
-        (
-            accent.gamma_multiply(strength),
-            look.color(look.palette.text_on_accent),
-        )
-    } else {
-        let strength = if pressed { 0.16 } else { 0.07 + 0.05 * hover };
-        (look.ink().gamma_multiply(strength), look.ink())
+    let accent = look.color(palette.accent_default);
+    let (fill, ink) = match tone {
+        Tone::Filled => {
+            let strength = if pressed { 0.8 } else { 1.0 - 0.1 * hover };
+            (
+                accent.gamma_multiply(strength),
+                look.color(palette.text_on_accent),
+            )
+        }
+        Tone::Tinted => {
+            let strength = if pressed { 0.2 } else { 0.1 + 0.06 * hover };
+            (
+                accent.gamma_multiply(strength),
+                look.color(palette.accent_text),
+            )
+        }
+        Tone::Quiet => {
+            let strength = if pressed { 0.16 } else { 0.07 + 0.05 * hover };
+            (look.ink().gamma_multiply(strength), look.ink())
+        }
     };
     ui.painter().rect_filled(rect, corner, fill);
     if response.has_focus() {

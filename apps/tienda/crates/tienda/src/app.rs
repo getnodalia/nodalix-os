@@ -18,6 +18,7 @@ use tienda_core::webapps;
 
 use crate::cards::{self, Cards};
 use crate::detail;
+use crate::home;
 use crate::i18n::{tr, SECTIONS};
 use crate::pictures::Pictures;
 use crate::service::{self, Change, Event, Job, Service, BRUJULA, SYSTEM};
@@ -29,12 +30,16 @@ const SEARCH: &str = "store-search";
 
 const NODALIA_JSON: &str = include_str!("../../../../../nxpm/share/nodalia-apps.json");
 const VENDOR_JSON: &str = include_str!("../../../../../nxpm/share/vendor-apps.json");
+const TOOLS_JSON: &str = include_str!("../../../../../nxpm/share/tools.json");
+/// How long a page takes to appear.
+const ARRIVE: f64 = 0.16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Page {
     #[default]
     Discover,
     Nodalia,
+    Tools,
     Vendor,
     Web,
     Category(Category),
@@ -47,6 +52,8 @@ pub enum Page {
 pub enum Command {
     Page(Page),
     Show(String),
+    /// Puts an app of the suite up front on Discover.
+    Feature(String),
     Back,
     Get(String),
     Launch(String),
@@ -93,6 +100,7 @@ pub struct Progress {
 #[derive(Clone, Copy)]
 enum Ask {
     Remove,
+    Tool,
     Browser,
     Website,
 }
@@ -128,6 +136,10 @@ pub struct Store {
     /// An AppStream id named on the command line before the catalogue was read.
     wanted: Option<String>,
     loaded: bool,
+    /// The app of the suite chosen on Discover.
+    chosen: Option<String>,
+    /// What is on screen, and since when.
+    arrived: (String, f64),
 }
 
 impl Store {
@@ -152,6 +164,7 @@ impl Store {
             &shipped("vendor-apps.json", VENDOR_JSON),
             "vendor",
         ));
+        extras.extend(catalog::extras(&shipped("tools.json", TOOLS_JSON), "tool"));
         catalog.set_extras(extras);
         Self {
             send,
@@ -179,6 +192,8 @@ impl Store {
             data,
             wanted: None,
             loaded: false,
+            chosen: None,
+            arrived: (String::new(), 0.0),
         }
     }
 
@@ -365,6 +380,17 @@ impl Store {
         let Some(app) = self.catalog.get(id).cloned() else {
             return;
         };
+        if app.source() == Source::Tool {
+            // The whole system moves with it: said before the password is asked.
+            self.asked = id.to_string();
+            self.dialogs.present(Dialog::Confirm {
+                heading: tr("Install {name}?").replace("{name}", &app.name),
+                body: tr("The system is updated at the same time, which is the safe way to add programs to it. You will be asked for your password.").into(),
+                accept: tr("Install").into(),
+                ask: Ask::Tool,
+            });
+            return;
+        }
         if app.source() != Source::Web {
             self.change(id, Change::Install);
             return;
@@ -398,6 +424,9 @@ impl Store {
                 applications.join(file).to_string_lossy().into_owned(),
             ]
         };
+        if !app.command.is_empty() {
+            return None;
+        }
         let (_, rest) = app.id.split_once(':')?;
         match app.source() {
             Source::Flatpak => {
@@ -416,7 +445,7 @@ impl Store {
                     Some(entry(file))
                 }
             }
-            Source::System => None,
+            Source::System | Source::Tool => None,
         }
     }
 
@@ -435,6 +464,7 @@ impl Store {
                     .unwrap_or_default();
                 self.detail = Some((id, app_id));
             }
+            Command::Feature(id) => self.chosen = Some(id),
             Command::Back => self.detail = None,
             Command::Get(id) => self.get(&id),
             Command::Launch(id) => {
@@ -447,7 +477,9 @@ impl Store {
                 let Some(app) = self.catalog.get(&id) else {
                     return;
                 };
-                let body = if app.source() == Source::Web {
+                let body = if app.source() == Source::Tool {
+                    tr("It is removed from the system, unless something else still needs it. You will be asked for your password.")
+                } else if app.source() == Source::Web {
                     tr("Its data kept by the browser, such as the session you signed in with, is removed too.")
                 } else {
                     tr("The app is removed. Your documents are kept.")
@@ -522,6 +554,10 @@ impl Store {
                     self.change(&id, Change::Remove);
                 }
             }
+            Reply::Yes(Ask::Tool) => {
+                let id = std::mem::take(&mut self.asked);
+                self.change(&id, Change::Install);
+            }
             Reply::Yes(Ask::Browser) => self.change("nodalia:brujula", Change::Install),
             Reply::Text(Ask::Website, typed) => match webapps::address(&typed) {
                 Some(url) => {
@@ -559,6 +595,7 @@ impl Store {
         match self.page {
             Page::Discover => tr("Discover"),
             Page::Nodalia => tr("Nodalia"),
+            Page::Tools => tr("Terminal"),
             Page::Vendor => tr("Other makers"),
             Page::Web => tr("Web apps"),
             Page::Category(category) => category_name(category),
@@ -602,6 +639,7 @@ impl Store {
                 };
                 entry(ui, "sparkle", Page::Discover, tr("Discover"), "");
                 entry(ui, "star", Page::Nodalia, tr("Nodalia"), "");
+                entry(ui, "terminal", Page::Tools, tr("Terminal"), "");
                 entry(ui, "package", Page::Vendor, tr("Other makers"), "");
                 entry(ui, "globe", Page::Web, tr("Web apps"), "");
                 ui.add_space(10.0);
@@ -643,6 +681,7 @@ impl Store {
         }
         let mut child = ui.new_child(UiBuilder::new().id_salt("content").max_rect(inner));
         let ui = &mut child;
+        self.arrive(ui, look);
         let app = self.current_app().cloned();
         let mut cards = Cards {
             look,
@@ -650,6 +689,7 @@ impl Store {
             busy: &self.busy,
             queued: self.queue.iter().map(|(id, _)| id.clone()).collect(),
             commands,
+            chips: false,
         };
         if let Some(app) = app {
             let ask = |address: String| (self.send)(Job::Picture(address));
@@ -664,15 +704,21 @@ impl Store {
             );
         } else {
             match self.page {
-                Page::Discover => {
-                    discover(ui, &mut cards, &self.catalog, self.flathub, self.loaded)
-                }
+                Page::Discover => home::discover(
+                    ui,
+                    &mut cards,
+                    &self.catalog,
+                    self.flathub,
+                    self.loaded,
+                    self.chosen.as_deref(),
+                ),
+                Page::Tools => home::tools(ui, &mut cards, &self.catalog, self.loaded),
                 Page::Nodalia => {
                     let found = self.catalog.of_source(Source::Nodalia);
                     cards.list(ui, "nodalia", &found, tr("Reading the catalogue…"));
                 }
                 Page::Vendor => {
-                    let found = self.catalog.of_source(Source::Vendor);
+                    let found = self.catalog.vendor_apps();
                     cards.list(ui, "vendor", &found, tr("Nothing here yet."));
                 }
                 Page::Web => {
@@ -704,6 +750,29 @@ impl Store {
                     self.brujula.as_deref(),
                 ),
             }
+        }
+    }
+
+    /// A page fades in when it takes the place of another.
+    fn arrive(&mut self, ui: &mut Ui, look: &Look) {
+        let now = ui.input(|i| i.time);
+        let shown = match &self.detail {
+            Some((id, _)) => id.clone(),
+            None => format!("{:?} {}", self.page, !self.query.trim().is_empty()),
+        };
+        if self.arrived.0 != shown {
+            // The first page is just there.
+            let since = if self.arrived.0.is_empty() {
+                now - ARRIVE
+            } else {
+                now
+            };
+            self.arrived = (shown, since);
+        }
+        let done = ((now - self.arrived.1) / ARRIVE).clamp(0.0, 1.0) as f32;
+        if done < 1.0 && !look.system.reduced_motion {
+            ui.multiply_opacity(done);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -910,59 +979,6 @@ fn category_icon(category: Category) -> &'static str {
         Category::Science => "bulb",
         Category::Utility => "settings",
     }
-}
-
-fn discover(ui: &mut Ui, cards: &mut Cards, catalog: &Catalog, flathub: Flathub, loaded: bool) {
-    ui::ScrollArea::vertical()
-        .id_salt("discover")
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            cards::clear_of_the_bar(ui);
-            if matches!(flathub, Flathub::Missing | Flathub::SettingUp) {
-                cards.flathub_banner(ui, flathub);
-                ui.add_space(16.0);
-            }
-            let suite = catalog.of_source(Source::Nodalia);
-            if suite.is_empty() {
-                if !loaded {
-                    ui.label(
-                        ui::RichText::new(tr("Reading the catalogue…")).color(cards.look.quiet()),
-                    );
-                }
-            } else {
-                if cards.section(ui, tr("The Nodalia suite"), Some(tr("See all"))) {
-                    cards.commands.push(Command::Page(Page::Nodalia));
-                }
-                cards.grid(ui, &suite[..suite.len().min(6)]);
-            }
-            let vendor = catalog.of_source(Source::Vendor);
-            if !vendor.is_empty() {
-                ui.add_space(18.0);
-                cards.section(ui, tr("Official apps of other makers"), None);
-                cards.grid(ui, &vendor);
-            }
-            let popular: Vec<&App> = catalog::PICKS
-                .iter()
-                .filter_map(|id| catalog.by_app_id(id))
-                .take(9)
-                .collect();
-            if !popular.is_empty() {
-                ui.add_space(18.0);
-                cards.section(ui, tr("Popular"), None);
-                cards.grid(ui, &popular);
-            } else if flathub == Flathub::Loading {
-                ui.add_space(18.0);
-                ui.label(ui::RichText::new(tr("Reading the catalogue…")).color(cards.look.quiet()));
-            }
-            let web = catalog.of_source(Source::Web);
-            if !web.is_empty() {
-                ui.add_space(18.0);
-                if cards.section(ui, tr("On the web"), Some(tr("See all"))) {
-                    cards.commands.push(Command::Page(Page::Web));
-                }
-                cards.grid(ui, &web[..web.len().min(6)]);
-            }
-        });
 }
 
 fn updates(

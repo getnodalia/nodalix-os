@@ -30,12 +30,18 @@ pub struct Extra {
     pub categories: Vec<Category>,
     pub maker: String,
     pub note: String,
+    pub command: String,
+    pub group: String,
 }
 
-/// The catalogue of our own (`nodalia-apps.json`, `vendor-apps.json`), by NXPM id.
+/// The groups of the tools page, in the order shown.
+pub const GROUPS: [&str; 6] = ["ai", "code", "terminal", "containers", "media", "network"];
+
+/// The catalogue of our own (`nodalia-apps.json`, `vendor-apps.json`, `tools.json`), by NXPM id.
 pub fn extras(json: &str, source: &str) -> HashMap<String, Extra> {
     let data: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-    let Some(apps) = data["apps"].as_array() else {
+    let list = if source == "tool" { "tools" } else { "apps" };
+    let Some(apps) = data[list].as_array() else {
         return HashMap::new();
     };
     apps.iter()
@@ -53,6 +59,8 @@ pub fn extras(json: &str, source: &str) -> HashMap<String, Extra> {
                     .unwrap_or(if source == "nodalia" { "Nodalia" } else { "" })
                     .to_string(),
                 note: app["note"].as_str().unwrap_or("").to_string(),
+                command: app["command"].as_str().unwrap_or("").to_string(),
+                group: app["group"].as_str().unwrap_or("").to_string(),
             };
             Some((format!("{source}:{slug}"), extra))
         })
@@ -65,6 +73,7 @@ fn source_of(name: &str) -> Source {
         "vendor" => Source::Vendor,
         "flatpak" => Source::Flatpak,
         "appimage" => Source::AppImage,
+        "tool" => Source::Tool,
         _ => Source::System,
     }
 }
@@ -75,7 +84,12 @@ pub fn from_row(row: &Row, extra: Option<&Extra>) -> App {
     let slug = row.id.split_once(':').map_or("", |(_, s)| s);
     let icon = match source {
         Source::Nodalia => Icon::Suite(slug.to_string()),
+        // An installed one has the icon its maker ships.
+        Source::Vendor if row.icon_name.starts_with('/') => {
+            Icon::File(PathBuf::from(&row.icon_name))
+        }
         Source::Vendor => Icon::Suite(format!("vendor-{slug}")),
+        Source::Tool => Icon::None,
         _ if !row.icon_name.is_empty() => Icon::Theme(row.icon_name.clone()),
         _ => Icon::None,
     };
@@ -84,6 +98,11 @@ pub fn from_row(row: &Row, extra: Option<&Extra>) -> App {
         _ => row.icon_name.clone(),
     };
     let extra = extra.cloned().unwrap_or_default();
+    // A terminal program has no icon of its own: its command stands for it.
+    let icon = match icon {
+        Icon::Suite(_) if source == Source::Vendor && !extra.command.is_empty() => Icon::None,
+        other => other,
+    };
     App {
         id: row.id.clone(),
         app_id,
@@ -99,6 +118,8 @@ pub fn from_row(row: &Row, extra: Option<&Extra>) -> App {
         categories: extra.categories,
         note: extra.note,
         maker: extra.maker,
+        command: extra.command,
+        group: extra.group,
         info: None,
     }
 }
@@ -246,6 +267,26 @@ impl Catalog {
         self.apps.iter().filter(|a| a.source() == source).collect()
     }
 
+    /// Apps of other makers that open a window.
+    pub fn vendor_apps(&self) -> Vec<&App> {
+        self.apps
+            .iter()
+            .filter(|a| a.source() == Source::Vendor && a.command.is_empty())
+            .collect()
+    }
+
+    /// Programs that are run from a terminal, by group, in the catalogue's order.
+    pub fn tools(&self) -> Vec<&App> {
+        let mut found: Vec<&App> = self.apps.iter().filter(|a| !a.command.is_empty()).collect();
+        found.sort_by_key(|a| {
+            GROUPS
+                .iter()
+                .position(|g| *g == a.group)
+                .unwrap_or(GROUPS.len())
+        });
+        found
+    }
+
     /// Installed apps, by name.
     pub fn installed_apps(&self) -> Vec<&App> {
         let mut found: Vec<&App> = self.apps.iter().filter(|a| a.installed).collect();
@@ -306,7 +347,7 @@ impl Catalog {
 fn order(app: &App) -> u8 {
     match app.source() {
         Source::Nodalia => 0,
-        Source::Vendor => 1,
+        Source::Vendor | Source::Tool => 1,
         _ => 2,
     }
 }
@@ -338,6 +379,9 @@ fn score(app: &App, query: &str, words: &[&str]) -> Option<u32> {
         500
     } else if name.split_whitespace().any(|w| w.starts_with(query)) {
         300
+    } else if !app.command.is_empty() && app.command == query {
+        // Someone who types a command means that program.
+        800
     } else {
         0
     };
@@ -345,7 +389,7 @@ fn score(app: &App, query: &str, words: &[&str]) -> Option<u32> {
         // One or two letters are inside almost every address and sentence: there only the
         // name counts.
         let telling = word.chars().count() > 2;
-        total += if name.contains(word) {
+        total += if name.contains(word) || app.command == *word {
             100
         } else if telling && (id.contains(word) || maker.contains(word)) {
             40

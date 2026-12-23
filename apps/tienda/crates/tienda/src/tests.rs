@@ -150,6 +150,8 @@ fn the_suite_and_other_makers_are_installed_one_after_another() {
     let (mut harness, sent) = window();
     ready(&mut harness);
     click(&mut harness, &label("Install", "Claude"));
+    // Choosing Letra on the suite's shelf puts it up front.
+    click(&mut harness, "Letra");
     click(&mut harness, &label("Install", "Letra"));
     assert_eq!(
         changes(&sent),
@@ -404,4 +406,106 @@ fn a_link_from_the_desktop_opens_the_app_once_it_is_read() {
         harness.state().store.current_app().map(|a| a.name.as_str()),
         Some("Example 007")
     );
+}
+
+#[test]
+fn discover_opens_on_one_app_of_the_suite_and_the_shelf_changes_it() {
+    let (mut harness, _) = window();
+    ready(&mut harness);
+    let featured = |name: &str| format!("{}: {name}", tr("Featured"));
+    assert!(shows(&harness, &featured("Brújula")));
+    click(&mut harness, "Letra");
+    assert!(shows(&harness, &featured("Letra")));
+    click(&mut harness, &featured("Letra"));
+    assert_eq!(
+        harness.state().store.current_app().map(|a| a.id.as_str()),
+        Some("nodalia:letra")
+    );
+}
+
+/// NXPM's tool source, as it lists two of the catalogue's tools and a terminal program.
+fn with_tools(harness: &mut Harness<'static, State>, git_installed: bool) {
+    tell(
+        harness,
+        Event::State {
+            listed: vec![
+                row("nodalia:letra", "Letra", false),
+                row("vendor:claude-code", "Claude Code", false),
+                row("tool:git", "Git", git_installed),
+                row("tool:docker", "Docker", false),
+            ],
+            installed: Vec::new(),
+        },
+    );
+}
+
+#[test]
+fn a_terminal_tool_says_the_system_moves_with_it_before_installing() {
+    let (mut harness, sent) = window();
+    with_tools(&mut harness, false);
+    run(&mut harness, Command::Page(Page::Tools));
+    click(&mut harness, &label("Install", "Docker"));
+    assert!(changes(&sent).is_empty(), "asked first");
+    assert!(shows(
+        &harness,
+        &tr("Install {name}?").replace("{name}", "Docker")
+    ));
+    click(&mut harness, tr("Install"));
+    assert_eq!(
+        changes(&sent),
+        [("tool:docker".to_string(), Change::Install)]
+    );
+    // A terminal program of its maker's goes to the person's account: nothing to warn about.
+    tell(
+        &mut harness,
+        Event::Finished {
+            id: "tool:docker".into(),
+            error: None,
+        },
+    );
+    click(&mut harness, &label("Install", "Claude Code"));
+    assert_eq!(changes(&sent)[1].0, "vendor:claude-code");
+}
+
+#[test]
+fn an_installed_tool_has_nothing_to_open_and_is_found_by_its_command() {
+    let (mut harness, _) = window();
+    with_tools(&mut harness, true);
+    run(&mut harness, Command::Page(Page::Tools));
+    assert!(shows(
+        &harness,
+        &format!("{}: Git", tr("Already installed"))
+    ));
+    assert!(!shows(&harness, &label("Open", "Git")));
+    let store = &harness.state().store;
+    let git = store.catalog.get("tool:git").expect("git");
+    assert_eq!(git.command, "git");
+    assert!(store.launcher(git).is_none());
+    assert_eq!(
+        store.catalog.search("claude")[0].name,
+        "Claude Code",
+        "typing the command finds it"
+    );
+    run(&mut harness, Command::Show("tool:git".into()));
+    assert!(shows(&harness, "$ git"));
+    click(&mut harness, &label("Remove", "Git"));
+    assert!(shows(
+        &harness,
+        &tr("Remove {name}?").replace("{name}", "Git")
+    ));
+}
+
+#[test]
+fn every_shipped_tool_has_a_group_the_page_knows() {
+    let tools =
+        tienda_core::catalog::extras(include_str!("../../../../../nxpm/share/tools.json"), "tool");
+    assert!(tools.len() > 20);
+    for (id, extra) in tools {
+        assert!(
+            tienda_core::catalog::GROUPS.contains(&extra.group.as_str()),
+            "{id}: {}",
+            extra.group
+        );
+        assert!(!extra.command.is_empty(), "{id}");
+    }
 }

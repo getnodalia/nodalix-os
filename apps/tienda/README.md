@@ -9,9 +9,14 @@ install, removal and update.
 | Source | What | How it is installed |
 | --- | --- | --- |
 | Nodalia | The whole suite | AppImage from each app's releases, checked against its SHA-256 (NXPM) |
-| Other makers | Official packages that are not on Flathub, such as Claude | The maker's signed apt repository, into the user's home (NXPM `vendor`) |
+| Other makers | Official packages that are not on Flathub: Claude, ChatGPT, VS Code | The maker's signed apt repository, into the user's home (NXPM `vendor`) |
+| Terminal | What is usually installed by typing: Claude Code, Codex, Git, Node, Docker, Ollama… | Claude Code as above; the rest from the official repositories with a full upgrade (NXPM `tool`) |
 | Flathub | Everything on it | Flatpak, in the user's installation (NXPM) |
 | Web | Sites as apps: WhatsApp, Notion, any address | Brújula's web apps |
+
+Discover opens on one app of the suite, in that app's own Nodalia accent, with the whole suite on a
+shelf under it; choosing an icon puts that app up front. Lists are plain rows, not cards, and a
+terminal program shows its command where an icon would be.
 
 One search covers all of them. One Updates page applies app updates one after another, updates
 official packages together (`UpgradeSystem`) and runs Brújula's own updater.

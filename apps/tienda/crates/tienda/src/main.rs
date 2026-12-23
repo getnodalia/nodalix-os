@@ -4,6 +4,7 @@
 mod app;
 mod cards;
 mod detail;
+mod home;
 mod i18n;
 mod nxpm;
 mod pictures;
