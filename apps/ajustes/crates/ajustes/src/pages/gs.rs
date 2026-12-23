@@ -73,6 +73,17 @@ pub fn icon_for(key: &str) -> Option<&'static str> {
         ("sleep-inactive-ac", "ac-adapter-symbolic"),
         ("battery", "battery-symbolic"),
         ("power-saver", "battery-symbolic"),
+        ("dock-position", "view-dual-symbolic"),
+        ("max-icon-size", "format-text-larger-symbolic"),
+        ("dock-fixed", "view-reveal-symbolic"),
+        ("extend-height", "view-fullscreen-symbolic"),
+        ("show-trash", "user-trash-symbolic"),
+        ("click-action", "input-mouse-symbolic"),
+        ("max-windows", "window-new-symbolic"),
+        ("gap", "view-grid-symbolic"),
+        ("auto-tiling", "view-grid-symbolic"),
+        ("shake-pointer", "input-mouse-symbolic"),
+        ("web-search", "system-search-symbolic"),
         ("num-workspaces", "view-grid-symbolic"),
         ("dynamic-workspaces", "list-add-symbolic"),
         ("workspaces-only-on-primary", "video-display-symbolic"),
@@ -154,6 +165,20 @@ pub fn open_path(schema: &str, path: &str) -> Option<Gs> {
     Some(Gs(gio::Settings::with_path(schema, path)))
 }
 
+/// A schema shipped in `directory` (a module of the shell keeps its own), or an installed one.
+pub fn open_in(directory: &str, schema: &str) -> Option<Gs> {
+    let installed = gio::SettingsSchemaSource::default()?;
+    let found = gio::SettingsSchemaSource::from_directory(directory, Some(&installed), false)
+        .ok()
+        .and_then(|source| source.lookup(schema, true))
+        .or_else(|| installed.lookup(schema, true))?;
+    Some(Gs(gio::Settings::new_full(
+        &found,
+        None::<&gio::SettingsBackend>,
+        None,
+    )))
+}
+
 impl Gs {
     pub fn has(&self, key: &str) -> bool {
         self.0.settings_schema().is_some_and(|s| s.has_key(key))
@@ -182,6 +207,14 @@ impl Gs {
         self.0.bind(key, &row, "active").build();
         // A key an administrator locked cannot be changed from here.
         row.set_sensitive(self.0.is_writable(key));
+        Some(row)
+    }
+
+    /// A switch that is on while the key is off, for a row that says the opposite of its key.
+    pub fn switch_off(&self, key: &str, title: &str, subtitle: &str) -> Option<ndl::SwitchRow> {
+        let row = self.switch(key, title, subtitle)?;
+        gio::Settings::unbind(&row, "active");
+        self.0.bind(key, &row, "active").invert_boolean().build();
         Some(row)
     }
 
