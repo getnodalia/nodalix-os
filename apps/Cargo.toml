@@ -12,6 +12,8 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 ropey = "1.6"
+# The terminal emulation of Alacritty, without its window: grid, escape sequences and PTY.
+alacritty_terminal = "0.26"
 unicode-width = "0.2"
 # Sublime Text grammars and themes, with a pure Rust regex engine.
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
@@ -29,7 +31,6 @@ sourceview5 = "0.11"
 pangocairo = "0.22"
 poppler-rs = { version = "0.26", features = ["v0_82"] }
 lopdf = { version = "0.48", default-features = false }
-vte4 = { version = "0.10", features = ["v0_70"] }
 nodalix-ui = { path = "crates/nodalix-ui" }
 nodalix-base = { path = "crates/nodalix-base" }
 nodalix-nui = { path = "crates/nodalix-nui" }

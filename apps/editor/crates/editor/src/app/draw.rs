@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use editor_core::highlight::{self, Colouring};
 use nodalix_base::spanish;
-use nodalix_nui::dialogs::{self, Answer};
+use nodalix_nui::dialogs::{self, Answer, Picked};
 use nodalix_nui::forms;
 use nodalix_nui::theme::{row_fill, Look};
 use nodalix_nui::ui::{
@@ -117,71 +117,11 @@ impl Editor {
     /// The strip of tabs, shown when there is more than one.
     fn tab_strip(&mut self, ui: &mut Ui, look: &Look, area: Rect, window: usize) {
         let win = &mut self.windows[window];
-        let (mut show, mut close) = (None, None);
-        let mut strip = ui.new_child(
-            UiBuilder::new()
-                .id_salt(("tabs", win.id))
-                .max_rect(area)
-                .layout(ui::Layout::left_to_right(ui::Align::Center)),
-        );
-        ui::ScrollArea::horizontal()
-            .id_salt(("tab scroll", win.id))
-            .show(&mut strip, |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for (at, doc) in win.docs.iter().enumerate() {
-                    let name = doc.shown_name();
-                    let mut job = ui::text::LayoutJob::simple_singleline(
-                        name.clone(),
-                        look.medium(12.5),
-                        look.ink(),
-                    );
-                    job.wrap = ui::text::TextWrapping::truncate_at_width(180.0);
-                    let galley = ui.painter().layout_job(job);
-                    let size = vec2(galley.size().x + 40.0, TABS - 6.0);
-                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                    let active = at == win.active;
-                    response.widget_info(|| {
-                        WidgetInfo::selected(Role::Button, true, active, name.as_str())
-                    });
-                    let hover = ui
-                        .ctx()
-                        .animate_bool_responsive(response.id, response.hovered());
-                    let fill = if active {
-                        look.color(look.palette.surface_panel)
-                    } else {
-                        row_fill(look, hover, false)
-                    };
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-                    let top = rect.center().y - galley.size().y / 2.0;
-                    ui.painter()
-                        .galley(pos2(rect.left() + 10.0, top), galley, look.ink());
-                    if response.clicked() {
-                        show = Some(at);
-                    }
-                    if response.middle_clicked() {
-                        close = Some(doc.id);
-                    }
-                    let cross = Rect::from_center_size(
-                        pos2(rect.right() - 15.0, rect.center().y),
-                        vec2(20.0, 20.0),
-                    );
-                    let button = ui.interact(cross, response.id.with("close"), Sense::click());
-                    let label = format!("{} {}", tr("Close tab"), doc.name());
-                    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.as_str()));
-                    if button.hovered() {
-                        ui.painter().rect_filled(
-                            cross,
-                            CornerRadius::same(10),
-                            row_fill(look, 1.0, false),
-                        );
-                    }
-                    widgets::icon(ui, cross.shrink(5.0), "close", look.quiet());
-                    if button.clicked() {
-                        close = Some(doc.id);
-                    }
-                }
-            });
-        if let Some(at) = show {
+        let names: Vec<String> = win.docs.iter().map(|doc| doc.shown_name()).collect();
+        let mut strip = ui.new_child(UiBuilder::new().id_salt(("strip", win.id)).max_rect(area));
+        let pressed = widgets::tabs(&mut strip, look, area, &names, win.active, tr("Close tab"));
+        let close = pressed.close.and_then(|at| win.docs.get(at)).map(|d| d.id);
+        if let Some(at) = pressed.show {
             win.show_tab(at);
         }
         if let Some(doc) = close {
@@ -503,7 +443,7 @@ impl Editor {
                 } else {
                     COMMANDS.iter().map(|(n, _)| tr(n).to_string()).collect()
                 };
-                match pick(ctx, look, id, query, chosen, &names) {
+                match dialogs::palette(ctx, look, id, tr("Search"), query, chosen, &names) {
                     Picked::Open => win.sheet = Some(sheet),
                     Picked::Left => win.focus = true,
                     Picked::One(at) if languages => {
@@ -575,71 +515,6 @@ impl Editor {
                 }
             });
         }
-    }
-}
-
-enum Picked {
-    Open,
-    Left,
-    One(usize),
-}
-
-/// A list narrowed by typing, chosen with the pointer or the arrows and Enter.
-fn pick(
-    ctx: &ui::Context,
-    look: &Look,
-    id: Id,
-    query: &mut String,
-    chosen: &mut usize,
-    names: &[String],
-) -> Picked {
-    let mut picked = Picked::Open;
-    let left = dialogs::sheet(ctx, look, id, 420.0, |ui| {
-        let moved = ui.input_mut(|i| {
-            let down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
-            let up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
-            i32::from(down) - i32::from(up)
-        });
-        let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        let before = query.clone();
-        let field = forms::field(ui, look, query, tr("Search"), 1);
-        // The field takes the keyboard as soon as the card shows.
-        if ui.memory(|m| m.focused()) != Some(field.id) {
-            field.request_focus();
-        }
-        if *query != before {
-            *chosen = 0;
-        }
-        let wanted = query.to_lowercase();
-        let found: Vec<usize> = (0..names.len())
-            .filter(|&at| names[at].to_lowercase().contains(&wanted))
-            .collect();
-        *chosen = (*chosen as i32 + moved).clamp(0, found.len().saturating_sub(1) as i32) as usize;
-        ui.add_space(8.0);
-        ui::ScrollArea::vertical()
-            .max_height(320.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (row, &at) in found.iter().enumerate() {
-                    let response = widgets::row(ui, look, "", &names[at], "", row == *chosen);
-                    if row == *chosen && moved != 0 {
-                        response.scroll_to_me(None);
-                    }
-                    if response.clicked() {
-                        picked = Picked::One(at);
-                    }
-                }
-            });
-        if enter {
-            if let Some(&at) = found.get(*chosen) {
-                picked = Picked::One(at);
-            }
-        }
-    });
-    match picked {
-        Picked::Open if left => Picked::Left,
-        other => other,
     }
 }
 

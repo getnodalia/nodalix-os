@@ -116,8 +116,14 @@ fn object_path(app_id: &str) -> String {
     format!("/{}", app_id.replace('.', "/").replace('-', "_"))
 }
 
-/// `true` when this process now answers to `app_id`; `false` when another already does.
-fn claim(bus: &gio::DBusConnection, app_id: &str, sender: &Sender) -> Result<bool, glib::Error> {
+/// `true` when this process now answers to `app_id`; `false` when another already does. With
+/// `wait` it then stands in line, and answers once that one is gone.
+fn claim(
+    bus: &gio::DBusConnection,
+    app_id: &str,
+    wait: bool,
+    sender: &Sender,
+) -> Result<bool, glib::Error> {
     let node = gio::DBusNodeInfo::for_xml(APPLICATION)?;
     if let Some(interface) = node.lookup_interface("org.freedesktop.Application") {
         let sender = sender.clone();
@@ -139,12 +145,13 @@ fn claim(bus: &gio::DBusConnection, app_id: &str, sender: &Sender) -> Result<boo
             .build()?;
     }
     // 4 is "do not queue"; the answer 1 is "you are its owner".
+    let flags: u32 = if wait { 0 } else { 4 };
     let answer = bus.call_sync(
         Some("org.freedesktop.DBus"),
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus",
         "RequestName",
-        Some(&(app_id, 4u32).to_variant()),
+        Some(&(app_id, flags).to_variant()),
         None,
         gio::DBusCallFlags::NONE,
         2000,
@@ -237,10 +244,12 @@ fn read_system(bus: &gio::DBusConnection) -> System {
 
 impl Desktop {
     /// Starts the desktop thread and returns how the desktop looks now. `None` when the app is
-    /// already running: it has been handed `arguments` and this process has nothing to do.
+    /// already running: it has been handed `arguments` and this process has nothing to do. With
+    /// `apart` there is no handing over, and the name is taken when it is free or becomes so.
     pub(crate) fn start(
         app_id: &'static str,
         arguments: &[String],
+        apart: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Option<(Self, System)> {
         let (events, received) = mpsc::channel();
@@ -269,8 +278,9 @@ impl Desktop {
                             main.run();
                             return;
                         };
-                        match claim(&bus, app_id, &send) {
+                        match claim(&bus, app_id, apart, &send) {
                             Ok(true) => {}
+                            Ok(false) if apart => {}
                             Ok(false) => {
                                 hand_over(&bus, app_id, &arguments);
                                 let _ = started.send(None);

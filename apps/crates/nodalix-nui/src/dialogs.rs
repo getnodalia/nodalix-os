@@ -8,7 +8,7 @@ use nodalia_theme::{about, creator};
 use nodalix_base::{Section, Tr};
 
 use crate::theme::Look;
-use crate::{accel, widgets};
+use crate::{accel, forms, widgets};
 
 /// A dialog on screen. `T` says what it was asked for.
 pub enum Dialog<T> {
@@ -86,6 +86,11 @@ impl<T: Copy> Dialogs<T> {
 
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Takes the open dialog away without an answer.
+    pub fn dismiss(&mut self) {
+        self.open = None;
     }
 
     /// Draws the open dialog and returns its answer when it has one.
@@ -320,6 +325,77 @@ fn draw<T: Copy>(
                 widgets::icon(ui, rect.shrink(22.0), icon, ink);
             });
         }
+    }
+}
+
+/// What became of a [`palette`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picked {
+    /// Still on screen.
+    Open,
+    /// Left without choosing.
+    Left,
+    One(usize),
+}
+
+/// A list over the window, narrowed by typing and chosen with the pointer or the arrows and
+/// Enter: the command palette. `search` names the field.
+pub fn palette(
+    ctx: &Context,
+    look: &Look,
+    id: Id,
+    search: &str,
+    query: &mut String,
+    chosen: &mut usize,
+    names: &[String],
+) -> Picked {
+    let mut picked = Picked::Open;
+    let left = sheet(ctx, look, id, 420.0, |ui| {
+        let moved = ui.input_mut(|i| {
+            let down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
+            let up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
+            i32::from(down) - i32::from(up)
+        });
+        let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let before = query.clone();
+        let field = forms::field(ui, look, query, search, 1);
+        // The field takes the keyboard as soon as the card shows.
+        if ui.memory(|m| m.focused()) != Some(field.id) {
+            field.request_focus();
+        }
+        if *query != before {
+            *chosen = 0;
+        }
+        let wanted = query.to_lowercase();
+        let found: Vec<usize> = (0..names.len())
+            .filter(|&at| names[at].to_lowercase().contains(&wanted))
+            .collect();
+        *chosen = (*chosen as i32 + moved).clamp(0, found.len().saturating_sub(1) as i32) as usize;
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical()
+            .max_height(320.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (row, &at) in found.iter().enumerate() {
+                    let response = widgets::row(ui, look, "", &names[at], "", row == *chosen);
+                    if row == *chosen && moved != 0 {
+                        response.scroll_to_me(None);
+                    }
+                    if response.clicked() {
+                        picked = Picked::One(at);
+                    }
+                }
+            });
+        if enter {
+            if let Some(&at) = found.get(*chosen) {
+                picked = Picked::One(at);
+            }
+        }
+    });
+    match picked {
+        Picked::Open if left => Picked::Left,
+        other => other,
     }
 }
 
