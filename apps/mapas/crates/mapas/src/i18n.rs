@@ -13,6 +13,9 @@ pub const ES: &[(&str, &str)] = &[
     ),
     ("Search places", "Buscar lugares"),
     ("Saved places", "Lugares guardados"),
+    ("Recent", "Recientes"),
+    ("Clear list", "Vaciar la lista"),
+    ("Copy directions", "Copiar la ruta"),
     (
         "Search for a place, or right-click the map to see what is there.",
         "Busca un lugar o haz clic derecho en el mapa para ver qué hay ahí.",
@@ -78,6 +81,7 @@ const SECTIONS: &[nodalix_ui::Section] = &[(
         ("Search places", "<Control>f"),
         ("Show my location", "<Control>l"),
         ("Directions", "<Control>d"),
+        ("Print…", "<Control>p"),
         ("Zoom in", "<Control>plus"),
         ("Zoom out", "<Control>minus"),
         ("Back", "Escape"),

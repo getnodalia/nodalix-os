@@ -20,6 +20,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.zoom-in", &["<Control>plus", "<Control>equal"]),
     ("win.zoom-out", &["<Control>minus"]),
     ("win.back", &["Escape"]),
+    ("win.print", &["<Control>p"]),
     ("window.close", &["<Control>w"]),
 ];
 

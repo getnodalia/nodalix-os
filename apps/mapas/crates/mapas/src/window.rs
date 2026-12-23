@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use mapas_core::link::{self, Target};
+use mapas_core::recent::remember;
 use mapas_core::route::{self, Mode, Route};
 use mapas_core::words;
 use ndl::gtk::{self, gdk, glib, prelude::*};
@@ -17,6 +18,9 @@ use nodalix_ui::{action, icon_button, spanish, Settings};
 use crate::i18n::tr;
 use crate::map::{Map, Pin};
 use crate::{APP_ID, ICON};
+
+/// How many places looked at lately are kept.
+const RECENT: usize = 8;
 
 /// FOSSGIS asks for no more than one request a second.
 const ROUTES: Rules = Rules {
@@ -61,6 +65,8 @@ pub struct Window {
     panel: gtk::Box,
     shown: RefCell<Panel>,
     saved: RefCell<Vec<Place>>,
+    /// The places chosen lately, newest first.
+    recent: RefCell<Vec<Place>>,
     directions: RefCell<Directions>,
     /// Where the computer was last found.
     me: Cell<Option<(f64, f64)>>,
@@ -156,11 +162,14 @@ impl Window {
         window.set_size_request(640, 420);
         window.set_icon_name(Some(ICON));
         let settings = Settings::open("maps");
-        let saved = settings
-            .list("saved")
-            .iter()
-            .filter_map(|l| Place::from_line(l))
-            .collect();
+        let places = |key| {
+            settings
+                .list(key)
+                .iter()
+                .filter_map(|l| Place::from_line(l))
+                .collect()
+        };
+        let (saved, recent) = (places("saved"), places("recent"));
         let mode = Mode::from_name(&settings.text("mode").unwrap_or_default());
         let this = Rc::new(Self {
             window,
@@ -171,6 +180,7 @@ impl Window {
             panel: gtk::Box::new(gtk::Orientation::Vertical, 0),
             shown: RefCell::new(Panel::Home),
             saved: RefCell::new(saved),
+            recent: RefCell::new(recent),
             directions: RefCell::new(Directions {
                 mode,
                 ..Directions::default()
@@ -213,6 +223,7 @@ impl Window {
         route.set_action_name(Some("win.route"));
         header.pack_start(&route);
         let menu = nodalix_ui::menu_button(&[
+            &[(tr("Print…"), "win.print", "printer-symbolic")],
             &[
                 (tr("Zoom in"), "win.zoom-in", "zoom-in-symbolic"),
                 (tr("Zoom out"), "win.zoom-out", "zoom-out-symbolic"),
@@ -288,6 +299,7 @@ impl Window {
         action(&self.window, self, "zoom-in", |t| t.map.zoom(1.0));
         action(&self.window, self, "zoom-out", |t| t.map.zoom(-1.0));
         action(&self.window, self, "back", |t| t.show(Panel::Home));
+        action(&self.window, self, "print", |t| t.print_route());
         action(&self.window, self, "shortcuts", |t| {
             crate::i18n::shortcuts(&t.window)
         });
@@ -382,7 +394,10 @@ impl Window {
 
     fn home(self: &Rc<Self>) {
         let saved = self.saved.borrow().clone();
-        if saved.is_empty() {
+        // What is saved is already there.
+        let mut recent = self.recent.borrow().clone();
+        recent.retain(|p| !saved.iter().any(|s| s.same_spot(p)));
+        if saved.is_empty() && recent.is_empty() {
             let hint = block();
             hint.append(&label(
                 tr("Search for a place, or right-click the map to see what is there."),
@@ -391,14 +406,39 @@ impl Window {
             self.panel.append(&hint);
             return;
         }
-        let title = block();
-        title.append(&label(tr("Saved places"), "heading"));
-        self.panel.append(&title);
-        self.panel.append(
-            &self.place_list(saved, Some("starred-symbolic"), |this, place| {
-                this.choose(place)
-            }),
-        );
+        if !saved.is_empty() {
+            let title = block();
+            title.append(&label(tr("Saved places"), "heading"));
+            self.panel.append(&title);
+            self.panel.append(
+                &self.place_list(saved, Some("starred-symbolic"), |this, place| {
+                    this.choose(place)
+                }),
+            );
+        }
+        if !recent.is_empty() {
+            let title = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            title.add_css_class("maps-block");
+            let heading = label(tr("Recent"), "heading");
+            heading.set_hexpand(true);
+            title.append(&heading);
+            let clear = gtk::Button::with_label(tr("Clear list"));
+            clear.add_css_class("flat");
+            let weak = Rc::downgrade(self);
+            clear.connect_clicked(move |_| {
+                let Some(this) = weak.upgrade() else { return };
+                this.recent.borrow_mut().clear();
+                this.settings.set_list("recent", &[]);
+                this.show(Panel::Home);
+            });
+            title.append(&clear);
+            self.panel.append(&title);
+            self.panel.append(&self.place_list(
+                recent,
+                Some("document-open-recent-symbolic"),
+                |this, place| this.choose(place),
+            ));
+        }
     }
 
     fn results(self: &Rc<Self>, end: Option<End>, found: Vec<Place>) {
@@ -547,6 +587,20 @@ impl Window {
             let total = block();
             total.append(&label(&words::duration(route.duration), "title-2"));
             total.append(&label(&distance(route.distance), "maps-secondary"));
+            let take = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            take.set_homogeneous(true);
+            let copy = gtk::Button::with_label(tr("Copy directions"));
+            let weak = Rc::downgrade(self);
+            copy.connect_clicked(move |button| {
+                if let Some(text) = weak.upgrade().and_then(|this| this.itinerary()) {
+                    button.clipboard().set_text(&text);
+                }
+            });
+            take.append(&copy);
+            let print = gtk::Button::with_label(tr("Print…"));
+            print.set_action_name(Some("win.print"));
+            take.append(&print);
+            total.append(&take);
             self.panel.append(&total);
             let rows: Vec<_> = route
                 .steps
@@ -580,7 +634,38 @@ impl Window {
 
     // ----- what the person does ---------------------------------------------------------------
 
+    /// The route shown, as text to take away.
+    fn itinerary(&self) -> Option<String> {
+        let directions = self.directions.borrow();
+        let route = directions.route.as_ref()?;
+        let to = directions.to.as_ref()?;
+        let from = directions
+            .from
+            .as_ref()
+            .map_or_else(|| tr("My location"), |p| p.name.as_str());
+        Some(words::itinerary(
+            from,
+            &to.name,
+            route,
+            imperial(),
+            spanish(),
+        ))
+    }
+
+    fn print_route(&self) {
+        if let Some(text) = self.itinerary() {
+            let markup = glib::markup_escape_text(&text).to_string();
+            nodalix_ui::print_text(&self.window, tr, tr("Directions"), markup, false);
+        }
+    }
+
     fn choose(self: &Rc<Self>, place: Place) {
+        {
+            let mut recent = self.recent.borrow_mut();
+            remember(&mut recent, place.clone(), Place::same_spot, RECENT);
+            let lines: Vec<String> = recent.iter().map(Place::line).collect();
+            self.settings.set_list("recent", &lines);
+        }
         let zoom = self.map.centre().map_or(14.0, |c| c.2.max(14.0));
         self.map.go(place.latitude, place.longitude, zoom);
         self.show(Panel::Place(place));
