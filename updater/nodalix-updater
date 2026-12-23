@@ -749,11 +749,30 @@ def package_installed(package: str) -> bool:
     ).returncode == 0
 
 
+# Apps that also update on their own, between Nodalix releases (see independent_apps.py).
+INDEPENDENT_PACKAGES = ("nodalix-brujula",)
+
+
+def installed_newer(component: dict) -> bool:
+    """True when an independent app is already ahead of what this release carries."""
+    package = component["package"]
+    if package not in INDEPENDENT_PACKAGES:
+        return False
+    query = subprocess.run(["pacman", "-Q", package], capture_output=True, text=True)
+    parts = query.stdout.split()
+    if query.returncode or len(parts) != 2:
+        return False
+    order = subprocess.run(["vercmp", parts[1], str(component["version"])], capture_output=True, text=True)
+    return order.returncode == 0 and order.stdout.strip() == "1"
+
+
 def selected_components(manifest: dict) -> list[dict]:
+    # A release never downgrades an app that has moved on by itself.
     return [
         component
         for component in manifest["components"]
-        if component["required"] or package_installed(component["package"])
+        if (component["required"] or package_installed(component["package"]))
+        and not installed_newer(component)
     ]
 
 

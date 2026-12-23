@@ -18,6 +18,9 @@ runuser -u browser-builder -- bash -c '
   set -euo pipefail
   cd /src/dist/brujula-work
   export PKGDEST=/src/dist/brujula-package
+  # This package reaches machines between system updates: require the glibc it was built with,
+  # so an outdated system waits for its next update instead of getting a browser that cannot start.
+  export NODALIX_MIN_GLIBC="$(getconf GNU_LIBC_VERSION | cut -d" " -f2)"
   makepkg -f --noconfirm --nodeps --cleanbuild
 '
 

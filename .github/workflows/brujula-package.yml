@@ -1,13 +1,13 @@
 name: Build and publish Brújula independently
 
-# Only browser changes use this pipeline. Review still happens in PRs;
-# signing is possible only from main and the protected environment.
+# Only browser changes use this pipeline. A pull request builds what it pins; from main it builds
+# the latest stable getnodalia/brujula release (or the pin, if that is newer) by exact commit.
+# Signing is possible only from main and the protected environment.
 on:
   push:
     branches: [main]
     paths:
       - packaging/nodalix-brujula/PKGBUILD
-      - release/components.json
   pull_request:
     paths:
       - packaging/nodalix-brujula/PKGBUILD
@@ -28,10 +28,19 @@ jobs:
     if: github.repository == 'getnodalia/nodalix-os'
     runs-on: ubuntu-24.04
     timeout-minutes: 65
+    outputs:
+      version: ${{ steps.pin.outputs.version }}
+      commit: ${{ steps.pin.outputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Pin the latest stable Brújula release
+        id: pin
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/sync-brujula-release.py
       - name: Compile and test Brújula only (no kernel or ISO)
         run: |
           docker run --rm -e NODALIX_CI_CONTAINER=1 \
@@ -61,16 +70,24 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Verify publication uses the current reviewed main commit
+      - name: Verify the browser packaging is still the reviewed one on main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
-          [[ "$current" == "$GITHUB_SHA" ]] || {
-            echo 'main has advanced; refusing to publish an obsolete package' >&2
+          # Unrelated merges during the build are fine; a change to how Brújula is packaged or
+          # published is not.
+          changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq \
+            '.files[].filename | select(test("^(packaging/nodalix-brujula/|tools/(ci-(publish|build)-brujula|ci-publish-repo|ci-fetch-signed-repo|build-pacman-repo|sync-brujula-release)|\\.github/workflows/brujula-package)"))')
+          [[ -z "$changed" ]] || {
+            printf 'main changed the browser pipeline; refusing to publish an obsolete package:\n%s\n' "$changed" >&2
             exit 1
           }
+      - name: Apply the pin that was built
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: python3 tools/sync-brujula-release.py --version "v$VERSION" --commit "$COMMIT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nodalix-brujula-candidate
@@ -86,13 +103,19 @@ jobs:
             -v "$PWD":/src -w /src archlinux:latest \
             bash tools/ci-publish-brujula.sh
           sudo chown -R "$(id -u):$(id -g)" dist/pages
-      - name: Verify main still points to the built version
+      - name: Verify the browser packaging did not change while signing
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
-          [[ "$current" == "$GITHUB_SHA" ]] || exit 1
+          # Unrelated merges during the build are fine; a change to how Brújula is packaged or
+          # published is not.
+          changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq \
+            '.files[].filename | select(test("^(packaging/nodalix-brujula/|tools/(ci-(publish|build)-brujula|ci-publish-repo|ci-fetch-signed-repo|build-pacman-repo|sync-brujula-release)|\\.github/workflows/brujula-package)"))')
+          [[ -z "$changed" ]] || {
+            printf 'main changed the browser pipeline; refusing to publish an obsolete package:\n%s\n' "$changed" >&2
+            exit 1
+          }
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: dist/pages
