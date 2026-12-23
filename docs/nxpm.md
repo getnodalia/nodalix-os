@@ -2,7 +2,7 @@
 
 NXPM (Nodalix Package Manager) vive en este repositorio, en `nxpm/`, porque es una herramienta del propio sistema. Nodalix Store (repositorio `tienda`) es un cliente que depende de su servicio D-Bus `os.nodalix.Nxpm1`.
 
-El paquete de Arch es `nodalix-nxpm`. Instala `/usr/bin/nxpm`, el servicio de D-Bus de sesión, el temporizador de comprobación (sin activar) y la política de Polkit. Las operaciones con privilegios (`upgrade-system` y `remove-package`) las ejecuta `pkexec` sobre programas de `/usr/lib/nodalix-nxpm/`, propiedad de root, que Polkit autoriza por ruta. `pkexec` nunca ejecuta el intérprete del usuario ni un módulo encontrado por su entorno. Fuera de una instalación del sistema, esas dos operaciones se rechazan.
+El paquete de Arch es `nodalix-nxpm`. Instala `/usr/bin/nxpm`, el servicio de D-Bus de sesión, el temporizador de comprobación (sin activar) y la política de Polkit. Las operaciones con privilegios (`upgrade-system`, `install-package` y `remove-package`) las ejecuta `pkexec` sobre programas de `/usr/lib/nodalix-nxpm/`, propiedad de root, que Polkit autoriza por ruta. `pkexec` nunca ejecuta el intérprete del usuario ni un módulo encontrado por su entorno. Fuera de una instalación del sistema, esas operaciones se rechazan.
 
 ## Requisitos
 
@@ -29,10 +29,15 @@ La interfaz `os.nodalix.Nxpm1` ofrece:
 | `Cancel` | `s` id | `b` |
 | `GetHistory` | `u` límite | `aa{sv}` |
 | `Import` | `s` tipo (`appimage` o `deb`), `s` ruta | `s` transacción |
+| `Preview` | `s` operación (`install` o `upgrade`), `s` id (vacío para `upgrade`) | `aa{sv}`, con `size` = bytes a descargar |
+| `UpgradeAll` | | `s` transacción |
+| `ListTransactions` | | `aa{sv}`: la que está en marcha y las que esperan |
 | `GetPermissions` | `s` id Flatpak | `aa{sv}` |
 | `ResetPermissions` | `s` id Flatpak de usuario | `aa{sv}` |
 
-La señal `TransactionChanged` envía un `a{sv}` con el estado de la operación.
+La señal `TransactionChanged` envía un `a{sv}` con el estado de la operación. `progress` va de 0 a 1, `message` dice el paso, `cancellable` indica si `Cancel` puede pararla ahora y `error_code` es uno de los códigos de la sección Errores.
+
+`Search`, `ListInstalled`, `ListCatalog`, `GetDetails`, `ListUpdates` y `Preview` se responden fuera del bucle principal: una consulta lenta no retrasa las señales de progreso ni `Cancel`.
 
 Los identificadores válidos son:
 
@@ -44,29 +49,38 @@ Los identificadores válidos son:
 
 Cualquier otro texto se rechaza antes de tocar el sistema.
 
-La versión 2 de la API añadió `ListCatalog` y la fuente `nodalia`; nada de la versión 1 cambió.
+La versión 2 de la API añadió `ListCatalog` y la fuente `nodalia`. La versión 3 añadió `Preview`, `UpgradeAll`, `ListTransactions` y `error_code`; no se quitó nada.
 
 ## Estados
 
-Una transacción está en `pending`, `running`, `succeeded`, `failed` o `cancelled`. Solo se cancela con seguridad mientras sigue en `pending`. Una operación Flatpak ya empezada no se aborta: libflatpak, en la versión usada, no ofrece una cancelación que este servicio pueda garantizar.
+Una transacción está en `pending`, `running`, `succeeded`, `failed` o `cancelled`. En `pending` siempre se puede cancelar. En `running` solo mientras `cancellable` es verdadero, es decir, mientras se descarga. Cuando pacman ya está escribiendo paquetes no se interrumpe.
 
-Las operaciones se ejecutan de una en una.
+Las operaciones se ejecutan de una en una, también entre el servicio y la línea de órdenes (un candado en `~/.local/state/nxpm/transaction.lock`). Las terminadas se guardan en `~/.local/state/nxpm/history.json`, así que `history` y `status` funcionan aunque el servicio se haya cerrado.
+
+## Fuentes a la vez
+
+`Search`, `list` y `updates` preguntan a todas las fuentes en paralelo. Si una falla (sin red, una biblioteca rota) las demás responden igualmente. Las releases de las aplicaciones de Nodalia se consultan también en paralelo.
 
 ## Flatpak
 
-El backend usa `Flatpak.Installation` de la introspección GObject. Busca en las instalaciones de usuario y de sistema, instala y retira referencias del usuario, y detecta actualizaciones con `list_installed_refs_for_update`. Los cambios de la instalación de sistema no se aplican desde el servicio de usuario.
+El backend usa `Flatpak.Installation` de la introspección GObject. Busca en las instalaciones de usuario y de sistema, instala y retira referencias del usuario, y detecta actualizaciones con `list_installed_refs_for_update`. Los cambios de la instalación de sistema no se aplican desde el servicio de usuario. Una descarga se puede cancelar.
 
 ## Pacman
 
-Las consultas usan `pyalpm` con la configuración que lee `pycman` desde `/etc/pacman.conf`, incluidos los repositorios y `IgnorePkg`. No se descarga la base de datos dentro de una búsqueda: se usan las bases que ya tiene el equipo.
+Las consultas usan `pyalpm` con la configuración que lee `pycman` desde `/etc/pacman.conf`, incluidos los repositorios y `IgnorePkg`. No se descarga la base de datos dentro de una búsqueda.
 
-`list_updates` compara la versión local con la de los repositorios sincronizados mediante `pyalpm.vercmp`.
+**Buscar actualizaciones** usa `checkupdates` (de `pacman-contrib`): sincroniza una copia propia de las bases en `~/.cache/nxpm/checkupdates`, como el usuario, sin tocar `/var/lib/pacman`. Así se ven las actualizaciones nuevas aunque nadie haya sincronizado el sistema. Si no se puede (sin red), se compara con lo último que se descargó.
 
-Quitar un paquete oficial sí está permitido (`nxpm remove pacman:nombre`). Se ejecuta como root con `pkexec` y el comando interno `nxpm privileged-remove`. libalpm comprueba las dependencias en `prepare`: si otro paquete instalado necesita el que se quiere quitar, la operación termina en error y no cambia nada. No se usa `cascade` ni `recurse`, así que no se borran paquetes adicionales. Antes se guarda el inventario `nombre versión`.
+**Instalar y actualizar** ejecutan el propio `pacman` como root, de modo que los ganchos, los scripts de los paquetes, el llavero, los reemplazos y el registro funcionan igual que en una terminal. Dos reglas:
 
-Instalar o actualizar un solo paquete oficial desde la tienda está rechazado. La actualización oficial es `UpgradeSystem`, que llama a `transaction.sysupgrade(False)` y por tanto resuelve el conjunto completo. Ese camino solo se ejecuta como root. Desde la sesión, la tienda lo lanza con `pkexec` y el comando `nxpm privileged-upgrade`. Si la autorización no se concede, la operación termina en error y no cambia el sistema.
+- Un paquete oficial nunca se instala solo: siempre junto a una actualización completa (`pacman -Syu --needed -- paquete`). No hay actualizaciones parciales. Actualizar un solo paquete oficial sigue rechazado.
+- Primero se descarga todo (`pacman -Syuw`) contra una base de datos aparte (`/var/cache/nxpm/staging-db`). Esa fase se puede cancelar y no deja nada cambiado. Después se instala, con la suspensión y el apagado retenidos (`systemd-inhibit`), y ya no se interrumpe.
 
-Antes de esa actualización se guarda en el estado del usuario un inventario `nombre versión`. Es un registro, no una instantánea de disco ni una vuelta atrás automática. No se asume Btrfs, Snapper ni ningún otro mecanismo.
+Como el actualizador de Nodalix, deja fuera `linux-nodalix`. Antes de cada cambio se guarda el inventario `nombre versión`. Es un registro, no una instantánea de disco ni una vuelta atrás automática.
+
+Quitar un paquete oficial (`nxpm remove nombre`) usa libalpm: si otro paquete instalado lo necesita, la operación termina en error y no cambia nada. No se usa `cascade` ni `recurse`.
+
+Las órdenes con privilegios pasan por `pkexec` y los ayudantes `upgrade-system`, `install-package` y `remove-package`. Los nombres de paquete se validan (ninguno puede empezar por `-`) y van detrás de `--`. El ayudante informa del progreso línea a línea y sigue trabajando aunque se cierre la ventana que lo pidió.
 
 ## Aplicaciones
 
@@ -81,7 +95,7 @@ PYTHONPATH=nxpm/src python -m nxpm permissions-reset flatpak:user:app/org.ejempl
 
 Un AppImage Type-2 (ELF con marca `AI\x02`) se copia y se registra en el menú del usuario. NXPM lee la sección ELF `.upd_info` sin ejecutar el archivo. Si el canal es `gh-releases-zsync`, Actualizar descarga el `.AppImage` publicado en GitHub por HTTPS a un fichero temporal (sin acumularlo entero en memoria) y lo sustituye solo si el archivo recibido sigue siendo un AppImage Type-2. Si el canal es `zsync`, NXPM lo muestra y no lo aplica. El catálogo de aplicaciones se escribe de forma atómica bajo un candado de fichero.
 
-Las actualizaciones oficiales de pacman (`UpgradeSystem` / `privileged-remove`) se rechazan mientras exista el candado del actualizador de Nodalix (`/var/lib/nodalix-updater/update.lock`) o el de ALPM (`/var/lib/pacman/db.lck`), para no solaparse con una migración o actualización del sistema.
+Los cambios de pacman se rechazan (código `busy`) mientras exista el candado del actualizador de Nodalix (`/var/lib/nodalix-updater/update.lock`) o el de ALPM (`/var/lib/pacman/db.lck`), para no solaparse con una migración o actualización del sistema.
 
 Un `.deb` se abre como archivo `ar`, se desempaqueta `data.tar` y se ignoran los scripts de `control.tar`. No se llama a `dpkg`. Los bits setuid se quitan. El programa queda en un AppDir con un `AppRun` propio. `appimagetool`, si está en el `PATH`, genera además el AppImage; esta instalación de desarrollo no lo tiene, así que el resultado comprobado es el AppDir.
 
@@ -105,12 +119,20 @@ La fuente `nodalia` ofrece las aplicaciones de la suite Nodalia para instalarlas
 `nxpm` importa el motor. No reimplementa las operaciones ni llama a la tienda.
 
 ```bash
-PYTHONPATH=nxpm/src python -m nxpm sources
-PYTHONPATH=nxpm/src python -m nxpm search firefox
-PYTHONPATH=nxpm/src python -m nxpm updates
-PYTHONPATH=nxpm/src python -m nxpm list --source pacman
-PYTHONPATH=nxpm/src python -m nxpm daemon
+nxpm search firefox          # la coincidencia exacta primero
+nxpm install firefox         # por nombre, desde la mejor fuente; pregunta antes
+nxpm install firefox gimp --dry-run   # cuánto se descargaría
+nxpm info git --source pacman
+nxpm remove gimp
+nxpm updates                 # qué hay nuevo
+nxpm upgrade                 # actualiza el sistema y las aplicaciones
+nxpm upgrade-system          # solo los paquetes oficiales
+nxpm history
 ```
+
+`install`, `remove`, `info` y `update` aceptan un nombre o un id. Con un nombre se elige la fuente como en la Tienda (una aplicación gráfica de Flatpak antes que el paquete oficial); `--source` la fuerza. Sin terminal, las órdenes que preguntan necesitan `-y`. `--json` da la salida para programas. Una operación que falla termina con código 1, una cancelada con 130 y un uso incorrecto con 2.
+
+Desde el repositorio: `PYTHONPATH=nxpm/src python -m nxpm …`.
 
 `nxpm check` escribe `~/.local/state/nxpm/updates.json` y, si hay avisos disponibles, muestra una notificación. No instala nada.
 
@@ -118,4 +140,4 @@ PYTHONPATH=nxpm/src python -m nxpm daemon
 
 ## Errores
 
-Los fallos usan códigos estables: `invalid-input`, `not-found`, `unsupported`, `authorization-required`, `disabled` y `failed`. En D-Bus se traducen a nombres `os.nodalix.Nxpm1.Error.*`.
+Los fallos usan códigos estables: `invalid-input`, `not-found`, `unsupported`, `authorization-required`, `disabled`, `offline` (no se pudo descargar), `busy` (otro gestor de paquetes en marcha), `cancelled` y `failed`. En D-Bus se traducen a nombres `os.nodalix.Nxpm1.Error.*`.

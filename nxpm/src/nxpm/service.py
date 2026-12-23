@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from nxpm import API_VERSION
@@ -34,8 +36,8 @@ def activation_available() -> bool:
 class IdleWatch:
     """Decides when the service may exit without losing anything.
 
-    Transaction history only lives in memory, so a service that has run any
-    transaction stays resident to keep answering GetHistory/GetTransaction.
+    A history kept only in memory forces the service to stay resident after any
+    transaction, to keep answering GetHistory/GetTransaction.
     """
 
     def __init__(self, transactions, timeout: float = IDLE_EXIT_SECONDS, clock=time.monotonic) -> None:
@@ -43,12 +45,23 @@ class IdleWatch:
         self.timeout = timeout
         self.clock = clock
         self.last_call = clock()
+        self.pending = 0
+        self._lock = threading.Lock()
+
+    def working(self, change: int) -> None:
+        """Count the queries still being answered."""
+
+        with self._lock:
+            self.pending += change
+        self.touch()
 
     def touch(self) -> None:
         self.last_call = self.clock()
 
     def expired(self) -> bool:
-        if self.transactions.busy() or self.transactions.history(1):
+        if self.pending or self.transactions.busy():
+            return False
+        if not getattr(self.transactions, "persistent", False) and self.transactions.history(1):
             return False
         return self.clock() - self.last_call >= self.timeout
 
@@ -75,14 +88,12 @@ def variant_list(rows: list[dict]):
     return dbus.Array([variant_dict(row) for row in rows], signature="a{sv}")
 
 
-class _DBusError(Exception):
-    def __init__(self, name: str, message: str) -> None:
-        super().__init__(message)
-        self._dbus_error_name = name
+def dbus_error(exc: NxpmError) -> Exception:
+    """The error as D-Bus sends it: a stable name and only the sentence."""
 
+    import dbus
 
-def dbus_error(exc: NxpmError) -> _DBusError:
-    return _DBusError(exc.dbus_name, exc.message)
+    return dbus.DBusException(exc.message, name=exc.dbus_name)
 
 
 def serve(engine: Engine | None = None) -> int:
@@ -91,6 +102,7 @@ def serve(engine: Engine | None = None) -> int:
     import dbus.service
     from gi.repository import GLib
 
+    dbus.mainloop.glib.threads_init()
     mainloop = dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus(mainloop=mainloop)
     try:
@@ -129,6 +141,34 @@ def _package_rows(packages) -> list[dict]:
 class NxpmObject:
     def __init__(self, bus, engine: Engine, watch: IdleWatch | None = None) -> None:
         import dbus.service
+        from gi.repository import GLib
+
+        # Looking for updates or searching can take seconds. It happens here, so
+        # progress signals and Cancel are never stuck behind it.
+        queries = ThreadPoolExecutor(max_workers=4, thread_name_prefix="nxpm-query")
+
+        def later(reply, fail, work) -> None:
+            if watch is not None:
+                watch.working(1)
+
+            def answer(send, value) -> bool:
+                send(value)
+                if watch is not None:
+                    watch.working(-1)
+                return False
+
+            def task() -> None:
+                try:
+                    result = work()
+                except NxpmError as exc:
+                    GLib.idle_add(answer, fail, dbus_error(exc))
+                except Exception as exc:
+                    log.exception("A query failed")
+                    GLib.idle_add(answer, fail, dbus_error(NxpmError("failed", str(exc))))
+                else:
+                    GLib.idle_add(answer, reply, result)
+
+            queries.submit(task)
 
         class Object(dbus.service.Object):
             def __init__(self, bus_connection, path, engine: Engine) -> None:
@@ -161,40 +201,45 @@ class NxpmObject:
             def ListSources(self):
                 return variant_list(self.engine.sources())
 
-            @dbus.service.method(IFACE, in_signature="s", out_signature="aa{sv}")
-            def ListInstalled(self, source):
-                try:
-                    return variant_list(_package_rows(self.engine.list_installed(str(source))))
-                except NxpmError as exc:
-                    raise dbus_error(exc) from exc
+            @dbus.service.method(IFACE, in_signature="s", out_signature="aa{sv}", async_callbacks=("reply", "fail"))
+            def ListInstalled(self, source, reply, fail):
+                text = str(source)
+                later(reply, fail, lambda: variant_list(_package_rows(self.engine.list_installed(text))))
 
-            @dbus.service.method(IFACE, in_signature="s", out_signature="aa{sv}")
-            def ListCatalog(self, source):
-                try:
-                    return variant_list(_package_rows(self.engine.list_catalog(str(source))))
-                except NxpmError as exc:
-                    raise dbus_error(exc) from exc
+            @dbus.service.method(IFACE, in_signature="s", out_signature="aa{sv}", async_callbacks=("reply", "fail"))
+            def ListCatalog(self, source, reply, fail):
+                text = str(source)
+                later(reply, fail, lambda: variant_list(_package_rows(self.engine.list_catalog(text))))
 
-            @dbus.service.method(IFACE, in_signature="s", out_signature="aa{sv}")
-            def Search(self, query):
-                try:
-                    return variant_list(_package_rows(self.engine.search(str(query))))
-                except NxpmError as exc:
-                    raise dbus_error(exc) from exc
+            @dbus.service.method(IFACE, in_signature="s", out_signature="aa{sv}", async_callbacks=("reply", "fail"))
+            def Search(self, query, reply, fail):
+                text = str(query)
+                later(reply, fail, lambda: variant_list(_package_rows(self.engine.search(text))))
 
-            @dbus.service.method(IFACE, in_signature="s", out_signature="a{sv}")
-            def GetDetails(self, package_id):
+            @dbus.service.method(IFACE, in_signature="s", out_signature="a{sv}", async_callbacks=("reply", "fail"))
+            def GetDetails(self, package_id, reply, fail):
+                text = str(package_id)
+                later(reply, fail, lambda: variant_dict(self.engine.details(text).to_dict()))
+
+            @dbus.service.method(IFACE, in_signature="", out_signature="aa{sv}", async_callbacks=("reply", "fail"))
+            def ListUpdates(self, reply, fail):
+                later(reply, fail, lambda: variant_list(_package_rows(self.engine.list_updates())))
+
+            @dbus.service.method(IFACE, in_signature="ss", out_signature="aa{sv}", async_callbacks=("reply", "fail"))
+            def Preview(self, operation, package_id, reply, fail):
+                action, text = str(operation), str(package_id)
+                later(reply, fail, lambda: variant_list(_package_rows(self.engine.preview(action, text))))
+
+            @dbus.service.method(IFACE, in_signature="", out_signature="s")
+            def UpgradeAll(self):
                 try:
-                    return variant_dict(self.engine.details(str(package_id)).to_dict())
+                    return self.engine.upgrade_all().id
                 except NxpmError as exc:
                     raise dbus_error(exc) from exc
 
             @dbus.service.method(IFACE, in_signature="", out_signature="aa{sv}")
-            def ListUpdates(self):
-                try:
-                    return variant_list(_package_rows(self.engine.list_updates()))
-                except NxpmError as exc:
-                    raise dbus_error(exc) from exc
+            def ListTransactions(self):
+                return variant_list(self.engine.transactions.active())
 
             @dbus.service.method(IFACE, in_signature="ss", out_signature="s")
             def Install(self, package_id, source):

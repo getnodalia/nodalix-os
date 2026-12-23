@@ -6,11 +6,16 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
+from nxpm import pacman_cli, privileged
 from nxpm.config import Config, load_config
 from nxpm.errors import NxpmError
-from nxpm.grouping import group_packages, preferred_only
+from nxpm.grouping import choose_preferred, group_packages, names_of, preferred_only, relevance
 from nxpm.model import Package, parse_package_id, validate_query
+from nxpm.paths import state_dir
 from nxpm.transactions import Transaction, TransactionManager
 
 log = logging.getLogger("nxpm")
@@ -46,10 +51,44 @@ def ensure_package_manager_idle() -> None:
     """Refuse privileged pacman work while another Nodalix/ALPM client holds a lock."""
     updater_lock = os.environ.get("NXPM_UPDATER_LOCK", UPDATER_LOCK)
     if _updater_flock_held(updater_lock):
-        raise NxpmError("failed", "Nodalix is already applying a system update.")
+        raise NxpmError("busy", "Nodalix is already applying a system update.")
     pacman_lock = os.environ.get("NXPM_PACMAN_LOCK", PACMAN_LOCK)
     if os.path.exists(pacman_lock):
-        raise NxpmError("failed", "Another package manager is using the system databases.")
+        raise NxpmError("busy", "Another package manager is using the system databases.")
+
+
+class Progress:
+    """What a backend reports through: a fraction, a sentence and whether it can stop."""
+
+    def __init__(self, transaction: Transaction, manager: TransactionManager, start: float = 0.0, end: float = 1.0):
+        self.transaction = transaction
+        self.manager = manager
+        self.start = start
+        self.end = end
+
+    @property
+    def cancelled(self) -> threading.Event:
+        return self.transaction.cancel_event
+
+    def __call__(self, fraction: float, message: str) -> None:
+        if fraction >= 0:
+            self.transaction.progress = self.start + (self.end - self.start) * min(fraction, 1.0)
+        if message:
+            self.transaction.message = message
+        self.manager.publish(self.transaction)
+
+    def cancellable(self, flag: bool) -> None:
+        if self.transaction.interruptible != flag:
+            self.transaction.interruptible = flag
+            self.manager.publish(self.transaction)
+
+    def check_cancelled(self) -> None:
+        if self.cancelled.is_set():
+            raise NxpmError("cancelled", "Cancelled.")
+
+    def part(self, start: float, end: float) -> "Progress":
+        span = self.end - self.start
+        return Progress(self.transaction, self.manager, self.start + span * start, self.start + span * end)
 
 
 class Engine:
@@ -57,6 +96,8 @@ class Engine:
         self.config = config
         self.backends = backends
         self.transactions = transactions or TransactionManager()
+        # Different sources are asked at the same time; one source never twice at once.
+        self._locks: defaultdict[str, threading.RLock] = defaultdict(threading.RLock)
 
     def sources(self) -> list[dict]:
         rows = []
@@ -71,21 +112,18 @@ class Engine:
             )
         return rows
 
-    def search(self, query: str) -> list[Package]:
+    def search(self, query: str, errors: list[str] | None = None) -> list[Package]:
         text = validate_query(query)
-        found: list[Package] = []
-        for name in self.config.active_sources():
-            backend = self.backends.get(name)
-            if backend is None:
-                continue
-            found.extend(backend.search(text))
-        return preferred_only(group_packages(found, self.config.preference))
+        found = self._gather(self.config.active_sources(), "search", text, errors=errors)
+        chosen = preferred_only(group_packages(found, self.config.preference))
+        chosen.sort(key=lambda item: (-relevance(text, item), self._rank(item.source), item.name.casefold()))
+        return chosen
 
-    def list_installed(self, source: str = "") -> list[Package]:
-        packages: list[Package] = []
-        for name in self._selected(source):
-            packages.extend(self.backends[name].list_installed())
-        return packages
+    def list_installed(self, source: str = "", errors: list[str] | None = None) -> list[Package]:
+        names = self._selected(source)
+        if source:
+            return self._ask(source, "list_installed")
+        return self._gather(names, "list_installed", errors=errors)
 
     def list_catalog(self, source: str) -> list[Package]:
         """Everything a curated source offers, installed or not."""
@@ -94,21 +132,60 @@ class Engine:
         backend = self.backends[names[0]]
         if not hasattr(backend, "list_catalog"):
             raise NxpmError("unsupported", "That source has no catalogue to list.")
-        return backend.list_catalog()
+        return self._ask(names[0], "list_catalog")
 
-    def list_updates(self) -> list[Package]:
-        packages: list[Package] = []
-        for name in self.config.active_sources():
-            backend = self.backends.get(name)
-            if backend is None:
-                continue
-            packages.extend(backend.list_updates())
+    def list_updates(self, errors: list[str] | None = None) -> list[Package]:
+        packages = self._gather(self.config.active_sources(), "list_updates", errors=errors)
         return group_packages(packages, self.config.preference)
 
     def details(self, package_id: str) -> Package:
         source, _payload = parse_package_id(package_id)
-        backend = self._backend(source)
-        return backend.details(package_id)
+        self._backend(source)
+        return self._ask(source, "details", package_id)
+
+    def resolve(self, name: str, source: str = "", installed: bool = False) -> list[Package]:
+        """The packages a person means by a short name, the best one first."""
+
+        wanted = validate_query(name).casefold()
+        if installed:
+            found = self.list_installed(source)
+        elif source:
+            self._selected(source)
+            found = self._ask(source, "search", wanted)
+        else:
+            found = self._gather(self.config.active_sources(), "search", wanted)
+        exact = [
+            item for item in found
+            if wanted in names_of(item) and (item.kind != "runtime" or item.appstream_id.casefold() == wanted)
+        ]
+        if not exact:
+            return []
+        exact.sort(key=lambda item: (not item.installed, self._rank(item.source)))
+        best = choose_preferred(exact, self.config.preference)
+        return [best, *[item for item in exact if item is not best]]
+
+    def preview(self, operation: str, package_id: str = "") -> list[Package]:
+        """What an install or a full upgrade would download. Changes nothing."""
+
+        if operation == "upgrade":
+            updates = self.list_updates()
+            if any(item.source == "pacman" for item in updates):
+                fresh = getattr(self.backends["pacman"], "updates_are_fresh", None)
+                sizes = {name: size for name, _version, size in pacman_cli.preview([], synced=fresh)}
+                for item in updates:
+                    if item.source == "pacman":
+                        item.size = sizes.get(item.id.split(":", 1)[1], 0)
+            return updates
+        if operation != "install":
+            raise NxpmError("invalid-input", "NXPM can preview an install or an upgrade.")
+        source, payload = parse_package_id(package_id)
+        self._backend(source)
+        if source != "pacman":
+            return [self._ask(source, "details", package_id)]
+        return [
+            Package(id=f"pacman:{name}", name=name, source="pacman", version=version, size=size)
+            for name, version, size in pacman_cli.preview([payload])
+        ]
 
     def install(self, package_id: str, source: str) -> Transaction:
         return self._change("install", package_id, source)
@@ -126,55 +203,151 @@ class Engine:
         return self._change("update", package_id, source)
 
     def upgrade_system(self) -> Transaction:
-        if "pacman" not in self.backends or not self.config.sources["pacman"].enabled:
-            raise NxpmError("disabled", "Official repository updates are disabled.")
+        self._require_system_changes("Official repository updates are disabled.")
 
         def runner(transaction: Transaction, manager: TransactionManager) -> None:
-            ensure_package_manager_idle()
-            if os.geteuid() == 0:
-                self.backends["pacman"].upgrade_system(lambda progress, message: self._progress(transaction, manager, progress, message))
-                return
-            self._run_privileged(transaction, manager, ("upgrade-system", "privileged-upgrade"), "System update finished")
+            self._upgrade_pacman(transaction, manager, Progress(transaction, manager))
 
         return self.transactions.submit("upgrade-system", "pacman:*", "pacman", runner)
 
-    def _remove_system_package(self, package_id: str) -> Transaction:
+    def upgrade_all(self) -> Transaction:
+        """Everything with a newer version: the system first, then each application."""
+
+        def runner(transaction: Transaction, manager: TransactionManager) -> None:
+            self._upgrade_everything(transaction, manager, Progress(transaction, manager))
+
+        return self.transactions.submit("upgrade-all", "*", "nxpm", runner)
+
+    def _upgrade_pacman(self, transaction: Transaction, manager: TransactionManager, progress: Progress) -> None:
+        ensure_package_manager_idle()
+        if os.geteuid() == 0:
+            self.backends["pacman"].upgrade_system(progress)
+            return
+        self._run_streaming(transaction, manager, progress, ("upgrade-system", "privileged-upgrade"))
+        progress(1.0, "System update finished")
+
+    def _upgrade_everything(self, transaction: Transaction, manager: TransactionManager, progress: Progress) -> None:
+        progress(0.01, "Looking for updates")
+        progress.cancellable(True)
+        unreachable: list[str] = []
+        updates = self.list_updates(errors=unreachable)
+        progress.check_cancelled()
+        pacman = self.backends.get("pacman") if "pacman" in self.config.active_sources() else None
+        # Without a fresh check the list may be stale: upgrade the system anyway.
+        system = pacman is not None and (
+            any(item.source == "pacman" for item in updates) or not getattr(pacman, "updates_are_fresh", True)
+        )
+        # System-wide Flatpak applications have their own root timer in Nodalix.
+        apps = [
+            item for item in updates
+            if item.source != "pacman" and not item.id.startswith("flatpak:system:")
+        ]
+        if not system and not apps:
+            if unreachable:
+                raise NxpmError("failed", "Could not look for updates. " + " ".join(unreachable))
+            progress(1.0, "Everything is up to date")
+            return
+        failures = list(unreachable)
+        split = 0.05 if not system else 1.0 if not apps else 0.6
+        if system:
+            try:
+                self._upgrade_pacman(transaction, manager, progress.part(0.02, split))
+            except NxpmError as exc:
+                # Declining the password or cancelling stops everything.
+                if exc.code in {"cancelled", "authorization-required"}:
+                    raise
+                failures.append(f"System: {exc.message}")
+        step = (1.0 - split) / max(len(apps), 1)
+        for index, item in enumerate(apps):
+            progress.cancellable(True)
+            progress.check_cancelled()
+            part = progress.part(split + step * index, split + step * (index + 1))
+            part(0.0, f"Updating {item.name}")
+            progress.cancellable(False)
+            try:
+                self._backend(item.source).apply(item.id, "update", part)
+            except Exception as exc:
+                # An update channel NXPM only reports (zsync) is not a failure.
+                if isinstance(exc, NxpmError) and exc.code == "unsupported":
+                    continue
+                if progress.cancelled.is_set():
+                    raise NxpmError("cancelled", "Cancelled.") from exc
+                failures.append(f"{item.name}: {exc}")
+        if failures:
+            raise NxpmError("failed", "Some updates could not be applied. " + " ".join(failures))
+        progress(1.0, "Everything is up to date")
+
+    def _require_system_changes(self, message: str = "Official repository changes are disabled.") -> None:
         if "pacman" not in self.backends or not self.config.sources["pacman"].enabled:
-            raise NxpmError("disabled", "Official repository changes are disabled.")
+            raise NxpmError("disabled", message)
+
+    def _install_system_package(self, package_id: str) -> Transaction:
+        """Install one official package together with a full upgrade (``-Syu``)."""
+
+        self._require_system_changes()
+        _source, name = parse_package_id(package_id)
+
+        def runner(transaction: Transaction, manager: TransactionManager) -> None:
+            ensure_package_manager_idle()
+            progress = Progress(transaction, manager)
+            if os.geteuid() == 0:
+                self.backends["pacman"].install_packages([name], progress)
+                return
+            self._run_streaming(transaction, manager, progress, ("install-package", "privileged-install"), name)
+            progress(1.0, "Installed")
+
+        return self.transactions.submit("install", package_id, "pacman", runner)
+
+    def _remove_system_package(self, package_id: str) -> Transaction:
+        self._require_system_changes()
 
         def runner(transaction: Transaction, manager: TransactionManager) -> None:
             ensure_package_manager_idle()
             if os.geteuid() == 0:
-                self.backends["pacman"].remove_package(
-                    package_id,
-                    lambda progress, message: self._progress(transaction, manager, progress, message),
-                )
+                self.backends["pacman"].remove_package(package_id, Progress(transaction, manager))
                 return
             self._run_privileged(transaction, manager, ("remove-package", "privileged-remove"), "Package removed", package_id)
 
         return self.transactions.submit("remove", package_id, "pacman", runner)
 
-    def _run_privileged(
-        self, transaction: Transaction, manager: TransactionManager, command: tuple[str, str], done: str, *arguments: str
-    ) -> None:
+    def _helper_argv(self, command: tuple[str, str], arguments: tuple[str, ...]) -> list[str]:
         helper_name, cli_name = command
         helper = os.path.join(HELPER_DIR, helper_name)
         if os.environ.get("NXPM_NO_PKEXEC") == "1":
             # Development and tests: the caller is already authorized.
-            argv = [sys.executable, "-m", "nxpm", cli_name, *arguments]
-        elif os.path.isfile(helper):
-            argv = ["pkexec", helper, *arguments]
-        else:
-            raise NxpmError(
-                "unsupported",
-                "NXPM is not installed system-wide, so it cannot ask for administrator authorization.",
-            )
+            return [sys.executable, "-m", "nxpm", cli_name, *arguments]
+        if os.path.isfile(helper):
+            return ["pkexec", helper, *arguments]
+        raise NxpmError(
+            "unsupported",
+            "NXPM is not installed system-wide, so it cannot ask for administrator authorization.",
+        )
+
+    def _run_streaming(
+        self, transaction: Transaction, manager: TransactionManager, progress: Progress,
+        command: tuple[str, str], *arguments: str,
+    ) -> None:
+        argv = self._helper_argv(command, arguments)
+        transaction.message = "Waiting for administrator authorization"
+        manager.publish(transaction)
+        privileged.run_helper(argv, progress)
+
+    def _run_privileged(
+        self, transaction: Transaction, manager: TransactionManager, command: tuple[str, str], done: str, *arguments: str
+    ) -> None:
+        argv = self._helper_argv(command, arguments)
         transaction.message = "Waiting for administrator authorization"
         manager.publish(transaction)
         completed = subprocess.run(argv, capture_output=True, text=True, check=False)
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "Authorization was not granted.").strip()
-            raise NxpmError("authorization-required", detail)
+            # pkexec answers 126 when the dialog is dismissed and 127 when not authorized.
+            code = "authorization-required" if completed.returncode in (126, 127) else "failed"
+            # The helper is this same program: its own errors read "code: sentence".
+            prefix, _, rest = detail.partition(": ")
+            if prefix in {"busy", "not-found", "invalid-input"}:
+                code, detail = prefix, rest
+            raise NxpmError(code, detail)
         transaction.message = done
         transaction.progress = 1.0
 
@@ -184,11 +357,7 @@ class Engine:
         backend = self._backend("appimage")
 
         def runner(transaction: Transaction, manager: TransactionManager) -> None:
-            package = backend.import_file(
-                kind,
-                path,
-                lambda progress, message: self._progress(transaction, manager, progress, message),
-            )
+            package = backend.import_file(kind, path, Progress(transaction, manager))
             transaction.message = package.summary or package.id
 
         return self.transactions.submit("import", "appimage:import", "appimage", runner)
@@ -212,29 +381,50 @@ class Engine:
         if parsed_source == "pacman":
             if operation == "remove":
                 return self._remove_system_package(package_id)
+            if operation == "install":
+                return self._install_system_package(package_id)
             raise NxpmError(
-                "authorization-required",
-                "Installing or updating one official package would leave the system partly updated. Use a full system update.",
+                "unsupported",
+                "Updating one official package would leave the system partly updated. Use a full system update.",
             )
         if parsed_source not in {"flatpak", "appimage", "nodalia"}:
             raise NxpmError("unsupported", "That software source cannot be changed.")
         backend = self._backend(parsed_source)
 
         def runner(transaction: Transaction, manager: TransactionManager) -> None:
-            backend.apply(
-                package_id,
-                operation,
-                lambda progress, message: self._progress(transaction, manager, progress, message),
-            )
+            backend.apply(package_id, operation, Progress(transaction, manager))
 
         return self.transactions.submit(operation, package_id, parsed_source, runner)
 
-    def _progress(self, transaction: Transaction, manager: TransactionManager, progress: float, message: str) -> None:
-        if progress >= 0:
-            transaction.progress = progress
-        if message:
-            transaction.message = message
-        manager.publish(transaction)
+    def _ask(self, source: str, method: str, *arguments) -> list[Package]:
+        with self._locks[source]:
+            return getattr(self.backends[source], method)(*arguments)
+
+    def _gather(self, names: list[str], method: str, *arguments, errors: list[str] | None = None) -> list[Package]:
+        """Ask every source at once. One that fails does not take the others with it."""
+
+        present = [name for name in names if name in self.backends]
+        if not present:
+            return []
+        with ThreadPoolExecutor(max_workers=len(present)) as pool:
+            futures = [(name, pool.submit(self._ask, name, method, *arguments)) for name in present]
+        packages: list[Package] = []
+        failures: list[Exception] = []
+        for name, future in futures:
+            try:
+                packages.extend(future.result())
+            except Exception as exc:
+                log.warning("%s: %s failed: %s", name, method, exc)
+                failures.append(exc)
+                if errors is not None:
+                    errors.append(f"{name}: {exc}")
+        if len(failures) == len(present):
+            raise failures[0]
+        return packages
+
+    def _rank(self, source: str) -> int:
+        preference = self.config.preference
+        return preference.index(source) if source in preference else len(preference)
 
     def _selected(self, source: str) -> list[str]:
         if not source:
@@ -265,11 +455,12 @@ def build_engine(config: Config | None = None) -> Engine:
     if loaded.sources["pacman"].enabled and loaded.sources["pacman"].implemented:
         from nxpm.backends.pacman import PacmanBackend
 
-        backends["pacman"] = PacmanBackend()
+        backends["pacman"] = PacmanBackend(update_checker=pacman_cli.check_updates)
     if loaded.sources["appimage"].enabled and loaded.sources["appimage"].implemented:
         from nxpm.backends.appimage import AppImageBackend
+        from nxpm.updates_appimage import published_digest
 
-        backends["appimage"] = AppImageBackend()
+        backends["appimage"] = AppImageBackend(published=published_digest)
     if loaded.sources["nodalia"].enabled and loaded.sources["nodalia"].implemented:
         from nxpm.backends.nodalia import NodaliaBackend
 
@@ -277,4 +468,4 @@ def build_engine(config: Config | None = None) -> Engine:
     for name, spec in loaded.sources.items():
         if spec.enabled and not spec.implemented:
             log.warning("%s was requested but stays disabled: %s", name, spec.reason)
-    return Engine(loaded, backends)
+    return Engine(loaded, backends, TransactionManager(history_file=state_dir() / "history.json"))
