@@ -30,6 +30,18 @@
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 
+  <action id="os.nodalix.nxpm.undo-change">
+    <description>Undo a system package change</description>
+    <message>Authentication is required to go back to earlier package versions.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/nodalix-nxpm/undo-change</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
   <action id="os.nodalix.nxpm.remove-package">
     <description>Remove an official repository package</description>
     <message>Authentication is required to remove an official system package.</message>

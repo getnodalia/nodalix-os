@@ -2,7 +2,7 @@
 
 NXPM (Nodalix Package Manager) vive en este repositorio, en `nxpm/`, porque es una herramienta del propio sistema. Nodalix Store (repositorio `tienda`) es un cliente que depende de su servicio D-Bus `os.nodalix.Nxpm1`.
 
-El paquete de Arch es `nodalix-nxpm`. Instala `/usr/bin/nxpm`, el servicio de D-Bus de sesión, el temporizador de comprobación (sin activar) y la política de Polkit. Las operaciones con privilegios (`upgrade-system`, `install-package` y `remove-package`) las ejecuta `pkexec` sobre programas de `/usr/lib/nodalix-nxpm/`, propiedad de root, que Polkit autoriza por ruta. `pkexec` nunca ejecuta el intérprete del usuario ni un módulo encontrado por su entorno. Fuera de una instalación del sistema, esas operaciones se rechazan.
+El paquete de Arch es `nodalix-nxpm`. Instala `/usr/bin/nxpm`, el servicio de D-Bus de sesión, el temporizador de comprobación (sin activar) y la política de Polkit. Las operaciones con privilegios (`upgrade-system`, `install-package`, `undo-change` y `remove-package`) las ejecuta `pkexec` sobre programas de `/usr/lib/nodalix-nxpm/`, propiedad de root, que Polkit autoriza por ruta. `pkexec` nunca ejecuta el intérprete del usuario ni un módulo encontrado por su entorno. Fuera de una instalación del sistema, esas operaciones se rechazan.
 
 ## Requisitos
 
@@ -31,6 +31,8 @@ La interfaz `os.nodalix.Nxpm1` ofrece:
 | `Import` | `s` tipo (`appimage` o `deb`), `s` ruta | `s` transacción |
 | `Preview` | `s` operación (`install` o `upgrade`), `s` id (vacío para `upgrade`) | `aa{sv}`, con `size` = bytes a descargar |
 | `UpgradeAll` | | `s` transacción |
+| `ListChanges` | `u` límite | `aa{sv}`: `id`, `time`, `summary`, `completed` |
+| `Undo` | `s` id del cambio, vacío para el último | `s` transacción |
 | `ListTransactions` | | `aa{sv}`: la que está en marcha y las que esperan |
 | `GetPermissions` | `s` id Flatpak | `aa{sv}` |
 | `ResetPermissions` | `s` id Flatpak de usuario | `aa{sv}` |
@@ -49,7 +51,7 @@ Los identificadores válidos son:
 
 Cualquier otro texto se rechaza antes de tocar el sistema.
 
-La versión 2 de la API añadió `ListCatalog` y la fuente `nodalia`. La versión 3 añadió `Preview`, `UpgradeAll`, `ListTransactions` y `error_code`; no se quitó nada.
+La versión 2 de la API añadió `ListCatalog` y la fuente `nodalia`. La versión 3 añadió `Preview`, `UpgradeAll`, `ListTransactions`, `ListChanges`, `Undo` y `error_code`; no se quitó nada.
 
 ## Estados
 
@@ -81,6 +83,12 @@ Como el actualizador de Nodalix, deja fuera `linux-nodalix`. Antes de cada cambi
 Quitar un paquete oficial (`nxpm remove nombre`) usa libalpm: si otro paquete instalado lo necesita, la operación termina en error y no cambia nada. No se usa `cascade` ni `recurse`.
 
 Las órdenes con privilegios pasan por `pkexec` y los ayudantes `upgrade-system`, `install-package` y `remove-package`. Los nombres de paquete se validan (ninguno puede empezar por `-`) y van detrás de `--`. El ayudante informa del progreso línea a línea y sigue trabajando aunque se cierre la ventana que lo pidió.
+
+## Volver atrás
+
+`nxpm changes` lista las últimas transacciones de pacman, las hiciera NXPM, el actualizador de Nodalix o una terminal: se leen de `/var/log/pacman.log`, que solo root puede escribir. `nxpm undo [id]` (por defecto, el último) enseña qué cambiaría y vuelve a las versiones anteriores con los paquetes de la caché de pacman, y quita lo que aquel cambio añadió. No hace nada, y lo dice, si algún paquete ha vuelto a cambiar desde entonces, si algo instalado después necesita lo que aquel cambio añadió o si la versión anterior ya no está en la caché. Cuando hay que quitar y reinstalar, primero se quita lo añadido (puede exigir las versiones nuevas) y después `pacman -U` comprueba las dependencias; si falla, se vuelve a instalar lo quitado. Las dos transacciones quedan unidas en el registro con una línea `[NXPM] joined`, así que deshacer el deshacer recupera todo el estado anterior. El ayudante con privilegios solo acepta el id de un cambio, nunca un fichero ni un nombre. Las versiones no quedan fijadas: la siguiente actualización las vuelve a ofrecer.
+
+Además, antes de instalar, actualizar o deshacer, NXPM pide el punto de recuperación de Nodalix (`nodalix-recovery pre-update`), el mismo del actualizador. Solo existe si la protección está activada (Btrfs); si está activada y no se puede crear, no se cambia nada.
 
 ## Aplicaciones
 
@@ -127,6 +135,9 @@ nxpm remove gimp
 nxpm updates                 # qué hay nuevo
 nxpm upgrade                 # actualiza el sistema y las aplicaciones
 nxpm upgrade-system          # solo los paquetes oficiales
+nxpm changes                 # qué cambió en el sistema
+nxpm undo --dry-run          # qué devolvería el último cambio
+nxpm undo                    # volver atrás
 nxpm history
 ```
 

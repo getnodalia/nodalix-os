@@ -10,7 +10,7 @@ import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
-from nxpm import pacman_cli, privileged
+from nxpm import pacman_cli, privileged, rollback
 from nxpm.config import Config, load_config
 from nxpm.errors import NxpmError
 from nxpm.grouping import choose_preferred, group_packages, names_of, preferred_only, relevance
@@ -217,6 +217,41 @@ class Engine:
             self._upgrade_everything(transaction, manager, Progress(transaction, manager))
 
         return self.transactions.submit("upgrade-all", "*", "nxpm", runner)
+
+    def changes(self, limit: int = 20) -> list[rollback.Change]:
+        """The latest official package transactions, whoever made them."""
+
+        self._require_system_changes("Official repository changes are disabled.")
+        return rollback.read_changes(limit=limit)
+
+    def plan_undo(self, change_id: str = "") -> rollback.Plan:
+        """What undoing a change would do, or why it cannot be. Changes nothing."""
+
+        self._require_system_changes()
+        change = rollback.find_change(change_id)
+        plan = rollback.plan_undo(change, rollback.installed_versions(), rollback.cache_directories())
+        rollback.check_dependents(plan)
+        return plan
+
+    def undo(self, change_id: str = "") -> Transaction:
+        """Put back the versions from before a pacman transaction (the latest by default)."""
+
+        self._require_system_changes()
+        # Fixed now, so that what runs is what was asked about.
+        identifier = rollback.find_change(change_id).id
+
+        def runner(transaction: Transaction, manager: TransactionManager) -> None:
+            ensure_package_manager_idle()
+            # Refused here, before asking for a password, when it cannot be done.
+            self.plan_undo(identifier)
+            progress = Progress(transaction, manager)
+            if os.geteuid() == 0:
+                self.backends["pacman"].undo(identifier, progress)
+                return
+            self._run_streaming(transaction, manager, progress, ("undo-change", "privileged-undo"), identifier)
+            progress(1.0, "The change was undone")
+
+        return self.transactions.submit("undo", "pacman:*", "pacman", runner)
 
     def _upgrade_pacman(self, transaction: Transaction, manager: TransactionManager, progress: Progress) -> None:
         ensure_package_manager_idle()

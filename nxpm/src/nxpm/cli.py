@@ -12,7 +12,7 @@ import sys
 
 from nxpm.errors import NxpmError
 
-_PRIVILEGED = {"privileged-upgrade", "privileged-install", "privileged-remove"}
+_PRIVILEGED = {"privileged-upgrade", "privileged-install", "privileged-remove", "privileged-undo"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,6 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("privileged-upgrade", help=argparse.SUPPRESS)
     sub.add_parser("privileged-install", help=argparse.SUPPRESS).add_argument("names", nargs="+")
     sub.add_parser("privileged-remove", help=argparse.SUPPRESS).add_argument("package_id")
+    sub.add_parser("privileged-undo", help=argparse.SUPPRESS).add_argument("change_id")
 
     installed = sub.add_parser("list", help="List installed packages")
     installed.add_argument("--source", default="", choices=["", "flatpak", "pacman", "appimage", "nodalia"])
@@ -71,6 +72,14 @@ def main(argv: list[str] | None = None) -> int:
     upgrade.add_argument("--dry-run", action="store_true", help="Show what would be updated")
 
     sub.add_parser("upgrade-system", help="Apply official repository updates together")
+
+    changes = sub.add_parser("changes", help="Show the latest system package changes")
+    changes.add_argument("--limit", type=int, default=10)
+
+    undo = sub.add_parser("undo", help="Go back to the versions from before a system change")
+    undo.add_argument("change_id", nargs="?", default="", help="Which change; the latest by default")
+    undo.add_argument("-y", "--yes", action="store_true", help="Do not ask")
+    undo.add_argument("--dry-run", action="store_true", help="Show what would be undone")
 
     status = sub.add_parser("status", help="Show a transaction")
     status.add_argument("transaction_id")
@@ -146,6 +155,10 @@ def run(args) -> int:
         return follow(args, engine, lambda: engine.update(package.id))
     if command == "upgrade":
         return upgrade_everything(args, engine)
+    if command == "changes":
+        return emit_changes(args, engine.changes(args.limit))
+    if command == "undo":
+        return undo_change(args, engine)
     if command == "upgrade-system":
         return follow(args, engine, engine.upgrade_system)
     if command == "import":
@@ -181,6 +194,7 @@ def run_privileged(args) -> int:
         PacmanBackend().remove_package(args.package_id, lambda _progress, message: print(message))
         return 0
     names = args.names if args.command == "privileged-install" else []
+    change_id = args.change_id if args.command == "privileged-undo" else ""
 
     def action(progress, cancelled, cancellable) -> None:
         ensure_package_manager_idle()
@@ -191,7 +205,9 @@ def run_privileged(args) -> int:
         reporter.cancelled = cancelled
         reporter.cancellable = cancellable
         backend = PacmanBackend()
-        if names:
+        if change_id:
+            backend.undo(change_id, reporter)
+        elif names:
             backend.install_packages(names, reporter)
         else:
             backend.upgrade_system(reporter)
@@ -311,6 +327,22 @@ def upgrade_everything(args, engine) -> int:
     return follow(args, engine, engine.upgrade_all)
 
 
+def undo_change(args, engine) -> int:
+    plan = engine.plan_undo(args.change_id)
+    rows = [(name, new or "-", old or "-") for name, old, new in plan.change.packages]
+    if args.dry_run and args.json:
+        print(json.dumps({"id": plan.change.id, "packages": plan.change.packages}, indent=2))
+        return 0
+    if not args.json:
+        print(f"Change of {plan.change.time}: {plan.change.summary()}")
+        for line in table(("NAME", "NOW", "AFTER UNDOING"), rows):
+            print(line)
+    if args.dry_run:
+        return 0
+    confirm(args, "Go back to these versions?", default=False)
+    return follow(args, engine, lambda: engine.undo(plan.change.id))
+
+
 # -- running ---------------------------------------------------------------
 
 
@@ -397,6 +429,25 @@ def emit_packages(args, packages, empty: str = "No results.", sizes: bool = Fals
         print(line)
     if sizes:
         print(f"Total to download: {human_size(sum(item.size for item in packages))}")
+    return 0
+
+
+def emit_changes(args, changes) -> int:
+    if args.json:
+        print(json.dumps([
+            {"id": item.id, "time": item.time, "completed": item.completed, "packages": item.packages}
+            for item in changes
+        ], indent=2))
+    elif not changes:
+        print("pacman has not changed anything yet.")
+    else:
+        rows = [
+            (item.id, item.summary() + ("" if item.completed else " (unfinished)"),
+             ", ".join(name for name, _old, _new in item.packages))
+            for item in changes
+        ]
+        for line in table(("ID", "CHANGE", "PACKAGES"), rows):
+            print(line)
     return 0
 
 
