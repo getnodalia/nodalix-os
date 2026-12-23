@@ -135,5 +135,20 @@ class SteamPollerAvoidsRescanningTests(unittest.TestCase):
         self.assertGreater(self.steam.IDLE_INTERVAL, self.steam.ACTIVE_INTERVAL)
 
 
+class GamingDefaultsTests(unittest.TestCase):
+    def test_gamemode_is_installed_with_the_service_that_needs_it(self):
+        self.assertIn("gamemode", (ROOT / "iso/installer/packages.txt").read_text().split())
+        pkgbuild = (ROOT / "packaging/nodalix-integrations/PKGBUILD").read_text()
+        depends = next(line for line in pkgbuild.splitlines() if line.startswith("depends="))
+        self.assertIn('"gamemode"', depends)
+
+    def test_steam_sync_does_not_start_without_a_steam_library(self):
+        unit = (ROOT / "integrations/systemd/steam-desktop-sync.service").read_text()
+        script = (ROOT / "integrations/scripts/steam-desktop-sync.py").read_text()
+        for root in (".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"):
+            self.assertIn(f"ConditionPathExists=|%h/{root}\n", unit)
+        self.assertIn("com.valvesoftware.Steam", script)
+
+
 if __name__ == "__main__":
     unittest.main()

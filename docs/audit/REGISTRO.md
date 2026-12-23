@@ -51,6 +51,24 @@ que no termine frenaría los módulos siguientes (P3, sin reproducir).
 
 | K1 | P1 | `nodalix-hardware-profile apply` fijaba el kernel optimizado como arranque predeterminado sin comprobar que existiera su initramfs; si el hook de mkinitcpio fallaba, el equipo quedaba apuntando a una entrada que no arranca | Corregido, con prueba |
 
+## Ciclo 5 (2026-12-22): rendimiento, gaming y trabajo (0.8.0)
+
+| Id | Prioridad | Hallazgo | Estado |
+|----|-----------|----------|--------|
+| G1 | P2 | `gamemode` era opcional y no estaba en la ISO: en una instalación limpia el modo juego automático y la reserva de rendimiento no hacían nada | Corregido (dependencia e ISO), con prueba; sin probar con un juego |
+| P1 | P3 | `steam-desktop-sync` arrancaba Python cada 30 s aunque no hubiera Steam (medido: 46 ms de CPU y 16 MB por arranque en la nube, 4 núcleos) | Corregido con `ConditionPathExists`, con prueba |
+
+Leído sin cambios: zram con zswap desactivado, `power-profiles-daemon` activo, controladores Vulkan
+de AMD, Intel y Nouveau en la ISO, reserva de perfil que respeta el cambio manual del usuario.
+
+Por decidir (no se ha cambiado):
+- Impresoras de red: `avahi` no se activa. Activarlo abre mDNS en la red local.
+- Documentos de Office: no hay fuentes de métrica compatible (Liberation, Carlito, Caladea); sin
+  ellas cambia la maquetación. Choca con la preferencia de no añadir fuentes.
+
+No evaluado: fotogramas y latencia en juegos, Steam/Proton/Heroic, NVIDIA propietario, VRR/HDR,
+arranque y memoria en reposo en hardware real, suspensión.
+
 ## Pendiente de auditar
 
 Actualizador: reanudación tras un
