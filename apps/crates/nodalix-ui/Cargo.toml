@@ -8,3 +8,4 @@ license.workspace = true
 
 [dependencies]
 nodalia-gtk.workspace = true
+pangocairo.workspace = true

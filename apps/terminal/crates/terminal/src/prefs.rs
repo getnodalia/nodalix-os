@@ -220,6 +220,7 @@ const SECTIONS: &[nodalix_ui::Section] = &[
     (
         "Window",
         &[
+            ("Command palette", "<Control><Shift>p"),
             ("Preferences", "<Control>comma"),
             ("Keyboard shortcuts", "<Control>question"),
         ],
@@ -242,6 +243,13 @@ pub fn about(parent: &impl IsA<gtk::Widget>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_command_of_the_palette_is_translated() {
+        let names = crate::window::COMMANDS.iter().map(|(name, _)| *name);
+        let missing = nodalix_ui::lacking(names, crate::i18n::ES);
+        assert!(missing.is_empty(), "no Spanish for {missing:?}");
+    }
+
     #[test]
     fn the_shortcut_list_is_translated() {
         let missing = nodalix_ui::lacking(nodalix_ui::texts(super::SECTIONS), crate::i18n::ES);

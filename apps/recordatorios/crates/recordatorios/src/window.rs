@@ -46,7 +46,7 @@ pub struct Window {
     rows: gtk::ListBox,
     /// The reminders behind the rows, in the same order.
     shown: RefCell<Vec<Task>>,
-    empty: gtk::Label,
+    empty: ndl::StatusPage,
     add: gtk::Entry,
     reload: Debounce,
     /// Set while the sidebar is being rebuilt, so that it does not answer its own selection.
@@ -91,7 +91,10 @@ impl Window {
             heading: gtk::Label::new(None),
             rows: gtk::ListBox::new(),
             shown: RefCell::new(Vec::new()),
-            empty: gtk::Label::new(Some(tr("Loading…"))),
+            empty: ndl::StatusPage::builder()
+                .icon_name("view-list-bullet-symbolic")
+                .description(tr("Loading…"))
+                .build(),
             add: gtk::Entry::new(),
             reload: Debounce::default(),
             building: Cell::new(false),
@@ -229,11 +232,7 @@ impl Window {
                 this.edit(task);
             }
         });
-        self.empty.add_css_class("reminders-empty");
-        self.empty.set_wrap(true);
         self.empty.set_margin_top(48);
-        self.empty.set_margin_start(24);
-        self.empty.set_margin_end(24);
         let listing = gtk::Box::new(gtk::Orientation::Vertical, 0);
         listing.append(&self.rows);
         listing.append(&self.empty);
@@ -342,8 +341,10 @@ impl Window {
                 match result {
                     Ok((eds, snapshot)) => this.loaded(eds, snapshot),
                     Err(error) => {
-                        this.empty
-                            .set_text(&format!("{}\n{error}", tr("Can't read your reminders")));
+                        this.empty.set_description(Some(&format!(
+                            "{}\n{error}",
+                            tr("Can't read your reminders")
+                        )));
                         this.empty.set_visible(true);
                     }
                 }
@@ -424,10 +425,10 @@ impl Window {
         self.rows.set_visible(!shown.is_empty());
         self.empty.set_visible(shown.is_empty());
         if !lists.errors.is_empty() {
-            self.empty.set_text(&lists.errors.join("\n"));
+            self.empty.set_description(Some(&lists.errors.join("\n")));
             self.empty.set_visible(true);
         } else {
-            self.empty.set_text(tr("Nothing here."));
+            self.empty.set_description(Some(tr("Nothing here.")));
         }
         *self.shown.borrow_mut() = shown;
         drop(lists);

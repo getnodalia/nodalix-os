@@ -43,8 +43,9 @@ pub struct Occurrence {
     pub end_minute: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Repeat {
+    #[default]
     Never,
     Daily,
     Weekly,
@@ -112,6 +113,16 @@ impl Draft {
             repeat: Repeat::Never,
             alarm: None,
         }
+    }
+
+    /// The event a line such as "Lunch friday at 14:00" stands for: without a day it is today at
+    /// that time, and without either the whole of `picked`, the day being looked at.
+    pub fn quick(text: &str, today: Date, picked: Date) -> Self {
+        let read = crate::quick::quick(text, today);
+        let mut draft = Self::new(read.due.unwrap_or(picked), read.due_minute);
+        draft.summary = read.title;
+        draft.repeat = read.repeat;
+        draft
     }
 
     /// Keeps the end from being before the start.
@@ -644,6 +655,30 @@ mod tests {
 
     const WEEKLY: &str = "BEGIN:VEVENT\nUID:w\nSUMMARY:Gym\nDTSTART;TZID=Europe/Madrid:20270104T090000\nDTEND;TZID=Europe/Madrid:20270104T100000\nRRULE:FREQ=WEEKLY\nEXDATE:20270118T090000\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:-PT10M\nEND:VALARM\nEND:VEVENT\n";
     const MOVED: &str = "BEGIN:VEVENT\nUID:w\nSUMMARY:Swim\nRECURRENCE-ID;TZID=Europe/Madrid:20270111T090000\nDTSTART;TZID=Europe/Madrid:20270112T110000\nDTEND;TZID=Europe/Madrid:20270112T120000\nEND:VEVENT\n";
+
+    #[test]
+    fn a_typed_line_becomes_an_event() {
+        let today = d(1, 4);
+        let picked = d(1, 20);
+        let typed = |text| Draft::quick(text, today, picked);
+
+        let lunch = typed("Comida con Ana mañana a las 14:00");
+        assert_eq!(lunch.summary, "Comida con Ana");
+        assert_eq!(
+            (lunch.all_day, lunch.start, lunch.start_minute),
+            (false, d(1, 5), 840)
+        );
+        assert_eq!((lunch.end, lunch.end_minute), (d(1, 5), 900));
+
+        // A time alone is today; neither day nor time is the whole of the day looked at.
+        assert_eq!(typed("Call 18:30").start, today);
+        let fair = typed("Feria");
+        assert_eq!((fair.all_day, fair.start, fair.end), (true, picked, picked));
+
+        let gym = typed("Gym every friday");
+        assert_eq!((gym.repeat, gym.start), (Repeat::Weekly, d(1, 8)));
+        assert!(gym.all_day);
+    }
 
     #[test]
     fn a_series_with_a_hole_and_a_moved_one() {

@@ -374,6 +374,8 @@ impl Browser {
             .icon_name("folder-symbolic")
             .build();
         let pages = gtk::Stack::new();
+        pages.set_transition_type(gtk::StackTransitionType::Crossfade);
+        pages.set_transition_duration(160);
         pages.add_named(&scrolled(list_view.upcast_ref()), Some("list"));
         pages.add_named(&scrolled(grid_view.upcast_ref()), Some("grid"));
         pages.add_named(&miller.widget, Some("columns"));

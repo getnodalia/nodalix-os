@@ -10,13 +10,16 @@ use std::time::Duration;
 
 use ndl::gtk::{self, cairo, gdk, gio, glib, prelude::*};
 use nodalia_gtk as ndl;
+use vista_core::lazy;
 use vista_core::pdfgeom::Rect;
 
 use crate::markup;
 use crate::pdf_find::{Find, FindUi};
 use crate::pdf_pages::document_from;
 use crate::pdf_select::Selection;
+use crate::sharp;
 use crate::thumbs::Thumbs;
+use crate::turns::Turns;
 
 /// Logical width of a page at zoom 1 until the window's size is known; after that, the width of
 /// the window less the margins, so that a page fits.
@@ -49,6 +52,8 @@ pub struct Slot {
     pub index: Rc<Cell<i32>>,
     /// The page's size in points.
     pub points: Cell<(f64, f64)>,
+    /// Whether the page has had its turn to be drawn.
+    drawn: Cell<bool>,
 }
 
 impl Slot {
@@ -75,6 +80,8 @@ pub struct PdfView {
     base: Cell<f64>,
     /// Pages already drawn, by page and pixel width. Small: a page is megabytes.
     cache: RefCell<HashMap<(i32, i32), gdk::Texture>>,
+    /// Draws the pages in view, one for each turn of the main loop.
+    drawing: Turns,
     pub(crate) slots: RefCell<HashMap<gtk::Overlay, Rc<Slot>>>,
     pub(crate) find: RefCell<Find>,
     pub(crate) find_ui: FindUi,
@@ -129,6 +136,7 @@ impl PdfView {
             zoom: Cell::new(1.0),
             base: Cell::new(BASE_WIDTH),
             cache: RefCell::new(HashMap::new()),
+            drawing: Turns::default(),
             slots: RefCell::new(HashMap::new()),
             find: RefCell::new(Find::default()),
             find_ui: FindUi::new(),
@@ -178,6 +186,14 @@ impl PdfView {
         self.scroller.vadjustment().connect_value_changed(move |_| {
             if let Some(this) = weak.upgrade() {
                 this.page_moved();
+                this.draw_soon();
+            }
+        });
+        // The pages were laid out again, or the window changed height.
+        let weak = Rc::downgrade(self);
+        self.scroller.vadjustment().connect_changed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.draw_soon();
             }
         });
     }
@@ -227,7 +243,14 @@ impl PdfView {
         // The page under a line a third of the way down the window, where pages are drawn.
         let line = adjustment.page_size() / 3.0;
         let under = self.slots.borrow().values().find_map(|slot| {
+            // Rows out of sight are not laid out: their place is not to be believed.
+            if !slot.overlay.is_mapped() {
+                return None;
+            }
             let b = slot.overlay.compute_bounds(&self.list)?;
+            if b.height() <= 0.0 {
+                return None;
+            }
             let (top, bottom) = (
                 f64::from(b.y()) - 12.0,
                 f64::from(b.y() + b.height()) + 12.0,
@@ -239,7 +262,8 @@ impl PdfView {
         }
         // Rows not drawn yet: guess from how far down the document the window is.
         let (value, upper) = (adjustment.value(), adjustment.upper());
-        if upper <= 0.0 {
+        // At the top it is the first page, however little has been laid out so far.
+        if value <= 0.0 || upper <= 0.0 {
             return 1;
         }
         let ratio = (value + adjustment.page_size() / 3.0) / upper;
@@ -258,7 +282,7 @@ impl PdfView {
     }
 
     /// Fits the pages to the window if its width changed enough to show.
-    fn refit(&self) {
+    fn refit(self: &Rc<Self>) {
         let viewport = self.scroller.hadjustment().page_size();
         if viewport < 1.0 {
             return;
@@ -273,9 +297,18 @@ impl PdfView {
         self.relayout();
     }
 
-    /// Lays every page out again, keeping the place in the document.
-    fn relayout(&self) {
-        // The position as a share of the document's length.
+    /// Sizes the pages again, after the zoom or the window's width changed. The rows stay, so
+    /// the list keeps the place in the document.
+    fn relayout(self: &Rc<Self>) {
+        self.dismiss_popover();
+        let slots: Vec<Rc<Slot>> = self.slots.borrow().values().cloned().collect();
+        for slot in slots.iter().filter(|s| s.index.get() >= 0) {
+            self.load_slot(slot);
+        }
+    }
+
+    /// Makes the rows again (the pages are others), keeping the place as a share of the length.
+    fn rebuild(&self) {
         let adjustment = self.scroller.vadjustment();
         let share = if adjustment.upper() > 0.0 {
             adjustment.value() / adjustment.upper()
@@ -314,7 +347,14 @@ impl PdfView {
         overlay.set_halign(gtk::Align::Center);
         overlay.set_child(Some(&picture));
         overlay.add_overlay(&marks);
+        let weak = Rc::downgrade(self);
+        overlay.connect_map(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.draw_soon();
+            }
+        });
         let slot = Rc::new(Slot {
+            drawn: Cell::new(false),
             overlay,
             picture,
             marks,
@@ -372,6 +412,7 @@ impl PdfView {
             };
             if let Some(slot) = this.slot_of(item) {
                 slot.index.set(-1);
+                slot.drawn.set(false);
                 slot.picture.set_paintable(None::<&gdk::Paintable>);
                 this.dismiss_popover();
             }
@@ -391,7 +432,7 @@ impl PdfView {
     }
 
     /// Sizes a row for its page and draws the page once the row is on screen.
-    fn load_slot(self: &Rc<Self>, slot: &Rc<Slot>) {
+    fn load_slot(self: &Rc<Self>, slot: &Slot) {
         let index = slot.index.get();
         let width = self.width();
         let Some(page) = self.document.borrow().page(index) else {
@@ -406,22 +447,77 @@ impl PdfView {
         slot.picture.set_size_request(w, h);
         slot.marks.queue_draw();
         let scale = slot.picture.scale_factor().max(1);
-        if let Some(texture) = self.cache.borrow().get(&(index, w * scale)) {
-            slot.picture.set_paintable(Some(texture));
-            return;
+        let cached = self.cache.borrow().get(&(index, w * scale)).cloned();
+        slot.drawn.set(cached.is_some());
+        if let Some(texture) = cached {
+            slot.picture
+                .set_paintable(Some(&sharp::at_scale(&texture, scale)));
+        } else {
+            // A picture at another size would hold the row at that size until it is redrawn.
+            if slot
+                .picture
+                .paintable()
+                .is_some_and(|p| p.intrinsic_width() != w)
+            {
+                slot.picture.set_paintable(None::<&gdk::Paintable>);
+            }
+            self.draw_soon();
         }
-        // Drawn after the row is on screen, so scrolling stays smooth.
-        let (weak, slot) = (Rc::downgrade(self), slot.clone());
-        glib::idle_add_local_once(move || {
-            let Some(this) = weak.upgrade() else { return };
-            // The row may have been given to another page, or the zoom may have changed.
-            if slot.index.get() != index || slot.picture.width_request() != w {
-                return;
+    }
+
+    fn draw_soon(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.drawing
+            .run(move || weak.upgrade().is_some_and(|this| this.draw_next()));
+    }
+
+    /// The pages on screen, from 0.
+    fn showing(&self) -> Vec<i32> {
+        let height = self.scroller.vadjustment().page_size() as f32;
+        self.slots
+            .borrow()
+            .values()
+            .filter(|slot| slot.index.get() >= 0 && slot.overlay.is_mapped())
+            .filter(|slot| {
+                slot.overlay
+                    .compute_bounds(&self.list)
+                    .is_some_and(|b| b.y() < height && b.y() + b.height() > 0.0)
+            })
+            .map(|slot| slot.index.get())
+            .collect()
+    }
+
+    /// Draws the page most worth drawing and gives back the pictures of the pages far away.
+    /// `false` when there was nothing to draw.
+    fn draw_next(&self) -> bool {
+        let showing = self.showing();
+        let slots: Vec<Rc<Slot>> = self.slots.borrow().values().cloned().collect();
+        let mut undrawn = Vec::new();
+        for slot in slots.iter().filter(|s| s.index.get() >= 0) {
+            if !lazy::keep(slot.index.get(), &showing) {
+                slot.picture.set_paintable(None::<&gdk::Paintable>);
+                slot.drawn.set(false);
+            } else if !slot.drawn.get() {
+                undrawn.push(slot.index.get());
             }
-            if let Some(texture) = this.draw(index, w, scale) {
-                slot.picture.set_paintable(Some(&texture));
+        }
+        let Some(index) = lazy::next(&showing, &undrawn) else {
+            return false;
+        };
+        for slot in slots.iter().filter(|s| s.index.get() == index) {
+            // Once only, so that a page that cannot be drawn is not asked for over and over.
+            slot.drawn.set(true);
+            let (w, scale) = (
+                slot.picture.width_request(),
+                slot.picture.scale_factor().max(1),
+            );
+            let cached = self.cache.borrow().get(&(index, w * scale)).cloned();
+            if let Some(texture) = cached.or_else(|| self.draw(index, w, scale)) {
+                slot.picture
+                    .set_paintable(Some(&sharp::at_scale(&texture, scale)));
             }
-        });
+        }
+        true
     }
 
     fn draw(&self, index: i32, width: i32, scale: i32) -> Option<gdk::Texture> {
@@ -469,19 +565,19 @@ impl PdfView {
 
     // ----- zoom and scrolling --------------------------------------------------------------
 
-    pub fn zoom_in(&self) {
+    pub fn zoom_in(self: &Rc<Self>) {
         self.set_zoom(self.zoom.get() * 1.25);
     }
 
-    pub fn zoom_out(&self) {
+    pub fn zoom_out(self: &Rc<Self>) {
         self.set_zoom(self.zoom.get() * 0.8);
     }
 
-    pub fn reset_zoom(&self) {
+    pub fn reset_zoom(self: &Rc<Self>) {
         self.set_zoom(1.0);
     }
 
-    fn set_zoom(&self, zoom: f64) {
+    fn set_zoom(self: &Rc<Self>, zoom: f64) {
         let zoom = zoom.clamp(MIN, MAX);
         if (zoom - self.zoom.get()).abs() < 1e-6 {
             return;
@@ -663,7 +759,7 @@ impl PdfView {
         if let Some(thumbs) = self.thumbs.get() {
             thumbs.reset(pages);
         }
-        self.relayout();
+        self.rebuild();
     }
 }
 

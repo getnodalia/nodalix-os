@@ -3,6 +3,15 @@
 pub(crate) const ES: &[(&str, &str)] = &[
     ("Text Editor", "Editor de texto"),
     ("Open…", "Abrir…"),
+    ("New tab", "Pestaña nueva"),
+    ("Close tab", "Cerrar pestaña"),
+    ("Reopen closed tab", "Recuperar la pestaña cerrada"),
+    ("Next tab", "Pestaña siguiente"),
+    ("Previous tab", "Pestaña anterior"),
+    ("Tabs", "Pestañas"),
+    ("Go to tab", "Ir a la pestaña"),
+    ("Quit", "Salir"),
+    ("Reopen files on start", "Reabrir archivos al iniciar"),
     ("Find and replace", "Buscar y reemplazar"),
     ("Replace", "Reemplazar"),
     ("Replace all", "Reemplazar todo"),
@@ -59,6 +68,7 @@ nodalix_ui::translation_tests!(
     ES,
     include_str!("main.rs"),
     include_str!("window.rs"),
+    include_str!("document.rs"),
     include_str!("search.rs"),
     include_str!("prefs.rs")
 );

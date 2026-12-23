@@ -41,6 +41,15 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ("Navigation", "Navegación"),
     ("Image and PDF", "Imagen y PDF"),
     ("Modified", "Modificado"),
+    ("Information", "Información"),
+    ("Slideshow", "Pase de diapositivas"),
+    ("Name", "Nombre"),
+    ("Kind", "Tipo"),
+    ("Dimensions", "Dimensiones"),
+    ("Pages", "Páginas"),
+    ("Title", "Título"),
+    ("Author", "Autor"),
+    ("Duration", "Duración"),
     ("Size", "Tamaño"),
     ("Page up", "Página arriba"),
     ("Page down", "Página abajo"),
@@ -145,5 +154,7 @@ nodalix_ui::translation_tests!(
     include_str!("trim_bar.rs"),
     include_str!("media.rs"),
     include_str!("text.rs"),
-    include_str!("card.rs")
+    include_str!("card.rs"),
+    include_str!("info_panel.rs"),
+    include_str!("print.rs")
 );

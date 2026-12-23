@@ -11,8 +11,9 @@ Maps for Nodalix OS (`os.nodalix.Maps`, "Mapas"), in Rust on GTK 4 with the
 
 ## What it does today
 
-Search, a right click (or long press) to see what is at a point, saved places, directions by car,
-bike or on foot with step by step instructions, "my location" through GeoClue, and `geo:` links.
+Search, a right click (or long press) to see what is at a point, saved and recent places,
+directions by car, bike or on foot with step by step instructions that can be copied or printed
+(Ctrl+P), "my location" through GeoClue, and `geo:` links.
 
 Not done yet: offline maps, turn by turn navigation, public transport, the icon of its own.
 

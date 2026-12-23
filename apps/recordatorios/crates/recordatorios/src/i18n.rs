@@ -35,6 +35,12 @@ pub const ES: &[(&str, &str)] = &[
     ),
     ("Nothing here.", "No hay nada."),
     ("Repeats", "Se repite"),
+    ("Never", "Nunca"),
+    ("Every day", "Cada día"),
+    ("Every week", "Cada semana"),
+    ("Every month", "Cada mes"),
+    ("Every year", "Cada año"),
+    ("Custom", "Personalizado"),
     ("Can't add a reminder", "No se puede añadir el recordatorio"),
     (
         "There is no list here that can be written to.",
