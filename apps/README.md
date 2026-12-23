@@ -4,8 +4,8 @@ Apps written for Nodalix OS in Rust with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design), so that every core app
 looks and behaves the same. They are moving from GTK 4 (`nodalia-gtk`, no libadwaita) to
 [Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite, one at
-a time. Notes, Calculator, Calendar, Reminders, Weather and Screenshot are
-on it already.
+a time. Notes, Calculator, Calendar, Reminders, Weather, Maps and Screenshot
+are on it already.
 
 | App | Directory | Replaces |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ cargo run -p nodalix-calendar    # needs Evolution Data Server
 cargo run -p nodalix-reminders   # needs Evolution Data Server
 cargo run -p nodalix-notes
 cargo run -p nodalix-weather     # needs libsoup 3
-cargo run -p nodalix-maps        # needs libsoup 3 and libshumate
+cargo run -p nodalix-maps        # needs libsoup 3
 ```
 
 Nodalix uses the system font (Adwaita Sans) and ships no other. `crates/nodalix-ui/src/base.css`

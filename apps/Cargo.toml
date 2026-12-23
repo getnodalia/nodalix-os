@@ -50,7 +50,6 @@ glib = "0.22"
 pango = "0.22"
 cairo-rs = { version = "0.22", features = ["pdf"] }
 soup3 = "0.9"
-libshumate = { version = "0.8", features = ["v1_4"] }
 
 # Nodalia UI 0.4.0. Every egui-family crate and winit come from the same commit of one release.
 [patch.crates-io]

@@ -1,29 +1,26 @@
 //! Nodalix Maps: OpenStreetMap, with place search and routes.
 
+mod app;
 mod i18n;
 mod map;
-mod window;
+mod net;
+#[cfg(test)]
+mod tests;
 
-use ndl::gtk::glib;
-use nodalia_gtk as ndl;
+use std::process::ExitCode;
+
+use nodalix_nui::Spec;
 
 const APP_ID: &str = "os.nodalix.Maps";
-const STYLE: &str = include_str!("style.css");
-/// The app's own icon (`os.nodalix.Maps`) comes with the icon theme; until it does, the theme's
-/// generic one stands in.
-const ICON: &str = "mark-location-symbolic";
 
-const ACCELS: &[(&str, &[&str])] = &[
-    ("win.search", &["<Control>f"]),
-    ("win.here", &["<Control>l"]),
-    ("win.route", &["<Control>d"]),
-    ("win.zoom-in", &["<Control>plus", "<Control>equal"]),
-    ("win.zoom-out", &["<Control>minus"]),
-    ("win.back", &["Escape"]),
-    ("win.print", &["<Control>p"]),
-    ("window.close", &["<Control>w"]),
-];
-
-fn main() -> glib::ExitCode {
-    nodalix_ui::run(APP_ID, STYLE, ACCELS, window::Window::new)
+fn main() -> ExitCode {
+    nodalix_nui::run(
+        Spec {
+            app_id: APP_ID,
+            title: i18n::tr("Maps"),
+            size: [1000.0, 700.0],
+            min_size: [680.0, 440.0],
+        },
+        app::Maps::new,
+    )
 }
