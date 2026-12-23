@@ -3,63 +3,8 @@
 use ndl::gtk::{self, prelude::*};
 use nodalia_gtk as ndl;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, SECTIONS};
 use crate::sheet;
-
-const SECTIONS: &[nodalix_ui::Section] = &[
-    (
-        "Navigation",
-        &[
-            ("Back", "<Alt>Left"),
-            ("Forward", "<Alt>Right"),
-            ("Parent folder", "<Alt>Up"),
-            ("Home", "<Alt>Home"),
-            ("Type a location", "<Ctrl>l"),
-            ("Search", "<Ctrl>f"),
-            ("Refresh", "F5"),
-        ],
-    ),
-    (
-        "Files",
-        &[
-            ("Open", "<Ctrl>o"),
-            ("Preview", "space"),
-            ("More information", "<Alt>Return"),
-            ("New folder", "<Ctrl><Shift>n"),
-            ("Rename", "F2"),
-            ("Duplicate", "<Ctrl>d"),
-            ("Copy", "<Ctrl>c"),
-            ("Cut", "<Ctrl>x"),
-            ("Paste", "<Ctrl>v"),
-            ("Copy location", "<Ctrl><Shift>c"),
-            ("Select all", "<Ctrl>a"),
-            ("Move to the trash", "Delete"),
-            ("Delete permanently", "<Shift>Delete"),
-        ],
-    ),
-    (
-        "View",
-        &[
-            ("List", "<Ctrl>1"),
-            ("Grid", "<Ctrl>2"),
-            ("Columns", "<Ctrl>3"),
-            ("Show hidden files", "<Ctrl>h"),
-            ("Split view", "F3"),
-        ],
-    ),
-    (
-        "Tabs and window",
-        &[
-            ("New tab", "<Ctrl>t"),
-            ("Open in new tab", "<Ctrl>Return"),
-            ("Next tab", "<Ctrl>Tab"),
-            ("Previous tab", "<Ctrl><Shift>Tab"),
-            ("Close tab", "<Ctrl>w"),
-            ("Preferences", "<Ctrl>comma"),
-            ("Keyboard shortcuts", "<Ctrl>question"),
-        ],
-    ),
-];
 
 /// The keys of an accelerator, one per keycap.
 fn keys(accelerator: &str) -> gtk::Box {
@@ -91,16 +36,4 @@ pub fn present(parent: &impl IsA<gtk::Widget>) {
         column.append(&group);
     }
     sheet::dialog(tr("Keyboard shortcuts"), 520, &column).present(Some(parent));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::i18n::ES;
-
-    #[test]
-    fn every_shortcut_is_translated() {
-        let missing = nodalix_ui::lacking(nodalix_ui::texts(SECTIONS), ES);
-        assert!(missing.is_empty(), "{missing:?}");
-    }
 }
