@@ -879,7 +879,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "nodalia-gtk"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/getnodalia/nodalia-design?rev=6bc095f2e37a11076f6b122917b71fddf4984f83#6bc095f2e37a11076f6b122917b71fddf4984f83"
+source = "git+https://github.com/getnodalia/nodalia-design?rev=376ca8c42c1269e109f9f84665a9ac81d90068a1#376ca8c42c1269e109f9f84665a9ac81d90068a1"
 dependencies = [
  "gtk4",
  "pango",
