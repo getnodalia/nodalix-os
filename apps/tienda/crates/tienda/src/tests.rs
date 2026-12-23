@@ -508,4 +508,14 @@ fn every_shipped_tool_has_a_group_the_page_knows() {
         );
         assert!(!extra.command.is_empty(), "{id}");
     }
+    let vendor = tienda_core::catalog::extras(
+        include_str!("../../../../../nxpm/share/vendor-apps.json"),
+        "vendor",
+    );
+    for (id, extra) in vendor.into_iter().filter(|(_, e)| !e.command.is_empty()) {
+        assert!(
+            tienda_core::catalog::GROUPS.contains(&extra.group.as_str()),
+            "{id}"
+        );
+    }
 }

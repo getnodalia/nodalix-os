@@ -36,6 +36,7 @@
       "summary": "El agente de programación de Anthropic, en la terminal.",
       "note": "Se instala solo para tu cuenta. Se actualiza desde la Tienda.",
       "command": "claude",
+      "group": "ai",
       "program": "usr/bin/claude",
       "env": {"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"},
       "apt": {
