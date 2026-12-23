@@ -2563,9 +2563,11 @@ dependencies = [
 name = "nodalix-weather"
 version = "0.7.0"
 dependencies = [
- "nodalia-gtk",
+ "egui_kittest",
+ "glib",
+ "nodalix-base",
+ "nodalix-nui",
  "nodalix-online",
- "nodalix-ui",
  "tiempo-core",
 ]
 

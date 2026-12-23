@@ -202,11 +202,9 @@ fn fonts() -> FontDefinitions {
 
 /// The fill of a selected or hovered row, between nothing and `selected`.
 pub fn row_fill(look: &Look, hover: f32, selected: bool) -> Color32 {
-    if selected {
-        color(look.palette.control_bg_hover)
-    } else {
-        color(look.palette.control_bg_hover).gamma_multiply(0.55 * hover)
-    }
+    // A tint of the text's colour shows on the window and on an island, in light and in dark.
+    let strength = if selected { 0.09 } else { 0.045 * hover };
+    look.ink().gamma_multiply(strength)
 }
 
 /// The stroke that shows where the keyboard is.
