@@ -12,6 +12,7 @@ pub const RESULT_PREFIX: &str = "nodalix-";
 /// a word.
 const WORDS: &str = "\
 appearance | Appearance Apariencia | style theme dark light mode colour color accent background wallpaper wallpapers animated desktop lock screen estilo tema oscuro claro modo acento fondo fondos animados escritorio pantalla bloqueo
+desktop | Desktop and dock Escritorio y dock | dock icons position autohide taskbar trash tiling pointer web search escritorio iconos posicion ocultar barra de tareas papelera mosaico ventanas puntero busqueda
 updates | Updates Actualizaciones | update upgrade automatic software system actualizar automaticas sistema novedades
 network | Network Red | internet ethernet wired vpn proxy dns ip address conexion cable direccion
 wifi | Wi-Fi | wifi wireless network hotspot wlan inalambrica red

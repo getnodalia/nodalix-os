@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -10,6 +11,11 @@ import {NativeNotifications} from './notifications.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
+
+// NDL: the accent of the session, the window radius, and the "normal" duration with its entering curve.
+const PREVIEW_STYLE = 'background-color: st-transparentize(-st-accent-color, 0.78); ' +
+    'border: 2px solid -st-accent-color; border-radius: 20px;';
+const PREVIEW_MS = 160;
 
 
 const AutoTilingToggle = GObject.registerClass(
@@ -517,8 +523,7 @@ export default class NodalixAutoTilingExtension extends Extension {
         }
         this._grab = {win, id, group, moving, edges, sprite, signals: [], source: 0, drop: null};
         if (moving) {
-            this._preview = new St.Widget({reactive: false, can_focus: false,
-                style: 'background-color: rgba(23,147,209,0.22); border: 2px solid #1793d1; border-radius: 10px;'});
+            this._preview = new St.Widget({reactive: false, can_focus: false, style: PREVIEW_STYLE});
             Main.uiGroup.add_child(this._preview);
             this._preview.hide();
             this._grab.source = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
@@ -603,9 +608,26 @@ export default class NodalixAutoTilingExtension extends Extension {
             return;
         }
         this._grab.drop = drop;
-        this._preview.set_position(rect.x, rect.y);
-        this._preview.set_size(rect.width, rect.height);
-        this._preview.show();
+        this._showPreview(rect);
+    }
+
+    // Appears in place, then glides between targets. ease() is instant when the user turns animations off.
+    _showPreview({x, y, width, height}) {
+        const preview = this._preview;
+        const target = [x, y, width, height].join();
+        if (preview.visible && preview._target === target)
+            return;
+        preview._target = target;
+        preview.remove_all_transitions();
+        if (preview.visible) {
+            preview.ease({x, y, width, height, duration: PREVIEW_MS, mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
+            return;
+        }
+        preview.set_position(x, y);
+        preview.set_size(width, height);
+        preview.opacity = 0;
+        preview.show();
+        preview.ease({opacity: 255, duration: PREVIEW_MS, mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
     }
 
     _onGrabEnd(win) {
