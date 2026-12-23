@@ -1,9 +1,7 @@
 //! The window: its own corners, a header that moves it, edges that resize it and the NDL window
 //! controls where the desktop keeps them.
 
-use eframe::egui::{
-    self, pos2, vec2, Align2, CornerRadius, Rect, Stroke, StrokeKind, Ui, UiBuilder,
-};
+use eframe::egui::{self, pos2, vec2, CornerRadius, Rect, Stroke, StrokeKind, Ui, UiBuilder};
 use nodalia_theme::enterprise::chrome;
 use nodalia_theme::window_controls::Labels;
 use nodalix_base::translate;
@@ -101,28 +99,34 @@ pub fn header(
     end(&mut trailing);
     let end_start = trailing.min_rect().left();
 
-    // The title keeps to the middle of the window, narrowing before it meets a button.
-    let half = (row.center().x - start_end - 12.0)
-        .min(end_start - row.center().x - 12.0)
-        .max(0.0);
-    let middle = Rect::from_center_size(row.center(), vec2(half * 2.0, inner.height()));
-    let painter = ui.painter().with_clip_rect(middle);
+    // The title sits in the middle of the window. Where the buttons leave too little room
+    // there, it moves to the free side, and narrows only when that is not enough either.
+    let free = egui::Rangef::new(start_end + 12.0, (end_start - 12.0).max(start_end + 12.0));
+    let painter = ui
+        .painter()
+        .with_clip_rect(Rect::from_x_y_ranges(free, inner.y_range()));
     let line = |text: &str, font, ink| {
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(middle.width());
+        job.wrap = egui::text::TextWrapping::truncate_at_width(free.span());
         painter.layout_job(job)
     };
     let heading = line(title, look.strong(14.0), look.ink());
-    if subtitle.is_empty() {
-        let at = Align2::CENTER_CENTER.anchor_size(row.center(), heading.size());
-        painter.galley(at.min, heading, look.ink());
-    } else {
-        let under = line(subtitle, look.regular(11.5), look.quiet());
-        let height = heading.size().y + under.size().y;
-        let top = row.center().y - height / 2.0;
-        let x = |w: f32| row.center().x - w / 2.0;
-        let second = top + heading.size().y;
-        painter.galley(pos2(x(heading.size().x), top), heading, look.ink());
+    let under = (!subtitle.is_empty()).then(|| line(subtitle, look.regular(11.5), look.quiet()));
+    let widest = under
+        .as_ref()
+        .map_or(0.0, |u| u.size().x)
+        .max(heading.size().x);
+    let middle = row
+        .center()
+        .x
+        .max(free.min + widest / 2.0)
+        .min(free.max - widest / 2.0);
+    let x = |w: f32| middle - w / 2.0;
+    let height = heading.size().y + under.as_ref().map_or(0.0, |u| u.size().y);
+    let top = row.center().y - height / 2.0;
+    let second = top + heading.size().y;
+    painter.galley(pos2(x(heading.size().x), top), heading, look.ink());
+    if let Some(under) = under {
         painter.galley(pos2(x(under.size().x), second), under, look.quiet());
     }
 }

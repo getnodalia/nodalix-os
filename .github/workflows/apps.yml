@@ -24,7 +24,7 @@ jobs:
     container: archlinux:base-devel
     steps:
       - name: Install the toolchain and GTK
-        run: pacman -Syu --noconfirm --needed git rust gtk4 pango cairo glib2 vte4 poppler-glib gtksourceview5 libshumate libsoup3 evolution-data-server pkgconf xorg-server-xvfb dbus fontconfig mesa libglvnd wayland libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi libxrandr adwaita-fonts
+        run: pacman -Syu --noconfirm --needed git rust gtk4 pango cairo glib2 gdk-pixbuf2 poppler-glib gstreamer gst-plugins-base gst-plugins-good libsoup3 evolution-data-server pkgconf xorg-server-xvfb dbus fontconfig mesa libglvnd wayland libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi libxrandr adwaita-fonts
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Format
         working-directory: apps

@@ -15,6 +15,7 @@ editor-core.workspace = true
 gio.workspace = true
 glib.workspace = true
 nodalix-base.workspace = true
+nodalix-code.workspace = true
 nodalix-nui.workspace = true
 
 [dev-dependencies]

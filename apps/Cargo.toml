@@ -28,12 +28,12 @@ calculadora-core = { path = "calculadora/crates/calculadora-core" }
 capturas-core = { path = "capturas/crates/capturas-core" }
 tienda-core = { path = "tienda/crates/tienda-core" }
 editor-core = { path = "editor/crates/editor-core" }
-sourceview5 = "0.11"
 pangocairo = "0.22"
 poppler-rs = { version = "0.26", features = ["v0_82"] }
 lopdf = { version = "0.48", default-features = false }
 nodalix-ui = { path = "crates/nodalix-ui" }
 nodalix-base = { path = "crates/nodalix-base" }
+nodalix-code = { path = "crates/nodalix-code" }
 nodalix-nui = { path = "crates/nodalix-nui" }
 nodalix-pim = { path = "crates/nodalix-pim" }
 nodalix-online = { path = "crates/nodalix-online" }
@@ -55,6 +55,11 @@ nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c
 gio = "0.22"
 glib = "0.22"
 pango = "0.22"
+gdk-pixbuf = "0.22"
+# Video and sound for Preview: playbin, with the frames handed to the window.
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
 cairo-rs = { version = "0.22", features = ["pdf"] }
 soup3 = "0.9"
 

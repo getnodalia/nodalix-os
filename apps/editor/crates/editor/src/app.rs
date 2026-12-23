@@ -15,7 +15,7 @@ use nodalix_nui::ui::{self, Ui, ViewportCommand, ViewportId};
 use nodalix_nui::{print, Reply, Screen, Shell};
 
 use crate::i18n::{tr, SECTIONS};
-use crate::view::View;
+use nodalix_code::View;
 
 mod draw;
 

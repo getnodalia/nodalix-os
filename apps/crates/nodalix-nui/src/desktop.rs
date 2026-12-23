@@ -483,6 +483,42 @@ impl Desktop {
         });
     }
 
+    /// Asks the person which app opens the file at `path`, and opens it there.
+    pub fn open_with(&self, path: &Path) {
+        let path = path.to_path_buf();
+        self.on_thread(move |send| {
+            let fds = std::fs::File::open(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|file| {
+                    let list = gio::UnixFDList::new();
+                    list.append(file.as_fd()).map_err(|e| e.to_string())?;
+                    Ok(list)
+                });
+            let fds = match fds {
+                Ok(fds) => fds,
+                Err(error) => return send.reply(Reply::Failed(Failed::Open, error)),
+            };
+            let options = VariantDict::new(None);
+            options.insert("ask", true);
+            request(
+                send,
+                Failed::Open,
+                "org.freedesktop.portal.OpenURI",
+                "OpenFile",
+                options,
+                Some(fds),
+                |options| {
+                    glib::Variant::tuple_from_iter([
+                        "".to_variant(),
+                        glib::variant::Handle(0).to_variant(),
+                        options,
+                    ])
+                },
+                |_| {},
+            );
+        });
+    }
+
     /// Opens a web address with what the person uses for it.
     pub fn open_uri(&self, uri: &str) {
         let uri = uri.to_string();

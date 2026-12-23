@@ -399,6 +399,39 @@ pub fn palette(
     }
 }
 
+/// A question with three answers, such as "save the changes?": the first on the left, which
+/// Escape also gives, then the second and the main one on the right. `None` while it is open.
+pub fn question(
+    ctx: &Context,
+    look: &Look,
+    id: Id,
+    title: &str,
+    body: &str,
+    choices: [&str; 3],
+) -> Option<usize> {
+    let mut answer = None;
+    let left = sheet(ctx, look, id, 420.0, |ui| {
+        heading(ui, look, title);
+        ui.add(egui::Label::new(RichText::new(body).color(look.quiet())).wrap());
+        ui.add_space(14.0);
+        let shared = look.shared();
+        ui.horizontal(|ui| {
+            if creator::secondary_button(ui, &shared, choices[0], true).clicked() {
+                answer = Some(0);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if creator::primary_button(ui, &shared, choices[2], true).clicked() {
+                    answer = Some(2);
+                }
+                if creator::secondary_button(ui, &shared, choices[1], true).clicked() {
+                    answer = Some(1);
+                }
+            });
+        });
+    });
+    answer.or(left.then_some(0))
+}
+
 fn shortcut_row(ui: &mut Ui, look: &Look, name: &str, keys: &str) {
     let height = look.size(26.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());

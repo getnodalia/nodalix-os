@@ -1,18 +1,20 @@
-//! The text on screen: only the rows that can be seen are drawn, so a file of any length is as
-//! quick as a short one. The keyboard, the pointer and input methods are handled here.
+//! Text and code on screen: only the rows that can be seen are drawn, so a file of any length is
+//! as quick as a short one. The keyboard, the pointer and input methods are handled here. The
+//! Text Editor writes with it; Preview reads with it.
 
 use std::ops::Range;
 
 use editor_core::buffer::{Buffer, Kind, Move};
 use editor_core::highlight::{Colouring, Span};
 use editor_core::layout::{self, Layout};
+use nodalix_base::translate;
 use nodalix_nui::theme::Look;
 use nodalix_nui::ui::{
     self, pos2, vec2, Color32, CornerRadius, Event, EventFilter, FontId, Id, ImeEvent, Key,
     Modifiers, Pos2, Rect, Role, Sense, Stroke, Ui, WidgetInfo,
 };
 
-use crate::i18n::tr;
+const ES: &[(&str, &str)] = &[("Text", "Texto")];
 
 /// Lines coloured per frame when catching up with a jump far into a file.
 const BUDGET: usize = 600;
@@ -26,6 +28,8 @@ pub struct Options {
     pub size: f32,
     /// Whether Tab writes a tab, as Makefiles want, and not spaces.
     pub tabs: bool,
+    /// Text that is only read: it can be selected and copied, and nothing changes it.
+    pub read_only: bool,
 }
 
 #[derive(Default)]
@@ -187,7 +191,7 @@ impl View {
                 let response = ui.interact(seen, id, Sense::click_and_drag());
                 let enabled = ui.is_enabled();
                 response.widget_info(|| {
-                    WidgetInfo::labeled(Role::MultilineTextInput, enabled, tr("Text"))
+                    WidgetInfo::labeled(Role::MultilineTextInput, enabled, translate("Text", ES))
                 });
                 self.pointer(ui, &response, buffer, origin, cell, row_height, &font);
 
@@ -208,7 +212,7 @@ impl View {
                     cell,
                     row_height,
                     &font,
-                    focused,
+                    focused && !options.read_only,
                 );
 
                 let (row, col) = self.layout.place(buffer, buffer.selection().head);
@@ -231,6 +235,8 @@ impl View {
                             },
                         );
                     });
+                }
+                if focused && !options.read_only {
                     let to_global = ui
                         .ctx()
                         .layer_transform_to_global(ui.layer_id())
@@ -278,6 +284,10 @@ impl View {
             })
         });
         for event in events {
+            if options.read_only && !matches!(event, Event::Copy | Event::Key { pressed: true, .. })
+            {
+                continue;
+            }
             match event {
                 Event::Text(text) if !text.chars().any(char::is_control) => {
                     buffer.insert(&text, Kind::Typing);
@@ -314,7 +324,18 @@ impl View {
 
     fn key(&mut self, buffer: &mut Buffer, key: Key, modifiers: Modifiers, options: Options) {
         let (command, shift) = (modifiers.command, modifiers.shift);
-        if modifiers.alt {
+        let reads = matches!(
+            key,
+            Key::ArrowLeft
+                | Key::ArrowRight
+                | Key::ArrowUp
+                | Key::ArrowDown
+                | Key::PageUp
+                | Key::PageDown
+                | Key::Home
+                | Key::End
+        ) || (command && key == Key::A);
+        if modifiers.alt || (options.read_only && !reads) {
             return;
         }
         if matches!(
@@ -496,7 +517,7 @@ impl View {
             };
             let part = rows[index.min(rows.len() - 1)];
             let top = origin.y + row as f32 * row_height;
-            if line == cursor_line && chosen.is_empty() {
+            if line == cursor_line && chosen.is_empty() && focused {
                 painter.rect_filled(
                     Rect::from_min_max(
                         pos2(seen.left(), top),
@@ -631,3 +652,5 @@ impl View {
         }
     }
 }
+
+nodalix_base::translation_tests!(ES, include_str!("lib.rs"));
