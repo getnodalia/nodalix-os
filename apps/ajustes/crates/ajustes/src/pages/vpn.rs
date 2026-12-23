@@ -1,19 +1,20 @@
 //! VPN connections, through NetworkManager: the ones that are saved (WireGuard and the plug-in
 //! kinds such as OpenVPN), to connect, disconnect and remove, and importing a configuration file.
+//! It is part of the Network page.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
 
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
+use glib::variant::ToVariant;
+use nodalix_nui::ui::Ui;
+use nodalix_nui::Reply;
 
-use super::bus;
-use super::cmd::capture;
-use super::nm::{CONNECTION, NM, NM_PATH, SETTINGS, SETTINGS_PATH};
+use crate::app::Cx;
+use crate::bg::{Bg, Live};
+use crate::bus;
+use crate::cmd::capture;
 use crate::i18n::tr;
+use crate::kit;
+use crate::nm::{CONNECTION, NM, NM_PATH, SETTINGS, SETTINGS_PATH};
 
 const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 
@@ -107,218 +108,183 @@ fn import_type(file: &str) -> Option<&'static str> {
     }
 }
 
-pub struct VpnGroup {
-    pub group: ndl::PreferencesGroup,
-    toasts: RefCell<Option<ndl::ToastOverlay>>,
-    rows: RefCell<Vec<ndl::ActionRow>>,
-    shown: RefCell<Vec<Vpn>>,
-    busy: Cell<bool>,
+#[derive(Clone, Default)]
+struct State {
+    /// `None` until NetworkManager answered; without it there is nothing to list, and the
+    /// import would go nowhere.
+    list: Option<Vec<Vpn>>,
+    /// The connection being switched or removed.
+    busy: Option<String>,
 }
 
-impl VpnGroup {
-    pub fn new() -> Rc<Self> {
-        let group = ndl::PreferencesGroup::builder().title(tr("VPN")).build();
-        let import = ndl::ActionRow::builder()
-            .title(tr("Import a VPN configuration"))
-            .subtitle(tr("A WireGuard (.conf) or OpenVPN (.ovpn) file"))
-            .build();
-        import.add_prefix(&gtk::Image::from_icon_name("document-open-symbolic"));
-        let choose = gtk::Button::with_label(tr("Choose a file"));
-        choose.set_valign(gtk::Align::Center);
-        import.add_suffix(&choose);
-        group.add(&import);
-        let this = Rc::new(Self {
-            group,
-            toasts: RefCell::new(None),
-            rows: RefCell::new(Vec::new()),
-            shown: RefCell::new(Vec::new()),
-            busy: Cell::new(false),
-        });
-        {
-            let this = this.clone();
-            choose.connect_clicked(move |button| {
-                let window = button.root().and_downcast::<gtk::Window>();
-                let this = this.clone();
-                glib::spawn_future_local(async move { this.import(window).await });
-            });
+async fn look(live: &Live<State>) {
+    let found = match bus::system().await {
+        Some(connection) => read(&connection).await,
+        None => None,
+    };
+    live.set(|s| s.list = found);
+}
+
+fn switch(live: &Live<State>, vpn: Vpn) {
+    live.set(|s| s.busy = Some(vpn.path.clone()));
+    live.run(move |live| async move {
+        if let Some(connection) = bus::system().await {
+            let result = match &vpn.active {
+                Some(active) => match bus::object_path(active) {
+                    Some(active) => Some(
+                        bus::call(
+                            &connection,
+                            NM,
+                            NM_PATH,
+                            NM,
+                            "DeactivateConnection",
+                            Some(&(active,).to_variant()),
+                        )
+                        .await,
+                    ),
+                    None => None,
+                },
+                None => match (bus::object_path(&vpn.path), bus::object_path("/")) {
+                    (Some(saved), Some(root)) => {
+                        let parameters = glib::Variant::tuple_from_iter([
+                            saved.to_variant(),
+                            root.to_variant(),
+                            root.to_variant(),
+                        ]);
+                        Some(
+                            bus::call_slow(
+                                &connection,
+                                NM,
+                                NM_PATH,
+                                NM,
+                                "ActivateConnection",
+                                Some(&parameters),
+                            )
+                            .await,
+                        )
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(Err(error)) = result {
+                live.bg.toast(error.message().to_string());
+            }
         }
-        this
-    }
+        look(&live).await;
+        live.set(|s| s.busy = None);
+    });
+}
 
-    pub fn set_toasts(&self, toasts: &ndl::ToastOverlay) {
-        *self.toasts.borrow_mut() = Some(toasts.clone());
-    }
-
-    fn toast(&self, text: &str) {
-        if let Some(toasts) = &*self.toasts.borrow() {
-            toasts.add_toast(ndl::Toast::new(text));
+fn remove(live: &Live<State>, path: String) {
+    live.run(move |live| async move {
+        if let Some(connection) = bus::system().await {
+            if let Err(error) = bus::call(&connection, NM, &path, CONNECTION, "Delete", None).await
+            {
+                live.bg.toast(error.message().to_string());
+            }
         }
-    }
+        look(&live).await;
+    });
+}
 
-    async fn import(self: &Rc<Self>, window: Option<gtk::Window>) {
-        let dialog = gtk::FileDialog::builder()
-            .title(tr("Import a VPN configuration"))
-            .build();
-        let Ok(file) = dialog.open_future(window.as_ref()).await else {
-            return;
-        };
-        let Some(path) = file.path() else {
-            return;
-        };
-        let path = path.to_string_lossy().into_owned();
-        let Some(kind) = import_type(&path) else {
-            self.toast(tr("Choose a .conf (WireGuard) or .ovpn (OpenVPN) file"));
-            return;
-        };
+fn import(live: &Live<State>, path: std::path::PathBuf) {
+    let path = path.to_string_lossy().into_owned();
+    let Some(kind) = import_type(&path) else {
+        live.bg
+            .toast(tr("Choose a .conf (WireGuard) or .ovpn (OpenVPN) file"));
+        return;
+    };
+    live.run(move |live| async move {
         let output = capture(
             &["nmcli", "connection", "import", "type", kind, "file", &path],
             None,
         )
         .await;
-        self.toast(tr(if output.ok {
+        live.bg.toast(tr(if output.ok {
             "VPN added"
         } else {
             "The configuration could not be imported"
         }));
-        self.refresh();
+        look(&live).await;
+    });
+}
+
+pub struct VpnList {
+    state: Live<State>,
+    /// The chooser that is open is for a configuration to import.
+    asked: bool,
+}
+
+impl VpnList {
+    pub fn new(bg: &Bg) -> Self {
+        Self {
+            state: Live::new(bg, State::default()),
+            asked: false,
+        }
     }
 
-    pub fn refresh(self: &Rc<Self>) {
-        if self.busy.replace(true) {
-            return;
-        }
-        let this = self.clone();
-        glib::spawn_future_local(async move {
-            let found = match bus::system().await {
-                Some(connection) => read(&connection).await,
-                None => None,
-            };
-            this.busy.set(false);
-            // Without NetworkManager there is nothing to list, and the import would go nowhere.
-            this.group.set_visible(found.is_some());
-            if let Some(list) = found {
-                this.show(list);
-            }
-        });
+    pub fn refresh(&self) {
+        self.state.refresh(|live| async move { look(&live).await });
     }
 
-    fn show(self: &Rc<Self>, list: Vec<Vpn>) {
-        if *self.shown.borrow() == list {
+    pub fn reply(&mut self, reply: Reply) {
+        if !std::mem::take(&mut self.asked) {
             return;
         }
-        for old in self.rows.borrow_mut().drain(..) {
-            self.group.remove(&old);
-        }
-        for vpn in &list {
-            let row = ndl::ActionRow::builder().title(vpn.name.as_str()).build();
-            row.set_subtitle(tr(if vpn.active.is_some() {
-                "Connected"
-            } else {
-                "Not connected"
-            }));
-            row.add_prefix(&gtk::Image::from_gicon(&gio::ThemedIcon::from_names(&[
-                "network-vpn-symbolic",
-                "channel-secure-symbolic",
-            ])));
-            let on = vpn.active.is_some();
-            let toggle = gtk::Button::with_label(tr(if on { "Disconnect" } else { "Connect" }));
-            toggle.set_valign(gtk::Align::Center);
-            let remove = gtk::Button::from_icon_name("user-trash-symbolic");
-            remove.set_valign(gtk::Align::Center);
-            remove.set_tooltip_text(Some(tr("Remove")));
-            remove.add_css_class("flat");
-            row.add_suffix(&toggle);
-            row.add_suffix(&remove);
-            {
-                let (this, vpn) = (self.clone(), vpn.clone());
-                toggle.connect_clicked(move |button| {
-                    button.set_sensitive(false);
-                    let (this, vpn) = (this.clone(), vpn.clone());
-                    glib::spawn_future_local(async move { this.switch(&vpn).await });
-                });
+        match reply {
+            Reply::Files(files) => {
+                if let Some(path) = files.into_iter().next() {
+                    import(&self.state, path);
+                }
             }
-            {
-                let (this, vpn) = (self.clone(), vpn.clone());
-                remove.connect_clicked(move |button| {
-                    let (this, vpn) = (this.clone(), vpn.clone());
-                    let window = button.root().and_downcast::<gtk::Window>();
-                    glib::spawn_future_local(async move {
-                        let dialog = gtk::AlertDialog::builder()
-                            .message(tr("Remove this VPN?"))
-                            .detail(vpn.name.as_str())
-                            .buttons([tr("Cancel"), tr("Remove")])
-                            .cancel_button(0)
-                            .default_button(0)
-                            .modal(true)
-                            .build();
-                        if dialog.choose_future(window.as_ref()).await == Ok(1) {
-                            this.remove(&vpn).await;
+            Reply::Failed(_, why) => self.state.bg.toast(why),
+            _ => {}
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let state = self.state.get().clone();
+        let Some(list) = state.list else {
+            return;
+        };
+        let mut choose = false;
+        let mut forget = None;
+        kit::group(ui, look, tr("VPN"), "", |rows| {
+            rows.row(
+                "import",
+                tr("Import a VPN configuration"),
+                tr("A WireGuard (.conf) or OpenVPN (.ovpn) file"),
+                |ui| choose = kit::button(ui, look, tr("Choose a file")).clicked(),
+            );
+            for vpn in &list {
+                let on = vpn.active.is_some();
+                let status = tr(if on { "Connected" } else { "Not connected" });
+                let free = state.busy.is_none();
+                rows.row("shield", &vpn.name, status, |ui| {
+                    let bin = format!("{}: {}", tr("Remove"), vpn.name);
+                    if kit::icon_button(ui, look, "delete", &bin).clicked() {
+                        forget = Some(vpn.clone());
+                    }
+                    ui.add_enabled_ui(free, |ui| {
+                        let words = tr(if on { "Disconnect" } else { "Connect" });
+                        if kit::button(ui, look, words).clicked() {
+                            switch(&self.state, vpn.clone());
                         }
                     });
                 });
             }
-            self.group.add(&row);
-            self.rows.borrow_mut().push(row);
+        });
+        if choose {
+            self.asked = true;
+            cx.choose_any(tr("Import a VPN configuration"));
         }
-        *self.shown.borrow_mut() = list;
-    }
-
-    async fn switch(self: &Rc<Self>, vpn: &Vpn) {
-        let Some(connection) = bus::system().await else {
-            return;
-        };
-        let result = match &vpn.active {
-            Some(active) => match bus::object_path(active) {
-                Some(active) => {
-                    bus::call(
-                        &connection,
-                        NM,
-                        NM_PATH,
-                        NM,
-                        "DeactivateConnection",
-                        Some(&(active,).to_variant()),
-                    )
-                    .await
-                }
-                None => return,
-            },
-            None => {
-                let (Some(saved), Some(root)) =
-                    (bus::object_path(&vpn.path), bus::object_path("/"))
-                else {
-                    return;
-                };
-                let parameters = glib::Variant::tuple_from_iter([
-                    saved.to_variant(),
-                    root.to_variant(),
-                    root.to_variant(),
-                ]);
-                bus::call_slow(
-                    &connection,
-                    NM,
-                    NM_PATH,
-                    NM,
-                    "ActivateConnection",
-                    Some(&parameters),
-                )
-                .await
-            }
-        };
-        if let Err(error) = result {
-            self.toast(error.message());
+        if let Some(vpn) = forget {
+            let live = self.state.clone();
+            cx.confirm(tr("Remove this VPN?"), vpn.name, tr("Remove"), move || {
+                remove(&live, vpn.path);
+            });
         }
-        self.refresh();
-    }
-
-    async fn remove(self: &Rc<Self>, vpn: &Vpn) {
-        let Some(connection) = bus::system().await else {
-            return;
-        };
-        if let Err(error) = bus::call(&connection, NM, &vpn.path, CONNECTION, "Delete", None).await
-        {
-            self.toast(error.message());
-        }
-        self.refresh();
     }
 }
 

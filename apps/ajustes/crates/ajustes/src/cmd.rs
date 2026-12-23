@@ -1,8 +1,6 @@
 //! Running a command from a page without waiting for it on the main thread. Commands are never
 //! run through a shell: each argument is passed as it is.
 
-use nodalia_gtk::gtk::gio;
-
 /// What a command did: whether it succeeded, and what it printed to stdout and stderr.
 pub struct Output {
     pub ok: bool,

@@ -3,9 +3,8 @@
 Apps written for Nodalix OS in Rust with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design), so that every core app
 looks and behaves the same. They are moving from GTK 4 (`nodalia-gtk`, no libadwaita) to
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite, one at
-a time. Notes, Calculator, Calendar, Reminders, Weather, Maps, Screenshot, Terminal and
-the Text Editor are on it already.
+[Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite. All of
+them are on it except Archivador.
 
 | App | Directory | Replaces |
 | --- | --- | --- |
@@ -23,7 +22,7 @@ the Text Editor are on it already.
 | Weather | `tiempo/` | GNOME Weather |
 | Maps | `mapas/` | GNOME Maps |
 
-`crates/nodalix-ui` is what the GTK apps share and `crates/nodalix-nui` what the Nodalia UI apps
+`crates/nodalix-ui` is what Archivador, the GTK app, uses and `crates/nodalix-nui` what the Nodalia UI apps
 share (window, theme, dialogs, portals, printing); `crates/nodalix-base` is the part both use, with
 no interface in it (settings, translations, dates). `crates/nodalix-pim` (calendars and tasks in Evolution
 Data Server) and `crates/nodalix-online` (online services) are shared by the apps that need them. One Cargo workspace (this directory) holds them all, so

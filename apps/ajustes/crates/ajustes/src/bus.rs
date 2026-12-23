@@ -1,13 +1,7 @@
 //! D-Bus helpers for the pages that talk to system services (power profiles, time, hostname).
 
-use std::cell::{Cell, RefCell};
-use std::future::Future;
-use std::rc::Rc;
-
-use nodalia_gtk::gtk::{
-    gio::{self, prelude::*},
-    glib,
-};
+use gio::prelude::*;
+use glib::variant::ToVariant;
 
 /// A proxy for a service, or `None` when it is not there. Properties are cached by the proxy.
 pub async fn proxy(
@@ -60,8 +54,8 @@ pub async fn set_property(
         .map(|_| ())
 }
 
-/// Runs `f` whenever the service changes a property. The proxy's own signal wants a closure that
-/// may run on any thread; this one runs on the main loop, where the widgets are.
+/// Runs `f` whenever the service changes a property. The signal is delivered on the main loop
+/// of the thread the proxy was made on.
 pub fn on_change(proxy: &gio::DBusProxy, f: impl Fn() + 'static) {
     proxy.connect_local("g-properties-changed", false, move |_| {
         f();
@@ -72,54 +66,6 @@ pub fn on_change(proxy: &gio::DBusProxy, f: impl Fn() + 'static) {
 /// The system bus, or `None` when there is none.
 pub async fn system() -> Option<gio::DBusConnection> {
     gio::bus_get_future(gio::BusType::System).await.ok()
-}
-
-/// A page's system bus connection and its in-flight refresh.
-#[derive(Default)]
-pub(super) struct SystemRefresh {
-    connection: RefCell<Option<gio::DBusConnection>>,
-    pending: Cell<bool>,
-}
-
-pub(super) struct RefreshGuard(Rc<SystemRefresh>);
-
-impl Drop for RefreshGuard {
-    fn drop(&mut self) {
-        self.0.pending.set(false);
-    }
-}
-
-impl SystemRefresh {
-    pub(super) fn cached(&self) -> Option<gio::DBusConnection> {
-        self.connection.borrow().clone()
-    }
-
-    fn begin(self: &Rc<Self>) -> Option<RefreshGuard> {
-        if self.pending.replace(true) {
-            return None;
-        }
-        Some(RefreshGuard(self.clone()))
-    }
-
-    pub(super) fn run<F>(
-        self: &Rc<Self>,
-        refresh: impl FnOnce(Option<gio::DBusConnection>, RefreshGuard) -> F + 'static,
-    ) where
-        F: Future<Output = ()> + 'static,
-    {
-        let Some(guard) = self.begin() else {
-            return;
-        };
-        let bus = self.clone();
-        glib::spawn_future_local(async move {
-            let connection = match bus.cached() {
-                Some(connection) => Some(connection),
-                None => system().await,
-            };
-            *bus.connection.borrow_mut() = connection.clone();
-            refresh(connection, guard).await;
-        });
-    }
 }
 
 /// The session bus, or `None` when there is none.
@@ -226,18 +172,4 @@ pub async fn properties(
 /// An object path from a string, or `None` if it is not one.
 pub fn object_path(path: &str) -> Option<glib::variant::ObjectPath> {
     glib::variant::ObjectPath::try_from(path).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_refresh_can_restart_only_after_its_guard_is_released() {
-        let bus = Rc::new(SystemRefresh::default());
-        let guard = bus.begin().expect("the first refresh should start");
-        assert!(bus.begin().is_none());
-        drop(guard);
-        assert!(bus.begin().is_some());
-    }
 }

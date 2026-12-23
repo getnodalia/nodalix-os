@@ -2770,9 +2770,16 @@ name = "nodalix-settings"
 version = "0.7.0"
 dependencies = [
  "ajustes-core",
+ "egui_kittest",
+ "gdk-pixbuf",
+ "gio",
+ "glib",
  "monitor-core",
- "nodalia-gtk",
- "nodalix-ui",
+ "nodalix-base",
+ "nodalix-icons",
+ "nodalix-nui",
+ "pango",
+ "pangocairo",
 ]
 
 [[package]]

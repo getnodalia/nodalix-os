@@ -1,24 +1,20 @@
 //! Sound: volume, mute and the default device for output and input, through `pactl`, which
 //! PipeWire and PulseAudio both answer.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-use std::time::Duration;
-
 use ajustes_core::audio::{self, Device};
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::Ui;
 
-use super::gs;
-use super::{column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Every, Live};
+use crate::cmd::capture;
+use crate::gs::{self, Gs};
 use crate::i18n::tr;
-use crate::rows;
+use crate::kit;
 
 /// Volume changes while a slider moves are sent once it rests.
-const DEBOUNCE: Duration = Duration::from_millis(150);
-const REFRESH_SECONDS: u32 = 4;
+const DEBOUNCE: f64 = 0.15;
+const REFRESH_SECONDS: f64 = 4.0;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -69,249 +65,246 @@ impl Kind {
 async fn pactl(args: &[&str]) -> Option<String> {
     let mut argv = vec!["pactl"];
     argv.extend_from_slice(args);
-    let process = gio::Subprocess::newv(
-        &argv.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-    )
-    .ok()?;
-    let (out, _) = process.communicate_utf8_future(None).await.ok()?;
-    process
-        .is_successful()
-        .then(|| out.map(|s| s.to_string()))?
+    let output = capture(&argv, None).await;
+    output.ok.then_some(output.out)
+}
+
+/// What `pactl` says about one side.
+#[derive(Clone, Default)]
+struct Reading {
+    devices: Vec<Device>,
+    default: String,
+}
+
+#[derive(Clone, Default)]
+struct State {
+    output: Reading,
+    input: Reading,
+}
+
+async fn read(kind: Kind) -> Reading {
+    let devices = pactl(&["-f", "json", "list", kind.list()])
+        .await
+        .and_then(|json| audio::parse_devices(&json).ok())
+        .unwrap_or_default();
+    let default = pactl(&[kind.default_name()])
+        .await
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    Reading { devices, default }
+}
+
+async fn look(live: &Live<State>) {
+    let output = read(Kind::Output).await;
+    let input = read(Kind::Input).await;
+    live.set(|s| *s = State { output, input });
+}
+
+/// Runs a change and reads again.
+fn change(live: &Live<State>, args: Vec<String>) {
+    live.run(move |live| async move {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        pactl(&args).await;
+        look(&live).await;
+    });
+}
+
+fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| (*w).to_owned()).collect()
+}
+
+/// A volume the person is setting, not sent yet.
+#[derive(Clone, Copy)]
+struct Pending {
+    percent: u32,
+    since: f64,
+    sent: bool,
 }
 
 struct Side {
     kind: Kind,
-    device: ndl::ComboRow,
-    volume: gtk::Scale,
-    mute: ndl::SwitchRow,
-    names: RefCell<Vec<String>>,
-    /// Writes waiting for the slider to rest.
-    pending: Cell<u32>,
-    /// The widgets are being set from a reading; their handlers must not write back.
-    loading: Cell<bool>,
+    pending: Option<Pending>,
 }
 
 impl Side {
-    fn new(kind: Kind) -> Rc<Self> {
-        let (device, mute) = match kind {
-            Kind::Output => (tr("Output device"), tr("Mute")),
-            Kind::Input => (tr("Input device"), tr("Mute the microphone")),
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        look_of: &Look,
+        live: &Live<State>,
+        reading: &Reading,
+        max: f64,
+    ) {
+        let (title, device_title, mute_title, device_icon, volume_icon) = match self.kind {
+            Kind::Output => (
+                tr("Output"),
+                tr("Output device"),
+                tr("Mute"),
+                "volume",
+                "volume",
+            ),
+            Kind::Input => (
+                tr("Input"),
+                tr("Input device"),
+                tr("Mute the microphone"),
+                "microphone",
+                "microphone",
+            ),
         };
-        let side = Rc::new(Side {
-            kind,
-            device: ndl::ComboRow::builder().title(device).build(),
-            volume: gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0),
-            mute: ndl::SwitchRow::builder().title(mute).build(),
-            names: RefCell::default(),
-            pending: Cell::new(0),
-            loading: Cell::new(true),
-        });
-        side.device
-            .add_prefix(&gtk::Image::from_icon_name(match kind {
-                Kind::Output => "audio-speakers-symbolic",
-                Kind::Input => "audio-input-microphone-symbolic",
-            }));
-        side.mute
-            .add_prefix(&gtk::Image::from_icon_name(match kind {
-                Kind::Output => "audio-volume-muted-symbolic",
-                Kind::Input => "microphone-disabled-symbolic",
-            }));
-        side.volume.set_width_request(220);
-        side.volume.set_valign(gtk::Align::Center);
-        // The number sits beside the slider in a label of its own, wide enough for "150", so the
-        // knob never covers a digit at the end of the track.
-        side.volume.set_draw_value(false);
-        for w in [
-            side.device.upcast_ref::<gtk::Widget>(),
-            side.mute.upcast_ref(),
-        ] {
-            w.set_sensitive(false);
+        let kind = self.kind;
+        let current = reading
+            .devices
+            .iter()
+            .position(|d| d.name == reading.default);
+        let device = current.and_then(|at| reading.devices.get(at));
+        let now = ui.input(|i| i.time);
+        // A volume that was sent is what the next reading should say.
+        if let Some(pending) = &self.pending {
+            if pending.sent && now - pending.since > 2.0 {
+                self.pending = None;
+            }
         }
-        side.volume.set_sensitive(false);
-
-        {
-            let side2 = side.clone();
-            side.device.connect_selected_notify(move |row| {
-                if side2.loading.get() {
-                    return;
-                }
-                let Some(name) = side2.names.borrow().get(row.selected() as usize).cloned() else {
-                    return;
-                };
-                let kind = side2.kind;
-                glib::spawn_future_local(async move {
-                    pactl(&[kind.set_default(), &name]).await;
+        let volume = self
+            .pending
+            .map(|p| p.percent)
+            .or_else(|| device.map(|d| d.volume))
+            .unwrap_or(0);
+        let names: Vec<&str> = reading
+            .devices
+            .iter()
+            .map(|d| d.description.as_str())
+            .collect();
+        let pending = &mut self.pending;
+        kit::group(ui, look_of, title, "", |rows| {
+            rows.row(device_icon, device_title, "", |ui| {
+                ui.add_enabled_ui(current.is_some(), |ui| {
+                    let picked = kit::pick(
+                        ui,
+                        look_of,
+                        device_title,
+                        device_title,
+                        &names,
+                        current,
+                        280.0,
+                    );
+                    if let Some(chosen) = picked.and_then(|at| reading.devices.get(at)) {
+                        change(live, args(&[kind.set_default(), &chosen.name]));
+                        *pending = None;
+                    }
                 });
             });
-        }
-        {
-            let side2 = side.clone();
-            side.mute.connect_active_notify(move |row| {
-                if side2.loading.get() {
-                    return;
-                }
-                let (kind, on) = (side2.kind, row.is_active());
-                glib::spawn_future_local(async move {
-                    pactl(&[
+            rows.row(volume_icon, tr("Volume"), "", |ui| {
+                ui.add_enabled_ui(current.is_some(), |ui| {
+                    kit::value(ui, look_of, &format!("{volume} %"));
+                    let width = (ui.available_width() * 0.62).min(240.0);
+                    if let Some(new) =
+                        kit::slider(ui, tr("Volume"), f64::from(volume), (0.0, max, 1.0), width)
+                    {
+                        *pending = Some(Pending {
+                            percent: new.round() as u32,
+                            since: now,
+                            sent: false,
+                        });
+                    }
+                });
+            });
+            if let Some(on) = kit::switch_row(
+                rows,
+                "volume-low",
+                mute_title,
+                "",
+                device.is_some_and(|d| d.muted),
+                current.is_some(),
+            ) {
+                change(
+                    live,
+                    args(&[
                         kind.set_mute(),
                         kind.default_alias(),
                         if on { "1" } else { "0" },
-                    ])
-                    .await;
-                });
-            });
-        }
-        {
-            let side2 = side.clone();
-            side.volume.connect_value_changed(move |scale| {
-                if side2.loading.get() {
-                    return;
-                }
-                side2.pending.set(side2.pending.get() + 1);
-                let (side3, percent) = (side2.clone(), scale.value().round() as u32);
-                glib::timeout_add_local_once(DEBOUNCE, move || {
-                    let left = side3.pending.get().saturating_sub(1);
-                    side3.pending.set(left);
-                    if left > 0 {
-                        return;
-                    }
-                    let kind = side3.kind;
-                    glib::spawn_future_local(async move {
-                        pactl(&[
-                            kind.set_volume(),
-                            kind.default_alias(),
-                            &format!("{percent}%"),
-                        ])
-                        .await;
-                    });
-                });
-            });
-        }
-        side
-    }
-
-    fn group(&self, title: &str) -> ndl::PreferencesGroup {
-        let group = ndl::PreferencesGroup::builder().title(title).build();
-        group.add(&self.device);
-        let volume = ndl::ActionRow::builder().title(tr("Volume")).build();
-        volume.add_prefix(&gtk::Image::from_icon_name(match self.kind {
-            Kind::Output => "audio-volume-high-symbolic",
-            Kind::Input => "audio-input-microphone-symbolic",
-        }));
-        volume.add_suffix(&self.volume);
-        let number = gtk::Label::builder()
-            .width_chars(5)
-            .xalign(1.0)
-            .valign(gtk::Align::Center)
-            .css_classes(["numeric"])
-            .build();
-        let show = |scale: &gtk::Scale, label: &gtk::Label| {
-            label.set_text(&format!("{} %", scale.value().round() as u32));
-        };
-        show(&self.volume, &number);
-        self.volume.connect_value_changed({
-            let number = number.clone();
-            move |scale| show(scale, &number)
+                    ]),
+                );
+            }
         });
-        volume.add_suffix(&number);
-        group.add(&volume);
-        group.add(&self.mute);
-        group
-    }
-
-    fn show(&self, devices: &[Device], default: &str, max: f64) {
-        self.loading.set(true);
-        let labels: Vec<&str> = devices.iter().map(|d| d.description.as_str()).collect();
-        self.device.set_model(Some(&gtk::StringList::new(&labels)));
-        *self.names.borrow_mut() = devices.iter().map(|d| d.name.clone()).collect();
-        let current = devices.iter().position(|d| d.name == default);
-        if let Some(index) = current {
-            self.device.set_selected(index as u32);
-            self.mute.set_active(devices[index].muted);
-            self.volume.set_range(0.0, max);
-            if self.pending.get() == 0 {
-                self.volume.set_value(f64::from(devices[index].volume));
+        if let Some(wanted) = &mut self.pending {
+            if !wanted.sent {
+                if now - wanted.since >= DEBOUNCE {
+                    wanted.sent = true;
+                    wanted.since = now;
+                    change(
+                        live,
+                        vec![
+                            kind.set_volume().to_owned(),
+                            kind.default_alias().to_owned(),
+                            format!("{}%", wanted.percent),
+                        ],
+                    );
+                } else {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs_f64(DEBOUNCE));
+                }
             }
         }
-        for w in [
-            self.device.upcast_ref::<gtk::Widget>(),
-            self.mute.upcast_ref(),
-            self.volume.upcast_ref(),
-        ] {
-            w.set_sensitive(current.is_some());
-        }
-        self.loading.set(false);
-    }
-
-    async fn refresh(&self, max: f64) {
-        let devices = pactl(&["-f", "json", "list", self.kind.list()])
-            .await
-            .and_then(|json| audio::parse_devices(&json).ok())
-            .unwrap_or_default();
-        let default = pactl(&[self.kind.default_name()])
-            .await
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_default();
-        self.show(&devices, &default, max);
     }
 }
 
-pub fn build() -> gtk::ScrolledWindow {
-    let content = column();
-    let output = Side::new(Kind::Output);
-    let input = Side::new(Kind::Input);
-    content.append(&output.group(tr("Output")));
-    content.append(&input.group(tr("Input")));
-    let sound = gs::open("org.gnome.desktop.sound");
-    if let Some(g) = sound.as_ref().and_then(|g| {
-        gs::group(
-            tr("Alerts"),
-            rows![
-                g.switch("event-sounds", tr("Alert sounds"), ""),
-                g.switch(
-                    "allow-volume-above-100-percent",
-                    tr("Over-amplification"),
-                    tr("Allow a volume above 100%")
-                ),
-            ],
-        )
-    }) {
-        content.append(&g);
-    }
+pub struct Sound {
+    state: Live<State>,
+    every: Every,
+    output: Side,
+    input: Side,
+    desktop: Option<Gs>,
+}
 
-    let max = {
-        let sound = sound.clone();
-        move || match &sound {
-            Some(g) if g.boolean("allow-volume-above-100-percent") == Some(true) => 150.0,
-            _ => 100.0,
+impl Sound {
+    pub fn new(bg: &Bg) -> Self {
+        Self {
+            state: Live::new(bg, State::default()),
+            every: Every::default(),
+            output: Side {
+                kind: Kind::Output,
+                pending: None,
+            },
+            input: Side {
+                kind: Kind::Input,
+                pending: None,
+            },
+            desktop: gs::open("org.gnome.desktop.sound"),
         }
-    };
-    let refresh = {
-        let (output, input) = (output.clone(), input.clone());
-        move || {
-            let (output, input, max) = (output.clone(), input.clone(), max());
-            glib::spawn_future_local(async move {
-                output.refresh(max).await;
-                input.refresh(max).await;
-            });
-        }
-    };
-    refresh();
-    // Something else may change the volume (the keys, the quick settings), so look again now and
-    // then, but only while this page is on screen.
-    let page = scroller(&content);
-    {
-        let page = page.downgrade();
-        glib::timeout_add_seconds_local(REFRESH_SECONDS, move || {
-            let Some(page) = page.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if page.is_mapped() {
-                refresh();
-            }
-            glib::ControlFlow::Continue
-        });
     }
-    page
+}
+
+impl Page for Sound {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look_of = cx.look;
+        // Something else may change the volume (the keys, the quick settings).
+        if self.every.due(ui.ctx(), REFRESH_SECONDS) {
+            self.state.refresh(|live| async move { look(&live).await });
+        }
+        let state = self.state.get().clone();
+        let boost = self
+            .desktop
+            .as_ref()
+            .and_then(|g| g.boolean("allow-volume-above-100-percent"))
+            == Some(true);
+        let max = if boost { 150.0 } else { 100.0 };
+        self.output
+            .show(ui, look_of, &self.state, &state.output, max);
+        self.input.show(ui, look_of, &self.state, &state.input, max);
+        if let Some(g) = &self.desktop {
+            gs::group(
+                ui,
+                look_of,
+                tr("Alerts"),
+                vec![
+                    g.switch("event-sounds", tr("Alert sounds"), ""),
+                    g.switch(
+                        "allow-volume-above-100-percent",
+                        tr("Over-amplification"),
+                        tr("Allow a volume above 100%"),
+                    ),
+                ],
+            );
+        }
+    }
 }

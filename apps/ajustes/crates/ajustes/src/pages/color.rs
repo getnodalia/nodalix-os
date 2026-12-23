@@ -1,17 +1,16 @@
 //! Color: the devices colord manages (screens, printers, scanners, cameras), the profile each one
 //! uses and importing profiles. Measuring a screen with an instrument is not here.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use ajustes_core::color::{self as cc, Profile};
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
+use glib::variant::ToVariant;
+use nodalix_nui::ui::Ui;
+use nodalix_nui::Reply;
 
-use super::{bus, column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Live};
+use crate::bus;
 use crate::i18n::tr;
+use crate::kit;
 
 const COLORD: &str = "org.freedesktop.ColorManager";
 const COLORD_PATH: &str = "/org/freedesktop/ColorManager";
@@ -20,11 +19,11 @@ const PROFILE: &str = "org.freedesktop.ColorManager.Profile";
 
 fn kind_icon(kind: &str) -> &'static str {
     match kind {
-        "display" => "video-display-symbolic",
-        "printer" => "printer-symbolic",
-        "scanner" => "scanner-symbolic",
-        "camera" | "webcam" => "camera-photo-symbolic",
-        _ => "preferences-color-symbolic",
+        "display" => "monitor",
+        "printer" => "print",
+        "scanner" => "image",
+        "camera" | "webcam" => "camera",
+        _ => "droplet",
     }
 }
 
@@ -39,17 +38,12 @@ fn kind_name(kind: &str) -> &'static str {
 }
 
 /// What colord says about one device.
+#[derive(Clone)]
 struct Device {
     path: String,
     kind: String,
     name: String,
     assigned: Vec<String>,
-}
-
-struct Page {
-    devices: ndl::PreferencesGroup,
-    rows: RefCell<Vec<gtk::Widget>>,
-    toasts: ndl::ToastOverlay,
 }
 
 async fn read(connection: &gio::DBusConnection) -> Option<(Vec<Device>, Vec<Profile>)> {
@@ -118,203 +112,203 @@ async fn read(connection: &gio::DBusConnection) -> Option<(Vec<Device>, Vec<Prof
     Some((devices, profiles))
 }
 
-impl Page {
-    fn reload(self: &Rc<Self>) {
-        let me = self.clone();
-        glib::spawn_future_local(async move {
-            let data = match bus::system().await {
-                Some(connection) => read(&connection).await,
-                None => None,
-            };
-            for old in me.rows.borrow_mut().drain(..) {
-                me.devices.remove(&old);
-            }
-            let mut rows = Vec::new();
-            match data {
-                Some((devices, profiles)) if !devices.is_empty() => {
-                    for device in devices {
-                        let row = me.device_row(&device, &profiles);
-                        me.devices.add(&row);
-                        rows.push(row);
-                    }
-                }
-                Some(_) => {
-                    let row = ndl::ActionRow::builder().title(tr("No devices")).build();
-                    me.devices.add(&row);
-                    rows.push(row.upcast());
-                }
-                None => {
-                    let row = ndl::ActionRow::builder()
-                        .title(tr("The color service is not available"))
-                        .build();
-                    me.devices.add(&row);
-                    rows.push(row.upcast());
-                }
-            }
-            *me.rows.borrow_mut() = rows;
-        });
-    }
+#[derive(Default)]
+struct State {
+    /// `None` until colord was asked, then `None` if it did not answer.
+    read: Option<Option<(Vec<Device>, Vec<Profile>)>>,
+}
 
-    fn device_row(self: &Rc<Self>, device: &Device, profiles: &[Profile]) -> gtk::Widget {
-        let choices = cc::choices(&device.kind, &device.assigned, profiles);
-        let title = if device.name.is_empty() {
-            tr(kind_name(&device.kind)).to_owned()
-        } else {
-            device.name.clone()
+async fn load(live: &Live<State>) {
+    let data = match bus::system().await {
+        Some(connection) => read(&connection).await,
+        None => None,
+    };
+    live.set(|s| s.read = Some(data));
+}
+
+/// Gives the device the profile and makes it the one it uses.
+fn choose(live: &Live<State>, device: String, profile: String, assigned: bool) {
+    live.run(move |live| async move {
+        let Some(connection) = bus::system().await else {
+            return;
         };
-        let combo = ndl::ComboRow::builder()
-            .title(title)
-            .subtitle(tr(kind_name(&device.kind)))
-            .build();
-        combo.add_prefix(&gtk::Image::from_icon_name(kind_icon(&device.kind)));
-        if choices.is_empty() {
-            combo.set_model(Some(&gtk::StringList::new(&[tr("No profile")])));
-            combo.set_sensitive(false);
-            return combo.upcast();
+        let Some(profile_path) = bus::object_path(&profile) else {
+            return;
+        };
+        let mut result = Ok(());
+        if !assigned {
+            result = bus::call(
+                &connection,
+                COLORD,
+                &device,
+                DEVICE,
+                "AddProfile",
+                Some(&("hard", &profile_path).to_variant()),
+            )
+            .await
+            .map(|_| ());
         }
-        let labels: Vec<&str> = choices.iter().map(|(p, _)| p.title.as_str()).collect();
-        combo.set_model(Some(&gtk::StringList::new(&labels)));
-        combo.set_selected(0);
-        let (me, device_path) = (self.clone(), device.path.clone());
-        combo.connect_selected_notify(move |row| {
-            let Some((profile, assigned)) = choices.get(row.selected() as usize).cloned() else {
-                return;
-            };
-            if row.selected() == 0 {
-                return;
-            }
-            let (me, device_path) = (me.clone(), device_path.clone());
-            glib::spawn_future_local(async move {
-                let Some(connection) = bus::system().await else {
-                    return;
-                };
-                let (Some(device), Some(profile_path)) = (
-                    bus::object_path(&device_path),
-                    bus::object_path(&profile.path),
-                ) else {
-                    return;
-                };
-                let mut result = Ok(());
-                if !assigned {
-                    result = bus::call(
-                        &connection,
-                        COLORD,
-                        &device_path,
-                        DEVICE,
-                        "AddProfile",
-                        Some(&("hard", &profile_path).to_variant()),
-                    )
-                    .await
-                    .map(|_| ());
-                }
-                if result.is_ok() {
-                    result = bus::call(
-                        &connection,
-                        COLORD,
-                        &device_path,
-                        DEVICE,
-                        "MakeProfileDefault",
-                        Some(&(&profile_path,).to_variant()),
-                    )
-                    .await
-                    .map(|_| ());
-                }
-                let _ = device;
-                if let Err(error) = result {
-                    me.toasts.add_toast(ndl::Toast::new(error.message()));
-                }
-                me.reload();
-            });
-        });
-        combo.upcast()
-    }
+        if result.is_ok() {
+            result = bus::call(
+                &connection,
+                COLORD,
+                &device,
+                DEVICE,
+                "MakeProfileDefault",
+                Some(&(&profile_path,).to_variant()),
+            )
+            .await
+            .map(|_| ());
+        }
+        if let Err(error) = result {
+            live.bg.toast(error.message().to_string());
+        }
+        load(&live).await;
+    });
 }
 
 /// Copies a profile into the user's profile folder, where colord picks it up.
-fn import(page: &Rc<Page>, parent: Option<gtk::Window>) {
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some(tr("Color profiles")));
-    for pattern in ["*.icc", "*.icm", "*.ICC", "*.ICM"] {
-        filter.add_pattern(pattern);
+fn import(live: &Live<State>, source: std::path::PathBuf) {
+    let Some(name) = source
+        .file_name()
+        .and_then(|n| n.to_str().map(str::to_owned))
+    else {
+        return;
+    };
+    if !cc::is_profile_file(&name) {
+        live.bg.toast(tr("That is not a color profile"));
+        return;
     }
-    let filters = gio::ListStore::new::<gtk::FileFilter>();
-    filters.append(&filter);
-    let dialog = gtk::FileDialog::builder()
-        .title(tr("Import a profile"))
-        .filters(&filters)
-        .build();
-    let page = page.clone();
-    glib::spawn_future_local(async move {
-        let Ok(file) = dialog.open_future(parent.as_ref()).await else {
-            return;
-        };
-        let Some(name) = file.basename().and_then(|n| n.to_str().map(str::to_owned)) else {
-            return;
-        };
-        if !cc::is_profile_file(&name) {
-            page.toasts
-                .add_toast(ndl::Toast::new(tr("That is not a color profile")));
-            return;
-        }
-        let source = file.path();
+    live.run(move |live| async move {
         // Copying a file blocks, so it runs on a worker thread.
         let result = gio::spawn_blocking(move || {
             let folder = glib::user_data_dir().join("icc");
             std::fs::create_dir_all(&folder)?;
             // A bare file name, never a path from the picker's text.
             let target = folder.join(std::path::Path::new(&name).file_name().unwrap_or_default());
-            match source {
-                Some(source) => std::fs::copy(source, target).map(|_| ()),
-                None => Err(std::io::Error::other("not a local file")),
-            }
+            std::fs::copy(source, target).map(|_| ())
         })
         .await
         .unwrap_or_else(|_| Err(std::io::Error::other("the copy did not finish")));
         match result {
             Ok(()) => {
-                page.toasts
-                    .add_toast(ndl::Toast::new(tr("Profile imported")));
+                live.bg.toast(tr("Profile imported"));
                 // colord notices the new file a moment later.
-                let page = page.clone();
-                glib::timeout_add_seconds_local_once(2, move || page.reload());
+                glib::timeout_future_seconds(2).await;
+                load(&live).await;
             }
-            Err(error) => page.toasts.add_toast(ndl::Toast::new(&error.to_string())),
+            Err(error) => live.bg.toast(error.to_string()),
         }
     });
 }
 
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-    let devices = ndl::PreferencesGroup::builder()
-        .title(tr("Devices"))
-        .description(tr("Pick the profile each device uses"))
-        .build();
-    let loading = ndl::ActionRow::builder()
-        .title(tr("Looking for devices…"))
-        .build();
-    devices.add(&loading);
-    content.append(&devices);
-    let page = Rc::new(Page {
-        devices: devices.clone(),
-        rows: RefCell::new(vec![loading.upcast()]),
-        toasts: toasts.clone(),
-    });
-    let profiles = ndl::PreferencesGroup::new();
-    let add = ndl::ActionRow::builder()
-        .title(tr("Import a profile…"))
-        .subtitle(tr("Add an ICC file for a screen or printer"))
-        .activatable(true)
-        .build();
-    add.add_prefix(&gtk::Image::from_icon_name("document-open-symbolic"));
-    add.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-    {
-        let page = page.clone();
-        add.connect_activated(move |row| {
-            import(&page, row.root().and_downcast::<gtk::Window>());
-        });
+pub struct Color {
+    state: Live<State>,
+    /// The chooser that is open is for a profile to import.
+    asked: bool,
+}
+
+impl Color {
+    pub fn new(bg: &Bg) -> Self {
+        let state = Live::new(bg, State::default());
+        state.run(|live| async move { load(&live).await });
+        Self {
+            state,
+            asked: false,
+        }
     }
-    profiles.add(&add);
-    content.append(&profiles);
-    page.reload();
-    scroller(&content)
+}
+
+impl Page for Color {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let data = self.state.get().read.clone();
+        kit::group(
+            ui,
+            look,
+            tr("Devices"),
+            tr("Pick the profile each device uses"),
+            |rows| match &data {
+                None => {
+                    rows.row("droplet", tr("Looking for devices…"), "", |ui| {
+                        kit::spinner(ui, look);
+                    });
+                }
+                Some(None) => {
+                    rows.row(
+                        "warning",
+                        tr("The color service is not available"),
+                        "",
+                        |_| {},
+                    );
+                }
+                Some(Some((devices, _))) if devices.is_empty() => {
+                    rows.row("droplet", tr("No devices"), "", |_| {});
+                }
+                Some(Some((devices, profiles))) => {
+                    for device in devices {
+                        let choices = cc::choices(&device.kind, &device.assigned, profiles);
+                        let title = if device.name.is_empty() {
+                            tr(kind_name(&device.kind))
+                        } else {
+                            device.name.as_str()
+                        };
+                        let kind = tr(kind_name(&device.kind));
+                        rows.row(kind_icon(&device.kind), title, kind, |ui| {
+                            if choices.is_empty() {
+                                kit::value(ui, look, tr("No profile"));
+                                return;
+                            }
+                            let labels: Vec<&str> =
+                                choices.iter().map(|(p, _)| p.title.as_str()).collect();
+                            let picked =
+                                kit::pick(ui, look, &device.path, title, &labels, Some(0), 260.0);
+                            if let Some((profile, assigned)) = picked.and_then(|at| choices.get(at))
+                            {
+                                choose(
+                                    &self.state,
+                                    device.path.clone(),
+                                    profile.path.clone(),
+                                    *assigned,
+                                );
+                            }
+                        });
+                    }
+                }
+            },
+        );
+        let mut open = false;
+        kit::group(ui, look, "", "", |rows| {
+            open = rows
+                .link(
+                    "import",
+                    tr("Import a profile…"),
+                    tr("Add an ICC file for a screen or printer"),
+                )
+                .clicked();
+        });
+        if open {
+            self.asked = true;
+            cx.choose_files(
+                tr("Import a profile"),
+                tr("Color profiles"),
+                &["application/vnd.iccprofile"],
+            );
+        }
+    }
+
+    fn reply(&mut self, reply: Reply, _cx: &mut Cx<'_>) {
+        if !std::mem::take(&mut self.asked) {
+            return;
+        }
+        match reply {
+            Reply::Files(files) => {
+                if let Some(path) = files.into_iter().next() {
+                    import(&self.state, path);
+                }
+            }
+            Reply::Failed(_, why) => self.state.bg.toast(why),
+            _ => {}
+        }
+    }
 }
