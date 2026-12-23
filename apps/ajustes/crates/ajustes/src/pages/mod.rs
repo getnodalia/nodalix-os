@@ -11,6 +11,7 @@ pub mod cloud;
 pub mod cmd;
 pub mod color;
 pub mod datetime;
+pub mod desktop;
 pub mod displays;
 pub mod gs;
 pub mod keyboard;

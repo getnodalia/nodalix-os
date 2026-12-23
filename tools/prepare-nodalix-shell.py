@@ -7,12 +7,29 @@ This prepares source only; it never touches the installed desktop.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import shutil
 import sys
 
 GNOME_VERSION = "51.1"
 RESOURCES = ("main.js", "connect.js", "modules.js", "modules.json", "handoff.js", "transition.js")
+
+
+
+def feature_files(overlay: Path) -> dict[str, Path]:
+    """Sources of the features compiled into the shell, keyed by their resource name.
+
+    The files stay in gnome/extensions/<id>/, which the stock-GNOME package installs as extensions.
+    """
+    features = json.loads((overlay / "modules.json").read_text(encoding="utf-8"))["features"]
+    found = {}
+    for uuid in features:
+        folder = overlay.parent / "extensions" / uuid
+        for path in (folder / "metadata.json", *sorted(folder.glob("*.js"))):
+            found[f"features/{uuid}/{path.name}"] = path
+    return found
+
 
 MAIN_IMPORT = "import * as Panel from './panel.js';\n"
 MAIN_INITIALIZE = "    await _initializeUI();\n"
@@ -107,16 +124,18 @@ def prepare(source: Path, overlay: Path) -> None:
         if (sass / f"_{name}").exists():
             raise ValueError(f"NDL theme partial already exists: {name}")
 
-    for name in RESOURCES:
-        if not (overlay / name).is_file():
-            raise FileNotFoundError(overlay / name)
+    sources = {name: overlay / name for name in RESOURCES}
+    sources.update(feature_files(overlay))
+    for name, path in sources.items():
+        if not path.is_file():
+            raise FileNotFoundError(path)
         if (source / "js/nodalix" / name).exists():
             raise ValueError(f"native module already exists: {name}")
 
     destination = source / "js/nodalix"
-    destination.mkdir(parents=True, exist_ok=True)
-    for name in RESOURCES:
-        shutil.copyfile(overlay / name, destination / name)
+    for name, path in sources.items():
+        (destination / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination / name)
 
     replace_once(
         main, MAIN_IMPORT,
@@ -150,7 +169,7 @@ def prepare(source: Path, overlay: Path) -> None:
         "        NodalixTransition.finish();\n" + LAYOUT_COMPLETE)
     replace_once(
         resources, RESOURCE_ANCHOR,
-        RESOURCE_ANCHOR + "".join(f"    <file>nodalix/{name}</file>\n" for name in RESOURCES))
+        RESOURCE_ANCHOR + "".join(f"    <file>nodalix/{name}</file>\n" for name in sources))
     replace_once(
         extensions, EXTENSION_IMPORT,
         EXTENSION_IMPORT + "import * as NodalixModules from '../nodalix/modules.js';\n")
