@@ -8,7 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'gnome/migration/retire_replaced_apps.py'
-NEW = {'nodalix-calculator', 'nodalix-editor', 'nodalix-terminal', 'nodalix-vista'}
+NEW = {'nodalix-calculator', 'nodalix-editor', 'nodalix-terminal', 'nodalix-vista',
+       'nodalix-calendar', 'nodalix-maps', 'nodalix-weather'}
 
 
 class Pacman:
@@ -44,11 +45,32 @@ class RetireReplacedAppsTests(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def test_only_replaced_apps_are_removed_one_at_a_time_without_cascading(self):
-        pacman = Pacman(NEW | {'gnome-calculator', 'papers', 'gnome-maps', 'kitty'})
+        pacman = Pacman(NEW | {'gnome-calculator', 'papers', 'gnome-contacts', 'kitty'})
         self.assertTrue(self.retire(self.root, pacman))
         self.assertEqual(pacman.removals, [['pacman', '-R', '--noconfirm', 'gnome-calculator'],
                                            ['pacman', '-R', '--noconfirm', 'papers']])
-        self.assertLessEqual({'gnome-maps', 'kitty'}, pacman.installed)
+        self.assertLessEqual({'gnome-contacts', 'kitty'}, pacman.installed)
+
+    def test_gnome_calendar_and_maps_go_once_ours_are_there(self):
+        pacman = Pacman(NEW | {'gnome-calendar', 'gnome-maps'})
+        self.retire(self.root, pacman)
+        self.assertFalse(pacman.installed & {'gnome-calendar', 'gnome-maps'})
+        shipped = (ROOT / 'iso/installer/packages.txt').read_text().split()
+        session = (ROOT / 'packaging/nodalix-gnome/PKGBUILD').read_text()
+        for gnome in ('gnome-calendar', 'gnome-maps'):
+            self.assertNotIn(gnome, shipped)
+            self.assertNotIn(gnome + ':', session)
+
+    def test_gnome_weather_stays_while_the_clock_menu_forecast_needs_it(self):
+        # GNOME Shell shows the forecast only when org.gnome.Weather is installed.
+        pacman = Pacman(NEW | {'gnome-weather'})
+        self.retire(self.root, pacman)
+        self.assertIn('gnome-weather', pacman.installed)
+        self.assertIn('gnome-weather', (ROOT / 'iso/installer/packages.txt').read_text().split())
+
+    def test_the_second_monitor_calendar_knows_nodalix_calendar(self):
+        source = (ROOT / 'gnome/extensions/multi-monitors-bar@frederykabryan/mmcalendar.js').read_text()
+        self.assertIn("lookup_app('os.nodalix.Calendar.desktop')", source)
 
     def test_ghostty_goes_once_nodalix_terminal_is_there(self):
         without = Pacman({'ghostty'})
