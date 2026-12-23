@@ -2,6 +2,11 @@
 Description=Keep Steam game names and icons associated with desktop windows
 After=graphical-session.target
 PartOf=graphical-session.target
+# Without a Steam library there is nothing to do: systemd checks this itself,
+# instead of starting Python every 30 seconds.
+ConditionPathExists=|%h/.local/share/Steam
+ConditionPathExists=|%h/.steam/steam
+ConditionPathExists=|%h/.var/app/com.valvesoftware.Steam/.local/share/Steam
 
 [Service]
 Type=oneshot

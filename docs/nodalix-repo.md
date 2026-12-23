@@ -22,8 +22,12 @@ de Nodalix, ejecutado manualmente (`workflow_dispatch`) con una CI de `main`
 correcta y del commit actual. Descarga `nodalix-0.4.0-candidate`, verifica
 la identidad, el SHA y el estado de la CI, y firma el repositorio.
 
-Las actualizaciones **exclusivas de Brújula** usan otro workflow:
-`brujula-package.yml`. Compila únicamente `nodalix-brujula`; desde la rama
+Las actualizaciones **exclusivas de Brújula** usan otro workflow,
+`brujula-package.yml`, que `sync-brujula.yml` lanza solo cuando Brújula publica una
+versión. Los equipos la reciben sin añadir `[nodalix]` a pacman (ver
+`brujula-independent-updates.md`).
+
+Ese workflow compila únicamente `nodalix-brujula`; desde la rama
 protegida `main`, verifica el repositorio publicado y cada uno de sus paquetes
 mediante firmas y SHA-256, sustituye el navegador y vuelve a publicar el conjunto
 firmado. Ambos workflows comparten el bloqueo de publicación para evitar

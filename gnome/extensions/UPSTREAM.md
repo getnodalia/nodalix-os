@@ -14,6 +14,8 @@ headers and supplied license files are retained.
 | GLocalSend | 18 + Nodalix changes | https://github.com/donnybeelo/gnome-extensions-glocalsend |
 | Nodalix Connect | 2 | This repository |
 
+Nodalix changes to Dash to Dock: the corner radius of the dock in `stylesheet.css` is NDL's dialog radius.
+
 Hanabi is built separately from the pinned revision in the video package.
 `gnome/session/extensions.json` is the installation and migration profile.
 Desktop appearance defaults omit this computer's physical monitor identifiers.

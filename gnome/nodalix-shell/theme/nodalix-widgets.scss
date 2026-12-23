@@ -78,6 +78,18 @@
   border-radius: $ndl_radius_popup;
 }
 
+// --- Dock ------------------------------------------------------------------------------------------------------
+// St ranks a module's stylesheet above the theme, so the dock's own corner radius is set in the bundled Dash to
+// Dock stylesheet (a test ties it to the NDL radius). Here: the overview dash, and the highlight behind each icon,
+// one step smaller than the dock it sits in.
+#dash .dash-background {
+  border-radius: $ndl_radius_dialog;
+}
+
+#dashtodockContainer #dash .dash-item-container .overview-icon {
+  border-radius: $ndl_radius_popup;
+}
+
 // --- App view --------------------------------------------------------------------------------------------------
 .overview-tile {
   border-radius: $ndl_radius_popup;

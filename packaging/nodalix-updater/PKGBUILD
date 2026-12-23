@@ -5,7 +5,7 @@ pkgdesc="Nodalix GitHub Releases update service"
 arch=('any')
 url="https://github.com/getnodalia/nodalix-os"
 license=('GPL-3.0-or-later')
-depends=('python' 'python-gobject' 'pacman' 'polkit' 'minisign' 'timeshift' 'rsync' 'btrfs-progs')
+depends=('python' 'python-gobject' 'pacman' 'polkit' 'minisign' 'gnupg' 'libarchive' 'timeshift' 'rsync' 'btrfs-progs')
 backup=('etc/nodalix/updater.json')
 install=nodalix-updater.install
 source=("nodalix-updater-$pkgver.tar.zst")
@@ -14,6 +14,10 @@ sha256sums=('SKIP')
 package() {
   install -Dm644 "$srcdir/updater/flatpak_updates.py" "$pkgdir/usr/lib/nodalix-updater/flatpak_updates.py"
   install -Dm755 "$srcdir/updater/nodalix-update-transaction" "$pkgdir/usr/lib/nodalix-updater/update-transaction"
+  install -Dm644 "$srcdir/updater/independent_apps.py" "$pkgdir/usr/lib/nodalix-updater/independent_apps.py"
+  for unit in nodalix-update-independent.service nodalix-update-independent.timer; do
+    install -Dm644 "$srcdir/updater/$unit" "$pkgdir/usr/lib/systemd/system/$unit"
+  done
   for unit in nodalix-update-flatpak.timer nodalix-update-flatpak.service nodalix-update-flatpak-user@.timer nodalix-update-flatpak-user@.service; do
     install -Dm644 "$srcdir/updater/$unit" "$pkgdir/usr/lib/systemd/system/$unit"
   done
@@ -50,4 +54,7 @@ package() {
   ln -s /usr/lib/systemd/system/nodalix-recovery.timer "$pkgdir/etc/systemd/system/timers.target.wants/nodalix-recovery.timer"
   ln -s /usr/lib/systemd/system/nodalix-update-check.timer \
     "$pkgdir/etc/systemd/system/timers.target.wants/nodalix-update-check.timer"
+  # Brújula follows its own releases, so this one is on by default.
+  ln -s /usr/lib/systemd/system/nodalix-update-independent.timer \
+    "$pkgdir/etc/systemd/system/timers.target.wants/nodalix-update-independent.timer"
 }
