@@ -16,8 +16,9 @@ use nodalix_nui::ui::{
 use nodalix_nui::widgets;
 use notas_core::links::{self, Target};
 use notas_core::markdown::{self, Style};
-use notas_core::{attach, edit, table};
+use notas_core::{attach, edit, ink, table};
 
+use crate::drawing::{self, Board};
 use crate::pictures::Pictures;
 use crate::tables::{self, Grid};
 
@@ -171,6 +172,8 @@ const TALLEST: f32 = 420.0;
 pub struct Frame {
     pub line: usize,
     pub file: PathBuf,
+    /// It is drawn on here.
+    pub drawing: bool,
     /// Its size, once read.
     pub size: Option<[usize; 2]>,
 }
@@ -182,7 +185,9 @@ impl Frame {
             return ui::vec2(width.min(320.0), 120.0);
         };
         let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-        let scale = (width / w).min(TALLEST / h).min(1.0);
+        // A drawing keeps the width of the column while it grows downwards.
+        let tallest = if self.drawing { f32::INFINITY } else { TALLEST };
+        let scale = (width / w).min(tallest / h).min(1.0);
         ui::vec2((w * scale).floor(), (h * scale).floor())
     }
 }
@@ -426,6 +431,7 @@ pub struct Editor {
     /// The line and column of the table cell a press began on.
     pressed_cell: Option<(usize, usize)>,
     pub pictures: Pictures,
+    pub board: Board,
 }
 
 /// What happened in the editor this frame.
@@ -665,18 +671,40 @@ impl Editor {
             .enumerate()
             .filter_map(|(line, words)| {
                 let file = attach::file(dir, attach::picture(words)?)?;
-                let size = match self.pictures.get(ctx, &file) {
-                    Ok(texture) => Some(texture.size()),
-                    Err(true) => None,
-                    // A picture that cannot be shown stays as the text it is.
-                    Err(false) => return None,
+                let drawing = file
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+                let size = if drawing {
+                    // Only drawings made here; other SVG files stay as text.
+                    let height = self.board.get(&file)?.height;
+                    Some([ink::WIDTH as usize, height as usize])
+                } else {
+                    match self.pictures.get(ctx, &file) {
+                        Ok(texture) => Some(texture.size()),
+                        Err(true) => None,
+                        // A picture that cannot be shown stays as the text it is.
+                        Err(false) => return None,
+                    }
                 };
-                Some(Frame { line, file, size })
+                Some(Frame {
+                    line,
+                    file,
+                    drawing,
+                    size,
+                })
             })
             .collect()
     }
 
-    fn paint_pictures(&mut self, ui: &Ui, look: &Look, frames: &[Frame], text: &str, laid: Laid) {
+    fn paint_pictures(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look,
+        frames: &[Frame],
+        text: &str,
+        laid: Laid,
+        id: Id,
+    ) {
         let Laid {
             galley,
             origin,
@@ -708,6 +736,14 @@ impl Editor {
                 .map_or(0, |l| l.chars().count())
                 + 1;
             if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            if frame.drawing {
+                let board = id.with(("drawing", &frame.file));
+                if self.board.show(ui, look, board, &frame.file, rect) {
+                    // The keyboard leaves the text while one draws.
+                    ui.memory_mut(|m| m.surrender_focus(id));
+                }
                 continue;
             }
             match self.pictures.get(ui.ctx(), &frame.file) {
@@ -746,6 +782,11 @@ impl Editor {
                 });
             });
         }
+        // Going back to the text ends the drawing.
+        if ui.memory(|m| m.has_focus(id)) {
+            self.board.done();
+        }
+        self.board.keys(ui);
         // The list of names takes its keys before anything else sees them.
         let (offered, completed) = self.completion(ui, id, text, names);
         edited.changed |= completed;
@@ -778,10 +819,20 @@ impl Editor {
         let revealed = written(ui, text);
         let width = ui.available_width();
         let frames = self.frames(ui.ctx(), text, dir);
+        self.board
+            .keep_only(|path| frames.iter().any(|f| f.file == path));
         let mut grids = tables::grids(ui, look, text, width, revealed);
         let room: HashMap<usize, Room> = frames
             .iter()
-            .map(|f| (f.line, Room::Picture(f.fit(width).y)))
+            .map(|f| {
+                // The one being drawn on keeps room for its pens too.
+                let tools = if self.board.is_editing(&f.file) {
+                    drawing::BAR
+                } else {
+                    0.0
+                };
+                (f.line, Room::Picture(f.fit(width).y + tools))
+            })
             .chain(
                 grids
                     .iter()
@@ -836,7 +887,7 @@ impl Editor {
                 origin: output.galley_pos,
                 revealed,
             };
-            self.paint_pictures(ui, look, &frames, text, laid);
+            self.paint_pictures(ui, look, &frames, text, laid, id);
             for grid in &mut grids {
                 grid.paint(ui, look, output.galley_pos.x, |line| {
                     let start = CCursor::new(line_start(text, line));

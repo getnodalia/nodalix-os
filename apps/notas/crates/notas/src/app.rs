@@ -10,6 +10,7 @@ use nodalix_nui::desktop::Failed;
 use nodalix_nui::dialogs::{Answer, Dialog, Dialogs};
 use nodalix_nui::widgets::MenuLine;
 use nodalix_nui::{accel, print, ui, Reply, Screen, Shell};
+use notas_core::ink::Drawing;
 use notas_core::links::{self, Target};
 use notas_core::markdown;
 use notas_core::store::{self, Note, Open, Saved};
@@ -69,6 +70,7 @@ pub enum Command {
     Back,
     Picture,
     Table,
+    Drawing,
     Close,
 }
 
@@ -603,6 +605,7 @@ impl Notes {
         self.changed_at = None;
         self.opened += 1;
         self.editor.pictures.clear();
+        self.editor.board.forget();
         self.called = store::title_of(&self.text);
         self.opened_at = shell.ctx.input(|i| i.time);
         editor::forget(
@@ -777,18 +780,42 @@ impl Notes {
         self.edited();
     }
 
-    /// Keeps a picture beside the open note and shows it at the cursor.
-    fn keep_picture(&mut self, ctx: &ui::Context, name: &str, bytes: &[u8]) {
+    /// Keeps a picture beside the open note and shows it at the cursor; says where.
+    fn keep_picture(&mut self, ctx: &ui::Context, name: &str, bytes: &[u8]) -> Option<PathBuf> {
         let folder = if nodalix_base::spanish() {
             attach::FOLDERS[0]
         } else {
             attach::FOLDERS[1]
         };
-        match attach::keep(&self.note_dir(), folder, name, bytes) {
-            Ok(markdown) => self.insert(ctx, &markdown),
-            Err(error) => self
-                .dialogs
-                .notice(tr("Can't add the picture"), error.to_string()),
+        let dir = self.note_dir();
+        match attach::keep(&dir, folder, name, bytes) {
+            Ok(markdown) => {
+                self.insert(ctx, &markdown);
+                attach::file(&dir, attach::picture(&markdown)?)
+            }
+            Err(error) => {
+                self.dialogs
+                    .notice(tr("Can't add the picture"), error.to_string());
+                None
+            }
+        }
+    }
+
+    /// Puts an empty drawing at the cursor and starts drawing on it.
+    fn add_drawing(&mut self, ctx: &ui::Context) {
+        let name = glib::DateTime::now_local()
+            .and_then(|now| now.format("%Y-%m-%d-%H%M%S"))
+            .map_or_else(
+                |_| format!("{}.svg", tr("drawing")),
+                |stamp| format!("{}-{stamp}.svg", tr("drawing")),
+            );
+        let blank = Drawing::default().to_svg();
+        if let Some(file) = self.keep_picture(ctx, &name, blank.as_bytes()) {
+            // It is there to be drawn on, so the keyboard leaves the text.
+            self.focus_editor = false;
+            let id = self.editor_id();
+            ctx.memory_mut(|m| m.surrender_focus(id));
+            self.editor.board.start(&file);
         }
     }
 
@@ -817,7 +844,9 @@ impl Notes {
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             match std::fs::read(file) {
-                Ok(bytes) => self.keep_picture(&shell.ctx, &name, &bytes),
+                Ok(bytes) => {
+                    self.keep_picture(&shell.ctx, &name, &bytes);
+                }
                 Err(error) => self.dialogs.notice(
                     tr("Can't add the picture"),
                     format!("{}\n{error}", file.display()),
@@ -878,6 +907,12 @@ impl Notes {
                         // A field without the keyboard forgets what is selected in it.
                         ctx.memory_mut(|m| m.request_focus(id));
                     }
+                }
+            }
+            Command::Drawing => {
+                if self.open.is_some() {
+                    let ctx = shell.ctx.clone();
+                    self.add_drawing(&ctx);
                 }
             }
             Command::Picture => {
@@ -997,6 +1032,7 @@ impl Notes {
                 ),
                 line("image", tr("Insert a picture…"), "", Command::Picture),
                 line("grid", tr("Insert a table"), "", Command::Table),
+                line("pen", tr("Add a drawing"), "", Command::Drawing),
                 line("folder", tr("Move to…"), "", Command::Move),
             ],
             vec![

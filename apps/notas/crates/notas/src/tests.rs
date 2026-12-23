@@ -7,6 +7,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use nodalix_base::Settings;
 use nodalix_nui::{ui, Reply, Screen, Shell};
+use notas_core::ink::{Drawing, Pen};
 
 use crate::app::{Notes, Shelf};
 use crate::i18n::tr;
@@ -366,6 +367,66 @@ fn a_clicked_cell_takes_the_cursor_to_its_words() {
     type_text(&mut harness, "s");
     let text = &harness.state().notes.text;
     assert!(text.contains("| Places | Days |"), "{text:?}");
+}
+
+/// The drawing the open note shows, as its file has it.
+fn drawing(harness: &Harness<'static, State>, folder: &Folder) -> Drawing {
+    let text = &harness.state().notes.text;
+    let address = text
+        .lines()
+        .find_map(notas_core::attach::picture)
+        .expect("the note shows it");
+    Drawing::read(&folder.0.join(address)).expect("the file holds it")
+}
+
+fn drag(harness: &mut Harness<'static, State>, from: ui::Pos2, to: ui::Pos2) {
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from.lerp(to, 0.5));
+    harness.step();
+    harness.hover_at(to);
+    harness.step();
+    harness.drop_at(to);
+    settle(harness);
+}
+
+#[test]
+fn a_drawing_is_added_drawn_on_rubbed_out_and_kept() {
+    let folder = Folder::new("draw");
+    folder.write("Sketch.md", "Sketch");
+    let mut harness = window(&folder);
+    click(&mut harness, tr("Menu"));
+    click(&mut harness, tr("Add a drawing"));
+    let canvas = harness.get_by_label(tr("Drawing")).rect();
+    let at = |x: f32, y: f32| canvas.min + ui::vec2(x, y);
+    drag(&mut harness, at(30.0, 40.0), at(200.0, 40.0));
+    drag(&mut harness, at(30.0, 90.0), at(200.0, 90.0));
+    assert_eq!(drawing(&harness, &folder).strokes.len(), 2);
+    // Ctrl+Z takes the last stroke back.
+    press(&mut harness, ui::Modifiers::COMMAND, ui::Key::Z);
+    assert_eq!(drawing(&harness, &folder).strokes.len(), 1);
+    click(&mut harness, tr("Eraser"));
+    drag(&mut harness, at(100.0, 20.0), at(100.0, 60.0));
+    assert!(drawing(&harness, &folder).strokes.is_empty());
+    click(&mut harness, tr("Undo stroke"));
+    assert_eq!(drawing(&harness, &folder).strokes.len(), 1);
+    click(&mut harness, tr("Done"));
+    assert!(harness.query_by_label(tr("Eraser")).is_none());
+    // A click on it goes back to drawing.
+    click(&mut harness, tr("Draw on it"));
+    click(&mut harness, tr("Highlighter"));
+    let canvas = harness.get_by_label(tr("Drawing")).rect();
+    drag(
+        &mut harness,
+        canvas.min + ui::vec2(40.0, 100.0),
+        canvas.min + ui::vec2(150.0, 210.0),
+    );
+    let kept = drawing(&harness, &folder);
+    assert_eq!(kept.strokes.last().unwrap().pen, Pen::Marker);
+    // Near the bottom there is more room.
+    assert!(kept.height > 240.0, "{}", kept.height);
 }
 
 /// Where the pictures of a note are kept, in the language the tests run in.

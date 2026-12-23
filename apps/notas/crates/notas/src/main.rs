@@ -1,6 +1,7 @@
 //! Nodalix Notes: Markdown files in a folder.
 
 mod app;
+mod drawing;
 mod editor;
 mod i18n;
 mod panes;

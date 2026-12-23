@@ -317,6 +317,9 @@ impl Notes {
         if std::mem::take(&mut self.focus_editor) {
             ui.memory_mut(|m| m.request_focus(id));
         }
+        if let Some(error) = self.editor.board.failed.take() {
+            self.dialogs.notice(tr("Can't save the drawing"), error);
+        }
         if let Some(edited) = edited {
             if edited.changed {
                 self.edited();

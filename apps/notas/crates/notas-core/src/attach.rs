@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 pub const FOLDERS: [&str; 2] = ["adjuntos", "attachments"];
 
 /// The files that can be shown.
-const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 
 pub fn is_picture(path: &Path) -> bool {
     path.extension()

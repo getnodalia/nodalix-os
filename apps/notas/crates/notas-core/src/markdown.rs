@@ -2,7 +2,7 @@
 //! Enter does in a list.
 
 use crate::links::Target;
-use crate::table;
+use crate::{attach, table};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
@@ -219,15 +219,24 @@ pub fn printed(text: &str) -> String {
         out.extend(
             lines[next..found.from]
                 .iter()
-                .map(|line| printed_line(line)),
+                .map(|line| printed_shown(line)),
         );
         for line in table::plain(&found) {
             out.push(format!("<tt>{}</tt>", escaped(&line)));
         }
         next = found.to;
     }
-    out.extend(lines[next..].iter().map(|line| printed_line(line)));
+    out.extend(lines[next..].iter().map(|line| printed_shown(line)));
     out.join("\n")
+}
+
+/// A line as it is printed. Pictures and drawings are not on paper yet, nor are their addresses.
+fn printed_shown(line: &str) -> String {
+    if attach::picture(line).is_some() {
+        String::new()
+    } else {
+        printed_line(line)
+    }
 }
 
 fn escaped(text: &str) -> String {
@@ -397,6 +406,7 @@ mod tests {
         );
         // What is typed is never read as markup.
         assert_eq!(printed("a < b & c\n\n"), "a &lt; b &amp; c\n\n");
+        assert_eq!(printed("a\n![](adjuntos/b.png)\nc"), "a\n\nc");
         assert_eq!(
             printed("x\n| a<b |\n|---|\n| c |\ny"),
             "x\n<tt>a&lt;b</tt>\n<tt>───</tt>\n<tt>c</tt>\ny"
