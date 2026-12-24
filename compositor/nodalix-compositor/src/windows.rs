@@ -146,7 +146,7 @@ impl State {
             self.close_launcher();
         }
         if let Some(window) = window {
-            self.close_view(crate::launcher::QUICK);
+            self.close_cards();
             self.space.raise_element(window, true);
         } else {
             for window in self.space.elements() {

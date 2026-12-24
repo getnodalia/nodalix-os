@@ -39,6 +39,8 @@ pub struct Notice {
     /// What a press on the banner itself asks for, if the program offered it.
     pub opens: bool,
     pub critical: bool,
+    /// Its program asked for it not to be kept.
+    pub passing: bool,
 }
 
 /// How long a banner stays; nothing for one that waits to be seen.
@@ -143,6 +145,45 @@ pub fn picture(
         size: [width, height],
         rgba,
     })
+}
+
+/// How many past notifications are kept.
+pub const KEPT: usize = 50;
+
+/// One that has been shown, or would have been, as the clock's menu lists it: its number,
+/// program, summary, body and the second it came, counted from 1970.
+pub type Past = (u32, String, String, String, i64);
+
+/// The notifications the person has not dealt with, the newest first.
+#[derive(Default)]
+pub struct History(Vec<Past>);
+
+impl History {
+    pub fn list(&self) -> Vec<Past> {
+        self.0.clone()
+    }
+
+    /// Keeps one, over an earlier one with its number.
+    pub fn add(&mut self, notice: &Notice, at: i64) {
+        self.remove(notice.id);
+        let past = (
+            notice.id,
+            notice.app.clone(),
+            notice.summary.clone(),
+            notice.body.clone(),
+            at,
+        );
+        self.0.insert(0, past);
+        self.0.truncate(KEPT);
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        self.0.retain(|past| past.0 != id);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 #[derive(Default)]
@@ -292,6 +333,27 @@ mod tests {
         // Nothing left has a time.
         assert_eq!(queue.next(now), None);
         assert_eq!(queue.list().count(), 1);
+    }
+
+    #[test]
+    fn the_past_ones_are_kept_newest_first_and_not_for_ever() {
+        let mut past = History::default();
+        past.add(&notice(1), 10);
+        past.add(&notice(2), 20);
+        let mut again = notice(1);
+        again.summary = "new".into();
+        past.add(&again, 30);
+        let texts: Vec<String> = past.list().into_iter().map(|p| p.2).collect();
+        assert_eq!(texts, ["new", "n2"]);
+        past.remove(2);
+        assert_eq!(past.list().len(), 1);
+        for id in 10..200 {
+            past.add(&notice(id), 40);
+        }
+        assert_eq!(past.list().len(), KEPT);
+        assert_eq!(past.list()[0].0, 199);
+        past.clear();
+        assert!(past.list().is_empty());
     }
 
     #[test]

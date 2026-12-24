@@ -1441,6 +1441,7 @@ dependencies = [
  "nodalia-theme",
  "raw-window-handle",
  "resvg",
+ "serde",
  "smithay-client-toolkit",
  "tracing",
  "tracing-subscriber",

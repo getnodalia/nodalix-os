@@ -30,7 +30,7 @@ use nodalix_shell::{
 
 use crate::{
     model::{Notice, Queue},
-    server::{Asked, Service},
+    server::{Asked, Service, Shared, lock},
     view::{Click, View},
 };
 
@@ -43,6 +43,7 @@ struct Notifications {
     queue: Queue,
     view: View,
     service: Service,
+    history: Shared,
     asked: Option<Channel<Asked>>,
     data_dirs: Vec<PathBuf>,
     themes: Vec<String>,
@@ -60,6 +61,10 @@ impl Notifications {
     fn take(&mut self, asked: Asked) {
         match asked {
             Asked::Show(notice, timeout) => {
+                if !notice.passing {
+                    let at = chrono::Utc::now().timestamp();
+                    lock(&self.history).add(&notice, at);
+                }
                 if quiet() && !notice.critical {
                     self.service.closed(notice.id, model::EXPIRED);
                     return;
@@ -71,14 +76,21 @@ impl Notifications {
                 }
             }
             Asked::Close(id) => {
+                lock(&self.history).remove(id);
                 if self.queue.remove(id) {
                     self.service.closed(id, model::CLOSED);
                 }
+            }
+            Asked::Activate(id) => {
+                self.service.invoked(id, "default");
+                lock(&self.history).remove(id);
+                self.dismiss(id);
             }
         }
     }
 
     fn dismiss(&mut self, id: u32) {
+        lock(&self.history).remove(id);
         if self.queue.remove(id) {
             self.service.closed(id, model::DISMISSED);
         }
@@ -165,12 +177,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let (banners, asked) = channel();
-    let service = Service::start(banners)?;
+    let history = Shared::default();
+    let service = Service::start(banners, history.clone())?;
     let data_dirs = apps::data_dirs(|name| std::env::var(name).ok());
     let app = Notifications {
         queue: Queue::default(),
         view: View::default(),
         service,
+        history,
         asked: Some(asked),
         themes: icons::themes(theme::setting("icon-theme"), &data_dirs),
         data_dirs,

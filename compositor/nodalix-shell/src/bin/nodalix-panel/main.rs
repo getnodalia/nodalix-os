@@ -72,6 +72,7 @@ impl App for Panel {
         match clicked {
             Some(Click::Apps) => nodalix_shell::open_view("nodalix-launcher"),
             Some(Click::Quick) => nodalix_shell::open_view("nodalix-quick"),
+            Some(Click::Clock) => nodalix_shell::open_view("nodalix-clock"),
             Some(Click::Window(id)) => {
                 if let Some(seat) = seat {
                     self.windows.activate(id, seat);

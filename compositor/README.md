@@ -22,8 +22,8 @@ cargo build --release
 ```
 
 The bar shows the "Aplicaciones" button, the workspaces, the open windows, which
-you can click to bring forward, the date and time, and the button of quick
-settings.
+you can click to bring forward, the date and time, (which opens the clock's menu)
+and the button of quick settings.
 
 The application view (`nodalix-launcher`) opens with that button or with the
 keys below. Type to search, move with the arrows, open with Return and leave
@@ -100,6 +100,14 @@ does not have is not shown. Restarting and powering off take a second press,
 also inside a window, where they act on the real computer. Logging out is only
 offered when the engine is the session.
 
+## The clock's menu
+
+The date in the middle of the bar opens `nodalix-clock`: the past notifications
+on one side, the month on the other. A press on a notification does what a press
+on its banner would have done, the cross takes it away and "Borrar" takes them
+all. `nodalix-notifications` keeps the last fifty while the session lasts;
+nothing is written to disk. One that its program marks as passing is not kept.
+
 ## Overview
 
 The Super key alone, or Super+W, shows the windows of the workspace side by side
@@ -170,8 +178,8 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, brightness and volume keys, animations for closing, maximising and
-tiling, animated wallpapers, blur behind menus, the global menu, the calendar
-with the past notifications, choosing a network or a Bluetooth device, the sound
+tiling, animated wallpapers, blur behind menus, the global menu, the
+events of the calendar, choosing a network or a Bluetooth device, the sound
 devices and the lock screen. The dock is on one screen only, does not shrink
 when it has many applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to

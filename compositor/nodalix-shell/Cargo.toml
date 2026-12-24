@@ -17,6 +17,7 @@ glutin = { version = "0.32", default-features = false, features = ["egl", "wayla
 nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5", features = ["egui", "enterprise"] }
 raw-window-handle = "0.6"
 # Application icons are mostly SVG.
+serde = "1"
 resvg = { version = "0.51", default-features = false }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 tracing = "0.1"

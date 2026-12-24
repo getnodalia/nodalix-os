@@ -32,6 +32,8 @@ pub enum Click {
     Workspace(usize),
     /// The sound, the battery and the rest, at the right end.
     Quick,
+    /// The date and time.
+    Clock,
 }
 
 /// The button that opens the application view, at the start of the bar.
@@ -126,6 +128,11 @@ pub fn draw(
     let font = FontId::proportional(13.0);
     let clock = painter.layout_no_wrap(time.to_owned(), font.clone(), color(palette.text_primary));
     let clock_left = whole.center().x - clock.size().x / 2.0;
+    let date = Rect::from_center_size(whole.center(), vec2(clock.size().x + 24.0, 24.0));
+    let date_pressed = ui.interact(date, ui.scope_id().with("clock"), Sense::click());
+    if date_pressed.hovered() {
+        painter.rect_filled(date, 6.0, color(palette.control_bg_hover));
+    }
     painter.galley(
         pos2(clock_left, whole.center().y - clock.size().y / 2.0),
         clock,
@@ -170,6 +177,9 @@ pub fn draw(
         if response.clicked() {
             clicked = Some(Click::Window(window.id));
         }
+    }
+    if date_pressed.clicked() {
+        clicked = Some(Click::Clock);
     }
     if status(ui, palette, battery) {
         clicked = Some(Click::Quick);

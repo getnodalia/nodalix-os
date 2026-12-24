@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `org.freedesktop.Notifications`, the service programs send their notifications to.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use nodalix_shell::toolkit::reexports::calloop::channel::Sender;
 use zbus::{
@@ -10,16 +13,71 @@ use zbus::{
     zvariant::{OwnedValue, Structure, Value},
 };
 
-use crate::model::{self, Notice, Picture};
+use crate::model::{self, History, Notice, Picture};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
+
+/// The path and name of what only the shell asks: the past notifications.
+const OWN_PATH: &str = "/os/nodalix/Notifications";
 
 /// What the bus asks of the banners.
 pub enum Asked {
     /// Put one up; the number is the time its program asked for.
     Show(Box<Notice>, i32),
     Close(u32),
+    /// Open a past one, as a press on its banner would have.
+    Activate(u32),
+}
+
+/// The past notifications, read by the bus and written by the banners.
+pub type Shared = Arc<Mutex<History>>;
+
+/// A panic elsewhere must not lose the list.
+pub fn lock(history: &Shared) -> MutexGuard<'_, History> {
+    history.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the clock's menu asks of the service.
+struct Past {
+    history: Shared,
+    banners: Sender<Asked>,
+}
+
+#[interface(name = "os.nodalix.Notifications")]
+impl Past {
+    fn history(&self) -> Vec<model::Past> {
+        lock(&self.history).list()
+    }
+
+    fn remove(&self, id: u32) {
+        lock(&self.history).remove(id);
+        self.ask(Asked::Close(id));
+    }
+
+    fn clear(&self) {
+        let ids: Vec<u32> = {
+            let mut history = lock(&self.history);
+            let ids = history.list().into_iter().map(|past| past.0).collect();
+            history.clear();
+            ids
+        };
+        for id in ids {
+            self.ask(Asked::Close(id));
+        }
+    }
+
+    fn activate(&self, id: u32) {
+        self.ask(Asked::Activate(id));
+    }
+}
+
+impl Past {
+    fn ask(&self, asked: Asked) {
+        if self.banners.send(asked).is_err() {
+            tracing::warn!("the banners are gone");
+        }
+    }
 }
 
 struct Server {
@@ -101,6 +159,10 @@ impl Server {
             picture,
             actions,
             opens,
+            passing: hints
+                .get("transient")
+                .and_then(|passing| passing.downcast_ref::<bool>().ok())
+                == Some(true),
             critical: hints
                 .get("urgency")
                 .and_then(|urgency| urgency.downcast_ref::<u8>().ok())
@@ -139,8 +201,13 @@ pub struct Service(Connection);
 
 impl Service {
     /// Takes the name. It fails where another program already answers to it.
-    pub fn start(banners: Sender<Asked>) -> zbus::Result<Self> {
+    pub fn start(banners: Sender<Asked>, history: Shared) -> zbus::Result<Self> {
+        let past = Past {
+            history,
+            banners: banners.clone(),
+        };
         let connection = connection::Builder::session()?
+            .serve_at(OWN_PATH, past)?
             .serve_at(PATH, Server { banners, last: 0 })?
             .name(NAME)?
             .build()?;

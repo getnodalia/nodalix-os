@@ -14,6 +14,9 @@ use crate::State;
 pub const NAMESPACE: &str = "launcher";
 /// The card of quick settings, which is another such view.
 pub const QUICK: &str = "quick";
+pub const CLOCK: &str = "clock";
+/// The cards that open over the windows from the bar. Only one view is open at a time.
+pub const CARDS: [&str; 2] = [QUICK, CLOCK];
 
 /// Next to the engine's own program, unless `NODALIX_LAUNCHER` says otherwise.
 fn program() -> Option<String> {
@@ -39,6 +42,13 @@ impl State {
     /// Asks an open view to leave. Says whether there was one.
     pub fn close_launcher(&self) -> bool {
         self.close_view(NAMESPACE)
+    }
+
+    /// Closes whichever card is open.
+    pub fn close_cards(&self) {
+        for card in CARDS {
+            self.close_view(card);
+        }
     }
 
     /// Asks the open views of a name to leave. Says whether there was any.
