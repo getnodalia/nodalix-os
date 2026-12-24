@@ -14,7 +14,10 @@ use smithay::{
     desktop::{PopupManager, Space, Window},
     input::{Seat, SeatState, keyboard::XkbConfig, pointer::CursorImageStatus},
     reexports::{
-        calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
+        calloop::{
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
+            generic::Generic,
+        },
         wayland_server::{
             Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
@@ -106,6 +109,9 @@ pub struct State {
     pub modifier: Modifier,
     /// Keys taken by a shortcut: their release must not reach the program either.
     pub swallowed: HashSet<Keycode>,
+    pub loop_handle: LoopHandle<'static, State>,
+    /// The media key held down and what repeats it.
+    pub repeating: Option<(Keycode, RegistrationToken)>,
 
     pub backend: Option<Backend>,
     /// The display of X11 programs, when they can be served.
@@ -233,6 +239,8 @@ impl State {
             cursor: CursorImageStatus::default_named(),
             modifier: Modifier::Super,
             swallowed: HashSet::new(),
+            loop_handle: event_loop.handle(),
+            repeating: None,
             backend: None,
             x11: None,
             animations: Animations::new(),
@@ -263,8 +271,13 @@ impl State {
 
     /// Starts a program inside this session.
     pub fn spawn(&self, program: &str) {
+        self.spawn_with(program, &[]);
+    }
+
+    pub fn spawn_with(&self, program: &str, arguments: &[&str]) {
         let mut command = Command::new(program);
         command
+            .args(arguments)
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "Nodalix");

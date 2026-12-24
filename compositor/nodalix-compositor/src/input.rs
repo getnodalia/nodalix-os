@@ -115,6 +115,9 @@ impl State {
                     tapped = true;
                 }
                 if !pressed {
+                    if state.is_repeating(code) {
+                        state.media_released();
+                    }
                     return if state.swallowed.remove(&code) {
                         FilterResult::Intercept(None)
                     } else {
@@ -122,6 +125,10 @@ impl State {
                     };
                 }
                 // Ctrl+Alt+F1 and friends arrive as their own keys.
+                if let Some(word) = binds::media(sym) {
+                    state.swallowed.insert(code);
+                    return FilterResult::Intercept(Some(Action::Media(word)));
+                }
                 let action = binds::console(sym).or_else(|| {
                     key.raw_latin_sym_or_raw_current_sym()
                         .and_then(|sym| binds::action(state.modifier, mods, sym))
@@ -135,7 +142,9 @@ impl State {
                 FilterResult::Intercept(action.or_else(|| Press::of(sym).map(Action::InOverview)))
             },
         );
-        if let Some(Some(action)) = action {
+        if let Some(Some(Action::Media(word))) = action {
+            self.media_pressed(code, word);
+        } else if let Some(Some(action)) = action {
             self.run(action);
         } else if tapped {
             self.run(Action::Overview);
@@ -150,6 +159,7 @@ impl State {
                 | Action::PreviousWorkspace
                 | Action::NextWorkspace
                 | Action::Console(_)
+                | Action::Media(_)
                 | Action::Quit => {}
                 // The window marked, not the one that was being written to.
                 Action::Close => return self.overview_press(Press::CloseWindow),
@@ -158,6 +168,8 @@ impl State {
         }
         let focused = self.focused_window();
         match (action, focused) {
+            // Dealt with where the key is, which also says when it is let go.
+            (Action::Media(_), _) => {}
             (Action::Terminal, _) => {
                 let terminal = std::env::var("NODALIX_TERMINAL").ok().or_else(|| {
                     TERMINALS

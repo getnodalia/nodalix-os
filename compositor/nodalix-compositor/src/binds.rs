@@ -31,6 +31,8 @@ pub enum Action {
     MoveToPreviousWorkspace,
     MoveToNextWorkspace,
     Quit,
+    /// A key of sound, light or playback, by its word.
+    Media(&'static str),
 }
 
 /// The key that the shortcuts are built on. Inside a window of another desktop the host
@@ -48,6 +50,30 @@ impl Modifier {
             Modifier::Alt => mods.alt,
         }
     }
+}
+
+/// The word the screen indicator takes for a key of sound, light or playback.
+pub fn media(keysym: Keysym) -> Option<&'static str> {
+    Some(match keysym {
+        Keysym::XF86_AudioRaiseVolume => "volume-up",
+        Keysym::XF86_AudioLowerVolume => "volume-down",
+        Keysym::XF86_AudioMute => "mute",
+        Keysym::XF86_AudioMicMute => "mic-mute",
+        Keysym::XF86_MonBrightnessUp => "light-up",
+        Keysym::XF86_MonBrightnessDown => "light-down",
+        Keysym::XF86_AudioPlay | Keysym::XF86_AudioPause => "play-pause",
+        Keysym::XF86_AudioNext => "next",
+        Keysym::XF86_AudioPrev => "previous",
+        _ => return None,
+    })
+}
+
+/// Whether holding the key goes on doing it.
+pub fn repeats(word: &str) -> bool {
+    matches!(
+        word,
+        "volume-up" | "volume-down" | "light-up" | "light-down"
+    )
 }
 
 /// Ctrl+Alt+F1 to F12 change console, which the keyboard layout turns into keys of their own.
@@ -176,6 +202,28 @@ mod tests {
             action(Modifier::Super, &mods(false, false, false), Keysym::space),
             None
         );
+    }
+
+    #[test]
+    fn the_keys_of_sound_light_and_playback_have_their_words() {
+        assert_eq!(media(Keysym::XF86_AudioRaiseVolume), Some("volume-up"));
+        assert_eq!(media(Keysym::XF86_AudioLowerVolume), Some("volume-down"));
+        assert_eq!(media(Keysym::XF86_AudioMute), Some("mute"));
+        assert_eq!(media(Keysym::XF86_AudioMicMute), Some("mic-mute"));
+        assert_eq!(media(Keysym::XF86_MonBrightnessUp), Some("light-up"));
+        assert_eq!(media(Keysym::XF86_MonBrightnessDown), Some("light-down"));
+        assert_eq!(media(Keysym::XF86_AudioPlay), Some("play-pause"));
+        assert_eq!(media(Keysym::XF86_AudioNext), Some("next"));
+        assert_eq!(media(Keysym::XF86_AudioPrev), Some("previous"));
+        assert_eq!(media(Keysym::a), None);
+    }
+
+    #[test]
+    fn only_the_steps_repeat_while_held() {
+        assert!(repeats("volume-up"));
+        assert!(repeats("light-down"));
+        assert!(!repeats("mute"));
+        assert!(!repeats("play-pause"));
     }
 
     #[test]

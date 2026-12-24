@@ -12,6 +12,7 @@ mod handlers;
 mod input;
 mod keyboard;
 mod launcher;
+mod media;
 mod mosaic;
 mod overview;
 mod pace;

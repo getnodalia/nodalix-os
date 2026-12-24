@@ -22,7 +22,7 @@ cargo build --release
 ```
 
 The bar shows the "Aplicaciones" button, the workspaces, the open windows, which
-you can click to bring forward, the date and time, (which opens the clock's menu)
+you can click to bring forward, the date and time (which opens the clock's menu)
 and the button of quick settings.
 
 The application view (`nodalix-launcher`) opens with that button or with the

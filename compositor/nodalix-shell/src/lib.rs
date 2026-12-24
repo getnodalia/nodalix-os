@@ -4,9 +4,11 @@
 
 pub mod apps;
 pub mod battery;
+pub mod devices;
 mod gl;
 pub mod host;
 pub mod icons;
+pub mod signs;
 pub mod theme;
 pub mod watch;
 pub mod windows;

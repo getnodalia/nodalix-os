@@ -2,9 +2,13 @@
 //! What the machine is doing and how it is told to do otherwise: sound through PipeWire,
 //! networks through NetworkManager, Bluetooth, the battery, the screen's light and power.
 
+#[cfg(test)]
 use std::path::Path;
 
-pub use nodalix_shell::battery::battery;
+pub use nodalix_shell::{
+    battery::battery,
+    devices::{backlight, volume},
+};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -87,13 +91,6 @@ pub fn queue(waiting: &mut Vec<Action>, action: Action) {
     }
 }
 
-/// `wpctl get-volume` says "Volume: 0.45", with "[MUTED]" after it when silenced.
-pub fn volume(answer: &str) -> Option<(f32, bool)> {
-    let rest = answer.trim().strip_prefix("Volume:")?;
-    let level: f32 = rest.split_whitespace().next()?.parse().ok()?;
-    Some((level.clamp(0.0, 1.0), rest.contains("[MUTED]")))
-}
-
 /// The connection in use, out of `nmcli -t -f TYPE,STATE,CONNECTION device`. A cable goes
 /// before Wi-Fi.
 pub fn network(answer: &str) -> (bool, Option<(String, bool)>) {
@@ -122,24 +119,6 @@ pub fn next_profile(now: &str) -> &'static str {
         "performance" => "power-saver",
         _ => "balanced",
     }
-}
-
-/// The first backlight of a folder like `/sys/class/backlight`.
-pub fn backlight(folder: &Path) -> Option<(String, u32, u32)> {
-    let mut lights: Vec<_> = std::fs::read_dir(folder).ok()?.flatten().collect();
-    lights.sort_by_key(std::fs::DirEntry::file_name);
-    lights.into_iter().find_map(|light| {
-        let number = |name: &str| {
-            std::fs::read_to_string(light.path().join(name))
-                .ok()?
-                .trim()
-                .parse::<u32>()
-                .ok()
-        };
-        let most = number("max_brightness").filter(|most| *most > 0)?;
-        let now = number("brightness")?;
-        Some((light.file_name().into_string().ok()?, now.min(most), most))
-    })
 }
 
 /// The program that carries an action out, where one does.
@@ -201,14 +180,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_volume_is_read_with_its_silence() {
-        assert_eq!(volume("Volume: 0.45\n"), Some((0.45, false)));
-        assert_eq!(volume("Volume: 1.20 [MUTED]"), Some((1.0, true)));
-        assert_eq!(volume("error"), None);
-        assert_eq!(volume(""), None);
-    }
-
-    #[test]
     fn a_cable_goes_before_wifi_and_names_keep_their_colons() {
         let both = "wifi:connected:Casa\\: 5G\nethernet:connected:Cable\nloopback:connected:lo\n";
         assert_eq!(network(both), (true, Some(("Cable".into(), true))));
@@ -236,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn the_battery_and_the_light_are_read_from_the_system() {
+    fn the_battery_is_read_from_the_system() {
         let root = std::env::temp_dir().join(format!("nodalix-power-{}", std::process::id()));
         // A mouse has a battery too, which is not the computer's.
         put(
@@ -259,15 +230,6 @@ mod tests {
         );
         assert_eq!(battery(&root.join("supply")), Some((87, true)));
 
-        assert_eq!(backlight(&root.join("light")), None);
-        put(
-            &root.join("light/panel"),
-            &[("brightness", "300\n"), ("max_brightness", "1200\n")],
-        );
-        assert_eq!(
-            backlight(&root.join("light")),
-            Some(("panel".into(), 300, 1200))
-        );
         std::fs::remove_dir_all(root).expect("cleaned up");
     }
 

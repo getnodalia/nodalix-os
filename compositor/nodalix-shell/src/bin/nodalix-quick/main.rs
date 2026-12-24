@@ -14,7 +14,7 @@ use std::{
 
 use nodalia_theme::{Mode, Palette};
 use nodalix_shell::{
-    battery,
+    battery, devices,
     host::{self, App, Surface},
     theme,
     toolkit::{
@@ -80,21 +80,9 @@ fn read() -> Status {
     }
 }
 
-/// The screen's light is logind's to set, for the session on screen.
-fn light(device: &str, value: u32) -> zbus::Result<()> {
-    zbus::blocking::Connection::system()?.call_method(
-        Some("org.freedesktop.login1"),
-        "/org/freedesktop/login1/session/auto",
-        Some("org.freedesktop.login1.Session"),
-        "SetBrightness",
-        &("backlight", device, value),
-    )?;
-    Ok(())
-}
-
 fn carry_out(action: &Action) {
     if let Action::Brightness(device, value) = action {
-        if let Err(error) = light(device, *value) {
+        if let Err(error) = devices::set_light(device, *value) {
             tracing::warn!(%error, "could not change the light");
         }
         return;
