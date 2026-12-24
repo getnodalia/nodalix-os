@@ -43,7 +43,7 @@ const USAGE: &str = "nodalix-compositor [--nested | --session] [--spawn PROGRAM]
   Dragging with the key held moves a window, with the right button it resizes it.";
 
 /// The parts of the shell that are always there.
-const SHELL: [&str; 2] = ["nodalix-panel", "nodalix-dock"];
+const SHELL: [&str; 3] = ["nodalix-panel", "nodalix-dock", "nodalix-notifications"];
 
 /// A part of the shell, if it was built next to the engine.
 fn beside(name: &str) -> Option<String> {

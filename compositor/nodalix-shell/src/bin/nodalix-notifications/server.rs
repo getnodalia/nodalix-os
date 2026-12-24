@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `org.freedesktop.Notifications`, the service programs send their notifications to.
+
+use std::collections::HashMap;
+
+use nodalix_shell::toolkit::reexports::calloop::channel::Sender;
+use zbus::{
+    blocking::{Connection, connection},
+    interface,
+    zvariant::{OwnedValue, Structure, Value},
+};
+
+use crate::model::{self, Notice, Picture};
+
+const NAME: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+
+/// What the bus asks of the banners.
+pub enum Asked {
+    /// Put one up; the number is the time its program asked for.
+    Show(Box<Notice>, i32),
+    Close(u32),
+}
+
+struct Server {
+    banners: Sender<Asked>,
+    last: u32,
+}
+
+fn text<'a>(hints: &'a HashMap<String, OwnedValue>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| hints.get(*key)?.downcast_ref::<&str>().ok())
+}
+
+/// The `image-data` hint: width, height, row length, alpha, bits, channels and the bytes.
+fn image(value: &Value<'_>) -> Option<Picture> {
+    let fields = value.downcast_ref::<Structure>().ok()?;
+    let [width, height, stride, _, bits, channels, data] = fields.fields() else {
+        return None;
+    };
+    let number = |value: &Value<'_>| value.downcast_ref::<i32>().ok();
+    let Value::Array(array) = data else {
+        return None;
+    };
+    // Nothing larger than the largest picture that is taken is even copied.
+    if array.len() > 1024 * 1024 * 4 {
+        return None;
+    }
+    let bytes: Vec<u8> = array
+        .iter()
+        .map(|byte| byte.downcast_ref::<u8>().ok())
+        .collect::<Option<_>>()?;
+    model::picture(
+        number(width)?,
+        number(height)?,
+        number(stride)?,
+        number(bits)?,
+        number(channels)?,
+        &bytes,
+    )
+}
+
+#[interface(name = "org.freedesktop.Notifications")]
+impl Server {
+    fn get_capabilities(&self) -> Vec<String> {
+        ["actions", "body", "icon-static"].map(String::from).into()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &mut self,
+        app_name: &str,
+        replaces_id: u32,
+        app_icon: &str,
+        summary: &str,
+        body: &str,
+        actions: Vec<String>,
+        hints: HashMap<String, OwnedValue>,
+        expire_timeout: i32,
+    ) -> u32 {
+        let id = if replaces_id == 0 {
+            self.last = self.last.checked_add(1).unwrap_or(1);
+            self.last
+        } else {
+            replaces_id
+        };
+        let picture = ["image-data", "image_data", "icon_data"]
+            .iter()
+            .find_map(|key| image(hints.get(*key)?));
+        let icon = text(&hints, &["image-path", "image_path"])
+            .or_else(|| (!app_icon.is_empty()).then_some(app_icon))
+            .or_else(|| text(&hints, &["desktop-entry"]))
+            .unwrap_or_default();
+        let (actions, opens) = model::actions(&actions);
+        let notice = Notice {
+            id,
+            app: model::plain(app_name, 40),
+            summary: model::plain(summary, model::SUMMARY),
+            body: model::plain(body, model::BODY),
+            icon: icon.strip_prefix("file://").unwrap_or(icon).to_owned(),
+            picture,
+            actions,
+            opens,
+            critical: hints
+                .get("urgency")
+                .and_then(|urgency| urgency.downcast_ref::<u8>().ok())
+                == Some(2),
+        };
+        if self
+            .banners
+            .send(Asked::Show(Box::new(notice), expire_timeout))
+            .is_err()
+        {
+            tracing::warn!("the banners are gone");
+        }
+        id
+    }
+
+    fn close_notification(&self, id: u32) {
+        if self.banners.send(Asked::Close(id)).is_err() {
+            tracing::warn!("the banners are gone");
+        }
+    }
+
+    fn get_server_information(&self) -> (String, String, String, String) {
+        [
+            "nodalix-notifications",
+            "Nodalia",
+            env!("CARGO_PKG_VERSION"),
+            "1.2",
+        ]
+        .map(String::from)
+        .into()
+    }
+}
+
+/// The service on the session's bus, and the way back to the programs.
+pub struct Service(Connection);
+
+impl Service {
+    /// Takes the name. It fails where another program already answers to it.
+    pub fn start(banners: Sender<Asked>) -> zbus::Result<Self> {
+        let connection = connection::Builder::session()?
+            .serve_at(PATH, Server { banners, last: 0 })?
+            .name(NAME)?
+            .build()?;
+        Ok(Self(connection))
+    }
+
+    pub fn closed(&self, id: u32, reason: u32) {
+        self.signal("NotificationClosed", &(id, reason));
+    }
+
+    pub fn invoked(&self, id: u32, action: &str) {
+        self.signal("ActionInvoked", &(id, action));
+    }
+
+    fn signal<B>(&self, name: &str, body: &B)
+    where
+        B: zbus::export::serde::ser::Serialize + zbus::zvariant::DynamicType,
+    {
+        if let Err(error) = self.0.emit_signal(None::<&str>, PATH, NAME, name, body) {
+            tracing::warn!(%error, "could not tell the program");
+        }
+    }
+}

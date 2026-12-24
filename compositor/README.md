@@ -80,6 +80,15 @@ while the window in use needs its place; push the pointer against the bottom
 edge to call it back. On the real screens it starts with the engine; inside a
 window add `--spawn ./target/release/nodalix-dock`.
 
+## Notifications
+
+`nodalix-notifications` answers to `org.freedesktop.Notifications` and shows up
+to three banners under the middle of the bar, with their icon or picture, their
+buttons and a cross. A banner leaves by itself unless it is urgent or the pointer
+is on it, and the desktop's "do not disturb" switch silences all but the urgent
+ones. It starts with the engine on the real screens. Inside a desktop that
+already shows notifications it needs its own session bus.
+
 ## Overview
 
 The Super key alone, or Super+W, shows the windows of the workspace side by side
@@ -151,7 +160,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, brightness and volume keys, animations for closing, maximising and
 tiling, animated wallpapers, blur behind menus, the rest of the bar (menu and
-quick settings), notifications and the lock screen. The dock is on one screen
+quick settings), a list of past notifications and the lock screen. The dock is on one screen
 only, does not shrink when it has many applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
