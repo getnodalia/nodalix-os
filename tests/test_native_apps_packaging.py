@@ -152,6 +152,15 @@ class NativeAppsPackagingTests(unittest.TestCase):
         for package in ("gstreamer", "gst-plugins-base-libs"):
             self.assertIn(package, build)
 
+    def test_archivador_pulls_in_what_nodalia_ui_loads(self):
+        body = package_function("nodalix-archivador")
+        depends = body.split("depends=(")[1].split(")")[0].split()
+        for package in ("gdk-pixbuf2", "librsvg", "libglvnd", "wayland", "libxkbcommon", "adwaita-fonts"):
+            with self.subTest(package=package):
+                self.assertIn(f'"{package}"', depends)
+        self.assertNotIn('"gtk4"', depends)
+        self.assertIn("_nui_licenses", body)
+
     def test_every_package_ships_the_ndl_license(self):
         for app in ("ajustes", "monitor", "archivador", *NEW_APPS):
             self.assertIn("_licenses", package_function(f"nodalix-{app}"))

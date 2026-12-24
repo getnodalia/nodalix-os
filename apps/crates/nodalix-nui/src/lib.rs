@@ -57,6 +57,10 @@ pub trait Screen {
     /// Draws the window.
     fn ui(&mut self, ui: &mut egui::Ui, shell: &mut Shell);
 
+    /// The window exists: for a screen that needs the native window itself, before anything is
+    /// opened in it.
+    fn created(&mut self, _context: &eframe::CreationContext<'_>, _shell: &mut Shell) {}
+
     /// What was named on the command line, or by a second launch: paths or addresses.
     fn open(&mut self, _arguments: &[String], _shell: &mut Shell) {}
 
@@ -187,6 +191,7 @@ pub fn run_with<S: Screen + 'static>(
             let look = theme::Look::install(&ctx, system);
             let mut shell = Shell { ctx, desktop, look };
             let mut screen = new(&mut shell);
+            screen.created(cc, &mut shell);
             if !arguments.is_empty() {
                 screen.open(&arguments, &mut shell);
             }
