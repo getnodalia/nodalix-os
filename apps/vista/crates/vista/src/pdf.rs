@@ -1,737 +1,786 @@
-//! PDF documents: every page in one scrolling column, drawn as it comes into view, with the page
-//! strip beside it. Searching, selecting and marking up live in `pdf_find.rs` and
-//! `pdf_select.rs`; the strip in `thumbs.rs`.
+//! A PDF in the window: every page in one scrolling column, drawn as it comes into view, with
+//! the strip of pages beside it, searching, selecting, marking up and notes.
 
-use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
-use std::path::Path;
-use std::rc::Rc;
-use std::time::Duration;
 
-use ndl::gtk::{self, cairo, gdk, gio, glib, prelude::*};
-use nodalia_gtk as ndl;
-use vista_core::pdfgeom::Rect;
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{
+    self, pos2, vec2, Color32, CornerRadius, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui,
+};
+use nodalix_nui::{forms, widgets};
+use vista_core::lazy;
+use vista_core::pdfgeom::{first_from, Cursor, Rect as Area};
+use vista_core::pdfpages::Op;
 
-use crate::markup;
-use crate::pdf_find::{Find, FindUi};
-use crate::pdf_pages::document_from;
-use crate::pdf_select::Selection;
-use crate::thumbs::Thumbs;
+use crate::document::{page_shape, Document, Grain, Selection, Undone};
+use crate::i18n::tr;
+use crate::markup::Markup;
+use crate::photo::choice;
+use crate::thumbs::{Strip, STRIP};
 
-/// Logical width of a page at zoom 1 until the window's size is known; after that, the width of
-/// the window less the margins, so that a page fits.
-const BASE_WIDTH: f64 = 820.0;
-/// Space left on each side of a page at zoom 1.
-const MARGIN: f64 = 24.0;
+/// The space left on each side of a page at zoom 1.
+const MARGIN: f32 = 24.0;
+/// The space above and below each page.
+const GAP: f32 = 12.0;
 /// The narrowest and widest a page is made to fit.
-const FIT: std::ops::RangeInclusive<f64> = 320.0..=1600.0;
-const MIN: f64 = 0.4;
-const MAX: f64 = 4.0;
-/// A page taller than this many widths is not a page worth drawing (a corrupt or hostile file).
-const MAX_ASPECT: f64 = 20.0;
-/// Pixels drawn for one page, at most: 64 MiB of memory.
-const MAX_PIXELS: i64 = 16 * 1024 * 1024;
+const FIT: std::ops::RangeInclusive<f32> = 320.0..=1600.0;
+const MIN: f32 = 0.4;
+const MAX: f32 = 4.0;
+/// Pages searched on each frame.
+const CHUNK: i32 = 6;
 
-pub enum Opened {
-    View(Rc<PdfView>),
-    /// The document needs a password.
-    Locked,
-    Failed,
+/// What can be done to a page, from the menu and the strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageAction {
+    Left,
+    Right,
+    Insert,
+    Delete,
+    /// The page dragged here, from this place.
+    Move(i32),
 }
 
-/// One row of the page column: the page, and the layer over it that shows what was found and
-/// what is selected.
-pub struct Slot {
-    pub overlay: gtk::Overlay,
-    pub picture: gtk::Picture,
-    pub marks: gtk::DrawingArea,
-    /// The page it shows now, from 0; -1 when it is in the pool and shows none.
-    pub index: Rc<Cell<i32>>,
-    /// The page's size in points.
-    pub points: Cell<(f64, f64)>,
+/// The page menu: label, icon and what it does.
+pub const PAGE_ACTIONS: &[(&str, &str, PageAction)] = &[
+    ("Rotate page left", "rotate-ccw", PageAction::Left),
+    ("Rotate page right", "rotate", PageAction::Right),
+    ("Insert pages from file…", "new-item", PageAction::Insert),
+    ("Delete page", "delete", PageAction::Delete),
+];
+
+struct Find {
+    query: String,
+    /// The text being looked for, once typing stopped changing it.
+    looked: String,
+    hits: Vec<(i32, Area)>,
+    cursor: Cursor,
+    /// The next page to search.
+    next: i32,
+    /// The page the search began on: its results come first.
+    start: i32,
+    jumped: bool,
+    focus: bool,
 }
 
-impl Slot {
-    /// Pixels per point of the page as it is drawn now.
-    pub fn scale(&self) -> f64 {
-        let width = f64::from(self.picture.width_request());
-        let points = self.points.get().0;
-        if points > 0.0 && width > 0.0 {
-            width / points
-        } else {
-            1.0
-        }
-    }
+struct Note {
+    page: i32,
+    /// Where on the page, in points.
+    at: (f64, f64),
+    text: String,
+    focus: bool,
 }
 
-pub struct PdfView {
-    /// The find bar, the page strip and the pages.
-    pub widget: gtk::Box,
-    pub(crate) scroller: gtk::ScrolledWindow,
-    pub(crate) document: RefCell<poppler::Document>,
-    pub(crate) list: gtk::ListView,
-    zoom: Cell<f64>,
-    /// The page width at zoom 1.
-    base: Cell<f64>,
-    /// Pages already drawn, by page and pixel width. Small: a page is megabytes.
-    cache: RefCell<HashMap<(i32, i32), gdk::Texture>>,
-    pub(crate) slots: RefCell<HashMap<gtk::Overlay, Rc<Slot>>>,
-    pub(crate) find: RefCell<Find>,
-    pub(crate) find_ui: FindUi,
-    pub(crate) selection: RefCell<Option<Selection>>,
-    pub(crate) popover: RefCell<Option<gtk::Popover>>,
-    /// What was added since the last save, newest last: the page and the annotation.
-    pub(crate) log: RefCell<Vec<(i32, poppler::Annot)>>,
-    /// The file as it was before each change of pages (turned, deleted, moved, inserted), newest
-    /// last, for undo. Marks put on afterwards are in `log`.
-    pub(crate) snapshots: RefCell<Vec<Vec<u8>>>,
-    pub(crate) note_mode: Cell<bool>,
-    /// A note is being written, so the keys are for it.
-    pub(crate) editing: Cell<bool>,
-    sidebar: gtk::Revealer,
-    thumbs: OnceCell<Rc<Thumbs>>,
-    last_page: Cell<i32>,
-    changed: RefCell<Option<Rc<dyn Fn()>>>,
-    failed: RefCell<Option<Failed>>,
+/// Where the column was, to stay there when the pages change size.
+#[derive(Clone, Copy)]
+struct Anchor {
+    page: i32,
+    /// How far down that page, from 0 to 1.
+    down: f32,
+    width: f32,
 }
 
-/// What is told when a change to the pages could not be made.
-type Failed = Rc<dyn Fn(String)>;
-
-pub fn open(uri: &str) -> Opened {
-    match poppler::Document::from_file(uri, None) {
-        Ok(document) if document.n_pages() > 0 => Opened::View(PdfView::new(document)),
-        Ok(_) => Opened::Failed,
-        Err(error) if error.matches(poppler::Error::Encrypted) => Opened::Locked,
-        Err(_) => Opened::Failed,
-    }
+pub struct Pdf {
+    pub document: Document,
+    zoom: f32,
+    /// Pages drawn: the pixel width each was drawn at, and the picture.
+    drawn: HashMap<i32, (i32, ui::TextureHandle)>,
+    pub sidebar: bool,
+    strip: Strip,
+    find: Option<Find>,
+    selection: Option<Selection>,
+    /// The page and point where a selecting drag began.
+    press: Option<(i32, (f64, f64))>,
+    /// The buttons under a selection are showing.
+    actions: bool,
+    note_mode: bool,
+    note: Option<Note>,
+    /// Scroll so that `y` points down `page` is `lead` pixels from the top.
+    go: Option<(i32, f64, f32)>,
+    /// Scroll by this many window heights.
+    turn: f32,
+    anchor: Option<Anchor>,
+    /// The page in view, from 1.
+    current: i32,
 }
 
-impl PdfView {
-    fn new(document: poppler::Document) -> Rc<Self> {
-        let list = gtk::ListView::new(None::<gtk::NoSelection>, None::<gtk::ListItemFactory>);
-        list.add_css_class("vista-pages");
-        list.set_can_target(true);
-        let scroller = gtk::ScrolledWindow::new();
-        scroller.set_child(Some(&list));
-        scroller.set_hexpand(true);
-        scroller.set_vexpand(true);
-        scroller.set_hscrollbar_policy(gtk::PolicyType::Automatic);
-        let multi = document.n_pages() > 1;
-        let sidebar = gtk::Revealer::new();
-        sidebar.set_transition_type(gtk::RevealerTransitionType::SlideRight);
-        sidebar.set_reveal_child(multi);
-        let this = Rc::new(Self {
-            widget: gtk::Box::new(gtk::Orientation::Vertical, 0),
-            scroller,
-            document: RefCell::new(document),
-            list,
-            zoom: Cell::new(1.0),
-            base: Cell::new(BASE_WIDTH),
-            cache: RefCell::new(HashMap::new()),
-            slots: RefCell::new(HashMap::new()),
-            find: RefCell::new(Find::default()),
-            find_ui: FindUi::new(),
-            selection: RefCell::new(None),
-            popover: RefCell::new(None),
-            log: RefCell::new(Vec::new()),
-            snapshots: RefCell::new(Vec::new()),
-            note_mode: Cell::new(false),
-            editing: Cell::new(false),
+impl Pdf {
+    pub fn new(document: Document) -> Self {
+        let sidebar = document.pages() > 1;
+        Self {
+            document,
+            zoom: 1.0,
+            drawn: HashMap::new(),
             sidebar,
-            thumbs: OnceCell::new(),
-            last_page: Cell::new(1),
-            changed: RefCell::new(None),
-            failed: RefCell::new(None),
-        });
-        this.build();
-        this
-    }
-
-    fn build(self: &Rc<Self>) {
-        let thumbs = Thumbs::new(self);
-        self.sidebar.set_child(Some(&thumbs.widget));
-        let _ = self.thumbs.set(thumbs);
-
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        body.append(&self.sidebar);
-        body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        body.append(&self.scroller);
-        self.widget.append(&self.find_ui.bar);
-        self.widget.append(&body);
-        self.widget.set_hexpand(true);
-        self.widget.set_vexpand(true);
-        self.factory();
-        self.fill();
-        self.connect_find();
-
-        // The pages are made to fit the window, now and whenever it changes size.
-        let weak = Rc::downgrade(self);
-        self.scroller
-            .hadjustment()
-            .connect_page_size_notify(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.refit();
-                }
-            });
-        let weak = Rc::downgrade(self);
-        self.scroller.vadjustment().connect_value_changed(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.page_moved();
-            }
-        });
-    }
-
-    /// Calls `run` whenever the page showing or the saved state changes.
-    pub fn connect_changed(&self, run: impl Fn() + 'static) {
-        *self.changed.borrow_mut() = Some(Rc::new(run));
-    }
-
-    /// Calls `run` with the reason when a change to the pages could not be made.
-    pub fn connect_failed(&self, run: impl Fn(String) + 'static) {
-        *self.failed.borrow_mut() = Some(Rc::new(run));
-    }
-
-    pub(crate) fn fail(&self, reason: String) {
-        let run = self.failed.borrow().clone();
-        if let Some(run) = run {
-            run(reason);
-        }
-    }
-
-    pub(crate) fn notify(&self) {
-        let run = self.changed.borrow().clone();
-        if let Some(run) = run {
-            run();
-        }
-    }
-
-    fn page_moved(&self) {
-        let page = self.current_page();
-        if page != self.last_page.get() {
-            self.last_page.set(page);
-            if let Some(thumbs) = self.thumbs.get() {
-                thumbs.select(page);
-            }
-            self.notify();
+            strip: Strip::default(),
+            find: None,
+            selection: None,
+            press: None,
+            actions: false,
+            note_mode: false,
+            note: None,
+            go: None,
+            turn: 0.0,
+            anchor: None,
+            current: 1,
         }
     }
 
     pub fn pages(&self) -> i32 {
-        self.document.borrow().n_pages()
+        self.document.pages()
     }
 
     /// The page at the top of the window, from 1.
     pub fn current_page(&self) -> i32 {
-        let adjustment = self.scroller.vadjustment();
-        // The page under a line a third of the way down the window, where pages are drawn.
-        let line = adjustment.page_size() / 3.0;
-        let under = self.slots.borrow().values().find_map(|slot| {
-            let b = slot.overlay.compute_bounds(&self.list)?;
-            let (top, bottom) = (
-                f64::from(b.y()) - 12.0,
-                f64::from(b.y() + b.height()) + 12.0,
-            );
-            (slot.index.get() >= 0 && top <= line && line < bottom).then(|| slot.index.get() + 1)
+        self.current
+    }
+
+    pub fn zoom_in(&mut self) {
+        self.zoom = (self.zoom * 1.25).clamp(MIN, MAX);
+    }
+
+    pub fn zoom_out(&mut self) {
+        self.zoom = (self.zoom * 0.8).clamp(MIN, MAX);
+    }
+
+    pub fn reset_zoom(&mut self) {
+        self.zoom = 1.0;
+    }
+
+    pub fn scroll_pages(&mut self, pages: f32) {
+        self.turn = pages;
+    }
+
+    pub fn goto(&mut self, page: i32) {
+        let page = page.clamp(0, self.pages() - 1);
+        self.current = page + 1;
+        self.go = Some((page, 0.0, GAP));
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    /// Leaves the note being written or the find bar. `false` when there was neither.
+    pub fn leave(&mut self) -> bool {
+        self.note.take().is_some() || self.find.take().is_some()
+    }
+
+    pub fn note_mode(&self) -> bool {
+        self.note_mode
+    }
+
+    /// While on, a click on a page asks for a note to put there.
+    pub fn set_note_mode(&mut self, on: bool) {
+        self.note_mode = on;
+        self.note = None;
+        if on {
+            self.clear_selection();
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.actions = false;
+    }
+
+    pub fn copy(&self, ctx: &ui::Context) {
+        if let Some(selection) = &self.selection {
+            ctx.copy_text(selection.text.trim_end().to_string());
+        }
+    }
+
+    /// Marks up the selected text.
+    pub fn mark(&mut self, kind: Markup) {
+        let Some(selection) = self.selection.take() else {
+            return;
+        };
+        self.actions = false;
+        if self.document.mark(&selection, kind) {
+            self.redraw(selection.page);
+        }
+    }
+
+    fn redraw(&mut self, page: i32) {
+        self.drawn.remove(&page);
+        self.strip.forget(page);
+    }
+
+    pub fn undo(&mut self) {
+        match self.document.undo() {
+            Undone::Page(page) => self.redraw(page),
+            Undone::Pages => self.pages_changed(),
+            Undone::Nothing => {}
+        }
+    }
+
+    /// The document is another one (its pages changed, or it was read again).
+    pub fn pages_changed(&mut self) {
+        self.drawn.clear();
+        self.strip.clear();
+        self.clear_selection();
+        self.note = None;
+        self.anchor = None;
+        self.current = self.current.clamp(1, self.pages().max(1));
+        if let Some(find) = &mut self.find {
+            find.looked.clear();
+        }
+    }
+
+    /// Changes the pages: what is said when it cannot be done.
+    pub fn change_pages(&mut self, page: i32, action: PageAction) -> Result<(), String> {
+        let at = page.clamp(0, self.pages() - 1) as usize;
+        let (op, then) = match action {
+            PageAction::Left => (
+                Op::Rotate {
+                    page: at,
+                    quarter_turns: -1,
+                },
+                at,
+            ),
+            PageAction::Right => (
+                Op::Rotate {
+                    page: at,
+                    quarter_turns: 1,
+                },
+                at,
+            ),
+            PageAction::Delete => (
+                Op::Delete { page: at },
+                at.min((self.pages() as usize).saturating_sub(2)),
+            ),
+            PageAction::Move(from) if from as usize != at => (
+                Op::Move {
+                    from: from.max(0) as usize,
+                    to: at,
+                },
+                at,
+            ),
+            PageAction::Move(_) | PageAction::Insert => return Ok(()),
+        };
+        self.document.apply(&op)?;
+        self.pages_changed();
+        self.goto(then as i32);
+        Ok(())
+    }
+
+    /// Puts the pages of another PDF after the page in view.
+    pub fn insert(&mut self, other: Vec<u8>) -> Result<(), String> {
+        let at = self.current as usize;
+        self.document.apply(&Op::Insert { at, other })?;
+        self.pages_changed();
+        self.goto(at as i32);
+        Ok(())
+    }
+
+    // ----- searching -------------------------------------------------------------------------
+
+    /// Opens the bar, with the selected words in it when a few are selected.
+    pub fn show_find(&mut self) {
+        let picked = self
+            .selection
+            .as_ref()
+            .map(|s| s.text.trim().to_string())
+            .filter(|t| !t.is_empty() && t.chars().count() <= 60 && !t.contains('\n'));
+        let start = self.current - 1;
+        let find = self.find.get_or_insert_with(|| Find {
+            query: String::new(),
+            looked: String::new(),
+            hits: Vec::new(),
+            cursor: Cursor::new(0),
+            next: 0,
+            start,
+            jumped: false,
+            focus: true,
         });
-        if let Some(page) = under {
-            return page.clamp(1, self.pages());
+        find.focus = true;
+        if let Some(text) = picked {
+            find.query = text;
         }
-        // Rows not drawn yet: guess from how far down the document the window is.
-        let (value, upper) = (adjustment.value(), adjustment.upper());
-        if upper <= 0.0 {
-            return 1;
+    }
+
+    /// Goes to the next result, or the one before.
+    pub fn step_result(&mut self, forward: bool) {
+        let Some(find) = &mut self.find else { return };
+        let at = if forward {
+            find.cursor.forward()
+        } else {
+            find.cursor.back()
+        };
+        if let Some(at) = at {
+            self.reveal(at);
         }
-        let ratio = (value + adjustment.page_size() / 3.0) / upper;
-        ((ratio * f64::from(self.pages())).floor() as i32 + 1).clamp(1, self.pages())
     }
 
-    pub fn toggle_sidebar(&self) {
-        self.sidebar.set_reveal_child(!self.sidebar.reveals_child());
+    fn reveal(&mut self, at: usize) {
+        if let Some((page, area)) = self.find.as_ref().and_then(|f| f.hits.get(at)) {
+            self.go = Some((*page, area.y1, 90.0));
+        }
     }
 
-    fn fill(&self) {
-        let pages: Vec<String> = (0..self.pages()).map(|i| i.to_string()).collect();
-        let refs: Vec<&str> = pages.iter().map(String::as_str).collect();
-        let model = gtk::NoSelection::new(Some(gtk::StringList::new(&refs)));
-        self.list.set_model(Some(&model));
-    }
-
-    /// Fits the pages to the window if its width changed enough to show.
-    fn refit(&self) {
-        let viewport = self.scroller.hadjustment().page_size();
-        if viewport < 1.0 {
+    /// Searches a few more pages of the document each frame.
+    fn search(&mut self, ctx: &ui::Context) {
+        let pages = self.pages();
+        let here = self.current - 1;
+        let Some(find) = &mut self.find else { return };
+        if find.looked != find.query {
+            find.looked = find.query.clone();
+            find.hits.clear();
+            find.cursor = Cursor::new(0);
+            find.next = 0;
+            find.start = here;
+            find.jumped = false;
+        }
+        if find.looked.is_empty() || find.next >= pages {
             return;
         }
-        let base = (viewport - 2.0 * MARGIN)
+        let end = (find.next + CHUNK).min(pages);
+        for page in find.next..end {
+            let found = self.document.find(page, &find.looked);
+            find.hits.extend(found.into_iter().map(|area| (page, area)));
+        }
+        find.next = end;
+        find.cursor.grow(find.hits.len());
+        let at: Vec<i32> = find.hits.iter().map(|h| h.0).collect();
+        // The first result shown is one at or after where the person was.
+        let ready = at.iter().any(|p| *p >= find.start) || end >= pages;
+        let target = (!find.jumped && ready)
+            .then(|| first_from(&at, find.start))
+            .flatten();
+        if end < pages {
+            ctx.request_repaint();
+        }
+        if let Some(target) = target {
+            find.cursor.set(target);
+            find.jumped = true;
+            self.reveal(target);
+        }
+    }
+
+    /// "3 of 12", or what there is to say instead.
+    fn count(&self) -> String {
+        let Some(find) = &self.find else {
+            return String::new();
+        };
+        let going = if find.next < self.pages() && !find.looked.is_empty() {
+            "…"
+        } else {
+            ""
+        };
+        match (find.cursor.len(), find.cursor.at()) {
+            (0, _) if !going.is_empty() || find.looked.is_empty() => String::new(),
+            (0, _) => tr("No results").to_string(),
+            (len, Some(at)) => format!("{} {} {len}{going}", at + 1, tr("of")),
+            (len, None) => format!("{len}{going}"),
+        }
+    }
+
+    fn find_bar(&mut self, ui: &mut Ui, look: &Look) {
+        let count = self.count();
+        let Some(find) = &mut self.find else { return };
+        let mut step = None;
+        let mut close = false;
+        ui::Frame::NONE
+            .inner_margin(ui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui(vec2(look.size(280.0), 36.0), |ui| {
+                        let name = tr("Find in document");
+                        let field = forms::field(ui, look, &mut find.query, name, 1);
+                        if std::mem::take(&mut find.focus) {
+                            field.request_focus();
+                        }
+                        if forms::enter(ui, &field) {
+                            let back = ui.input(|i| i.modifiers.shift);
+                            step = Some(!back);
+                            field.request_focus();
+                        }
+                    });
+                    if widgets::icon_button(ui, look, "arrow-up", tr("Previous result")).clicked() {
+                        step = Some(false);
+                    }
+                    if widgets::icon_button(ui, look, "arrow-down", tr("Next result")).clicked() {
+                        step = Some(true);
+                    }
+                    ui.label(ui::RichText::new(count).color(look.quiet()));
+                    ui.with_layout(ui::Layout::right_to_left(ui::Align::Center), |ui| {
+                        if widgets::icon_button(ui, look, "close", tr("Close search")).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if let Some(forward) = step {
+            self.step_result(forward);
+        }
+        if close {
+            self.find = None;
+        }
+    }
+
+    // ----- the window ------------------------------------------------------------------------
+
+    pub fn show(&mut self, ui: &mut Ui, look: &Look) -> Option<(i32, PageAction)> {
+        self.search(ui.ctx());
+        self.find_bar(ui, look);
+        let full = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(
+            full,
+            CornerRadius::ZERO,
+            look.color(look.palette.surface_sunken),
+        );
+        let mut asked = None;
+        let mut pages = full;
+        if self.sidebar {
+            let side = Rect::from_min_size(full.min, vec2(STRIP, full.height()));
+            pages.min.x = side.right() + 1.0;
+            let mut ui = ui.new_child(ui::UiBuilder::new().id_salt("strip").max_rect(side));
+            let used = self
+                .strip
+                .show(&mut ui, look, &self.document, self.current - 1);
+            if let Some(page) = used.go {
+                self.goto(page);
+            }
+            asked = used.action;
+            ui.painter().vline(
+                side.right(),
+                side.y_range(),
+                Stroke::new(1.0, look.color(look.palette.border_subtle)),
+            );
+        }
+        let mut ui = ui.new_child(ui::UiBuilder::new().id_salt("pages").max_rect(pages));
+        self.column(&mut ui, look);
+        asked
+    }
+
+    fn column(&mut self, ui: &mut Ui, look: &Look) {
+        let area = ui.available_rect_before_wrap();
+        let fit = (area.width() - 2.0 * MARGIN)
             .clamp(*FIT.start(), *FIT.end())
             .round();
-        if (base - self.base.get()).abs() < 4.0 {
-            return;
+        let width = (fit * self.zoom).round();
+        let count = self.pages();
+        let mut tops = Vec::with_capacity(count as usize + 1);
+        let mut heights = Vec::with_capacity(count as usize);
+        let mut y = 0.0_f32;
+        for page in 0..count {
+            let (pw, ph) = self.document.size(page);
+            let height = page_shape(pw, ph, width as i32)
+                .map_or_else(|| (width * 4.0 / 3.0).round(), |(_, h)| h as f32);
+            tops.push(y + GAP);
+            heights.push(height);
+            y += height + 2.0 * GAP;
         }
-        self.base.set(base);
-        self.relayout();
-    }
-
-    /// Lays every page out again, keeping the place in the document.
-    fn relayout(&self) {
-        // The position as a share of the document's length.
-        let adjustment = self.scroller.vadjustment();
-        let share = if adjustment.upper() > 0.0 {
-            adjustment.value() / adjustment.upper()
-        } else {
-            0.0
+        let scale = |page: i32| {
+            let points = self.document.size(page).0 as f32;
+            if points > 0.0 {
+                width / points
+            } else {
+                1.0
+            }
         };
-        self.dismiss_popover();
-        self.fill();
-        let scroller = self.scroller.clone();
-        glib::idle_add_local_once(move || {
-            let adjustment = scroller.vadjustment();
-            adjustment.set_value(share * adjustment.upper());
-        });
-    }
 
-    fn width(&self) -> i32 {
-        (self.base.get() * self.zoom.get()).round() as i32
-    }
+        let mut offset = None;
+        if let Some((page, down, lead)) = self.go.take() {
+            let page = page.clamp(0, count - 1);
+            offset = Some(tops[page as usize] + down as f32 * scale(page) - lead);
+        } else if let Some(anchor) = self.anchor.filter(|a| (a.width - width).abs() > 0.5) {
+            // The pages are another size: stay on the same spot of the same page.
+            let page = anchor.page.clamp(0, count - 1) as usize;
+            offset = Some(tops[page] + anchor.down * heights[page]);
+        }
+        let turn = std::mem::take(&mut self.turn);
+        if turn != 0.0 {
+            ui.scroll_with_delta(vec2(0.0, -turn * area.height() * 0.9));
+        }
 
-    fn new_slot(self: &Rc<Self>) -> Rc<Slot> {
-        let picture = gtk::Picture::new();
-        picture.add_css_class("vista-page");
-        picture.set_can_shrink(false);
-        picture.set_content_fit(gtk::ContentFit::Fill);
-        let index = Rc::new(Cell::new(-1));
-        let marks = gtk::DrawingArea::new();
-        let weak = Rc::downgrade(self);
-        let drawn = index.clone();
-        marks.set_draw_func(move |_, cr, w, h| {
-            if let Some(this) = weak.upgrade() {
-                this.paint_marks(drawn.get(), cr, w, h);
+        let mut scroll = ui::ScrollArea::both()
+            .id_salt("vista-pages")
+            .auto_shrink(false);
+        if let Some(offset) = offset {
+            scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+        }
+        let mut shown = Vec::new();
+        let mut rects = HashMap::new();
+        scroll.show_viewport(ui, |ui, viewport| {
+            if turn != 0.0 {
+                ui.scroll_with_delta(vec2(0.0, -turn * viewport.height() * 0.9));
             }
-        });
-        let overlay = gtk::Overlay::new();
-        overlay.add_css_class("vista-slot");
-        overlay.set_halign(gtk::Align::Center);
-        overlay.set_child(Some(&picture));
-        overlay.add_overlay(&marks);
-        let slot = Rc::new(Slot {
-            overlay,
-            picture,
-            marks,
-            index,
-            points: Cell::new((0.0, 0.0)),
-        });
-        self.attach_gestures(&slot);
-        slot
-    }
-
-    fn slot_of(&self, item: &gtk::ListItem) -> Option<Rc<Slot>> {
-        let overlay = item.child().and_downcast::<gtk::Overlay>()?;
-        self.slots.borrow().get(&overlay).cloned()
-    }
-
-    fn factory(self: &Rc<Self>) {
-        let factory = gtk::SignalListItemFactory::new();
-        let weak = Rc::downgrade(self);
-        factory.connect_setup(move |_, item| {
-            let (Some(this), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>())
-            else {
-                return;
-            };
-            let slot = this.new_slot();
-            // Pages are not for focusing or selecting: a row that took the focus would be
-            // scrolled to whenever the focus came back (after a pop-up closed, say).
-            item.set_focusable(false);
-            item.set_selectable(false);
-            item.set_activatable(false);
-            item.set_child(Some(&slot.overlay));
-            this.slots.borrow_mut().insert(slot.overlay.clone(), slot);
-        });
-        let weak = Rc::downgrade(self);
-        factory.connect_bind(move |_, item| {
-            let (Some(this), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>())
-            else {
-                return;
-            };
-            let (Some(slot), Some(index)) = (
-                this.slot_of(item),
-                item.item()
-                    .and_downcast::<gtk::StringObject>()
-                    .and_then(|s| s.string().parse::<i32>().ok()),
-            ) else {
-                return;
-            };
-            slot.index.set(index);
-            this.load_slot(&slot);
-        });
-        let weak = Rc::downgrade(self);
-        factory.connect_unbind(move |_, item| {
-            let (Some(this), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>())
-            else {
-                return;
-            };
-            if let Some(slot) = this.slot_of(item) {
-                slot.index.set(-1);
-                slot.picture.set_paintable(None::<&gdk::Paintable>);
-                this.dismiss_popover();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        factory.connect_teardown(move |_, item| {
-            if let (Some(this), Some(overlay)) = (
-                weak.upgrade(),
-                item.downcast_ref::<gtk::ListItem>()
-                    .and_then(|i| i.child())
-                    .and_downcast::<gtk::Overlay>(),
-            ) {
-                this.slots.borrow_mut().remove(&overlay);
-            }
-        });
-        self.list.set_factory(Some(&factory));
-    }
-
-    /// Sizes a row for its page and draws the page once the row is on screen.
-    fn load_slot(self: &Rc<Self>, slot: &Rc<Slot>) {
-        let index = slot.index.get();
-        let width = self.width();
-        let Some(page) = self.document.borrow().page(index) else {
-            return;
-        };
-        let size = page.size();
-        slot.points.set(size);
-        let Some((w, h)) = page_shape(size.0, size.1, width) else {
-            slot.picture.set_size_request(width, width * 4 / 3);
-            return;
-        };
-        slot.picture.set_size_request(w, h);
-        slot.marks.queue_draw();
-        let scale = slot.picture.scale_factor().max(1);
-        if let Some(texture) = self.cache.borrow().get(&(index, w * scale)) {
-            slot.picture.set_paintable(Some(texture));
-            return;
-        }
-        // Drawn after the row is on screen, so scrolling stays smooth.
-        let (weak, slot) = (Rc::downgrade(self), slot.clone());
-        glib::idle_add_local_once(move || {
-            let Some(this) = weak.upgrade() else { return };
-            // The row may have been given to another page, or the zoom may have changed.
-            if slot.index.get() != index || slot.picture.width_request() != w {
-                return;
-            }
-            if let Some(texture) = this.draw(index, w, scale) {
-                slot.picture.set_paintable(Some(&texture));
-            }
-        });
-    }
-
-    fn draw(&self, index: i32, width: i32, scale: i32) -> Option<gdk::Texture> {
-        let page = self.document.borrow().page(index)?;
-        let texture = render(&page, width * scale)?;
-        let mut cache = self.cache.borrow_mut();
-        if cache.len() >= 16 {
-            cache.clear();
-        }
-        cache.insert((index, width * scale), texture.clone());
-        Some(texture)
-    }
-
-    /// A page as a picture `width` pixels wide, for the strip beside the pages.
-    pub fn thumbnail(&self, index: i32, width: i32) -> Option<gdk::Texture> {
-        render(&self.document.borrow().page(index)?, width)
-    }
-
-    /// The size a page takes in the strip at `width`.
-    pub fn thumbnail_shape(&self, index: i32, width: i32) -> Option<(i32, i32)> {
-        let (pw, ph) = self.document.borrow().page(index)?.size();
-        page_shape(pw, ph, width)
-    }
-
-    /// Draws a page again (after it was marked up) if it is on screen.
-    pub(crate) fn refresh_page(self: &Rc<Self>, index: i32) {
-        self.cache
-            .borrow_mut()
-            .retain(|(page, _), _| *page != index);
-        let slots: Vec<Rc<Slot>> = self.slots.borrow().values().cloned().collect();
-        for slot in slots.iter().filter(|s| s.index.get() == index) {
-            self.load_slot(slot);
-        }
-        if let Some(thumbs) = self.thumbs.get() {
-            thumbs.refresh(index);
-        }
-    }
-
-    /// Asks every page on screen to paint its marks again.
-    pub(crate) fn redraw_marks(&self) {
-        for slot in self.slots.borrow().values() {
-            slot.marks.queue_draw();
-        }
-    }
-
-    // ----- zoom and scrolling --------------------------------------------------------------
-
-    pub fn zoom_in(&self) {
-        self.set_zoom(self.zoom.get() * 1.25);
-    }
-
-    pub fn zoom_out(&self) {
-        self.set_zoom(self.zoom.get() * 0.8);
-    }
-
-    pub fn reset_zoom(&self) {
-        self.set_zoom(1.0);
-    }
-
-    fn set_zoom(&self, zoom: f64) {
-        let zoom = zoom.clamp(MIN, MAX);
-        if (zoom - self.zoom.get()).abs() < 1e-6 {
-            return;
-        }
-        self.zoom.set(zoom);
-        self.relayout();
-    }
-
-    pub fn scroll_pages(&self, pages: f64) {
-        let adjustment = self.scroller.vadjustment();
-        adjustment.set_value(adjustment.value() + pages * adjustment.page_size() * 0.9);
-    }
-
-    /// Scrolls to `y` points down `page` (from 0), leaving `lead` pixels above it. Rows are made
-    /// as they are needed, so the row is asked for first and found a moment later.
-    pub fn goto(self: &Rc<Self>, page: i32, y: f64, lead: f64) {
-        let page = page.clamp(0, self.pages() - 1);
-        self.list
-            .scroll_to(page as u32, gtk::ListScrollFlags::NONE, None);
-        self.settle(page, y, lead, 0);
-    }
-
-    fn settle(self: &Rc<Self>, page: i32, y: f64, lead: f64, tries: u32) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(25), move || {
-            let Some(this) = weak.upgrade() else { return };
-            let slot = this
-                .slots
-                .borrow()
-                .values()
-                .find(|s| s.index.get() == page)
-                .cloned();
-            // Where the page is in the window (the list is drawn relative to what is in view).
-            let bounds = slot
-                .as_ref()
-                .and_then(|s| s.overlay.compute_bounds(&this.list));
-            match (slot, bounds) {
-                (Some(slot), Some(bounds)) => {
-                    let adjustment = this.scroller.vadjustment();
-                    let off = f64::from(bounds.y()) + y * slot.scale() - lead;
-                    // The rows not yet measured are guessed at: go again until it holds still.
-                    let target = (adjustment.value() + off).clamp(0.0, adjustment.upper());
-                    if (target - adjustment.value()).abs() > 1.5 {
-                        adjustment.set_value(target);
-                        if tries < 30 {
-                            this.settle(page, y, lead, tries + 1);
-                        }
-                    } else {
-                        this.page_moved();
-                    }
+            let wide = (width + 2.0 * MARGIN).max(ui.available_width());
+            let (content, _) = ui.allocate_exact_size(vec2(wide, y), Sense::hover());
+            let left = content.left() + ((wide - width) / 2.0).max(0.0);
+            for page in 0..count {
+                let (top, height) = (tops[page as usize], heights[page as usize]);
+                if top + height < viewport.min.y || top > viewport.max.y {
+                    continue;
                 }
-                _ if tries < 20 => this.settle(page, y, lead, tries + 1),
-                _ => {}
+                let rect =
+                    Rect::from_min_size(pos2(left, content.top() + top), vec2(width, height));
+                shown.push(page);
+                rects.insert(page, rect);
+                self.page(ui, look, page, rect, width);
             }
+            // The page under a line a third of the way down the window.
+            let line = viewport.min.y + viewport.height() / 3.0;
+            let under = tops.iter().rposition(|top| *top - GAP <= line).unwrap_or(0) as i32;
+            let first = tops
+                .iter()
+                .zip(&heights)
+                .position(|(top, height)| top + height > viewport.min.y)
+                .unwrap_or(0);
+            self.current = under + 1;
+            self.anchor = Some(Anchor {
+                page: first as i32,
+                down: (viewport.min.y - tops[first]) / heights[first].max(1.0),
+                width,
+            });
         });
+        self.draw_next(ui.ctx(), &shown, width);
+        self.popups(ui, look, &rects, width);
     }
 
-    // ----- what is drawn over a page --------------------------------------------------------
+    /// Draws the page most worth drawing and gives back the pictures of the pages far away.
+    fn draw_next(&mut self, ctx: &ui::Context, shown: &[i32], width: f32) {
+        self.drawn.retain(|page, _| lazy::keep(*page, shown));
+        let pixels = (width * ctx.pixels_per_point()).round() as i32;
+        let stale: Vec<i32> = (0..self.pages())
+            .filter(|p| self.drawn.get(p).is_none_or(|(w, _)| *w != pixels))
+            .collect();
+        let Some(page) = lazy::next(shown, &stale) else {
+            return;
+        };
+        let Some(bitmap) = self.document.render(page, pixels) else {
+            return;
+        };
+        let image =
+            ui::ColorImage::from_rgba_premultiplied([bitmap.width, bitmap.height], &bitmap.rgba);
+        let texture = ctx.load_texture("vista-page", image, ui::TextureOptions::LINEAR);
+        self.drawn.insert(page, (pixels, texture));
+        ctx.request_repaint();
+    }
 
-    fn paint_marks(&self, index: i32, cr: &cairo::Context, _w: i32, _h: i32) {
-        if index < 0 {
-            return;
-        }
-        let Some(slot) = self
-            .slots
-            .borrow()
-            .values()
-            .find(|s| s.index.get() == index)
-            .cloned()
-        else {
-            return;
-        };
-        let scale = slot.scale();
-        let fill = |r: &Rect, (red, green, blue, alpha): (f64, f64, f64, f64)| {
-            cr.set_source_rgba(red, green, blue, alpha);
-            cr.rectangle(
-                r.x1 * scale,
-                r.y1 * scale,
-                r.width() * scale,
-                r.height() * scale,
+    /// One page: its picture, what was found and selected on it, and the pointer.
+    fn page(&mut self, ui: &mut Ui, look: &Look, page: i32, rect: Rect, width: f32) {
+        let painter = ui.painter();
+        painter.add(
+            ui::Shadow {
+                offset: [0, 1],
+                blur: 6,
+                spread: 0,
+                color: Color32::from_black_alpha(50),
+            }
+            .as_shape(rect, CornerRadius::same(2)),
+        );
+        painter.rect_filled(rect, CornerRadius::same(2), Color32::WHITE);
+        if let Some((_, texture)) = self.drawn.get(&page) {
+            painter.image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
             );
-            let _ = cr.fill();
+        }
+        let points = self.document.size(page).0 as f32;
+        let scale = if points > 0.0 { width / points } else { 1.0 };
+        let on_screen = |a: &Area| {
+            Rect::from_min_max(
+                rect.min + vec2(a.x1 as f32, a.y1 as f32) * scale,
+                rect.min + vec2(a.x2 as f32, a.y2 as f32) * scale,
+            )
         };
-        {
-            let find = self.find.borrow();
-            let current = find.current();
-            for (at, hit) in find
+        if let Some(find) = &self.find {
+            let current = find.cursor.at();
+            for (at, (_, area)) in find
                 .hits
                 .iter()
                 .enumerate()
-                .filter(|(_, h)| h.page == index)
+                .filter(|(_, (p, _))| *p == page)
             {
                 let colour = if Some(at) == current {
-                    (1.0, 0.55, 0.0, 0.55)
+                    Color32::from_rgba_unmultiplied(255, 140, 0, 140)
                 } else {
-                    (1.0, 0.85, 0.0, 0.4)
+                    Color32::from_rgba_unmultiplied(255, 217, 0, 102)
                 };
-                fill(&hit.rect, colour);
+                painter.rect_filled(on_screen(area), CornerRadius::ZERO, colour);
             }
         }
-        if let Some(selection) = self.selection.borrow().as_ref().filter(|s| s.page == index) {
+        if let Some(selection) = self.selection.as_ref().filter(|s| s.page == page) {
             for line in &selection.lines {
-                fill(line, (0.15, 0.45, 0.95, 0.3));
+                painter.rect_filled(
+                    on_screen(line),
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(38, 115, 242, 76),
+                );
             }
         }
-    }
-
-    // ----- saving ---------------------------------------------------------------------------
-
-    pub fn is_modified(&self) -> bool {
-        !self.log.borrow().is_empty() || !self.snapshots.borrow().is_empty()
-    }
-
-    pub fn can_undo(&self) -> bool {
-        self.is_modified()
-    }
-
-    /// The changes are written somewhere else, or thrown away: nothing is left to save here.
-    pub fn forget_changes(&self) {
-        self.log.borrow_mut().clear();
-        self.snapshots.borrow_mut().clear();
-        self.notify();
-    }
-
-    /// Takes back the last mark or note, or else the last change of pages.
-    pub fn undo(self: &Rc<Self>) {
-        let last = self.log.borrow_mut().pop();
-        if let Some((index, annot)) = last {
-            if let Some(page) = self.document.borrow().page(index) {
-                page.remove_annot(&annot);
-            }
-            self.refresh_page(index);
-            self.notify();
-            return;
+        if self.note.as_ref().is_some_and(|n| n.page == page) {
+            let at = self.note.as_ref().map_or((0.0, 0.0), |n| n.at);
+            painter.rect_stroke(
+                Rect::from_min_size(
+                    rect.min + vec2(at.0 as f32, at.1 as f32) * scale,
+                    vec2(20.0, 20.0) * scale,
+                ),
+                CornerRadius::same(3),
+                Stroke::new(2.0, look.color(look.palette.accent_default)),
+                StrokeKind::Inside,
+            );
         }
-        let bytes = self.snapshots.borrow_mut().pop();
-        if let Some(bytes) = bytes {
-            if let Ok(document) = document_from(bytes) {
-                self.replace_document(document);
-            }
-            self.notify();
+        self.pointer(ui, page, rect, scale);
+    }
+
+    fn pointer(&mut self, ui: &mut Ui, page: i32, rect: Rect, scale: f32) {
+        let response = ui.interact(
+            rect,
+            Id::unique(("vista-page", page)),
+            Sense::click_and_drag(),
+        );
+        let name = format!("{} {}", tr("Page"), page + 1);
+        response.widget_info(|| ui::WidgetInfo::labeled(ui::Role::Image, true, &name));
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(if self.note_mode {
+                ui::CursorIcon::Crosshair
+            } else {
+                ui::CursorIcon::Text
+            });
         }
-    }
-
-    /// Writes the document, with what was added, to `path`.
-    pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        markup::save(&self.document.borrow(), path)
-    }
-
-    /// Reads the document again from `path` after it was saved there, so that what is on screen
-    /// is the file as it is now.
-    pub fn reload(self: &Rc<Self>, path: &Path) -> bool {
-        let uri = gio::File::for_path(path).uri();
-        let Ok(document) = poppler::Document::from_file(&uri, None) else {
-            return false;
+        let to_page = |at: Pos2| {
+            let p = (at - rect.min) / scale;
+            (f64::from(p.x), f64::from(p.y))
         };
-        if document.n_pages() < 1 {
-            return false;
+        if !self.note_mode {
+            if response.drag_started() {
+                self.press = ui
+                    .input(|i| i.pointer.press_origin())
+                    .map(|p| (page, to_page(p)));
+                self.actions = false;
+            }
+            if let (Some((from_page, from)), Some(at)) =
+                (self.press, response.interact_pointer_pos())
+            {
+                if from_page == page && (response.dragged() || response.drag_stopped()) {
+                    self.selection = self
+                        .document
+                        .select(page, from, to_page(at), Grain::Letters);
+                }
+            }
+            if response.drag_stopped() {
+                self.press = None;
+                self.actions = self.selection.is_some();
+            }
         }
-        self.log.borrow_mut().clear();
-        self.snapshots.borrow_mut().clear();
-        self.replace_document(document);
-        self.notify();
-        true
-    }
-
-    /// Shows another document in place of this one, keeping the place in it as well as can be.
-    pub(crate) fn replace_document(self: &Rc<Self>, document: poppler::Document) {
-        let pages = document.n_pages();
-        *self.document.borrow_mut() = document;
-        self.log.borrow_mut().clear();
-        self.cache.borrow_mut().clear();
-        *self.selection.borrow_mut() = None;
-        // Which page is in view has to be told again once the new pages are in place.
-        self.last_page.set(0);
-        self.dismiss_popover();
-        // Results found in the old pages mean nothing in the new ones.
-        self.search(&self.find_ui.entry.text());
-        if let Some(thumbs) = self.thumbs.get() {
-            thumbs.reset(pages);
+        if let Some(at) = response
+            .interact_pointer_pos()
+            .filter(|_| response.clicked())
+        {
+            let here = to_page(at);
+            if self.note_mode {
+                self.note = Some(Note {
+                    page,
+                    at: here,
+                    text: String::new(),
+                    focus: true,
+                });
+            } else if response.triple_clicked() || response.double_clicked() {
+                let grain = if response.triple_clicked() {
+                    Grain::Line
+                } else {
+                    Grain::Word
+                };
+                let after = (here.0 + 1.0, here.1 + 1.0);
+                self.selection = self.document.select(page, here, after, grain);
+                self.actions = self.selection.is_some();
+            } else {
+                self.clear_selection();
+            }
         }
-        self.relayout();
+        if let Some(at) = response.hover_pos() {
+            if let Some(words) = self.document.note_at(page, to_page(at)) {
+                response.on_hover_text_at_pointer(words);
+            }
+        }
+    }
+
+    /// The buttons under a selection and the little window for a note.
+    fn popups(&mut self, ui: &Ui, look: &Look, rects: &HashMap<i32, Rect>, width: f32) {
+        let place = |document: &Document, page: i32, x: f64, y: f64| {
+            let rect = rects.get(&page)?;
+            let points = document.size(page).0 as f32;
+            let scale = if points > 0.0 { width / points } else { 1.0 };
+            Some(rect.min + vec2(x as f32, y as f32) * scale)
+        };
+        let under = self
+            .selection
+            .as_ref()
+            .filter(|_| self.actions)
+            .and_then(|s| {
+                let line = s.lines.last()?;
+                place(&self.document, s.page, line.x1, line.y2)
+            });
+        if let Some(at) = under {
+            let mut picked = None;
+            popup(ui, "vista-selection", at + vec2(0.0, 4.0), |ui| {
+                ui.horizontal(|ui| {
+                    for (label, kind) in [
+                        ("Copy", None),
+                        ("Highlight", Some(Markup::Highlight)),
+                        ("Underline", Some(Markup::Underline)),
+                        ("Strikethrough", Some(Markup::Strikeout)),
+                    ] {
+                        if choice(ui, look, tr(label), false).clicked() {
+                            picked = Some(kind);
+                        }
+                    }
+                });
+            });
+            match picked {
+                Some(Some(kind)) => self.mark(kind),
+                Some(None) => {
+                    self.copy(ui.ctx());
+                    self.actions = false;
+                }
+                None => {}
+            }
+        }
+        let at = self
+            .note
+            .as_ref()
+            .and_then(|n| place(&self.document, n.page, n.at.0, n.at.1));
+        let (Some(at), Some(note)) = (at, &mut self.note) else {
+            return;
+        };
+        let mut add = false;
+        let mut leave = false;
+        popup(ui, "vista-note", at + vec2(0.0, 24.0), |ui| {
+            ui.set_width(look.size(260.0));
+            let field = forms::field(ui, look, &mut note.text, tr("Note"), 4);
+            if std::mem::take(&mut note.focus) {
+                field.request_focus();
+            }
+            ui.add_space(4.0);
+            ui.with_layout(ui::Layout::right_to_left(ui::Align::Center), |ui| {
+                add = choice(ui, look, tr("Add note"), true).clicked();
+            });
+            leave = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        });
+        if add {
+            let (page, at, words) = (note.page, note.at, note.text.trim().to_string());
+            self.note = None;
+            if !words.is_empty() && self.document.note(page, at, &words) {
+                self.redraw(page);
+                self.note_mode = false;
+            }
+        } else if leave {
+            self.note = None;
+        }
     }
 }
 
-/// A page drawn on white, `width` pixels wide.
-fn render(page: &poppler::Page, width: i32) -> Option<gdk::Texture> {
-    let (pw, ph) = page.size();
-    let (w, h) = page_shape(pw, ph, width)?;
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
-    {
-        let cr = cairo::Context::new(&surface).ok()?;
-        cr.set_source_rgb(1.0, 1.0, 1.0);
-        cr.paint().ok()?;
-        cr.scale(f64::from(w) / pw, f64::from(h) / ph);
-        page.render(&cr);
-    }
-    let stride = surface.stride() as usize;
-    let data = surface.data().ok()?;
-    let bytes = glib::Bytes::from(&*data);
-    Some(
-        gdk::MemoryTexture::new(
-            w,
-            h,
-            gdk::MemoryFormat::B8g8r8a8Premultiplied,
-            &bytes,
-            stride,
-        )
-        .upcast(),
-    )
-}
-
-/// The size of a page of `pw` by `ph` points drawn `width` pixels wide, or `None` when the page
-/// is degenerate or would take too much memory.
-pub fn page_shape(pw: f64, ph: f64, width: i32) -> Option<(i32, i32)> {
-    if !(pw.is_finite() && ph.is_finite()) || pw < 1.0 || ph < 1.0 || width < 1 {
-        return None;
-    }
-    let aspect = ph / pw;
-    if !(1.0 / MAX_ASPECT..=MAX_ASPECT).contains(&aspect) {
-        return None;
-    }
-    let height = (f64::from(width) * aspect).ceil();
-    if height < 1.0 || i64::from(width) * height as i64 > MAX_PIXELS {
-        return None;
-    }
-    Some((width, height as i32))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_letter_page() {
-        assert_eq!(page_shape(612.0, 792.0, 820), Some((820, 1062)));
-    }
-
-    #[test]
-    fn degenerate_pages_are_refused() {
-        assert_eq!(page_shape(0.0, 792.0, 820), None);
-        assert_eq!(page_shape(f64::NAN, 792.0, 820), None);
-        assert_eq!(page_shape(612.0, f64::INFINITY, 820), None);
-        assert_eq!(page_shape(10.0, 5000.0, 820), None);
-        assert_eq!(page_shape(5000.0, 10.0, 820), None);
-        assert_eq!(page_shape(612.0, 792.0, 0), None);
-    }
-
-    #[test]
-    fn a_huge_render_is_refused() {
-        assert_eq!(page_shape(612.0, 792.0, 8000), None);
-    }
+fn popup(ui: &Ui, id: &str, at: Pos2, add: impl FnOnce(&mut Ui)) {
+    ui::Area::new(Id::unique(id))
+        .fixed_pos(at)
+        .order(ui::Order::Foreground)
+        .constrain_to(ui.ctx().content_rect())
+        .show(ui.ctx(), |ui| {
+            ui::Frame::popup(ui.style()).show(ui, add);
+        });
 }

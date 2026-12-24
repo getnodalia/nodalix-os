@@ -4,8 +4,10 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 /// What a start asks for.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Launch {
     /// Where the first shell starts. `None`: the home folder.
     pub working_dir: Option<PathBuf>,
@@ -38,6 +40,38 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+/// What starts the one word a running Terminal is handed another start in. It survives being
+/// passed along as an address, which plain words such as `-e` would not.
+const HANDOVER: &str = "nodalix-launch:";
+
+impl Launch {
+    /// This start, asked from `cwd`, as one word.
+    pub fn encode(&self, cwd: Option<&std::path::Path>) -> String {
+        let mut launch = self.clone();
+        launch.working_dir = match (&launch.working_dir, cwd) {
+            (Some(dir), Some(cwd)) => Some(cwd.join(dir)),
+            (None, cwd) => cwd.map(std::path::Path::to_path_buf),
+            (dir, None) => dir.clone(),
+        };
+        let json = serde_json::to_string(&launch).unwrap_or_default();
+        let hex: String = json.bytes().map(|b| format!("{b:02x}")).collect();
+        format!("{HANDOVER}{hex}")
+    }
+
+    /// The start a word made by [`Launch::encode`] says.
+    pub fn decode(word: &str) -> Option<Launch> {
+        let hex = word.strip_prefix(HANDOVER)?.as_bytes();
+        let bytes = hex
+            .chunks(2)
+            .map(|pair| {
+                let pair = std::str::from_utf8(pair).ok()?;
+                u8::from_str_radix(pair, 16).ok()
+            })
+            .collect::<Option<Vec<u8>>>()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+}
 
 /// Reads the words after the program name. Everything after `-e` or `--` belongs to the command,
 /// so `terminal -e htop -d 5` runs `htop -d 5`.
@@ -140,6 +174,26 @@ mod tests {
             parse(&["--bogus"]),
             Err(ParseError::Unknown("--bogus".into()))
         );
+    }
+
+    #[test]
+    fn a_start_is_handed_over_as_one_word() {
+        let launch = parse(&["-w", "sub", "--title", "ñ t", "--", "ls", "-l", "a b"]).unwrap();
+        let word = launch.encode(Some(std::path::Path::new("/home/a")));
+        assert!(word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ":-".contains(c)));
+        let back = Launch::decode(&word).unwrap();
+        assert_eq!(back.working_dir, Some(PathBuf::from("/home/a/sub")));
+        assert_eq!(back.command, launch.command);
+        assert_eq!(back.title, launch.title);
+        assert_eq!(
+            Launch::decode(&Launch::default().encode(Some(std::path::Path::new("/tmp"))))
+                .and_then(|l| l.working_dir),
+            Some(PathBuf::from("/tmp"))
+        );
+        assert_eq!(Launch::decode("nodalix-launch:zz"), None);
+        assert_eq!(Launch::decode("/some/file"), None);
     }
 
     #[test]

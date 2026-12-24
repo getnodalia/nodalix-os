@@ -1,0 +1,231 @@
+//! The cards that edit one reminder or one list.
+
+use glib::TimeZone;
+use nodalix_base::{dates, format_time};
+use nodalix_nui::calendar::{self, Day};
+use nodalix_nui::dialogs::{heading, sheet};
+use nodalix_nui::forms::{enter, field, foot, row, time, Buttons, NameColor, Outcome};
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{self, Id, Ui};
+use nodalix_nui::widgets;
+use nodalix_pim::date::Date;
+use nodalix_pim::eds::Source;
+use nodalix_pim::event::Repeat;
+use nodalix_pim::task::{Draft, Task};
+
+use crate::i18n::tr;
+
+/// The words at the foot of both cards.
+fn words(accept: &str, delete: bool) -> Buttons<'_> {
+    Buttons {
+        accept,
+        cancel: tr("Cancel"),
+        delete: delete.then(|| tr("Delete")),
+    }
+}
+
+pub enum TaskSheetAnswer {
+    /// The reminder as it was, how it should be and the list it should be in.
+    Save(Task, Draft, String),
+    Delete(Task),
+}
+
+pub struct TaskSheet {
+    turn: u64,
+    task: Task,
+    lists: Vec<Source>,
+    draft: Draft,
+    has_date: bool,
+    day: Day,
+    has_time: bool,
+    minute: u16,
+    time: String,
+    list: String,
+    /// Not drawn yet: the title takes the keyboard when it is.
+    fresh: bool,
+}
+
+impl TaskSheet {
+    pub fn new(turn: u64, task: Task, lists: Vec<Source>, today: Date, zone: &TimeZone) -> Self {
+        let draft = task.draft(zone);
+        let date = draft.due.unwrap_or(today);
+        let minute = draft.due_minute.unwrap_or(9 * 60);
+        Self {
+            turn,
+            has_date: draft.due.is_some(),
+            day: (date.year, date.month, date.day),
+            has_time: draft.due_minute.is_some(),
+            minute,
+            time: format_time(minute),
+            list: task.list.clone(),
+            fresh: true,
+            draft,
+            lists,
+            task,
+        }
+    }
+
+    fn result(&self) -> Draft {
+        let (year, month, day) = self.day;
+        let due = if self.has_date {
+            Date::new(year, month, day)
+        } else {
+            None
+        };
+        Draft {
+            title: self.draft.title.trim().to_string(),
+            due,
+            due_minute: (due.is_some() && self.has_time).then_some(self.minute),
+            ..self.draft.clone()
+        }
+    }
+
+    /// What was decided, and whether to leave.
+    pub fn show(&mut self, ctx: &ui::Context, look: &Look) -> (Option<TaskSheetAnswer>, bool) {
+        let id = Id::unique(("task", self.turn));
+        let mut answer = None;
+        let mut cancelled = false;
+        let left = sheet(ctx, look, id, 440.0, |ui| {
+            heading(ui, look, tr("Reminder"));
+            let title = field(ui, look, &mut self.draft.title, tr("Title"), 1);
+            if std::mem::take(&mut self.fresh) {
+                title.request_focus();
+            }
+            ui.add_space(6.0);
+            field(ui, look, &mut self.draft.notes, tr("Notes"), 3);
+            ui.add_space(8.0);
+            self.when(ui, look);
+            row(ui, look, tr("Flag"), |ui| {
+                widgets::switch(ui, look, &mut self.draft.flagged, tr("Flag"));
+            });
+            self.list_line(ui, look);
+            let ready = !self.draft.title.trim().is_empty();
+            let entered = enter(ui, &title);
+            let pressed = foot(ui, look, words(tr("Save"), true), ready);
+            cancelled = pressed.cancel;
+            if pressed.delete {
+                answer = Some(TaskSheetAnswer::Delete(self.task.clone()));
+            } else if ready && (pressed.accept || entered) {
+                let draft = self.result();
+                answer = Some(TaskSheetAnswer::Save(
+                    self.task.clone(),
+                    draft,
+                    self.list.clone(),
+                ));
+            }
+        });
+        (answer, left || cancelled)
+    }
+
+    fn when(&mut self, ui: &mut Ui, look: &Look) {
+        row(ui, look, tr("On a day"), |ui| {
+            widgets::switch(ui, look, &mut self.has_date, tr("On a day"));
+        });
+        if !self.has_date {
+            return;
+        }
+        let (year, month, day) = self.day;
+        let shown = dates::short_date((year, i32::from(month), i32::from(day)));
+        row(ui, look, tr("Date"), |ui| {
+            calendar::date_button(ui, look, &shown, &mut self.day);
+        });
+        row(ui, look, tr("At a time"), |ui| {
+            widgets::switch(ui, look, &mut self.has_time, tr("At a time"));
+        });
+        if self.has_time {
+            row(ui, look, tr("Time"), |ui| {
+                time(ui, look, &mut self.time, &mut self.minute, tr("Time"));
+            });
+        }
+        let mut choices = vec![
+            (Repeat::Never, tr("Never")),
+            (Repeat::Daily, tr("Every day")),
+            (Repeat::Weekly, tr("Every week")),
+            (Repeat::Monthly, tr("Every month")),
+            (Repeat::Yearly, tr("Every year")),
+        ];
+        if let custom @ Repeat::Custom(_) = &self.task.draft(&TimeZone::utc()).repeat {
+            choices.push((custom.clone(), tr("Custom")));
+        }
+        let shown = choices
+            .iter()
+            .find(|(r, _)| *r == self.draft.repeat)
+            .map_or("", |(_, name)| *name);
+        row(ui, look, tr("Repeats"), |ui| {
+            let combo = ui::ComboBox::from_id_salt("repeat")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (repeat, name) in &choices {
+                        ui.selectable_value(&mut self.draft.repeat, repeat.clone(), *name);
+                    }
+                });
+            ui.ctx()
+                .accesskit_node_builder(combo.response.id, |node| node.set_label(tr("Repeats")));
+        });
+    }
+
+    fn list_line(&mut self, ui: &mut Ui, look: &Look) {
+        let shown = self
+            .lists
+            .iter()
+            .find(|l| l.uid == self.list)
+            .map(|l| l.name.clone())
+            .unwrap_or_default();
+        row(ui, look, tr("List"), |ui| {
+            let combo = ui::ComboBox::from_id_salt("list")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for list in &self.lists {
+                        ui.selectable_value(&mut self.list, list.uid.clone(), &list.name);
+                    }
+                });
+            ui.ctx()
+                .accesskit_node_builder(combo.response.id, |node| node.set_label(tr("List")));
+        });
+    }
+}
+
+pub enum ListSheetAnswer {
+    New(String, String),
+    Edit(Source, String, String),
+}
+
+pub struct ListSheet {
+    turn: u64,
+    /// The list being changed; `None` for a new one.
+    list: Option<Source>,
+    card: NameColor,
+}
+
+impl ListSheet {
+    pub fn new(turn: u64, list: Option<Source>) -> Self {
+        let card = list.as_ref().map_or_else(
+            || NameColor::new("", ""),
+            |l| NameColor::new(&l.name, &l.color),
+        );
+        Self { turn, list, card }
+    }
+
+    pub fn show(&mut self, ctx: &ui::Context, look: &Look) -> (Option<ListSheetAnswer>, bool) {
+        let id = Id::unique(("list", self.turn));
+        let (title, accept) = if self.list.is_some() {
+            (tr("Edit list"), tr("Save"))
+        } else {
+            (tr("New list"), tr("Create"))
+        };
+        match self
+            .card
+            .show(ctx, look, id, title, tr("Name"), words(accept, false))
+        {
+            Outcome::Open => (None, false),
+            Outcome::Left | Outcome::Deleted => (None, true),
+            Outcome::Accepted(name, color) => {
+                let answer = match &self.list {
+                    Some(list) => ListSheetAnswer::Edit(list.clone(), name, color),
+                    None => ListSheetAnswer::New(name, color),
+                };
+                (Some(answer), true)
+            }
+        }
+    }
+}

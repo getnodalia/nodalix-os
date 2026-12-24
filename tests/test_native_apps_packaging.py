@@ -137,6 +137,21 @@ class NativeAppsPackagingTests(unittest.TestCase):
         self.assertIn("Exec=/usr/lib/nodalix/pdf-thumbnail %s %i %o\n", entry)
         self.assertNotIn("papers", package_function("nodalix-archivador"))
 
+    def test_vista_depends_on_what_it_draws_and_plays_with(self):
+        body = package_function("nodalix-vista")
+        depends = body.split("depends=(")[1].split(")")[0].split()
+        for package in ("gdk-pixbuf2", "libheif", "gstreamer", "gst-plugins-base",
+                        "gst-plugins-good", "gst-libav", "ffmpeg", "libglvnd", "wayland"):
+            with self.subTest(package=package):
+                self.assertIn(f'"{package}"', depends)
+        # Built with Nodalia UI: no GTK widgets, so no GTK to pull in.
+        self.assertNotIn('"gtk4"', depends)
+        self.assertIn("_nui_licenses", body)
+        self.assertIn("LICENSE-syntax-definitions.md", body)
+        build = (ROOT / "tools/ci-build-gnome.sh").read_text(encoding="utf-8").split()
+        for package in ("gstreamer", "gst-plugins-base-libs"):
+            self.assertIn(package, build)
+
     def test_every_package_ships_the_ndl_license(self):
         for app in ("ajustes", "monitor", "archivador", *NEW_APPS):
             self.assertIn("_licenses", package_function(f"nodalix-{app}"))

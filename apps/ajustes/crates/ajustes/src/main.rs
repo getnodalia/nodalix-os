@@ -52,6 +52,7 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|app| {
         nodalix_ui::init(STYLE);
+        nodalix_ui::closing_keys(app);
         // Settings decides the system's style: an old `default` becomes light.
         pages::appearance::settle_style();
         // `gapplication action os.nodalix.Settings open-page "'wifi'"`, and what a desktop

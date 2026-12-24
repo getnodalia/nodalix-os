@@ -1,0 +1,21 @@
+[package]
+name = "nodalix-nui"
+description = "What every native Nodalix app on Nodalia UI shares: the window, the Nodalia look, dialogs and the desktop (portals, D-Bus)."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+
+[dependencies]
+cairo-rs.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_system_font_provider.workspace = true
+gio.workspace = true
+glib.workspace = true
+nodalia-theme.workspace = true
+nodalix-base.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+
+[dev-dependencies]

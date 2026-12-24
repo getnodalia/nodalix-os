@@ -1,9 +1,6 @@
-//! Calendar's words: its Spanish, its shortcut list and About.
+//! Calendar's words: its Spanish and its shortcut list.
 
-use ndl::gtk::{self, prelude::*};
-use nodalia_gtk as ndl;
-
-use crate::ICON;
+use nodalix_base::Section;
 
 pub const ES: &[(&str, &str)] = &[
     ("Calendar", "Calendario"),
@@ -23,6 +20,11 @@ pub const ES: &[(&str, &str)] = &[
     ("New event", "Nuevo evento"),
     ("Event", "Evento"),
     ("Search", "Buscar"),
+    (
+        "New event. Try “Lunch with Ana friday at 14:00”",
+        "Evento nuevo. Prueba «Comida con Ana el viernes a las 14:00»",
+    ),
+    ("Quick event", "Evento rápido"),
     ("Search events", "Buscar eventos"),
     ("No events found.", "No se han encontrado eventos."),
     ("New calendar", "Nuevo calendario"),
@@ -30,7 +32,6 @@ pub const ES: &[(&str, &str)] = &[
     ("Delete calendar", "Eliminar el calendario"),
     ("Week starts on Monday", "La semana empieza el lunes"),
     ("Refresh", "Actualizar"),
-    ("Import", "Importar"),
     ("Untitled event", "Evento sin título"),
     ("more", "más"),
     (
@@ -93,6 +94,10 @@ pub const ES: &[(&str, &str)] = &[
     ("1 day before", "1 día antes"),
     ("minutes before", "minutos antes"),
     ("Notes", "Notas"),
+    ("Start time", "Hora de inicio"),
+    ("End time", "Hora de fin"),
+    ("Menu", "Menú"),
+    ("Name", "Nombre"),
     ("Add", "Añadir"),
     ("General", "General"),
     ("Go", "Ir"),
@@ -102,14 +107,15 @@ pub const ES: &[(&str, &str)] = &[
 ];
 
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
-const SECTIONS: &[nodalix_ui::Section] = &[
+pub const SECTIONS: &[Section] = &[
     (
         "General",
         &[
             ("New event", "<Control>n"),
+            ("Quick event", "<Control><Shift>n"),
             ("Search", "<Control>f"),
             ("Refresh", "<Control>r"),
             ("Sidebar", "F9"),
@@ -129,35 +135,21 @@ const SECTIONS: &[nodalix_ui::Section] = &[
     ),
 ];
 
-pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::shortcuts(parent, tr, SECTIONS);
-}
-
-pub fn about(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::about(
-        parent,
-        ICON,
-        tr("Calendar"),
-        tr("Your events and appointments for Nodalix."),
-        env!("CARGO_PKG_VERSION"),
-    );
-}
-
-nodalix_ui::translation_tests!(
+nodalix_base::translation_tests!(
     ES,
-    include_str!("window.rs"),
+    include_str!("app.rs"),
     include_str!("editor.rs"),
     include_str!("month.rs"),
     include_str!("week.rs"),
     include_str!("mini.rs"),
-    include_str!("i18n.rs"),
+    include_str!("main.rs"),
 );
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn the_shortcut_list_is_translated() {
-        let missing = nodalix_ui::lacking(nodalix_ui::texts(super::SECTIONS), super::ES);
+        let missing = nodalix_base::lacking(nodalix_base::texts(super::SECTIONS), super::ES);
         assert!(missing.is_empty(), "no Spanish for {missing:?}");
     }
 }

@@ -1,0 +1,12 @@
+[package]
+name = "nodalix-code"
+description = "Text and code on screen for the native Nodalix apps on Nodalia UI: the Text Editor writes with it, Preview reads with it."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+
+[dependencies]
+editor-core.workspace = true
+nodalix-base.workspace = true
+nodalix-nui.workspace = true

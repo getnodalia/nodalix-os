@@ -2,6 +2,7 @@
 //! application, its menu and actions, work off the main thread, and the small widgets several of
 //! them share.
 
+use nodalix_base::{format_time, parse_time, COLORS};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -18,6 +19,24 @@ pub trait AppWindow: 'static {
 
 /// Runs an app with a single window: a second launch brings it forward and hands it what it was
 /// started with.
+/// The two keys people bring from other systems: Ctrl+W closes the window and Ctrl+Q quits.
+/// Quitting closes every window in turn, so each still asks about what is not saved. Not for the
+/// Terminal, where both belong to the shell.
+pub fn closing_keys(app: &gtk::Application) {
+    let quit = gio::SimpleAction::new("quit", None);
+    let weak = app.downgrade();
+    quit.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            for window in app.windows() {
+                window.close();
+            }
+        }
+    });
+    app.add_action(&quit);
+    app.set_accels_for_action("app.quit", &["<Control>q"]);
+    app.set_accels_for_action("window.close", &["<Control>w"]);
+}
+
 pub fn run<W: AppWindow>(
     id: &str,
     css: &'static str,
@@ -30,6 +49,7 @@ pub fn run<W: AppWindow>(
         .build();
     app.connect_startup(move |app| {
         crate::init(css);
+        closing_keys(app);
         for (action, keys) in accels {
             app.set_accels_for_action(action, keys);
         }
@@ -181,11 +201,6 @@ pub fn color_dot(color: &str, size: i32) -> gtk::DrawingArea {
     area
 }
 
-/// The colours offered for a new calendar or list.
-pub const COLORS: &[&str] = &[
-    "#3584e4", "#33d17a", "#f6d32d", "#ff7800", "#e01b24", "#9141ac", "#986a44", "#5e5c64",
-];
-
 /// A row of colour choices; what it returns reads the chosen one.
 pub fn color_picker(initial: &str) -> (gtk::Box, Rc<RefCell<String>>) {
     let chosen = Rc::new(RefCell::new(initial.to_string()));
@@ -223,11 +238,24 @@ pub fn ask_text(
     extra: Option<&gtk::Widget>,
     done: impl Fn(String) + 'static,
 ) {
-    let dialog = ndl::AlertDialog::new(Some(heading), None);
     let entry = gtk::Entry::new();
     entry.set_text(initial);
+    ask_entry(parent, heading, &entry, cancel, accept, extra, done);
+}
+
+/// [`ask_text`] with an entry the caller has set up, for a placeholder or a kind of input.
+pub fn ask_entry(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    entry: &gtk::Entry,
+    cancel: &str,
+    accept: &str,
+    extra: Option<&gtk::Widget>,
+    done: impl Fn(String) + 'static,
+) {
+    let dialog = ndl::AlertDialog::new(Some(heading), None);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    body.append(&entry);
+    body.append(entry);
     if let Some(extra) = extra {
         body.append(extra);
     }
@@ -316,19 +344,6 @@ fn select_day(calendar: &gtk::Calendar, (year, month, day): (i32, i32, i32)) {
     }
 }
 
-/// `HH:MM` as minutes after midnight.
-pub fn parse_time(text: &str) -> Option<u16> {
-    let text = text.trim();
-    let (hour, minute) = text.split_once([':', '.', 'h']).unwrap_or((text, "0"));
-    let minute = if minute.is_empty() { "0" } else { minute };
-    let (hour, minute): (u16, u16) = (hour.parse().ok()?, minute.parse().ok()?);
-    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
-}
-
-pub fn format_time(minutes: u16) -> String {
-    format!("{:02}:{:02}", (minutes / 60) % 24, minutes % 60)
-}
-
 /// An entry for a time of day. An unreadable text is marked and leaves the last good value.
 pub fn time_entry(initial: u16, changed: impl Fn(u16) + 'static) -> gtk::Entry {
     let entry = gtk::Entry::new();
@@ -348,17 +363,6 @@ pub fn time_entry(initial: u16, changed: impl Fn(u16) + 'static) -> gtk::Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn times_are_read_in_the_usual_ways() {
-        for (text, minutes) in [("9", 540), ("09:30", 570), ("23.59", 1439), ("18h", 1080)] {
-            assert_eq!(parse_time(text), Some(minutes), "{text}");
-        }
-        for bad in ["", "24:00", "9:60", "soon", "-1"] {
-            assert_eq!(parse_time(bad), None, "{bad}");
-        }
-        assert_eq!(format_time(570), "09:30");
-    }
 
     #[test]
     fn colors_become_fractions() {

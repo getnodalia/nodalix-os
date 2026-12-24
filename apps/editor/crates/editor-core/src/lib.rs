@@ -2,6 +2,11 @@
 //! losing its line endings, notice when it changed behind the editor's back, and save without
 //! ever leaving half a file.
 
+pub mod buffer;
+pub mod highlight;
+pub mod layout;
+pub mod tabs;
+
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

@@ -1,9 +1,6 @@
-//! Maps' words: its Spanish, its shortcut list and About.
+//! Maps' words: its Spanish and its shortcut list.
 
-use ndl::gtk::{self, prelude::*};
-use nodalia_gtk as ndl;
-
-use crate::ICON;
+use nodalix_base::Section;
 
 pub const ES: &[(&str, &str)] = &[
     ("Maps", "Mapas"),
@@ -13,6 +10,9 @@ pub const ES: &[(&str, &str)] = &[
     ),
     ("Search places", "Buscar lugares"),
     ("Saved places", "Lugares guardados"),
+    ("Recent", "Recientes"),
+    ("Clear list", "Vaciar la lista"),
+    ("Copy directions", "Copiar la ruta"),
     (
         "Search for a place, or right-click the map to see what is there.",
         "Busca un lugar o haz clic derecho en el mapa para ver qué hay ahí.",
@@ -66,51 +66,41 @@ pub const ES: &[(&str, &str)] = &[
     ("Routes: OSRM, FOSSGIS", "Rutas: OSRM, FOSSGIS"),
     ("Show my location", "Mostrar mi ubicación"),
     ("General", "General"),
+    ("Menu", "Menú"),
+    ("Map", "Mapa"),
+    ("Copied", "Copiado"),
 ];
 
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
-const SECTIONS: &[nodalix_ui::Section] = &[(
+pub const SECTIONS: &[Section] = &[(
     "General",
     &[
         ("Search places", "<Control>f"),
         ("Show my location", "<Control>l"),
         ("Directions", "<Control>d"),
-        ("Zoom in", "<Control>plus"),
-        ("Zoom out", "<Control>minus"),
+        ("Print…", "<Control>p"),
+        ("Zoom in", "<Control>Plus"),
+        ("Zoom out", "<Control>Minus"),
         ("Back", "Escape"),
         ("Close", "<Control>w"),
     ],
 )];
 
-pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::shortcuts(parent, tr, SECTIONS);
-}
-
-pub fn about(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::about(
-        parent,
-        ICON,
-        tr("Maps"),
-        tr("Places and routes on OpenStreetMap."),
-        env!("CARGO_PKG_VERSION"),
-    );
-}
-
-nodalix_ui::translation_tests!(
+nodalix_base::translation_tests!(
     ES,
-    include_str!("window.rs"),
+    include_str!("app.rs"),
     include_str!("map.rs"),
-    include_str!("i18n.rs"),
+    include_str!("main.rs"),
 );
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn the_shortcuts_are_translated() {
-        let missing = nodalix_ui::lacking(nodalix_ui::texts(super::SECTIONS), super::ES);
+        let missing = nodalix_base::lacking(nodalix_base::texts(super::SECTIONS), super::ES);
         assert!(missing.is_empty(), "no Spanish for {missing:?}");
     }
 }

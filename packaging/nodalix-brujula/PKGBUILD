@@ -3,9 +3,9 @@
 # browser package version is not tied to the Nodalix OS VERSION.
 # Standalone build and signed publication: .github/workflows/brujula-package.yml.
 pkgname=nodalix-brujula
-pkgver=0.10.3
+pkgver=0.12.1
 pkgrel=1
-_brujula_commit=87e00d9e8e229c4c64ddd95e422b9c568c3609cb
+_brujula_commit=71554cea9062c813865a54549da64403dbd9d1f9
 pkgdesc='Brújula: the default web browser of Nodalix OS (WebKit, vertical tabs, ad blocker, passwords)'
 arch=('x86_64')
 url='https://github.com/getnodalia/brujula'
@@ -54,4 +54,8 @@ x-scheme-handler/http=dev.danielmiguelt.Brujula.desktop
 x-scheme-handler/https=dev.danielmiguelt.Brujula.desktop
 MIME
   install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+  # Set by the browser-only pipeline (tools/ci-build-brujula.sh).
+  if [[ -n ${NODALIX_MIN_GLIBC:-} ]]; then
+    depends+=("glibc>=$NODALIX_MIN_GLIBC")
+  fi
 }

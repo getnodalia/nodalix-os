@@ -1,9 +1,4 @@
-//! Reminders' words: its Spanish, its shortcut list and About.
-
-use ndl::gtk::{self, prelude::*};
-use nodalia_gtk as ndl;
-
-use crate::ICON;
+//! Reminders' words: its Spanish and its shortcut list.
 
 pub const ES: &[(&str, &str)] = &[
     ("Reminders", "Recordatorios"),
@@ -17,6 +12,7 @@ pub const ES: &[(&str, &str)] = &[
     ("Scheduled", "Programados"),
     ("All", "Todos"),
     ("Flagged", "Marcados"),
+    ("Flag", "Marcar"),
     ("Completed", "Completados"),
     ("My lists", "Mis listas"),
     ("New reminder", "Nuevo recordatorio"),
@@ -35,6 +31,12 @@ pub const ES: &[(&str, &str)] = &[
     ),
     ("Nothing here.", "No hay nada."),
     ("Repeats", "Se repite"),
+    ("Never", "Nunca"),
+    ("Every day", "Cada día"),
+    ("Every week", "Cada semana"),
+    ("Every month", "Cada mes"),
+    ("Every year", "Cada año"),
+    ("Custom", "Personalizado"),
     ("Can't add a reminder", "No se puede añadir el recordatorio"),
     (
         "There is no list here that can be written to.",
@@ -49,6 +51,8 @@ pub const ES: &[(&str, &str)] = &[
     ("Can't save the change", "No se puede guardar el cambio"),
     ("Title", "Título"),
     ("Notes", "Notas"),
+    ("Menu", "Menú"),
+    ("Name", "Nombre"),
     ("On a day", "Un día concreto"),
     ("Date", "Fecha"),
     ("At a time", "A una hora"),
@@ -58,10 +62,10 @@ pub const ES: &[(&str, &str)] = &[
 ];
 
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
-const SECTIONS: &[nodalix_ui::Section] = &[(
+pub const SECTIONS: &[nodalix_base::Section] = &[(
     "General",
     &[
         ("New reminder", "<Control>n"),
@@ -72,32 +76,21 @@ const SECTIONS: &[nodalix_ui::Section] = &[(
     ],
 )];
 
-pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::shortcuts(parent, tr, SECTIONS);
-}
-
-pub fn about(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::about(
-        parent,
-        ICON,
-        tr("Reminders"),
-        tr("Lists of things to do for Nodalix."),
-        env!("CARGO_PKG_VERSION"),
-    );
-}
-
-nodalix_ui::translation_tests!(
+nodalix_base::translation_tests!(
     ES,
-    include_str!("window.rs"),
-    include_str!("dialog.rs"),
-    include_str!("i18n.rs"),
+    include_str!("app.rs"),
+    include_str!("sheets.rs"),
+    include_str!("main.rs"),
 );
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn the_shortcuts_and_cards_are_translated() {
-        let missing = nodalix_ui::lacking(nodalix_ui::texts(super::SECTIONS), super::ES);
+        let missing = nodalix_base::lacking(nodalix_base::texts(super::SECTIONS), super::ES);
+        assert!(missing.is_empty(), "no Spanish for {missing:?}");
+        let cards = ["Today", "Scheduled", "All", "Flagged", "Completed"];
+        let missing = nodalix_base::lacking(cards, super::ES);
         assert!(missing.is_empty(), "no Spanish for {missing:?}");
     }
 }

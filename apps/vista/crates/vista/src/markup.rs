@@ -5,8 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use ndl::gtk::{gio, glib, prelude::FileExt};
-use nodalia_gtk as ndl;
+use gio::prelude::FileExt;
 use poppler::ffi;
 use poppler::prelude::*;
 use vista_core::pdfgeom::{quad_points, Rect};
@@ -183,7 +182,7 @@ pub fn save(document: &poppler::Document, dest: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One page, 612 by 792 points, with "Hello Nodalix world" in 24 point Helvetica whose

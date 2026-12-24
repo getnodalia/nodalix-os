@@ -1,6 +1,7 @@
 # Calculator
 
-The calculator of Nodalix OS (`os.nodalix.Calculator`, "Calculadora"), in Rust on GTK 4 with the
+The calculator of Nodalix OS (`os.nodalix.Calculator`, "Calculadora"), in Rust on
+[Nodalia UI](https://github.com/getnodalia/nodalia-ui) with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design). The directory is named
 `calculadora/` after the Spanish name, like `ajustes/` and `archivador/`.
 
@@ -26,15 +27,16 @@ The calculator of Nodalix OS (`os.nodalix.Calculator`, "Calculadora"), in Rust o
 - History (Ctrl+H): the window grows to make room for it; click a line to bring its result back.
   Ctrl+Shift+C copies the result, Escape clears.
 
-Not done yet: keeping the history between runs, units and currencies, the icon of its own
-(`os.nodalix.Calculator`; the window uses the theme's calculator icon until then).
+- A unit converter (Ctrl+U): length, mass, temperature, area, volume, speed, time and data.
+
+Not done yet: keeping the history between runs, currencies, an icon of its own.
 
 ## Layout
 
 | Crate | What it is |
 | --- | --- |
 | `crates/calculadora-core` | The lexer, the parser and evaluator, number formatting. No GTK; unit tested, and nothing in it panics whatever the text. |
-| `crates/calculadora` | The GTK application. |
+| `crates/calculadora` | The Nodalia UI application. Its tests drive the window without a display. |
 
 ```sh
 cd apps
@@ -42,4 +44,4 @@ cargo test -p calculadora-core
 cargo run -p nodalix-calculator
 ```
 
-Not packaged yet; see `apps/README.md`.
+Packaged by `packaging/nodalix-native-apps/`; see `apps/README.md`.
