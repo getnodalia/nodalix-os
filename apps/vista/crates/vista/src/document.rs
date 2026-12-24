@@ -153,12 +153,10 @@ impl Document {
         let (w, h) = (w as usize, h as usize);
         let mut rgba = Vec::with_capacity(w * h * 4);
         for row in 0..h {
-            for px in data
-                .get(row * stride..row * stride + w * 4)?
-                .chunks_exact(4)
-            {
-                // Cairo keeps a pixel as blue, green, red and alpha.
-                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            let line = data.get(row * stride..row * stride + w * 4)?;
+            // Cairo keeps a pixel as blue, green, red and alpha.
+            for &[b, g, r, a] in line.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[r, g, b, a]);
             }
         }
         Some(Bitmap {
@@ -459,7 +457,7 @@ pub(crate) mod tests {
         let bitmap = document.render(0, 306).expect("drawn");
         assert_eq!((bitmap.width, bitmap.height), (306, 396));
         assert_eq!(&bitmap.rgba[..4], &[255, 255, 255, 255]);
-        assert!(bitmap.rgba.chunks_exact(4).any(|p| p[0] < 100));
+        assert!(bitmap.rgba.as_chunks::<4>().0.iter().any(|p| p[0] < 100));
     }
 
     #[test]
