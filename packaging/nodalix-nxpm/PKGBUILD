@@ -1,15 +1,16 @@
 pkgname=nodalix-nxpm
 pkgver=0.7.0
-pkgrel=3
+pkgrel=4
 pkgdesc="Nodalix Package Manager: one service and command for Flatpak, official packages and user applications"
 arch=('any')
 url="https://github.com/getnodalia/nodalix-os"
 license=('GPL-3.0-or-later')
-depends=('python' 'python-dbus' 'python-gobject' 'pyalpm' 'flatpak' 'polkit' 'appstream' 'libnotify'
+depends=('python' 'python-dbus' 'python-gobject' 'pyalpm' 'flatpak' 'polkit' 'appstream' 'libnotify' 'gnupg' 'zstd'
+         # AppImages: fuse2 runs the ones with the older runtime, squashfs-tools reads their icon.
+         'fuse2' 'squashfs-tools'
          # checkupdates, for looking for updates without touching the system databases.
          'pacman-contrib' 'fakeroot')
-optdepends=('squashfs-tools: read the name embedded in an imported AppImage'
-            'appimagetool: pack imported Debian packages into an AppImage')
+optdepends=('appimagetool: pack imported Debian packages into an AppImage')
 # Early local builds were named `nxpm` and owned /usr/bin/nxpm.
 conflicts=('nxpm')
 replaces=('nxpm')
@@ -24,6 +25,8 @@ package() {
   install -Dm755 "$srcdir/nxpm/share/upgrade-system" "$lib/upgrade-system"
   install -Dm755 "$srcdir/nxpm/share/remove-package" "$lib/remove-package"
   install -Dm755 "$srcdir/nxpm/share/install-package" "$lib/install-package"
+  install -Dm755 "$srcdir/nxpm/share/install-tool" "$lib/install-tool"
+  install -Dm755 "$srcdir/nxpm/share/remove-tool" "$lib/remove-tool"
   install -Dm755 "$srcdir/nxpm/share/nxpm" "$pkgdir/usr/bin/nxpm"
   install -Dm644 "$srcdir/nxpm/share/os.nodalix.nxpm.policy" \
     "$pkgdir/usr/share/polkit-1/actions/os.nodalix.nxpm.policy"
@@ -32,5 +35,11 @@ package() {
   install -Dm644 "$srcdir/nxpm/share/nxpm-check.service" "$pkgdir/usr/lib/systemd/user/nxpm-check.service"
   install -Dm644 "$srcdir/nxpm/share/nxpm-check.timer" "$pkgdir/usr/lib/systemd/user/nxpm-check.timer"
   install -Dm644 "$srcdir/nxpm/share/nodalia-apps.json" "$pkgdir/usr/share/nodalix/nodalia-apps.json"
+  install -Dm644 "$srcdir/nxpm/share/vendor-apps.json" "$pkgdir/usr/share/nodalix/vendor-apps.json"
+  install -Dm644 "$srcdir/nxpm/share/tools.json" "$pkgdir/usr/share/nodalix/tools.json"
+  install -Dm644 "$srcdir/nxpm/share/release-apps.json" "$pkgdir/usr/share/nodalix/release-apps.json"
+  install -Dm644 -t "$pkgdir/usr/share/nodalix/app-icons" "$srcdir/nxpm/share/app-icons/"*.png
+  install -Dm644 "$srcdir/nxpm/share/60-nodalix-local-bin.conf" \
+    "$pkgdir/usr/lib/environment.d/60-nodalix-local-bin.conf"
   install -Dm644 "$srcdir/docs/nxpm.md" "$pkgdir/usr/share/doc/nodalix-nxpm/nxpm.md"
 }

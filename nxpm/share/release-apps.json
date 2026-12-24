@@ -1,0 +1,32 @@
+{
+  "apps": [
+    {"id": "jan", "name": "Jan", "group": "ai", "repo": "janhq/jan", "asset": "Jan_{version}_amd64.AppImage", "summary": "Modelos de IA en tu equipo, sin conexión.", "category": "utility"},
+    {"id": "cherry-studio", "name": "Cherry Studio", "group": "ai", "repo": "CherryHQ/cherry-studio", "asset": "Cherry-Studio-{version}-linux-x64.AppImage", "summary": "Un escritorio para hablar con varios asistentes de IA.", "category": "utility"},
+    {"id": "upscayl", "name": "Upscayl", "group": "ai", "repo": "upscayl/upscayl", "asset": "upscayl-{version}-linux.AppImage", "summary": "Amplía fotos con IA sin perder detalle.", "category": "graphics"},
+    {"id": "obsidian", "name": "Obsidian", "group": "work", "repo": "obsidianmd/obsidian-releases", "asset": "Obsidian-{version}.AppImage", "summary": "Notas en Markdown enlazadas entre sí.", "note": "Gratis para uso personal. No es software libre.", "category": "office"},
+    {"id": "joplin", "name": "Joplin", "group": "work", "repo": "laurent22/joplin", "asset": "Joplin-{version}.AppImage", "summary": "Notas y tareas con sincronización cifrada.", "category": "office"},
+    {"id": "logseq", "name": "Logseq", "group": "work", "repo": "logseq/logseq", "asset": "Logseq-linux-x86_64-{version}.AppImage", "summary": "Apuntes en esquema y base de conocimiento.", "category": "office"},
+    {"id": "anytype", "name": "Anytype", "group": "work", "repo": "anyproto/anytype-ts", "asset": "Anytype-{version}.AppImage", "summary": "Documentos y bases de datos que viven en tu equipo.", "note": "Su licencia permite ver el código, pero no es software libre.", "category": "office"},
+    {"id": "keepassxc", "name": "KeePassXC", "group": "work", "repo": "keepassxreboot/keepassxc", "asset": "KeePassXC-{version}-x86_64.AppImage", "summary": "Gestor de contraseñas sin nube.", "category": "utility"},
+    {"id": "telegram", "name": "Telegram", "group": "chat", "repo": "telegramdesktop/tdesktop", "asset": "tsetup.{version}.tar.xz", "summary": "La mensajería de Telegram para el escritorio.", "kind": "archive", "binary": "Telegram/Telegram", "category": "internet"},
+    {"id": "ferdium", "name": "Ferdium", "group": "chat", "repo": "ferdium/ferdium-app", "asset": "Ferdium-linux-Portable-{version}-x86_64.AppImage", "summary": "WhatsApp, Slack, Discord y más en una sola ventana.", "category": "internet"},
+    {"id": "localsend", "name": "LocalSend", "group": "chat", "repo": "localsend/localsend", "asset": "LocalSend-{version}-linux-x86-64.AppImage", "summary": "Manda archivos a otros equipos de tu red.", "category": "internet"},
+    {"id": "nextcloud", "name": "Nextcloud", "group": "chat", "repo": "nextcloud-releases/desktop", "asset": "Nextcloud-{version}-x86_64.AppImage", "summary": "Sincroniza carpetas con tu nube Nextcloud.", "category": "internet"},
+    {"id": "zed", "name": "Zed", "group": "dev", "repo": "zed-industries/zed", "asset": "zed-linux-x86_64.tar.gz", "summary": "Un editor de código muy rápido.", "kind": "archive", "binary": "zed.app/bin/zed", "icon": "zed.app/share/icons/hicolor/512x512/apps/zed.png", "category": "development"},
+    {"id": "bruno", "name": "Bruno", "group": "dev", "repo": "usebruno/bruno", "asset": "bruno_{version}_x86_64_linux.AppImage", "summary": "Prueba APIs y guarda las peticiones en tus archivos.", "category": "development"},
+    {"id": "beekeeper", "name": "Beekeeper Studio", "group": "dev", "repo": "beekeeper-studio/beekeeper-studio", "asset": "Beekeeper-Studio-{version}.AppImage", "summary": "Consulta y edita bases de datos SQL.", "category": "development"},
+    {"id": "godot", "name": "Godot", "group": "dev", "repo": "godotengine/godot", "asset": "Godot_v{version}_linux.x86_64.zip", "summary": "El motor libre para hacer videojuegos.", "kind": "archive", "binary": "Godot_v{version}_linux.x86_64", "category": "development"},
+    {"id": "freecad", "name": "FreeCAD", "group": "create", "repo": "FreeCAD/FreeCAD", "asset": "FreeCAD_{version}-Linux-x86_64-py311.AppImage", "summary": "Diseño de piezas en 3D con medidas exactas.", "category": "graphics"},
+    {"id": "orcaslicer", "name": "OrcaSlicer", "group": "create", "repo": "OrcaSlicer/OrcaSlicer", "asset": "OrcaSlicer_Linux_AppImage_Ubuntu2404_V{version}.AppImage", "summary": "Prepara modelos para impresoras 3D.", "category": "graphics"},
+    {"id": "shotcut", "name": "Shotcut", "group": "create", "repo": "mltframework/shotcut", "asset": "shotcut-linux-x86_64-{version}.AppImage", "summary": "Editor de vídeo.", "category": "audiovideo"},
+    {"id": "audacity", "name": "Audacity", "group": "create", "repo": "audacity/audacity", "asset": "audacity-linux-{version}-x86_64.AppImage", "summary": "Graba y edita audio.", "tag_prefix": "Audacity-", "category": "audiovideo"},
+    {"id": "musescore", "name": "MuseScore Studio", "group": "create", "repo": "musescore/MuseScore", "asset": "MuseScore-Studio-{version}.*-x86_64.AppImage", "summary": "Escribe y escucha partituras.", "category": "audiovideo"},
+    {"id": "heroic", "name": "Heroic", "group": "games", "repo": "Heroic-Games-Launcher/HeroicGamesLauncher", "asset": "Heroic-{version}-linux-x86_64.AppImage", "summary": "Tus juegos de Epic, GOG y Amazon.", "category": "games"},
+    {"id": "prism", "name": "Prism Launcher", "group": "games", "repo": "PrismLauncher/PrismLauncher", "asset": "PrismLauncher-Linux-x86_64.AppImage", "summary": "Minecraft con varias instancias y mods.", "category": "games"},
+    {"id": "moonlight", "name": "Moonlight", "group": "games", "repo": "moonlight-stream/moonlight-qt", "asset": "Moonlight-{version}-x86_64.AppImage", "summary": "Juega a distancia desde otro PC de tu red.", "category": "games"},
+    {"id": "pcsx2", "name": "PCSX2", "group": "games", "repo": "PCSX2/pcsx2", "asset": "pcsx2-v{version}-linux-appimage-x64-Qt.AppImage", "summary": "Emulador de PlayStation 2.", "category": "games"},
+    {"id": "zen", "name": "Zen Browser", "group": "tools", "repo": "zen-browser/desktop", "asset": "zen-x86_64.AppImage", "summary": "Un navegador basado en Firefox.", "category": "internet"},
+    {"id": "rustdesk", "name": "RustDesk", "group": "tools", "repo": "rustdesk/rustdesk", "asset": "rustdesk-{version}-x86_64.AppImage", "summary": "Escritorio remoto.", "category": "utility"},
+    {"id": "rpi-imager", "name": "Raspberry Pi Imager", "group": "tools", "repo": "raspberrypi/rpi-imager", "asset": "Raspberry_Pi_Imager-v{version}-desktop-x86_64.AppImage", "summary": "Graba sistemas en tarjetas SD y memorias USB.", "category": "utility"}
+  ]
+}

@@ -111,6 +111,9 @@ inject_sha256 "$keyring_dir/PKGBUILD" "$keyring_dir/nodalix-repo-key.pgp"
 store_dir="$workdir/nodalix-store"
 mkdir -p "$store_dir"
 cp "$root/packaging/nodalix-store/PKGBUILD" "$store_dir/"
+tar --zstd -C "$root" -cf "$store_dir/nodalix-store-$pkgver.tar.zst" \
+  --exclude='apps/target' apps nxpm/share
+inject_sha256 "$store_dir/PKGBUILD" "$store_dir/nodalix-store-$pkgver.tar.zst"
 
 cp "$root/packaging/nodalix-release/PKGBUILD" "$root/packaging/nodalix-release/VERSION" "$release_dir/"
 inject_sha256 "$release_dir/PKGBUILD" "$release_dir/VERSION"
@@ -183,14 +186,6 @@ if [[ ${NODALIX_SKIP_MAKEPKG:-0} != 1 ]]; then
   makepkg_one "$colloid_dir"
   makepkg_one "$cursor_dir"
   makepkg_one "$wallpaper_dir"
-  # The store is built last: its Vala and Blueprint toolchain must not be visible to the
-  # earlier Meson builds, which probe for blueprint-compiler and change behaviour if it exists.
-  if [[ ${NODALIX_CI_CONTAINER:-} == 1 ]]; then
-    sudo pacman -S --needed --noconfirm vala blueprint-compiler gettext libxml2 desktop-file-utils \
-      python python-babel perl glib2-devel gtk4 libadwaita libdex flatpak libxmlb libyaml libsoup3 \
-      json-glib glycin glycin-gtk4 webkitgtk-6.0 libsecret libproxy malcontent gtksourceview5 md4c \
-      appstream dbus
-  fi
   makepkg_one "$store_dir"
   if [[ ${NODALIX_SKIP_NATIVE_BUILD:-0} != 1 ]]; then
     # The native apps (Rust on the Nodalia Design Language): Settings, System Monitor and Archivador

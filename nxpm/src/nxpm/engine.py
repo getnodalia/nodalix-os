@@ -11,6 +11,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 from nxpm import pacman_cli, privileged
+from nxpm.backends.tools import privileged_change
 from nxpm.config import Config, load_config
 from nxpm.errors import NxpmError
 from nxpm.grouping import choose_preferred, group_packages, names_of, preferred_only, relevance
@@ -387,7 +388,9 @@ class Engine:
                 "unsupported",
                 "Updating one official package would leave the system partly updated. Use a full system update.",
             )
-        if parsed_source not in {"flatpak", "appimage", "nodalia"}:
+        if parsed_source == "tool":
+            return self._change_tool(operation, package_id)
+        if parsed_source not in {"flatpak", "appimage", "nodalia", "vendor", "release"}:
             raise NxpmError("unsupported", "That software source cannot be changed.")
         backend = self._backend(parsed_source)
 
@@ -395,6 +398,33 @@ class Engine:
             backend.apply(package_id, operation, Progress(transaction, manager))
 
         return self.transactions.submit(operation, package_id, parsed_source, runner)
+
+    def _change_tool(self, operation: str, package_id: str) -> Transaction:
+        self._selected("tool")
+        self._require_system_changes()
+        if operation not in {"install", "remove"}:
+            raise NxpmError("unsupported", "Tools are updated with the rest of the system.")
+        done = "Installed" if operation == "install" else "Removed"
+
+        def runner(transaction: Transaction, manager: TransactionManager) -> None:
+            ensure_package_manager_idle()
+            progress = Progress(transaction, manager)
+            if os.geteuid() == 0:
+                code = privileged_change(
+                    operation,
+                    package_id,
+                    progress=progress,
+                    cancelled=progress.cancelled,
+                    cancellable=progress.cancellable,
+                )
+                if code != 0:
+                    raise NxpmError("failed", "pacman could not complete the change.")
+            else:
+                command = (f"{operation}-tool", f"privileged-{operation}-tool")
+                self._run_streaming(transaction, manager, progress, command, package_id)
+            progress(1.0, done)
+
+        return self.transactions.submit(operation, package_id, "tool", runner)
 
     def _ask(self, source: str, method: str, *arguments) -> list[Package]:
         with self._locks[source]:
@@ -448,6 +478,10 @@ class Engine:
 def build_engine(config: Config | None = None) -> Engine:
     loaded = config or load_config()
     backends = {}
+    if loaded.sources["tool"].enabled and loaded.sources["tool"].implemented:
+        from nxpm.backends.tools import ToolsBackend
+
+        backends["tool"] = ToolsBackend()
     if loaded.sources["flatpak"].enabled and loaded.sources["flatpak"].implemented:
         from nxpm.backends.flatpak import FlatpakBackend
 
@@ -465,6 +499,14 @@ def build_engine(config: Config | None = None) -> Engine:
         from nxpm.backends.nodalia import NodaliaBackend
 
         backends["nodalia"] = NodaliaBackend()
+    if loaded.sources["vendor"].enabled and loaded.sources["vendor"].implemented:
+        from nxpm.backends.vendor import VendorBackend
+
+        backends["vendor"] = VendorBackend()
+    if loaded.sources["release"].enabled and loaded.sources["release"].implemented:
+        from nxpm.backends.releases import ReleaseBackend
+
+        backends["release"] = ReleaseBackend()
     for name, spec in loaded.sources.items():
         if spec.enabled and not spec.implemented:
             log.warning("%s was requested but stays disabled: %s", name, spec.reason)

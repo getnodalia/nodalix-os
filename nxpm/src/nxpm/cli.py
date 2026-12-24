@@ -12,7 +12,13 @@ import sys
 
 from nxpm.errors import NxpmError
 
-_PRIVILEGED = {"privileged-upgrade", "privileged-install", "privileged-remove"}
+_PRIVILEGED = {
+    "privileged-upgrade",
+    "privileged-install",
+    "privileged-remove",
+    "privileged-install-tool",
+    "privileged-remove-tool",
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,11 +34,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("privileged-install", help=argparse.SUPPRESS).add_argument("names", nargs="+")
     sub.add_parser("privileged-remove", help=argparse.SUPPRESS).add_argument("package_id")
 
+    for name in ("privileged-install-tool", "privileged-remove-tool"):
+        sub.add_parser(name, help=argparse.SUPPRESS).add_argument("package_id")
+
     installed = sub.add_parser("list", help="List installed packages")
-    installed.add_argument("--source", default="", choices=["", "flatpak", "pacman", "appimage", "nodalia"])
+    installed.add_argument("--source", default="", choices=["", "flatpak", "pacman", "appimage", "nodalia", "vendor", "release", "tool"])
 
     catalog = sub.add_parser("catalog", help="List everything a curated source offers")
-    catalog.add_argument("source", choices=["nodalia"])
+    catalog.add_argument("source", choices=["nodalia", "vendor", "release", "tool"])
 
     imported = sub.add_parser("import", help="Copy an AppImage or Debian package into ~/Applications")
     imported.add_argument("kind", choices=["appimage", "deb"])
@@ -180,6 +189,20 @@ def run_privileged(args) -> int:
         ensure_package_manager_idle()
         PacmanBackend().remove_package(args.package_id, lambda _progress, message: print(message))
         return 0
+    if args.command in {"privileged-install-tool", "privileged-remove-tool"}:
+        from nxpm.backends.tools import privileged_change
+
+        operation = "install" if args.command == "privileged-install-tool" else "remove"
+
+        def change(progress, cancelled, cancellable) -> None:
+            ensure_package_manager_idle()
+            code = privileged_change(
+                operation, args.package_id, progress=progress, cancelled=cancelled, cancellable=cancellable
+            )
+            if code != 0:
+                raise NxpmError("failed", "pacman could not complete the change.")
+
+        return serve(change)
     names = args.names if args.command == "privileged-install" else []
 
     def action(progress, cancelled, cancellable) -> None:
