@@ -488,7 +488,7 @@ impl Displays {
                 drag.offset.1 += response.drag_delta().y;
             }
         }
-        for i in 0..config.logicals.len() {
+        for (i, logical) in config.logicals.iter().enumerate() {
             let mut rect = rect_of(i);
             if let Some(drag) = self.drag.as_ref().filter(|d| d.index == i) {
                 rect = rect.translate(vec2(drag.offset.0, drag.offset.1));
@@ -512,7 +512,7 @@ impl Displays {
             );
             // The number, and a star beside it when this is the main screen.
             let size = (rect.height() * 0.38).clamp(12.0, 34.0);
-            let primary = config.logicals[i].primary;
+            let primary = logical.primary;
             let shift = if primary { size * 0.55 } else { 0.0 };
             ui.painter().text(
                 rect.center() - vec2(shift, 0.0),
