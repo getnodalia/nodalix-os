@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Only the tokens: how long movements take and with which curves.
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5" }
 # The pointer pictures of the desktop's cursor theme.
 xcursor = "0.3"
 tracing = "0.1"

@@ -522,7 +522,12 @@ impl State {
             return;
         };
         if session.active {
+            // Asked before drawing, so that the frame where a movement ends is drawn too.
+            if self.animations.moving() {
+                session.queue_redraw();
+            }
             for index in 0..session.screens.len() {
+                self.view_shown(&session.screens[index].output);
                 self.draw_screen(&mut session, index);
             }
         }
@@ -547,10 +552,7 @@ impl State {
         }
         let output = screen.output.clone();
         let mut elements = self.pointer_elements(renderer, cursors, &output);
-        match self.screen_elements(renderer, &output) {
-            Ok(more) => elements.extend(more),
-            Err(error) => tracing::warn!(%error, "could not prepare a picture"),
-        }
+        elements.extend(self.screen_elements(renderer, &output));
         let queued = match picture.render_frame(renderer, &elements, BACKGROUND, *flags) {
             Ok(frame) if !frame.is_empty => {
                 // Some drivers cannot wait by themselves for the drawing to end.

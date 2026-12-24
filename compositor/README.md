@@ -69,6 +69,13 @@ asks for the display, so it uses nothing until then, and without it everything
 else works the same. `NODALIX_XWAYLAND` names another copy of the program. Their
 title bars are drawn by it, not yet in Nodalia Design.
 
+## Animations
+
+A window that opens grows into place, a change of workspace slides and the
+application view fades in, with the times and curves of Nodalia Design. They
+follow the desktop's "reduce animations" setting, and `NODALIX_ANIMATIONS=0`
+turns them off.
+
 ## Keys
 
 On the real screens the shortcuts use **Super**. Inside a window they use
@@ -101,8 +108,9 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, brightness and volume keys, the overview, animations, blur, the rest of
-the bar (menu and quick settings), the dock, notifications and the lock screen.
+suspend, brightness and volume keys, the overview, animations for closing,
+maximising and tiling, blur, the rest of the bar (menu and quick settings), the
+dock, notifications and the lock screen.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
 

@@ -138,6 +138,7 @@ impl State {
 
     pub fn switch_workspace(&mut self, to: usize) {
         if to != self.workspaces.active() && to < self.workspaces.count() {
+            self.animations.slide(to > self.workspaces.active());
             self.show_workspace(to, None);
         }
     }

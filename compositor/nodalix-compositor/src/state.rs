@@ -35,8 +35,9 @@ use smithay::{
 };
 
 use crate::{
-    binds::Modifier, keyboard, toplevels, toplevels::Toplevels, tty::Session, workspace_protocol,
-    workspace_protocol::WorkspaceList, workspaces::Parked, workspaces::Workspaces, x11::X11,
+    anim::Animations, binds::Modifier, keyboard, toplevels, toplevels::Toplevels, tty::Session,
+    workspace_protocol, workspace_protocol::WorkspaceList, workspaces::Parked,
+    workspaces::Workspaces, x11::X11,
 };
 
 /// Where the engine draws and reads from.
@@ -91,6 +92,7 @@ pub struct State {
     pub backend: Option<Backend>,
     /// The display of X11 programs, when they can be served.
     pub x11: Option<X11>,
+    pub animations: Animations,
 }
 
 impl State {
@@ -185,6 +187,7 @@ impl State {
             swallowed: HashSet::new(),
             backend: None,
             x11: None,
+            animations: Animations::new(),
         })
     }
 

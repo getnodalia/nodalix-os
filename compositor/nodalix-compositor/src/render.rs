@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What goes on a screen, whichever way the engine is running.
 
-use std::time::Duration;
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
+
+use nodalia_theme::motion;
 
 use smithay::{
     backend::renderer::{
@@ -9,21 +14,23 @@ use smithay::{
             AsRenderElements, Kind,
             memory::MemoryRenderBufferRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
         },
         gles::GlesRenderer,
     },
-    desktop::{
-        layer_map_for_output,
-        space::{SpaceRenderElements, space_render_elements},
-        utils::send_frames_surface_tree,
-    },
+    desktop::{Window, layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     utils::{Logical, Point},
     wayland::{compositor, shell::wlr_layer::Layer},
 };
 
-use crate::State;
+use crate::{
+    State,
+    anim::{Animations, Look},
+    launcher,
+    windows::memory,
+};
 
 /// The colour behind everything, until there is a wallpaper.
 pub const BACKGROUND: [f32; 4] = [0.075, 0.08, 0.1, 1.0];
@@ -31,9 +38,12 @@ pub const BACKGROUND: [f32; 4] = [0.075, 0.08, 0.1, 1.0];
 smithay::backend::renderer::element::render_elements! {
     pub Frame<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
-    Desktop=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
+    Moving=RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
     Pointer=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
+
+/// When an application view first had something to show.
+struct Appeared(Option<Instant>);
 
 /// Where the point of a cursor drawn by a program sits inside its picture.
 fn hotspot(cursor: &CursorImageStatus) -> Point<i32, Logical> {
@@ -76,54 +86,116 @@ impl State {
         .collect()
     }
 
-    /// Everything on a screen but the pointer, from the front to the back.
-    pub fn screen_elements(
+    /// A window, moved and faded as it is on this frame.
+    fn window_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        window: &Window,
+        output: &Output,
+    ) -> Vec<Frame> {
+        let scale = output.current_scale().fractional_scale();
+        let area = self.space.output_geometry(output).unwrap_or_default();
+        let at = self.space.element_location(window).unwrap_or_default() - area.loc;
+        let look = self.animations.window(memory(window, |m| m.appeared));
+        let surfaces = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+            renderer,
+            (at - window.geometry().loc).to_physical_precise_round(scale),
+            scale.into(),
+            look.opacity,
+        );
+        if look == Look::STILL {
+            return surfaces.into_iter().map(Frame::Surface).collect();
+        }
+        // It grows from its middle.
+        let middle =
+            (at + window.geometry().size.downscale(2).to_point()).to_physical_precise_round(scale);
+        let aside = (look.shift * f64::from(area.size.w) * scale).round() as i32;
+        surfaces
+            .into_iter()
+            .map(|surface| {
+                let grown = RescaleRenderElement::from_element(surface, middle, look.scale);
+                Frame::Moving(RelocateRenderElement::from_element(
+                    grown,
+                    (aside, 0),
+                    Relocate::Relative,
+                ))
+            })
+            .collect()
+    }
+
+    /// The bars, views and the like on one layer of a screen, front first.
+    fn layer_elements(
         &self,
         renderer: &mut GlesRenderer,
         output: &Output,
-    ) -> Result<Vec<Frame>, Box<dyn std::error::Error>> {
+        layer: Layer,
+    ) -> Vec<Frame> {
         let scale = output.current_scale().fractional_scale();
-        let Some(window) = self.fullscreen_on(output) else {
-            return Ok(space_render_elements(renderer, [&self.space], output, 1.0)?
-                .into_iter()
-                .map(Frame::Desktop)
-                .collect());
-        };
-        // Only the window, and over it only what belongs on the overlay layer.
-        let mut elements = Vec::new();
         let map = layer_map_for_output(output);
-        for layer in map.layers_on(Layer::Overlay).rev() {
-            let Some(place) = map.layer_geometry(layer) else {
+        let mut elements = Vec::new();
+        for surface in map.layers_on(layer).rev() {
+            let Some(place) = map.layer_geometry(surface) else {
                 continue;
             };
+            let place = place.loc.to_physical_precise_round(scale);
+            let since = surface
+                .user_data()
+                .get::<RefCell<Appeared>>()
+                .and_then(|appeared| appeared.borrow().0);
+            let opacity = Animations::view(since).opacity;
             elements.extend(
-                layer
+                surface
                     .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
                         renderer,
-                        place.loc.to_physical_precise_round(scale),
+                        place,
                         scale.into(),
-                        1.0,
+                        opacity,
                     )
                     .into_iter()
                     .map(Frame::Surface),
             );
         }
-        let origin = self.space.output_geometry(output).unwrap_or_default().loc;
-        let at = self.space.element_location(&window).unwrap_or_default()
-            - origin
-            - window.geometry().loc;
-        elements.extend(
-            window
-                .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    at.to_physical_precise_round(scale),
-                    scale.into(),
-                    1.0,
-                )
-                .into_iter()
-                .map(Frame::Surface),
-        );
-        Ok(elements)
+        elements
+    }
+
+    /// Notes when the application view first draws, so that it can fade in.
+    pub fn view_shown(&mut self, output: &Output) {
+        let map = layer_map_for_output(output);
+        for layer in map
+            .layers()
+            .filter(|l| l.namespace() == launcher::NAMESPACE)
+        {
+            if layer.bbox().size.is_empty() {
+                continue;
+            }
+            layer
+                .user_data()
+                .insert_if_missing(|| RefCell::new(Appeared(self.animations.begin(motion::STATE))));
+        }
+    }
+
+    /// Everything on a screen but the pointer, from the front to the back.
+    pub fn screen_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
+        let mut elements = self.layer_elements(renderer, output, Layer::Overlay);
+        // Only a full screen window has nothing but the overlay layer over it.
+        if let Some(window) = self.fullscreen_on(output) {
+            elements.extend(self.window_elements(renderer, &window, output));
+            return elements;
+        }
+        elements.extend(self.layer_elements(renderer, output, Layer::Top));
+        let area = self.space.output_geometry(output).unwrap_or_default();
+        for window in self.space.elements().rev() {
+            if self
+                .space
+                .element_bbox(window)
+                .is_some_and(|bbox| bbox.overlaps(area))
+            {
+                elements.extend(self.window_elements(renderer, window, output));
+            }
+        }
+        elements.extend(self.layer_elements(renderer, output, Layer::Bottom));
+        elements.extend(self.layer_elements(renderer, output, Layer::Background));
+        elements
     }
 
     /// Tells the programs on a screen they may draw their next picture.

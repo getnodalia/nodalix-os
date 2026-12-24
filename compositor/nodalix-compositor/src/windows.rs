@@ -3,6 +3,9 @@
 
 use std::cell::RefCell;
 
+use std::time::Instant;
+
+use nodalia_theme::motion;
 use smithay::{
     desktop::{Window, layer_map_for_output},
     output::Output,
@@ -36,6 +39,8 @@ pub struct Memory {
     pub floating: Option<Rectangle<i32, Logical>>,
     pub resize: Option<Resize>,
     pub listed: Option<ForeignToplevelHandle>,
+    /// When it first showed, while that is recent enough to animate.
+    pub appeared: Option<Instant>,
 }
 
 pub fn memory<T>(window: &Window, use_it: impl FnOnce(&mut Memory) -> T) -> T {
@@ -101,6 +106,8 @@ impl State {
         let size = window.geometry().size;
         let at = geometry::placement(self.usable_area(&output), size.w, size.h, self.opened);
         self.opened += 1;
+        let appeared = self.animations.begin(motion::ENTER);
+        memory(window, |m| m.appeared = appeared);
         self.space.map_element(window.clone(), at, true);
         // A window may ask to be maximised or full screen before it first draws.
         let (snap, fullscreen) = memory(window, |m| (m.snap, m.fullscreen));

@@ -2,6 +2,7 @@
 //! Nodalix's window engine. It runs on the real screens or, so it can be tried without
 //! leaving the session, as a window inside another desktop.
 
+mod anim;
 mod binds;
 mod cursor;
 mod geometry;

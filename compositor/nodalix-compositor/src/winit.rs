@@ -100,6 +100,7 @@ impl State {
             .get_pointer()
             .map(|p| p.current_location())
             .unwrap_or_default();
+        self.view_shown(output);
         // Taken out while drawing, which also needs the rest of the engine.
         let Some(Backend::Nested(mut backend)) = self.backend.take() else {
             return Ok(());
@@ -121,7 +122,7 @@ impl State {
         let region = (|| {
             let (renderer, mut framebuffer) = backend.bind()?;
             let mut elements = self.program_cursor(renderer, pointer, scale);
-            elements.extend(self.screen_elements(renderer, output)?);
+            elements.extend(self.screen_elements(renderer, output));
             let result =
                 damage.render_output(renderer, &mut framebuffer, age, &elements, BACKGROUND)?;
             Ok::<_, Box<dyn std::error::Error>>(result.damage.cloned())
@@ -134,6 +135,9 @@ impl State {
         self.backend = Some(Backend::Nested(backend));
         drawn?;
         self.send_frames(output);
+        if self.animations.moving() {
+            self.queue_redraw();
+        }
         Ok(())
     }
 }
