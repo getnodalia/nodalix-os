@@ -1,3 +1,4 @@
+import contextlib
 import json
 import subprocess
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from nxpm import engine as engine_module
+from nxpm import pacman_cli
 from nxpm.backends import tools
 from nxpm.backends.tools import ToolsBackend, load_entries, privileged_change
 from nxpm.config import load_config
@@ -58,6 +60,26 @@ def root(monkeypatch):
     monkeypatch.setattr(tools.os, "geteuid", lambda: 0)
 
 
+@pytest.fixture
+def upgrade(monkeypatch):
+    """What an install asks of pacman through ``apply_packages``; ``fails`` makes it fail."""
+
+    class Upgrade:
+        ran = []
+        fails = False
+
+    def run(argv, _parser, _progress, _cancelled):
+        Upgrade.ran.append(argv)
+        if Upgrade.fails:
+            raise NxpmError("failed", "pacman failed.")
+
+    monkeypatch.setattr(pacman_cli, "_run", run)
+    monkeypatch.setattr(pacman_cli, "_prepare_staging", lambda _staging, _database: None)
+    monkeypatch.setattr(pacman_cli, "database_path", lambda: Path("/nowhere"))
+    monkeypatch.setattr(pacman_cli, "_stay_awake", contextlib.nullcontext)
+    return Upgrade
+
+
 def test_the_catalogue_says_what_is_installed_and_offers_only_what_exists(catalog):
     listed = {p.id: p for p in ToolsBackend(catalog=catalog, run=Pacman()).list_catalog()}
     assert set(listed) == {"tool:git", "tool:docker"}
@@ -80,27 +102,31 @@ def test_listing_fails_loudly_when_pacman_does(catalog):
         ToolsBackend(catalog=catalog, run=broken).list_catalog()
 
 
-def test_install_upgrades_the_system_in_the_same_transaction(catalog, root):
+def test_install_upgrades_the_system_in_the_same_transaction(catalog, root, upgrade):
     pacman = Pacman()
     assert privileged_change("install", "tool:docker", catalog, pacman) == 0
-    assert pacman.changes == [
-        [tools.PACMAN, "-Syu", "--needed", "--noconfirm", "--ignore", "linux-nodalix", "--", "docker", "docker-compose"],
-        [tools.SYSTEMCTL, "enable", "--now", "docker.socket"],
-    ]
+    download, install = upgrade.ran
+    for argv, operation in ((download, "-Syuw"), (install, "-Syu")):
+        assert argv[:2] == ["pacman", operation]
+        assert "--ignore=linux-nodalix" in argv
+        assert argv[-4:] == ["--needed", "--", "docker", "docker-compose"]
+    assert pacman.changes == [[tools.SYSTEMCTL, "enable", "--now", "docker.socket"]]
 
 
-def test_a_failed_install_enables_nothing(catalog, root):
-    pacman = Pacman(code=1)
-    assert privileged_change("install", "tool:docker", catalog, pacman) == 1
-    assert len(pacman.changes) == 1
+def test_a_failed_install_enables_nothing(catalog, root, upgrade):
+    upgrade.fails = True
+    pacman = Pacman()
+    with pytest.raises(NxpmError):
+        privileged_change("install", "tool:docker", catalog, pacman)
+    assert pacman.changes == []
 
 
 @pytest.mark.parametrize("package_id", ["tool:unknown", "pacman:git"])
-def test_root_changes_only_what_the_catalogue_names(catalog, root, package_id):
+def test_root_changes_only_what_the_catalogue_names(catalog, root, upgrade, package_id):
     pacman = Pacman()
     with pytest.raises(NxpmError):
         privileged_change("install", package_id, catalog, pacman)
-    assert pacman.changes == []
+    assert pacman.changes == [] and upgrade.ran == []
 
 
 def test_changes_need_root(catalog, monkeypatch):
@@ -164,18 +190,19 @@ def _finished(engine, transaction):
     raise AssertionError("the transaction did not finish")
 
 
-@pytest.mark.parametrize("exit_code,error", [(0, ""), (1, "error: target not found")])
-def test_the_service_installs_through_its_polkit_helper(tmp_path, monkeypatch, exit_code, error):
+@pytest.mark.parametrize("error", ["", "error: target not found"])
+def test_the_service_installs_through_its_polkit_helper(tmp_path, monkeypatch, error):
     ran = []
 
-    def run(argv, **kwargs):
+    def run_helper(argv, progress):
         ran.append(argv)
-        return subprocess.CompletedProcess(argv, exit_code, "", error)
+        if error:
+            raise NxpmError("failed", error)
 
     monkeypatch.setattr(engine_module, "ensure_package_manager_idle", lambda: None)
     monkeypatch.setattr(engine_module.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(engine_module.os.path, "isfile", lambda _path: True)
-    monkeypatch.setattr(engine_module.subprocess, "run", run)
+    monkeypatch.setattr(engine_module.privileged, "run_helper", run_helper)
     monkeypatch.delenv("NXPM_NO_PKEXEC", raising=False)
 
     engine = _engine(tmp_path)

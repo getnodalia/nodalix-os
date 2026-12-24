@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from nxpm.applications import (
@@ -183,16 +184,17 @@ class NodaliaBackend:
         return [package for package in self.list_catalog() if package.installed]
 
     def list_updates(self) -> list[Package]:
-        found = []
-        for slug, entry in self._entries().items():
-            if slug == "brujula" and _native_brujula_present():
-                continue
-            if self._record(slug) is None:
-                continue
-            package = self._package(entry, self._fetch_latest(entry, quiet=True))
-            if package.update:
-                found.append(package)
-        return found
+        installed = [
+            entry for slug, entry in self._entries().items()
+            if not (slug == "brujula" and _native_brujula_present()) and self._record(slug) is not None
+        ]
+        if not installed:
+            return []
+        # One request per application: ask for them together.
+        with ThreadPoolExecutor(max_workers=min(len(installed), 8)) as pool:
+            latest = pool.map(lambda entry: self._fetch_latest(entry, quiet=True), installed)
+            packages = [self._package(entry, found) for entry, found in zip(installed, latest)]
+        return [package for package in packages if package.update]
 
     def details(self, package_id: str) -> Package:
         slug = _slug(package_id)
@@ -273,9 +275,20 @@ class NodaliaBackend:
         temporary = root / f"{key}.AppImage.partial"
         temporary.unlink(missing_ok=True)
         opener = self._opener or _opener()
+        cancelled = getattr(progress, "cancelled", None)
+        cancellable = getattr(progress, "cancellable", lambda _flag: None)
+
+        def follow(done: int, total: int) -> None:
+            if cancelled is not None and cancelled.is_set():
+                raise NxpmError("cancelled", "Cancelled. Nothing was changed.")
+            if total > 0:
+                progress(0.1 + 0.8 * min(done / total, 1.0), "")
+
         try:
             progress(0.1, f"Downloading {entry['name']} {latest['version']}")
-            digest = _download(latest["url"], temporary, opener)
+            cancellable(True)
+            digest = _download(latest["url"], temporary, opener, follow)
+            cancellable(False)
             if not look_like_appimage(temporary):
                 raise NxpmError("failed", "The published file is not an AppImage NXPM can install.")
             if latest["sums_url"]:
@@ -439,15 +452,15 @@ def _latest_release(entry: dict, opener) -> dict | None:
     return {"version": version, "sums_url": sums_url, **image}
 
 
-def _download(url: str, destination: Path, opener) -> str:
+def _download(url: str, destination: Path, opener, report=None) -> str:
     import urllib.request
 
     request = urllib.request.Request(url, headers={"User-Agent": "NXPM/0.1"})
     try:
         with opener.open(request, timeout=60) as response:
-            return _stream_limited(response, destination)
+            return _stream_limited(response, destination, report)
     except OSError as exc:
-        raise NxpmError("failed", "The AppImage could not be downloaded.") from exc
+        raise NxpmError("offline", "The AppImage could not be downloaded.") from exc
 
 
 def _published_digest(url: str, name: str, opener) -> str:

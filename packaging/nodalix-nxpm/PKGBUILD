@@ -1,13 +1,15 @@
 pkgname=nodalix-nxpm
 pkgver=0.7.0
-pkgrel=2
+pkgrel=4
 pkgdesc="Nodalix Package Manager: one service and command for Flatpak, official packages and user applications"
 arch=('any')
 url="https://github.com/getnodalia/nodalix-os"
 license=('GPL-3.0-or-later')
 depends=('python' 'python-dbus' 'python-gobject' 'pyalpm' 'flatpak' 'polkit' 'appstream' 'libnotify' 'gnupg' 'zstd'
          # AppImages: fuse2 runs the ones with the older runtime, squashfs-tools reads their icon.
-         'fuse2' 'squashfs-tools')
+         'fuse2' 'squashfs-tools'
+         # checkupdates, for looking for updates without touching the system databases.
+         'pacman-contrib' 'fakeroot')
 optdepends=('appimagetool: pack imported Debian packages into an AppImage')
 # Early local builds were named `nxpm` and owned /usr/bin/nxpm.
 conflicts=('nxpm')
@@ -22,6 +24,7 @@ package() {
   find "$lib/lib" -name '__pycache__' -type d -prune -exec rm -rf {} +
   install -Dm755 "$srcdir/nxpm/share/upgrade-system" "$lib/upgrade-system"
   install -Dm755 "$srcdir/nxpm/share/remove-package" "$lib/remove-package"
+  install -Dm755 "$srcdir/nxpm/share/install-package" "$lib/install-package"
   install -Dm755 "$srcdir/nxpm/share/install-tool" "$lib/install-tool"
   install -Dm755 "$srcdir/nxpm/share/remove-tool" "$lib/remove-tool"
   install -Dm755 "$srcdir/nxpm/share/nxpm" "$pkgdir/usr/bin/nxpm"

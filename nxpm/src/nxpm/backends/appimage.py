@@ -28,7 +28,7 @@ from nxpm.elfinfo import is_elf, update_information
 from nxpm.errors import NxpmError
 from nxpm.foreign import extract_deb
 from nxpm.model import Package
-from nxpm.updates_appimage import apply_update, describe_channel
+from nxpm.updates_appimage import apply_update, describe_channel, installed_digest
 
 _DEB_LIMIT = 1024 * 1024 * 1024
 
@@ -36,8 +36,10 @@ _DEB_LIMIT = 1024 * 1024 * 1024
 class AppImageBackend:
     source = "appimage"
 
-    def __init__(self, updater=None) -> None:
+    def __init__(self, updater=None, published=None) -> None:
         self._updater = updater or apply_update
+        # Answers the digest a channel publishes, to tell a real update apart.
+        self._published = published
 
     def search(self, query: str) -> list[Package]:
         needle = query.casefold()
@@ -59,11 +61,23 @@ class AppImageBackend:
         found = []
         for package in self.list_installed():
             record = load_catalog()["apps"].get(package.id.split(":", 1)[1], {})
-            if describe_channel(str(record.get("update_info") or "")):
+            if describe_channel(str(record.get("update_info") or "")) and self._differs(package.id, record):
                 package.update = True
                 package.summary = "An update channel is embedded in this AppImage."
                 found.append(package)
         return found
+
+    def _differs(self, package_id: str, record: dict) -> bool:
+        """False only when the published file is known to be the installed one."""
+
+        if self._published is None or record.get("format") == "appdir":
+            return True
+        published = self._published(str(record.get("update_info") or ""))
+        if not published:
+            return True
+        key = package_id.split(":", 1)[1]
+        path = applications_dir() / str(record.get("file") or f"{key}.AppImage")
+        return installed_digest(path) != published
 
     def details(self, package_id: str) -> Package:
         key = _key(package_id)

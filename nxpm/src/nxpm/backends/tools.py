@@ -6,8 +6,8 @@ polkit, and take a catalogue id only: the package names come from the
 root-owned catalogue, never from the caller.
 
 Arch does not support partial upgrades, so an install is one pacman transaction
-that also brings the rest of the system up to date, with the same options as
-the Nodalix updater.
+that also brings the rest of the system up to date, the same one NXPM runs for
+any official package (``pacman_cli.apply_packages``).
 """
 
 from __future__ import annotations
@@ -18,14 +18,13 @@ import re
 import subprocess
 from pathlib import Path
 
+from nxpm import pacman_cli
 from nxpm.errors import NxpmError
 from nxpm.model import Package, parse_package_id
 
 SYSTEM_CATALOG = "/usr/share/nodalix/tools.json"
 PACMAN = "/usr/bin/pacman"
 SYSTEMCTL = "/usr/bin/systemctl"
-# The Nodalix kernel is updated by the Nodalix updater, never by pacman alone.
-UPGRADE = ("-Syu", "--needed", "--noconfirm", "--ignore", "linux-nodalix")
 GROUPS = ("ai", "code", "terminal", "containers", "media", "network")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 _PACKAGE = re.compile(r"^[a-z0-9][a-z0-9@._+-]{0,80}$")
@@ -170,6 +169,10 @@ def privileged_change(
     package_id: str,
     catalog: Path = Path(SYSTEM_CATALOG),
     run=subprocess.run,
+    *,
+    progress=None,
+    cancelled=None,
+    cancellable=None,
 ) -> int:
     """Install or remove one catalogue tool. Runs as root."""
 
@@ -181,10 +184,14 @@ def privileged_change(
         raise NxpmError("not-found", "That tool is not in the catalogue.")
     unit = entry["enable"]
     if operation == "install":
-        code = run([PACMAN, *UPGRADE, "--", *entry["packages"]], check=False).returncode
-        if code == 0 and unit:
-            code = run([SYSTEMCTL, "enable", "--now", unit], check=False).returncode
-        return code
+        # Raises when pacman fails or the download is cancelled, and nothing is enabled.
+        pacman_cli.apply_packages(
+            entry["packages"],
+            progress or (lambda _fraction, _message: None),
+            cancelled,
+            cancellable or (lambda _flag: None),
+        )
+        return run([SYSTEMCTL, "enable", "--now", unit], check=False).returncode if unit else 0
     if operation != "remove":
         raise NxpmError("unsupported", "That operation is not available for tools.")
     present = _installed(run, PACMAN)

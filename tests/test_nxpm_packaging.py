@@ -14,7 +14,7 @@ class NxpmPackagingTests(unittest.TestCase):
             sorted(paths),
             [
                 f"/usr/lib/nodalix-nxpm/{name}"
-                for name in ("install-tool", "remove-package", "remove-tool", "upgrade-system")
+                for name in ("install-package", "install-tool", "remove-package", "remove-tool", "upgrade-system")
             ],
         )
         pkgbuild = (ROOT / "packaging/nodalix-nxpm/PKGBUILD").read_text(encoding="utf-8")
@@ -24,14 +24,14 @@ class NxpmPackagingTests(unittest.TestCase):
             self.assertTrue((ROOT / "nxpm/share" / name).is_file())
 
     def test_helpers_ignore_the_user_environment(self):
-        for name in ("nxpm", "upgrade-system", "remove-package", "install-tool", "remove-tool"):
+        for name in ("nxpm", "upgrade-system", "remove-package", "install-package", "install-tool", "remove-tool"):
             first = (ROOT / "nxpm/share" / name).read_text(encoding="utf-8").splitlines()[0]
             self.assertEqual(first, "#!/usr/bin/python -I")
 
     def test_engine_helper_names_match_the_installed_programs(self):
         engine = (ROOT / "nxpm/src/nxpm/engine.py").read_text(encoding="utf-8")
         self.assertIn('HELPER_DIR = "/usr/lib/nodalix-nxpm"', engine)
-        for name in ("upgrade-system", "remove-package"):
+        for name in ("upgrade-system", "remove-package", "install-package"):
             self.assertIn(f'("{name}", ', engine)
         # The tool helpers are named from the operation.
         self.assertIn('(f"{operation}-tool", ', engine)
