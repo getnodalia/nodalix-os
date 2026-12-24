@@ -64,8 +64,23 @@ struct PathItem {
     path: PathBuf,
 }
 
+/// What a pane does when it is choosing files for another program instead of managing them.
+pub struct Choosing {
+    /// Several files may be chosen at once.
+    pub multiple: bool,
+    /// Which entries are on show: the kind of file the program asked for.
+    pub shows: Box<dyn Fn(&Entry) -> bool>,
+    /// A file was opened: double click, Enter or "Open".
+    pub open_file: Box<dyn Fn(&Entry)>,
+    /// The folder or the selection changed.
+    pub changed: Box<dyn Fn()>,
+    /// Ctrl+W.
+    pub cancel: Box<dyn Fn()>,
+}
+
 pub struct Browser {
     window: ndl::ApplicationWindow,
+    choosing: RefCell<Option<Rc<Choosing>>>,
     /// The window's tabs, which this pane is one of.
     host: Weak<Window>,
     toasts: ndl::ToastOverlay,
@@ -424,6 +439,7 @@ impl Browser {
         search_bar.set_key_capture_widget(Some(toasts.upcast_ref::<gtk::Widget>()));
         let this = Rc::new(Self {
             window,
+            choosing: RefCell::new(None),
             host,
             toasts,
             header: ndl::HeaderBar::new(),
@@ -477,6 +493,62 @@ impl Browser {
         this.build();
         this.load();
         this
+    }
+
+    /// Turns the pane into a file chooser. It is not the other way round: a pane made for a
+    /// chooser stays one.
+    pub fn choose(self: &Rc<Self>, choosing: Choosing) {
+        if !choosing.multiple {
+            self.list_view.set_enable_rubberband(false);
+            self.grid_view.set_enable_rubberband(false);
+            self.columns_view.set_enable_rubberband(false);
+        }
+        self.choosing.replace(Some(Rc::new(choosing)));
+        self.rebuild_sidebar();
+        self.sync_sidebar();
+        self.repopulate();
+    }
+
+    fn choosing(&self) -> Option<Rc<Choosing>> {
+        self.choosing.borrow().clone()
+    }
+
+    fn chooser_changed(&self) {
+        if let Some(choosing) = self.choosing() {
+            (choosing.changed)();
+        }
+    }
+
+    /// Reads which entries are on show again, when the chooser's filter changes.
+    pub fn refilter(&self) {
+        self.repopulate();
+    }
+
+    /// The title over the places.
+    pub fn set_sidebar_title(&self, title: &str) {
+        self.sidebar_header
+            .set_title_widget(Some(&ndl::WindowTitle::new(title, "")));
+    }
+
+    /// Whether this folder is one files can be written in, and has been read.
+    pub fn is_ready_folder(&self) -> bool {
+        let state = self.state.borrow();
+        !is_virtual(state.history.current()) && !state.loading && state.error.is_none()
+    }
+
+    pub fn is_in_trash(&self) -> bool {
+        is_trash(self.state.borrow().history.current())
+    }
+
+    /// The file or folder of this name here, shown or not, as last read: asking the disk would
+    /// wait for the network in a folder that is on another machine.
+    pub fn entry_named(&self, name: &str) -> Option<Entry> {
+        self.state
+            .borrow()
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .cloned()
     }
 
     /// The pane's own widget: header, files and status line.
@@ -1210,13 +1282,26 @@ impl Browser {
         self.pages.add_controller(click);
 
         let this = self.weak();
-        self.selection.connect_selection_changed(move |_, _, _| {
-            if let Some(this) = this.upgrade() {
+        self.selection
+            .connect_selection_changed(move |_, position, count| {
+                let Some(this) = this.upgrade() else { return };
+                // A chooser for one file never has two picked: the newest one stays.
+                if this.choosing().is_some_and(|c| !c.multiple)
+                    && this.selection.selection().size() > 1
+                {
+                    let newest = (position..position + count)
+                        .rev()
+                        .find(|&i| this.selection.is_selected(i))
+                        .unwrap_or_else(|| this.selection.selection().nth(0));
+                    // Comes back through here with one selected.
+                    this.selection.select_item(newest, true);
+                    return;
+                }
                 this.update_actions();
                 this.update_status();
                 this.update_miller();
-            }
-        });
+                this.chooser_changed();
+            });
     }
 
     /// The choice between the list, the grid and the columns.
@@ -1345,7 +1430,7 @@ impl Browser {
         }
         if on_files {
             section.append_item(&item(tr("Open"), "win.open", "document-open-symbolic"));
-            if self.selected_folder().is_some() {
+            if self.selected_folder().is_some() && self.choosing().is_none() {
                 section.append_item(&item(
                     tr("Open in new tab"),
                     "win.open-in-tab",
@@ -1555,6 +1640,17 @@ impl Browser {
             }
         });
         self.action("open", |t| {
+            if t.choosing().is_some() {
+                let selected = t.selected();
+                if let Some(entry) = selected
+                    .iter()
+                    .find(|e| !e.is_dir)
+                    .or_else(|| selected.first())
+                {
+                    t.open(entry);
+                }
+                return;
+            }
             for entry in t.selected() {
                 t.open(&entry);
             }
@@ -1600,7 +1696,9 @@ impl Browser {
         self.action("search", |t| t.search_bar.set_search_mode(true));
         self.action("location", |t| t.show_location());
         self.action("close", |t| {
-            if let Some(host) = t.host.upgrade() {
+            if let Some(choosing) = t.choosing() {
+                (choosing.cancel)();
+            } else if let Some(host) = t.host.upgrade() {
                 host.close_current();
             }
         });
@@ -1899,7 +1997,7 @@ impl Browser {
 
     // ----- what is selected ----------------------------------------------------------------
 
-    fn selected(&self) -> Vec<Entry> {
+    pub fn selected(&self) -> Vec<Entry> {
         (0..self.store.n_items())
             .filter(|&i| self.selection.is_selected(i))
             .filter_map(|i| self.store.item(i).and_downcast::<FileObject>())
@@ -1907,7 +2005,7 @@ impl Browser {
             .collect()
     }
 
-    fn toast(&self, message: &str) {
+    pub fn toast(&self, message: &str) {
         self.toasts
             .add_toast(ndl::Toast::new(&sheet::escape(message)));
     }
@@ -2006,6 +2104,10 @@ impl Browser {
     fn open(self: &Rc<Self>, entry: &Entry) {
         if entry.is_dir {
             self.navigate(entry.path.clone());
+            return;
+        }
+        if let Some(choosing) = self.choosing() {
+            (choosing.open_file)(entry);
             return;
         }
         let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&entry.path)));
@@ -2234,6 +2336,7 @@ impl Browser {
     fn repopulate(&self) {
         let dir = self.current_dir();
         let in_trash = is_trash(&dir);
+        let choosing = self.choosing();
         let (shown, select, view, searching, error, loading) = {
             let mut state = self.state.borrow_mut();
             let s = state.settings;
@@ -2241,6 +2344,7 @@ impl Browser {
                 .entries
                 .iter()
                 .filter(|e| entry::matches(e, s.show_hidden || in_trash, &state.search))
+                .filter(|e| choosing.as_ref().is_none_or(|c| (c.shows)(e)))
                 .cloned()
                 .collect();
             if is_recent(&dir) {
@@ -2349,6 +2453,7 @@ impl Browser {
         self.update_status();
         self.update_actions();
         self.update_miller();
+        self.chooser_changed();
     }
 
     /// The options the columns view lists other folders with.
@@ -2534,14 +2639,18 @@ impl Browser {
                 self.sidebar_row(tr(place.title), place.icon, &place.path.to_string_lossy());
             self.sidebar.append(&row);
         }
-        let (row, icon) = self.sidebar_row(tr("Trash"), "user-trash-symbolic", TRASH);
-        icon.set_icon_name(Some(if trash().is_empty() {
-            "user-trash-symbolic"
+        if self.choosing().is_none() {
+            let (row, icon) = self.sidebar_row(tr("Trash"), "user-trash-symbolic", TRASH);
+            icon.set_icon_name(Some(if trash().is_empty() {
+                "user-trash-symbolic"
+            } else {
+                "user-trash-full-symbolic"
+            }));
+            self.trash_icon.replace(Some(icon));
+            self.sidebar.append(&row);
         } else {
-            "user-trash-full-symbolic"
-        }));
-        self.trash_icon.replace(Some(icon));
-        self.sidebar.append(&row);
+            self.trash_icon.replace(None);
+        }
 
         // The cloud accounts Settings has set up. They are read first: a folder pinned from one of
         // them is shown with that service's icon, not with a star.

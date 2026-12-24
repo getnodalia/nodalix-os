@@ -154,6 +154,16 @@ package_nodalix-archivador() {
   install -Dm644 "$srcdir/apps/archivador/data/os.nodalix.Archivador.desktop" \
     "$pkgdir/usr/share/applications/os.nodalix.Archivador.desktop"
   _launcher nautilus nodalix-archivador
+  # Files are chosen with Archivador too. The portal reaches it by its own backend name, which
+  # Nodalix's gnome-portals.conf picks, and xdg-desktop-portal-gnome by Nautilus's: that backend
+  # hands its file choosers to org.gnome.Nautilus, so without it no program gets one.
+  local data="$srcdir/apps/archivador/data" service
+  install -Dm644 "$data/nodalix.portal" "$pkgdir/usr/share/xdg-desktop-portal/portals/nodalix.portal"
+  for service in org.freedesktop.impl.portal.desktop.nodalix org.gnome.Nautilus; do
+    install -Dm644 "$data/$service.service" "$pkgdir/usr/share/dbus-1/services/$service.service"
+  done
+  install -Dm644 "$data/os.nodalix.Archivador.Portal.desktop" \
+    "$pkgdir/usr/share/applications/os.nodalix.Archivador.Portal.desktop"
   # Software that asks for Nautilus by desktop id (dock favourites, saved defaults) still gets
   # Archivador. Hidden, and without MimeType, so it never competes as a handler.
   sed -e '/^Name\|^Comment\|^Keywords\|^GenericName\|^StartupWMClass\|^MimeType/d' \

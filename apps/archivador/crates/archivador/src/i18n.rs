@@ -211,6 +211,20 @@ const ES: &[(&str, &str)] = &[
     ("Moved {} to the trash", "{} movidos a la papelera"),
     ("Deleted {}", "{} eliminados"),
     ("Restored {}", "{} restaurados"),
+    ("Select a folder", "Elegir una carpeta"),
+    ("Open files", "Abrir archivos"),
+    ("Open a file", "Abrir un archivo"),
+    ("Save a file", "Guardar un archivo"),
+    ("Save files", "Guardar archivos"),
+    ("Kind of file", "Tipo de archivo"),
+    ("Select", "Seleccionar"),
+    ("Save", "Guardar"),
+    ("Replace {}?", "¿Reemplazar {}?"),
+    (
+        "A file with this name is already there. Its contents will be lost.",
+        "Ya hay un archivo con este nombre. Se perderá su contenido.",
+    ),
+    ("Replace", "Reemplazar"),
     ("Sending to {}…", "Enviando a {}…"),
 ];
 

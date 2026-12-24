@@ -12,5 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 archivador-core.workspace = true
+gdk4-wayland.workspace = true
 nodalia-gtk.workspace = true
 nodalix-ui.workspace = true
