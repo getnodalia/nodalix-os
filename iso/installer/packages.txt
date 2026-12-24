@@ -8,6 +8,8 @@ nodalix-video-wallpapers
 gnome-settings-daemon
 cups
 cups-pk-helper
+avahi
+nss-mdns
 gnome-keyring
 gdm
 nodalix-archivador
@@ -63,6 +65,9 @@ sof-firmware
 noto-fonts
 noto-fonts-cjk
 noto-fonts-emoji
+ttf-liberation
+ttf-carlito
+ttf-caladea
 ttf-jetbrains-mono-nerd
 ffmpeg
 imagemagick
