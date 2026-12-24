@@ -199,7 +199,7 @@ A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, the keys of the keyboard's light, animations for closing, maximising and
 tiling, animated wallpapers, blur behind menus, the global menu, the
 events of the calendar, choosing a network or a Bluetooth device, the sound
-devices locking when idle or when the lid closes. The dock is on one screen only, does not shrink
+devices, and locking when idle or when the lid closes. The dock is on one screen only, does not shrink
 when it has many applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
