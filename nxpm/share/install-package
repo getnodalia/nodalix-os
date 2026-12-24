@@ -1,0 +1,14 @@
+#!/usr/bin/python -I
+"""Install official packages, with a full upgrade, as root. Polkit authorizes this path."""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/nodalix-nxpm/lib")
+
+from nxpm.cli import main  # noqa: E402
+
+if len(sys.argv) < 2:
+    print("usage: install-package <name>...", file=sys.stderr)
+    raise SystemExit(2)
+# "--" keeps a name from being read as an option.
+raise SystemExit(main(["privileged-install", "--", *sys.argv[1:]]))

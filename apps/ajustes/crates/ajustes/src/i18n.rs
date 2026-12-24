@@ -2,6 +2,17 @@
 
 const ES: &[(&str, &str)] = &[
     ("Settings", "Ajustes"),
+    ("Shift", "Mayús"),
+    ("Space", "Espacio"),
+    ("Return", "Intro"),
+    ("Up", "Arriba"),
+    ("Down", "Abajo"),
+    ("Increase", "Aumentar"),
+    ("Decrease", "Reducir"),
+    ("Signal", "Señal"),
+    ("Size", "Tamaño"),
+    ("Choose", "Elegir"),
+    ("Allow", "Permitir"),
     ("Search settings", "Buscar en los ajustes"),
     ("Appearance", "Apariencia"),
     ("Updates", "Actualizaciones"),
@@ -679,7 +690,7 @@ const ES: &[(&str, &str)] = &[
 
 /// The text in the user's language.
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
 /// Whether the catalog has a Spanish text for `text`.

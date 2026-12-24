@@ -1,20 +1,19 @@
 //! IPv4 addresses and name servers of the saved wired and Wi-Fi connections, read from
-//! NetworkManager and written with `nmcli`, which knows every setting it must keep in step.
+//! NetworkManager and written with `nmcli`, which knows every setting it must keep in step. It is
+//! part of the Network page.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use ajustes_core::addresses::{self, Form, Method, Problem};
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::Ui;
 
-use super::bus;
-use super::cmd::capture;
-use super::nm::{CONNECTION, NM, SETTINGS, SETTINGS_PATH};
+use crate::bg::{Bg, Live};
+use crate::bus;
+use crate::cmd::capture;
 use crate::i18n::tr;
+use crate::kit::{self, Rows};
+use crate::nm::{CONNECTION, NM, SETTINGS, SETTINGS_PATH};
 
 /// A saved connection the form can edit.
 #[derive(Clone)]
@@ -24,20 +23,12 @@ struct Profile {
     name: String,
 }
 
-pub struct AddressGroup {
-    pub group: ndl::PreferencesGroup,
-    toasts: RefCell<Option<ndl::ToastOverlay>>,
-    profiles: RefCell<Vec<Profile>>,
-    connection: ndl::ComboRow,
-    method: ndl::ComboRow,
-    address: ndl::EntryRow,
-    prefix: ndl::EntryRow,
-    gateway: ndl::EntryRow,
-    auto_dns: ndl::SwitchRow,
-    dns: ndl::EntryRow,
-    apply: gtk::Button,
-    /// Set while the form is being filled in, so that filling it is not an edit.
-    loading: Cell<bool>,
+#[derive(Default)]
+struct State {
+    profiles: Vec<Profile>,
+    /// What NetworkManager has for the chosen connection, and a number that changes with it.
+    loaded: Option<(u64, Form)>,
+    applying: bool,
 }
 
 fn problem_text(problem: Problem) -> &'static str {
@@ -107,248 +98,6 @@ fn form_of(settings: &Settings) -> Form {
     }
 }
 
-impl AddressGroup {
-    pub fn new() -> Rc<Self> {
-        let group = ndl::PreferencesGroup::builder()
-            .title(tr("Addresses and DNS"))
-            .description(tr("The IP address and name servers of a saved connection"))
-            .build();
-        let connection = ndl::ComboRow::builder().title(tr("Connection")).build();
-        connection.add_prefix(&gtk::Image::from_icon_name("network-wired-symbolic"));
-        let titles: Vec<&str> = Method::ALL.iter().map(|m| tr(m.title())).collect();
-        let method = ndl::ComboRow::builder()
-            .title(tr("IPv4"))
-            .model(&gtk::StringList::new(&titles))
-            .build();
-        method.add_prefix(&gtk::Image::from_icon_name("network-workgroup-symbolic"));
-        let address = ndl::EntryRow::builder().title(tr("Address")).build();
-        let prefix = ndl::EntryRow::builder()
-            .title(tr("Mask or prefix length"))
-            .build();
-        let gateway = ndl::EntryRow::builder().title(tr("Gateway")).build();
-        let auto_dns = ndl::SwitchRow::builder()
-            .title(tr("Also use the name servers of the network"))
-            .build();
-        auto_dns.set_active(true);
-        let dns = ndl::EntryRow::builder().title(tr("Name servers")).build();
-        let apply = gtk::Button::with_label(tr("Apply"));
-        apply.add_css_class("suggested-action");
-        apply.set_valign(gtk::Align::Center);
-        let footer = ndl::ActionRow::builder()
-            .title(tr("The connection restarts to apply the change"))
-            .build();
-        footer.add_suffix(&apply);
-        for row in [
-            connection.clone().upcast::<gtk::Widget>(),
-            method.clone().upcast(),
-            address.clone().upcast(),
-            prefix.clone().upcast(),
-            gateway.clone().upcast(),
-            auto_dns.clone().upcast(),
-            dns.clone().upcast(),
-            footer.upcast(),
-        ] {
-            group.add(&row);
-        }
-        group.set_visible(false);
-        let this = Rc::new(Self {
-            group,
-            toasts: RefCell::new(None),
-            profiles: RefCell::new(Vec::new()),
-            connection,
-            method,
-            address,
-            prefix,
-            gateway,
-            auto_dns,
-            dns,
-            apply,
-            loading: Cell::new(false),
-        });
-        this.show_rows();
-        {
-            let this2 = this.clone();
-            this.method
-                .connect_selected_notify(move |_| this2.show_rows());
-            let this2 = this.clone();
-            this.connection
-                .connect_selected_notify(move |_| this2.load_selected());
-            let this2 = this.clone();
-            this.apply.connect_clicked(move |button| {
-                this2.apply_changes(button);
-            });
-        }
-        let this2 = this.clone();
-        glib::spawn_future_local(async move {
-            this2.reload_profiles().await;
-        });
-        this
-    }
-
-    pub fn set_toasts(&self, toasts: &ndl::ToastOverlay) {
-        *self.toasts.borrow_mut() = Some(toasts.clone());
-    }
-
-    fn toast(&self, text: &str) {
-        if let Some(toasts) = &*self.toasts.borrow() {
-            toasts.add_toast(ndl::Toast::new(text));
-        }
-    }
-
-    fn method_now(&self) -> Method {
-        Method::ALL
-            .get(self.method.selected() as usize)
-            .copied()
-            .unwrap_or(Method::Auto)
-    }
-
-    /// Only the rows the chosen method uses.
-    fn show_rows(&self) {
-        let method = self.method_now();
-        let manual = method == Method::Manual;
-        self.address.set_visible(manual);
-        self.prefix.set_visible(manual);
-        self.gateway.set_visible(manual);
-        let dns_used = matches!(method, Method::Auto | Method::Manual);
-        self.auto_dns.set_visible(method == Method::Auto);
-        self.dns.set_visible(dns_used);
-    }
-
-    fn selected(&self) -> Option<Profile> {
-        self.profiles
-            .borrow()
-            .get(self.connection.selected() as usize)
-            .cloned()
-    }
-
-    /// The saved wired and Wi-Fi connections.
-    async fn reload_profiles(self: &Rc<Self>) {
-        let Some(system) = bus::system().await else {
-            return;
-        };
-        let Some(paths) = bus::call(
-            &system,
-            NM,
-            SETTINGS_PATH,
-            SETTINGS,
-            "ListConnections",
-            None,
-        )
-        .await
-        .ok()
-        .and_then(|r| r.get::<(Vec<glib::variant::ObjectPath>,)>())
-        .map(|(p,)| p) else {
-            return;
-        };
-        let mut found = Vec::new();
-        for path in paths {
-            let Some(settings) = settings_of(&system, path.as_str()).await else {
-                continue;
-            };
-            let Some(header) = settings.get("connection") else {
-                continue;
-            };
-            let text = |key: &str| {
-                header
-                    .get(key)
-                    .and_then(|v| v.get::<String>())
-                    .unwrap_or_default()
-            };
-            if !matches!(text("type").as_str(), "802-3-ethernet" | "802-11-wireless") {
-                continue;
-            }
-            found.push(Profile {
-                path: path.as_str().to_owned(),
-                uuid: text("uuid"),
-                name: text("id"),
-            });
-        }
-        found.sort_by_key(|p| p.name.to_lowercase());
-        self.group.set_visible(!found.is_empty());
-        let names: Vec<&str> = found.iter().map(|p| p.name.as_str()).collect();
-        self.loading.set(true);
-        *self.profiles.borrow_mut() = found.clone();
-        self.connection
-            .set_model(Some(&gtk::StringList::new(&names)));
-        self.connection.set_selected(0);
-        self.loading.set(false);
-        self.load_selected();
-    }
-
-    fn load_selected(self: &Rc<Self>) {
-        if self.loading.get() {
-            return;
-        }
-        let Some(profile) = self.selected() else {
-            return;
-        };
-        let this = self.clone();
-        glib::spawn_future_local(async move {
-            let Some(system) = bus::system().await else {
-                return;
-            };
-            let Some(settings) = settings_of(&system, &profile.path).await else {
-                return;
-            };
-            let form = form_of(&settings);
-            this.loading.set(true);
-            this.method.set_selected(
-                Method::ALL
-                    .iter()
-                    .position(|m| *m == form.method)
-                    .unwrap_or(0) as u32,
-            );
-            this.address.set_text(&form.address);
-            this.prefix.set_text(&form.prefix);
-            this.gateway.set_text(&form.gateway);
-            this.auto_dns.set_active(form.auto_dns);
-            this.dns.set_text(&form.dns);
-            this.loading.set(false);
-            this.show_rows();
-        });
-    }
-
-    fn apply_changes(self: &Rc<Self>, button: &gtk::Button) {
-        let Some(profile) = self.selected() else {
-            return;
-        };
-        let form = Form {
-            method: self.method_now(),
-            address: self.address.text().to_string(),
-            prefix: self.prefix.text().to_string(),
-            gateway: self.gateway.text().to_string(),
-            auto_dns: self.auto_dns.is_active(),
-            dns: self.dns.text().to_string(),
-        };
-        if let Err(problem) = addresses::check(&form) {
-            self.toast(tr(problem_text(problem)));
-            return;
-        }
-        button.set_sensitive(false);
-        let (this, button) = (self.clone(), button.clone());
-        glib::spawn_future_local(async move {
-            let args = addresses::modify_args(&profile.uuid, &form);
-            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-            let result = capture(&argv, None).await;
-            if result.ok {
-                // Applying it again is what makes a running connection take the change; a
-                // connection that is not running stays off.
-                let up = capture(&["nmcli", "connection", "up", "uuid", &profile.uuid], None).await;
-                if !up.ok {
-                    this.toast(tr(
-                        "Saved. It will apply the next time the connection starts",
-                    ));
-                } else {
-                    this.toast(tr("Applied"));
-                }
-            } else {
-                this.toast(result.err.trim());
-            }
-            button.set_sensitive(true);
-        });
-    }
-}
-
 async fn settings_of(connection: &gio::DBusConnection, path: &str) -> Option<Settings> {
     bus::call(connection, NM, path, CONNECTION, "GetSettings", None)
         .await
@@ -357,9 +106,254 @@ async fn settings_of(connection: &gio::DBusConnection, path: &str) -> Option<Set
         .map(|(s,)| s)
 }
 
+/// The saved wired and Wi-Fi connections.
+async fn profiles() -> Vec<Profile> {
+    let Some(system) = bus::system().await else {
+        return Vec::new();
+    };
+    let Some(paths) = bus::call(
+        &system,
+        NM,
+        SETTINGS_PATH,
+        SETTINGS,
+        "ListConnections",
+        None,
+    )
+    .await
+    .ok()
+    .and_then(|r| r.get::<(Vec<glib::variant::ObjectPath>,)>())
+    .map(|(p,)| p) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for path in paths {
+        let Some(settings) = settings_of(&system, path.as_str()).await else {
+            continue;
+        };
+        let Some(header) = settings.get("connection") else {
+            continue;
+        };
+        let text = |key: &str| {
+            header
+                .get(key)
+                .and_then(|v| v.get::<String>())
+                .unwrap_or_default()
+        };
+        if !matches!(text("type").as_str(), "802-3-ethernet" | "802-11-wireless") {
+            continue;
+        }
+        found.push(Profile {
+            path: path.as_str().to_owned(),
+            uuid: text("uuid"),
+            name: text("id"),
+        });
+    }
+    found.sort_by_key(|p| p.name.to_lowercase());
+    found
+}
+
+/// Reads the values of one connection for the form.
+fn load(live: &Live<State>, path: String, turn: u64) {
+    live.run(move |live| async move {
+        let Some(system) = bus::system().await else {
+            return;
+        };
+        let Some(settings) = settings_of(&system, &path).await else {
+            return;
+        };
+        let form = form_of(&settings);
+        live.set(|s| s.loaded = Some((turn, form)));
+    });
+}
+
+fn apply(live: &Live<State>, uuid: String, form: Form) {
+    live.set(|s| s.applying = true);
+    live.run(move |live| async move {
+        let args = addresses::modify_args(&uuid, &form);
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result = capture(&argv, None).await;
+        if result.ok {
+            // Applying it again is what makes a running connection take the change; a
+            // connection that is not running stays off.
+            let up = capture(&["nmcli", "connection", "up", "uuid", &uuid], None).await;
+            live.bg.toast(tr(if up.ok {
+                "Applied"
+            } else {
+                "Saved. It will apply the next time the connection starts"
+            }));
+        } else {
+            live.bg.toast(result.err.trim().to_string());
+        }
+        live.set(|s| s.applying = false);
+    });
+}
+
+fn empty_form() -> Form {
+    Form {
+        method: Method::Auto,
+        address: String::new(),
+        prefix: String::new(),
+        gateway: String::new(),
+        auto_dns: true,
+        dns: String::new(),
+    }
+}
+
+/// A row with a box for one of the form's texts.
+fn field(rows: &mut Rows<'_>, title: &str, text: &mut String) {
+    let look = rows.look();
+    rows.row("", title, "", |ui| {
+        kit::entry(ui, look, text, title, false);
+    });
+}
+
+pub struct Addresses {
+    state: Live<State>,
+    /// The chosen connection, by its place in the list.
+    chosen: usize,
+    /// What the person is editing.
+    form: Form,
+    /// The connection whose values were asked for last, and the number of that request.
+    wanted: Option<(String, u64)>,
+    /// The number of the values the form was filled with.
+    filled: u64,
+}
+
+impl Addresses {
+    pub fn new(bg: &Bg) -> Self {
+        let state = Live::new(bg, State::default());
+        state.run(|live| async move {
+            let found = profiles().await;
+            live.set(|s| s.profiles = found);
+        });
+        Self {
+            state,
+            chosen: 0,
+            form: empty_form(),
+            wanted: None,
+            filled: 0,
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, look: &Look) {
+        let (profiles, loaded, applying) = {
+            let state = self.state.get();
+            (state.profiles.clone(), state.loaded.clone(), state.applying)
+        };
+        let Some(profile) = profiles.get(self.chosen).or_else(|| profiles.first()) else {
+            return;
+        };
+        if self
+            .wanted
+            .as_ref()
+            .is_none_or(|(path, _)| *path != profile.path)
+        {
+            let turn = self.wanted.as_ref().map_or(1, |(_, turn)| turn + 1);
+            self.wanted = Some((profile.path.clone(), turn));
+            load(&self.state, profile.path.clone(), turn);
+        }
+        if let Some((turn, form)) = loaded {
+            let current = self
+                .wanted
+                .as_ref()
+                .is_some_and(|(_, wanted)| *wanted == turn);
+            if current && self.filled != turn {
+                self.form = form;
+                self.filled = turn;
+            }
+        }
+
+        let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+        let methods: Vec<&str> = Method::ALL.iter().map(|m| tr(m.title())).collect();
+        let (chosen, form) = (&mut self.chosen, &mut self.form);
+        let mut send = false;
+        kit::group(
+            ui,
+            look,
+            tr("Addresses and DNS"),
+            tr("The IP address and name servers of a saved connection"),
+            |rows| {
+                rows.row("globe", tr("Connection"), "", |ui| {
+                    if let Some(at) = kit::pick(
+                        ui,
+                        look,
+                        "address-connection",
+                        tr("Connection"),
+                        &names,
+                        Some((*chosen).min(names.len() - 1)),
+                        260.0,
+                    ) {
+                        *chosen = at;
+                    }
+                });
+                let method = Method::ALL.iter().position(|m| *m == form.method);
+                rows.row("", tr("IPv4"), "", |ui| {
+                    let picked = kit::pick(
+                        ui,
+                        look,
+                        "address-method",
+                        tr("IPv4"),
+                        &methods,
+                        method,
+                        220.0,
+                    );
+                    if let Some(method) = picked.and_then(|at| Method::ALL.get(at)) {
+                        form.method = *method;
+                    }
+                });
+                // Only the rows the chosen method uses.
+                if form.method == Method::Manual {
+                    field(rows, tr("Address"), &mut form.address);
+                    field(rows, tr("Mask or prefix length"), &mut form.prefix);
+                    field(rows, tr("Gateway"), &mut form.gateway);
+                }
+                if form.method == Method::Auto {
+                    let auto = form.auto_dns;
+                    if let Some(on) = kit::switch_row(
+                        rows,
+                        "",
+                        tr("Also use the name servers of the network"),
+                        "",
+                        auto,
+                        true,
+                    ) {
+                        form.auto_dns = on;
+                    }
+                }
+                if matches!(form.method, Method::Auto | Method::Manual) {
+                    field(rows, tr("Name servers"), &mut form.dns);
+                }
+                rows.row(
+                    "",
+                    tr("The connection restarts to apply the change"),
+                    "",
+                    |ui| {
+                        ui.add_enabled_ui(!applying, |ui| {
+                            send = kit::primary(ui, look, tr("Apply")).clicked();
+                        });
+                    },
+                );
+            },
+        );
+        if send {
+            // The values on show must be those of this connection.
+            let ready = self
+                .wanted
+                .as_ref()
+                .is_some_and(|(_, turn)| *turn == self.filled);
+            if let Err(problem) = addresses::check(&self.form) {
+                self.state.bg.toast(tr(problem_text(problem)));
+            } else if ready {
+                apply(&self.state, profile.uuid.clone(), self.form.clone());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glib::variant::ToVariant;
 
     #[test]
     fn every_text_is_translated() {
