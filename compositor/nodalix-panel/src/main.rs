@@ -129,11 +129,8 @@ fn mode() -> Mode {
         .args(["get", "org.gnome.desktop.interface", "color-scheme"])
         .output();
     match scheme {
-        Ok(answer) if String::from_utf8_lossy(&answer.stdout).contains("prefer-light") => {
-            Mode::Light
-        }
-        Ok(answer) if String::from_utf8_lossy(&answer.stdout).contains("default") => Mode::Light,
-        _ => Mode::Dark,
+        Ok(answer) if String::from_utf8_lossy(&answer.stdout).contains("prefer-dark") => Mode::Dark,
+        _ => Mode::Light,
     }
 }
 
