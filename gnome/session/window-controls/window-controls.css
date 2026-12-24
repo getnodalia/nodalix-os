@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Nodalia Design Language window buttons for the title bars of GTK 4 and libadwaita apps that do not use NDL.
+ * Imported by the person's gtk.css. The values are nodalia-gtk's (a test compares them); where an app does use
+ * NDL, its own --ndl-* variables win, so its colour theme still applies.
+ *
+ * Glyph colours are not set here: at rest and under minimise and maximise they are the button's, which is the
+ * header's text colour, or NDL's own rule in an NDL app. GTK drops `currentColor` as a value of `color`.
+ */
+windowcontrols {
+  border-spacing: var(--ndl-space-xs, 4px);
+}
+
+/* The plain title bar GTK draws for apps without one has no padding of its own. */
+windowcontrols:not(.empty) {
+  margin: 0 var(--ndl-space-xxs, 2px);
+}
+
+/* The disc is painted on the glyph, which a header bar centres. A background on the button itself is stretched
+ * to the header's height outside NDL's own header bar. */
+windowcontrols > button:not(.suggested-action):not(.destructive-action) {
+  min-width: calc(var(--ndl-density-control-height, 32px) - 4px);
+  min-height: calc(var(--ndl-density-control-height, 32px) - 4px);
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+  outline: none;
+  filter: none;
+  -gtk-icon-size: 24px;
+}
+
+windowcontrols > button:not(.suggested-action):not(.destructive-action) > image {
+  padding: calc((var(--ndl-density-control-height, 32px) - 28px) / 2);
+  -gtk-icon-filter: opacity(0);
+  background-size: 24px 24px;
+  background-position: center;
+  background-repeat: no-repeat;
+  margin: 0;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--ndl-color-control-bg, color-mix(in srgb, currentColor 9%, transparent));
+  box-shadow: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+windowcontrols > button:not(.suggested-action):not(.destructive-action):hover > image {
+  background-color: var(--ndl-component-window-minimize-tint, color-mix(in srgb, #f2c14e 30%, transparent));
+}
+
+windowcontrols > button.maximize:not(.suggested-action):not(.destructive-action):hover > image {
+  background-color: var(--ndl-component-window-maximize-tint, color-mix(in srgb, #2cc5d3 30%, transparent));
+}
+
+windowcontrols > button:not(.suggested-action):not(.destructive-action):active > image {
+  filter: brightness(90%);
+}
+
+windowcontrols > button.close:not(.suggested-action):not(.destructive-action):hover > image {
+  background-color: var(--ndl-component-window-close, #ff5c4d);
+  color: var(--ndl-palette-neutral-0, #ffffff);
+}
+
+windowcontrols > button:focus-visible > image {
+  outline: 2px solid var(--ndl-color-border-focus, #2cc5d3);
+  outline-offset: 1px;
+}
+
+/* -gtk-icon-source does not reach an image widget, so the app's glyph is made invisible and NDL's is drawn as
+ * the disc's picture, in the same colour. */
+windowcontrols > button.minimize > image {
+  background-image: -gtk-recolor(url("file:///usr/share/icons/hicolor/scalable/actions/nodalix-window-minimize-symbolic.svg"));
+}
+
+windowcontrols > button.maximize > image {
+  background-image: -gtk-recolor(url("file:///usr/share/icons/hicolor/scalable/actions/nodalix-window-maximize-symbolic.svg"));
+}
+
+window.maximized windowcontrols > button.maximize > image,
+window.tiled windowcontrols > button.maximize > image {
+  background-image: -gtk-recolor(url("file:///usr/share/icons/hicolor/scalable/actions/nodalix-window-restore-symbolic.svg"));
+}
+
+windowcontrols > button.close > image {
+  background-image: -gtk-recolor(url("file:///usr/share/icons/hicolor/scalable/actions/nodalix-window-close-symbolic.svg"));
+}

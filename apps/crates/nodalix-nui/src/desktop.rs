@@ -116,6 +116,17 @@ fn object_path(app_id: &str) -> String {
     format!("/{}", app_id.replace('.', "/").replace('-', "_"))
 }
 
+/// The action `open-page`, called with a page's name, as an argument of its own.
+fn open_page(parameters: &glib::Variant) -> Option<String> {
+    let name = parameters.try_child_value(0)?.get::<String>()?;
+    let page = parameters.try_child_value(1)?;
+    let page = page
+        .try_child_value(0)?
+        .try_child_value(0)?
+        .get::<String>()?;
+    (name == "open-page").then(|| format!("nodalix-action:open-page:{page}"))
+}
+
 /// `true` when this process now answers to `app_id`; `false` when another already does. With
 /// `wait` it then stands in line, and answers once that one is gone.
 fn claim(
@@ -137,6 +148,8 @@ fn claim(
                         .iter()
                         .map(|uri| absolute(uri))
                         .collect(),
+                    // An app that opens a page takes it as an action too.
+                    "ActivateAction" => open_page(&parameters).into_iter().collect(),
                     _ => Vec::new(),
                 };
                 invocation.return_value(None);
@@ -656,6 +669,22 @@ mod tests {
     fn an_id_becomes_the_object_path_the_desktop_expects() {
         assert_eq!(object_path("os.nodalix.Notes"), "/os/nodalix/Notes");
         assert_eq!(object_path("a.b-c"), "/a/b_c");
+    }
+
+    #[test]
+    fn a_page_asked_for_by_action_is_passed_on() {
+        let call = (
+            "open-page",
+            vec!["wifi".to_variant()],
+            VariantDict::new(None),
+        )
+            .to_variant();
+        assert_eq!(
+            open_page(&call).as_deref(),
+            Some("nodalix-action:open-page:wifi")
+        );
+        let other = ("quit", Vec::<glib::Variant>::new(), VariantDict::new(None)).to_variant();
+        assert_eq!(open_page(&other), None);
     }
 
     #[test]

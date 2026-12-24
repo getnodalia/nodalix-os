@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
+from nxpm import appicon
 from nxpm.applications import (
     applications_dir,
     confine,
@@ -26,7 +28,7 @@ from nxpm.elfinfo import is_elf, update_information
 from nxpm.errors import NxpmError
 from nxpm.foreign import extract_deb
 from nxpm.model import Package
-from nxpm.updates_appimage import apply_update, describe_channel
+from nxpm.updates_appimage import apply_update, describe_channel, installed_digest
 
 _DEB_LIMIT = 1024 * 1024 * 1024
 
@@ -34,8 +36,10 @@ _DEB_LIMIT = 1024 * 1024 * 1024
 class AppImageBackend:
     source = "appimage"
 
-    def __init__(self, updater=None) -> None:
+    def __init__(self, updater=None, published=None) -> None:
         self._updater = updater or apply_update
+        # Answers the digest a channel publishes, to tell a real update apart.
+        self._published = published
 
     def search(self, query: str) -> list[Package]:
         needle = query.casefold()
@@ -48,8 +52,8 @@ class AppImageBackend:
     def list_installed(self) -> list[Package]:
         packages = []
         for key, record in load_catalog().get("apps", {}).items():
-            # Nodalia applications are listed, updated and removed by their own source.
-            if isinstance(record, dict) and record.get("origin") != "nodalia":
+            # Nodalia, vendor and release applications are listed, updated and removed by their own sources.
+            if isinstance(record, dict) and record.get("origin") not in {"nodalia", "vendor", "release"}:
                 packages.append(self._package(str(key), record))
         return packages
 
@@ -57,11 +61,23 @@ class AppImageBackend:
         found = []
         for package in self.list_installed():
             record = load_catalog()["apps"].get(package.id.split(":", 1)[1], {})
-            if describe_channel(str(record.get("update_info") or "")):
+            if describe_channel(str(record.get("update_info") or "")) and self._differs(package.id, record):
                 package.update = True
                 package.summary = "An update channel is embedded in this AppImage."
                 found.append(package)
         return found
+
+    def _differs(self, package_id: str, record: dict) -> bool:
+        """False only when the published file is known to be the installed one."""
+
+        if self._published is None or record.get("format") == "appdir":
+            return True
+        published = self._published(str(record.get("update_info") or ""))
+        if not published:
+            return True
+        key = package_id.split(":", 1)[1]
+        path = applications_dir() / str(record.get("file") or f"{key}.AppImage")
+        return installed_digest(path) != published
 
     def details(self, package_id: str) -> Package:
         key = _key(package_id)
@@ -121,8 +137,10 @@ class AppImageBackend:
         summary = "Imported AppImage."
         if information and not describe_channel(information):
             summary = "Imported AppImage. Its update information is not a channel NXPM applies."
-        write_desktop(key, name, destination, summary)
+        icon = _own_icon(key, destination)
+        write_desktop(key, name, destination, summary, icon)
         record = {
+            "icon": icon,
             "name": name,
             "format": "appimage",
             "file": destination.name,
@@ -187,6 +205,7 @@ class AppImageBackend:
         menu = desktop_path(key)
         if menu.is_file():
             menu.unlink()
+        appicon.remove_icon(f"nxpm-{key}")
         update_catalog(lambda data: data["apps"].pop(key, None))
 
     def _stored_file(self, key: str, record: dict) -> Path:
@@ -207,6 +226,7 @@ class AppImageBackend:
             version=str(record.get("version") or ""),
             kind="app",
             installed=True,
+            icon_name=str(record.get("icon") or ""),
             update=bool(describe_channel(str(record.get("update_info") or ""))),
             risk="medium" if record.get("origin") == "deb" else "low",
         )
@@ -226,6 +246,14 @@ def _unique_key(key: str) -> str:
     if key not in apps:
         return key
     raise NxpmError("failed", "An application with that name is already in Applications.")
+
+
+def _own_icon(key: str, image: Path) -> str:
+    """The icon inside the AppImage, copied into the user's theme. "" when it has none."""
+
+    with tempfile.TemporaryDirectory(prefix="nxpm-") as temporary:
+        embedded = appicon.read_appimage(image, Path(temporary))
+        return appicon.install_icon(embedded.icon, f"nxpm-{key}") if embedded.icon else ""
 
 
 def _try_pack(folder: Path, destination: Path) -> Path | None:
@@ -260,8 +288,6 @@ def _embedded_name(path: Path) -> str:
     tool = shutil.which("unsquashfs")
     if tool is None:
         return ""
-    import tempfile
-
     with tempfile.TemporaryDirectory(prefix="nxpm-") as temporary:
         try:
             completed = subprocess.run(

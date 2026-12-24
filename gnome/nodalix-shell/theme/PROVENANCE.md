@@ -3,7 +3,7 @@
 Copia fijada de `packages/gnome-shell/dist/` de
 https://github.com/getnodalia/nodalia-design (MIT), paquete
 `@nodalia/gnome-shell` versión `0.1.0-alpha.1`, commit
-`3a561fb1344dd5855f4c3633c69eff39730e2009` (nodalia-design#156).
+`ec6db119a2cb63620f1137fcddab932e344205d8` (nodalia-design#197).
 
 No se editan a mano: los genera `@nodalia/gnome-shell` desde los tokens. Para
 actualizarlos, copia los cuatro ficheros del commit nuevo, actualiza este

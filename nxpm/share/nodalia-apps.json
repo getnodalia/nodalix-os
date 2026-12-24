@@ -8,46 +8,8 @@
       "repo": "getnodalia/brujula",
       "asset": "Brujula-*-x86_64.AppImage",
       "checksums": "SHA256SUMS",
-      "icon": "dev.danielmiguelt.Brujula"
-    },
-    {
-      "id": "vortia",
-      "name": "Vortia",
-      "summary": "Simulación de fluidos (CFD) con OpenFOAM integrado.",
-      "kind": "appimage",
-      "repo": "getnodalia/vortia",
-      "asset": "Vortia-*-linux-x86_64.AppImage",
-      "checksums": "{asset}.sha256",
-      "icon": "vortia"
-    },
-    {
-      "id": "forja",
-      "name": "Forja",
-      "summary": "Diseño técnico y modelado paramétrico.",
-      "kind": "appimage",
-      "repo": "getnodalia/forja",
-      "asset": "forja-*-linux-x86_64.AppImage",
-      "checksums": "SHA256SUMS.txt",
-      "icon": "dev.danielmiguelt.Forja"
-    },
-    {
-      "id": "lienzo",
-      "name": "Lienzo",
-      "summary": "Creatividad: dibujo y edición de imágenes.",
-      "kind": "appimage",
-      "repo": "getnodalia/lienzo",
-      "asset": "lienzo-*-linux-x86_64.AppImage",
-      "checksums": "SHA256SUMS",
-      "icon": "dev.danielmiguelt.Lienzo"
-    },
-    {
-      "id": "vinilo",
-      "name": "Vinilo",
-      "summary": "El reproductor de música de Nodalia.",
-      "kind": "nodalix-apps",
-      "manager": "vinilo",
-      "repo": "getnodalia/vinilo",
-      "icon": "dev.danielmiguelt.Vinilo"
+      "icon": "dev.danielmiguelt.Brujula",
+      "category": "internet"
     },
     {
       "id": "buzon",
@@ -57,7 +19,260 @@
       "repo": "getnodalia/buzon",
       "asset": "Buzon-*x86_64.AppImage",
       "checksums": "SHA256SUMS-linux",
-      "icon": "dev.danielmiguelt.Buzon"
+      "icon": "dev.danielmiguelt.Buzon",
+      "category": "internet"
+    },
+    {
+      "id": "letra",
+      "name": "Letra",
+      "summary": "Procesador de textos.",
+      "kind": "appimage",
+      "repo": "getnodalia/letra",
+      "asset": "letra-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Letra",
+      "category": "office"
+    },
+    {
+      "id": "celdas",
+      "name": "Celdas",
+      "summary": "Hojas de cálculo.",
+      "kind": "appimage",
+      "repo": "getnodalia/celdas",
+      "asset": "celdas-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Celdas",
+      "category": "office"
+    },
+    {
+      "id": "lamina",
+      "name": "Lámina",
+      "summary": "Presentaciones.",
+      "kind": "appimage",
+      "repo": "getnodalia/lamina",
+      "asset": "lamina-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Lamina",
+      "category": "office"
+    },
+    {
+      "id": "papel",
+      "name": "Papel",
+      "summary": "Lector y editor de PDF.",
+      "kind": "appimage",
+      "repo": "getnodalia/papel",
+      "asset": "papel-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Papel",
+      "category": "office"
+    },
+    {
+      "id": "pliego",
+      "name": "Pliego",
+      "summary": "Maquetación y publicaciones.",
+      "kind": "appimage",
+      "repo": "getnodalia/pliego",
+      "asset": "pliego-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Pliego",
+      "category": "office"
+    },
+    {
+      "id": "hito",
+      "name": "Hito",
+      "summary": "Gestión de proyectos.",
+      "kind": "appimage",
+      "repo": "getnodalia/hito",
+      "asset": "hito-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Hito",
+      "category": "office"
+    },
+    {
+      "id": "agora",
+      "name": "Ágora",
+      "summary": "Comunicación para equipos.",
+      "kind": "appimage",
+      "repo": "getnodalia/agora",
+      "asset": "agora-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Agora",
+      "category": "internet"
+    },
+    {
+      "id": "codigo",
+      "name": "Código",
+      "summary": "Editor de código.",
+      "kind": "appimage",
+      "repo": "getnodalia/codigo",
+      "asset": "codigo-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Codigo",
+      "category": "development"
+    },
+    {
+      "id": "orbe",
+      "name": "Orbe",
+      "summary": "Motor de juegos.",
+      "kind": "appimage",
+      "repo": "getnodalia/orbe",
+      "asset": "orbe-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Orbe",
+      "category": "development"
+    },
+    {
+      "id": "circuito",
+      "name": "Circuito",
+      "summary": "Diseño electrónico.",
+      "kind": "appimage",
+      "repo": "getnodalia/circuito",
+      "asset": "circuito-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Circuito",
+      "category": "development"
+    },
+    {
+      "id": "forja",
+      "name": "Forja",
+      "summary": "Diseño técnico y modelado paramétrico.",
+      "kind": "appimage",
+      "repo": "getnodalia/forja",
+      "asset": "forja-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS.txt",
+      "icon": "dev.danielmiguelt.Forja",
+      "category": "graphics"
+    },
+    {
+      "id": "torno",
+      "name": "Torno",
+      "summary": "Fabricación e impresión 3D.",
+      "kind": "appimage",
+      "repo": "getnodalia/torno",
+      "asset": "torno-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS.txt",
+      "icon": "dev.danielmiguelt.Torno",
+      "category": "graphics"
+    },
+    {
+      "id": "vortia",
+      "name": "Vortia",
+      "summary": "Simulación de fluidos (CFD) con OpenFOAM integrado.",
+      "kind": "appimage",
+      "repo": "getnodalia/vortia",
+      "asset": "Vortia-*-linux-x86_64.AppImage",
+      "checksums": "{asset}.sha256",
+      "icon": "vortia",
+      "category": "science"
+    },
+    {
+      "id": "abaco",
+      "name": "Ábaco",
+      "summary": "Matemáticas y cálculo.",
+      "kind": "appimage",
+      "repo": "getnodalia/abaco",
+      "asset": "abaco-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Abaco",
+      "category": "science"
+    },
+    {
+      "id": "lienzo",
+      "name": "Lienzo",
+      "summary": "Creatividad: dibujo y edición de imágenes.",
+      "kind": "appimage",
+      "repo": "getnodalia/lienzo",
+      "asset": "lienzo-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Lienzo",
+      "category": "graphics"
+    },
+    {
+      "id": "pluma",
+      "name": "Pluma",
+      "summary": "Ilustración vectorial.",
+      "kind": "appimage",
+      "repo": "getnodalia/pluma",
+      "asset": "pluma-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Pluma",
+      "category": "graphics"
+    },
+    {
+      "id": "luz",
+      "name": "Luz",
+      "summary": "Revelado y gestión de fotos.",
+      "kind": "appimage",
+      "repo": "getnodalia/luz",
+      "asset": "luz-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Luz",
+      "category": "graphics"
+    },
+    {
+      "id": "anima",
+      "name": "Ánima",
+      "summary": "Animación.",
+      "kind": "appimage",
+      "repo": "getnodalia/anima",
+      "asset": "anima-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Anima",
+      "category": "graphics"
+    },
+    {
+      "id": "trama",
+      "name": "Trama",
+      "summary": "Motion graphics y composición.",
+      "kind": "appimage",
+      "repo": "getnodalia/trama",
+      "asset": "trama-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Trama",
+      "category": "graphics"
+    },
+    {
+      "id": "toma",
+      "name": "Toma",
+      "summary": "Edición de vídeo.",
+      "kind": "appimage",
+      "repo": "getnodalia/toma",
+      "asset": "toma-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Toma",
+      "category": "audiovideo"
+    },
+    {
+      "id": "pulso",
+      "name": "Pulso",
+      "summary": "Estudio de audio.",
+      "kind": "appimage",
+      "repo": "getnodalia/pulso",
+      "asset": "pulso-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.Pulso",
+      "category": "audiovideo"
+    },
+    {
+      "id": "vinilo",
+      "name": "Vinilo",
+      "summary": "El reproductor de música de Nodalia.",
+      "kind": "nodalix-apps",
+      "manager": "vinilo",
+      "repo": "getnodalia/vinilo",
+      "icon": "dev.danielmiguelt.Vinilo",
+      "category": "audiovideo"
+    },
+    {
+      "id": "nodalia-launcher",
+      "name": "Nodalia Launcher",
+      "summary": "El instalador de la suite Nodalia.",
+      "kind": "appimage",
+      "repo": "getnodalia/nodalia-launcher",
+      "asset": "nodalia-launcher-*-linux-x86_64.AppImage",
+      "checksums": "SHA256SUMS",
+      "icon": "dev.danielmiguelt.NodaliaLauncher",
+      "category": "utility"
     }
   ]
 }

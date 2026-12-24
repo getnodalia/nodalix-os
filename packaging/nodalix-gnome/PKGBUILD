@@ -46,6 +46,11 @@ package() {
     install -Dm644 "$srcdir/gnome/session/keyboard/com.nodalix.Keyboard.conf" "$pkgdir/usr/share/dbus-1/system.d/com.nodalix.Keyboard.conf"
     install -Dm755 "$srcdir/gnome/session/nodalix-open-default" "$pkgdir/usr/bin/nodalix-open-default"
     install -Dm755 "$srcdir/gnome/session/nodalix-shell-symbols" "$pkgdir/usr/bin/nodalix-shell-symbols"
+    install -Dm644 "$srcdir/gnome/session/window-controls/window-controls.css" "$pkgdir/usr/share/nodalix/window-controls.css"
+    for role in minimize maximize restore close; do
+        install -Dm644 "$srcdir/gnome/session/window-controls/nodalix-window-$role-symbolic.svg" \
+            "$pkgdir/usr/share/icons/hicolor/scalable/actions/nodalix-window-$role-symbolic.svg"
+    done
     install -Dm644 "$srcdir/gnome/session/nodalix.desktop" "$pkgdir/usr/share/wayland-sessions/nodalix.desktop"
     install -Dm644 "$srcdir/gnome/session/gnome-portals.conf" "$pkgdir/etc/xdg/xdg-desktop-portal/gnome-portals.conf"
     install -Dm644 "$srcdir/gnome/session/file-chooser.conf" "$pkgdir/usr/lib/environment.d/90-nodalix-file-chooser.conf"

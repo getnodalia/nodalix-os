@@ -11,10 +11,13 @@ mod i18n;
 mod icons;
 mod items;
 mod object;
+mod open_with;
 mod picker;
 mod portal;
 mod properties;
 mod share;
+mod sheet;
+mod shortcuts;
 mod thumbnailers;
 mod thumbs;
 mod transfer;
@@ -62,6 +65,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.view::columns", &["<Ctrl>3"]),
     ("win.close", &["<Ctrl>w"]),
     ("win.preferences", &["<Ctrl>comma"]),
+    ("win.shortcuts", &["<Ctrl>question"]),
 ];
 
 /// What every window of this binary needs: the look, the drag threshold and the shortcuts.
