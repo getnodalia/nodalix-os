@@ -11,8 +11,13 @@ mod i18n;
 mod icons;
 mod items;
 mod object;
+mod open_with;
+mod picker;
+mod portal;
 mod properties;
 mod share;
+mod sheet;
+mod shortcuts;
 mod thumbnailers;
 mod thumbs;
 mod transfer;
@@ -60,9 +65,26 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.view::columns", &["<Ctrl>3"]),
     ("win.close", &["<Ctrl>w"]),
     ("win.preferences", &["<Ctrl>comma"]),
+    ("win.shortcuts", &["<Ctrl>question"]),
 ];
 
+/// What every window of this binary needs: the look, the drag threshold and the shortcuts.
+pub fn set_up(app: &gtk::Application) {
+    nodalix_ui::init(STYLE);
+    // A drag should start as soon as the pointer means it, not after a long pull.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_dnd_drag_threshold(4);
+    }
+    for (action, keys) in ACCELS {
+        app.set_accels_for_action(action, keys);
+    }
+}
+
 fn main() -> glib::ExitCode {
+    // The file chooser the desktop asks for, started by D-Bus: see `portal`.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--portal") {
+        return portal::run();
+    }
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -71,14 +93,7 @@ fn main() -> glib::ExitCode {
     // quits, so the next "show in folder" does not have to start it again.
     app.set_inactivity_timeout(10_000);
     app.connect_startup(|app| {
-        nodalix_ui::init(STYLE);
-        // A drag should start as soon as the pointer means it, not after a long pull.
-        if let Some(settings) = gtk::Settings::default() {
-            settings.set_gtk_dnd_drag_threshold(4);
-        }
-        for (action, keys) in ACCELS {
-            app.set_accels_for_action(action, keys);
-        }
+        set_up(app);
         external::serve(app);
     });
     app.connect_activate(|app| {
@@ -146,8 +161,9 @@ pub fn is_remote(path: &std::path::Path) -> bool {
 mod tests {
     use super::*;
 
+    /// One test for what needs GTK: it can only be started from one thread.
     #[test]
-    fn every_shortcut_is_a_valid_accelerator() {
+    fn shortcuts_parse_and_leave_text_boxes_their_keys() {
         // Without a display (CI) there is nothing to parse with.
         if gtk::init().is_err() {
             return;
@@ -160,5 +176,25 @@ mod tests {
                 );
             }
         }
+
+        // Delete in the path bar, the search or a name must edit the text, not trash files.
+        let window = gtk::Window::new();
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let entry = gtk::Entry::new();
+        let button = gtk::Button::new();
+        column.append(&entry);
+        column.append(&button);
+        window.set_child(Some(&column));
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&gio::SimpleAction::new("trash", None));
+        window.insert_action_group("win", Some(&actions));
+        window::keep_keys_for_text(&window, move || Some(actions.clone()));
+        window.present();
+        let trash = || gtk::prelude::WidgetExt::activate_action(&window, "win.trash", None);
+        entry.grab_focus();
+        assert!(trash().is_err(), "a text box must keep its keys");
+        button.grab_focus();
+        assert!(trash().is_ok(), "the files get their shortcuts back");
+        window.destroy();
     }
 }

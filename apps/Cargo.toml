@@ -2,7 +2,7 @@
 # one build of GTK's Rust bindings.
 [workspace]
 resolver = "2"
-members = ["crates/*", "notas/crates/*", "calendario/crates/*", "recordatorios/crates/*", "tiempo/crates/*", "mapas/crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*"]
+members = ["crates/*", "notas/crates/*", "calendario/crates/*", "recordatorios/crates/*", "tiempo/crates/*", "mapas/crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*", "tienda/crates/*"]
 
 [workspace.package]
 version = "0.7.0"
@@ -21,11 +21,14 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-fan
 # Fixed to an exact commit. When NDL changes, bump it here, for every app at once.
 nodalia-gtk = { git = "https://github.com/getnodalia/nodalia-design", rev = "376ca8c42c1269e109f9f84665a9ac81d90068a1" }
 archivador-core = { path = "archivador/crates/archivador-core" }
+# The window a file chooser belongs to is named by its Wayland handle.
+gdk4-wayland = "0.11"
 monitor-core = { path = "monitor/crates/monitor-core" }
 terminal-core = { path = "terminal/crates/terminal-core" }
 vista-core = { path = "vista/crates/vista-core" }
 calculadora-core = { path = "calculadora/crates/calculadora-core" }
 capturas-core = { path = "capturas/crates/capturas-core" }
+tienda-core = { path = "tienda/crates/tienda-core" }
 editor-core = { path = "editor/crates/editor-core" }
 pangocairo = "0.22"
 poppler-rs = { version = "0.26", features = ["v0_82"] }
@@ -33,6 +36,7 @@ lopdf = { version = "0.48", default-features = false }
 nodalix-ui = { path = "crates/nodalix-ui" }
 nodalix-base = { path = "crates/nodalix-base" }
 nodalix-code = { path = "crates/nodalix-code" }
+nodalix-icons = { path = "crates/nodalix-icons" }
 nodalix-nui = { path = "crates/nodalix-nui" }
 nodalix-pim = { path = "crates/nodalix-pim" }
 nodalix-online = { path = "crates/nodalix-online" }

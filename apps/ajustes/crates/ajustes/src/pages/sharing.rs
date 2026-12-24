@@ -1,16 +1,15 @@
 //! Sharing: the name of this device, as the network sees it. File sharing between devices is
 //! the LocalSend page.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use gio::prelude::*;
+use glib::variant::ToVariant;
+use nodalix_nui::ui::Ui;
 
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
-
-use super::{bus, column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Live};
+use crate::bus;
 use crate::i18n::tr;
+use crate::kit;
 
 const HOSTNAME: &str = "org.freedesktop.hostname1";
 const HOSTNAME_PATH: &str = "/org/freedesktop/hostname1";
@@ -35,132 +34,149 @@ pub fn static_hostname(pretty: &str) -> String {
         .to_owned()
 }
 
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-    let group = ndl::PreferencesGroup::builder()
-        .title(tr("This device"))
-        .build();
-    let name = ndl::EntryRow::builder().title(tr("Device name")).build();
-    name.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
-    let apply = gtk::Button::with_label(tr("Apply"));
-    apply.set_valign(gtk::Align::Center);
-    apply.set_sensitive(false);
-    name.add_suffix(&apply);
-    name.set_sensitive(false);
-    let network = ndl::ActionRow::builder().title(tr("Network name")).build();
-    network.add_prefix(&gtk::Image::from_icon_name("network-workgroup-symbolic"));
-    group.set_description(Some(tr("The name other devices see on the network")));
-    group.add(&name);
-    group.add(&network);
-    content.append(&group);
+#[derive(Clone, Default)]
+struct State {
+    /// The name service did not answer.
+    missing: bool,
+    /// The name people see; empty until it is read.
+    name: String,
+    /// The name the network sees.
+    host: String,
+}
 
-    let saved = Rc::new(RefCell::new(String::new()));
-    let loading = Rc::new(Cell::new(true));
-    let toasts = toasts.clone();
-    glib::spawn_future_local(async move {
-        let Some(proxy) = bus::proxy(gio::BusType::System, HOSTNAME, HOSTNAME_PATH, HOSTNAME).await
-        else {
-            group.set_description(Some(tr("The name service is not available.")));
+/// Read now from the service: a proxy's cache is emptied whenever `hostnamed` exits for being
+/// idle, which left the name blank.
+async fn read(live: &Live<State>, proxy: &gio::DBusProxy) {
+    let all = bus::properties(&proxy.connection(), HOSTNAME, HOSTNAME_PATH, HOSTNAME)
+        .await
+        .unwrap_or_default();
+    let text = |key: &str| {
+        all.get(key)
+            .and_then(|v| v.str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let pretty = text("PrettyHostname");
+    let host = text("Hostname");
+    let shown = if pretty.is_empty() {
+        host.clone()
+    } else {
+        pretty
+    };
+    if shown.is_empty() {
+        return;
+    }
+    live.set(|s| {
+        s.name = shown;
+        s.host = host;
+    });
+}
+
+async fn service() -> Option<gio::DBusProxy> {
+    bus::proxy(gio::BusType::System, HOSTNAME, HOSTNAME_PATH, HOSTNAME).await
+}
+
+fn watch(live: &Live<State>) {
+    live.run(|live| async move {
+        let Some(proxy) = service().await else {
+            live.set(|s| s.missing = true);
             return;
         };
-        let sync = {
-            let (proxy, name, network, apply, saved, loading) = (
-                proxy.clone(),
-                name.clone(),
-                network.clone(),
-                apply.clone(),
-                saved.clone(),
-                loading.clone(),
-            );
-            move || {
-                let (proxy, name, network, apply, saved, loading) = (
-                    proxy.clone(),
-                    name.clone(),
-                    network.clone(),
-                    apply.clone(),
-                    saved.clone(),
-                    loading.clone(),
-                );
-                // Read now from the service: the proxy's cache is emptied whenever `hostnamed`
-                // exits for being idle, which left the name blank.
-                glib::spawn_future_local(async move {
-                    let all =
-                        bus::properties(&proxy.connection(), HOSTNAME, HOSTNAME_PATH, HOSTNAME)
-                            .await
-                            .unwrap_or_default();
-                    let text = |key: &str| {
-                        all.get(key)
-                            .and_then(|v| v.str().map(str::to_owned))
-                            .unwrap_or_default()
-                    };
-                    let pretty = text("PrettyHostname");
-                    let host = text("Hostname");
-                    let shown = if pretty.is_empty() {
-                        host.clone()
-                    } else {
-                        pretty
-                    };
-                    if shown.is_empty() {
-                        return;
-                    }
-                    loading.set(true);
-                    if *saved.borrow() != shown {
-                        name.set_text(&shown);
-                        *saved.borrow_mut() = shown;
-                    }
-                    network.set_subtitle(&host);
-                    name.set_sensitive(true);
-                    apply.set_sensitive(false);
-                    loading.set(false);
-                });
-            }
-        };
-        sync();
+        read(&live, &proxy).await;
         bus::on_change(&proxy, {
-            let (sync, proxy) = (sync.clone(), proxy.clone());
+            let (live, proxy) = (live.clone(), proxy.clone());
             move || {
                 if proxy.name_owner().is_some() {
-                    sync();
+                    let (live, proxy) = (live.clone(), proxy.clone());
+                    glib::spawn_future_local(async move { read(&live, &proxy).await });
                 }
             }
         });
-        {
-            let (saved, loading, apply) = (saved.clone(), loading.clone(), apply.clone());
-            name.connect_changed(move |row| {
-                if loading.get() {
-                    return;
-                }
-                let text = row.text();
-                apply.set_sensitive(!static_hostname(&text).is_empty() && text != *saved.borrow());
-            });
-        }
-        let name2 = name.clone();
-        apply.connect_clicked(move |_| {
-            let pretty = name2.text().trim().to_string();
-            let host = static_hostname(&pretty);
-            if host.is_empty() {
-                return;
-            }
-            let (proxy, sync, toasts) = (proxy.clone(), sync.clone(), toasts.clone());
-            glib::spawn_future_local(async move {
-                let calls = [
-                    ("SetPrettyHostname", (pretty, true).to_variant()),
-                    ("SetStaticHostname", (host, true).to_variant()),
-                ];
-                for (method, args) in calls {
-                    if let Err(error) = proxy
-                        .call_future(method, Some(&args), gio::DBusCallFlags::NONE, -1)
-                        .await
-                    {
-                        toasts.add_toast(ndl::Toast::new(error.message()));
-                        break;
-                    }
-                }
-                sync();
-            });
-        });
+        // The proxy lives as long as this task.
+        std::future::pending::<()>().await;
     });
-    scroller(&content)
+}
+
+fn rename(live: &Live<State>, pretty: String, host: String) {
+    live.run(move |live| async move {
+        let Some(proxy) = service().await else {
+            return;
+        };
+        let calls = [
+            ("SetPrettyHostname", (pretty, true).to_variant()),
+            ("SetStaticHostname", (host, true).to_variant()),
+        ];
+        for (method, args) in calls {
+            if let Err(error) = proxy
+                .call_future(method, Some(&args), gio::DBusCallFlags::NONE, -1)
+                .await
+            {
+                live.bg.toast(error.message().to_string());
+                break;
+            }
+        }
+        read(&live, &proxy).await;
+    });
+}
+
+pub struct Sharing {
+    state: Live<State>,
+    /// What is in the field.
+    typed: String,
+    /// The stored name the field was last filled with.
+    saved: String,
+}
+
+impl Sharing {
+    pub fn new(bg: &Bg) -> Self {
+        let state = Live::new(bg, State::default());
+        watch(&state);
+        Self {
+            state,
+            typed: String::new(),
+            saved: String::new(),
+        }
+    }
+}
+
+impl Page for Sharing {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let state = self.state.get().clone();
+        if state.name != self.saved {
+            self.typed.clone_from(&state.name);
+            self.saved.clone_from(&state.name);
+        }
+        let description = if state.missing {
+            tr("The name service is not available.")
+        } else {
+            tr("The name other devices see on the network")
+        };
+        let known = !self.saved.is_empty();
+        let changed = !static_hostname(&self.typed).is_empty() && self.typed != self.saved;
+        let typed = &mut self.typed;
+        let mut apply = false;
+        kit::group(ui, look, tr("This device"), description, |rows| {
+            rows.row("monitor", tr("Device name"), "", |ui| {
+                ui.add_enabled_ui(known && changed, |ui| {
+                    apply = kit::button(ui, look, tr("Apply")).clicked();
+                });
+                ui.add_enabled_ui(known, |ui| {
+                    let field = kit::entry(ui, look, typed, tr("Device name"), false);
+                    apply |= changed
+                        && field.lost_focus()
+                        && ui.input(|i| i.key_pressed(nodalix_nui::ui::Key::Enter));
+                });
+            });
+            rows.row("globe", tr("Network name"), &state.host, |_| {});
+        });
+        if apply {
+            let pretty = self.typed.trim().to_string();
+            let host = static_hostname(&pretty);
+            if !host.is_empty() {
+                rename(&self.state, pretty, host);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

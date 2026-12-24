@@ -49,6 +49,28 @@ impl Tab {
     }
 }
 
+/// Whether the keyboard is in a text box.
+fn typing(window: &gtk::Window) -> bool {
+    gtk::prelude::GtkWindowExt::focus(window)
+        .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::TextView>())
+}
+
+/// The shortcuts of the files (Delete, Ctrl+A, Ctrl+V, Backspace…) come before the widget that
+/// has the keyboard. While that is a text box, the `win.` actions are taken off the window, so the
+/// keys edit the text and nothing happens to the files. `actions` gives them back afterwards.
+pub fn keep_keys_for_text(
+    window: &impl IsA<gtk::Window>,
+    actions: impl Fn() -> Option<gio::SimpleActionGroup> + 'static,
+) {
+    window.upcast_ref::<gtk::Window>().connect_notify_local(
+        Some("focus-widget"),
+        move |window, _| {
+            let actions = actions().filter(|_| !typing(window));
+            window.insert_action_group("win", actions.as_ref());
+        },
+    );
+}
+
 pub struct Window {
     window: ndl::ApplicationWindow,
     /// The strip of tabs, shown from the second tab on, or with two panes.
@@ -94,6 +116,11 @@ impl Window {
             split_action: gio::SimpleAction::new_stateful("split", None, &false.to_variant()),
         });
         this.build_actions();
+        let weak = Rc::downgrade(&this);
+        keep_keys_for_text(&this.window, move || {
+            let pane = weak.upgrade()?.active_pane()?;
+            Some(pane.actions().clone())
+        });
         this.add_tab(start);
         OPEN.with(|open| open.borrow_mut().push(this.clone()));
         let weak = Rc::downgrade(&this);
@@ -357,8 +384,10 @@ impl Window {
         };
         // The panes have their own actions; these are for when the keyboard is outside them, on
         // the sidebar or the tabs.
-        self.window
-            .insert_action_group("win", Some(active.actions()));
+        if !typing(self.window.upcast_ref()) {
+            self.window
+                .insert_action_group("win", Some(active.actions()));
+        }
         let panes = tab.panes();
         for pane in &panes {
             pane.set_inactive(panes.len() > 1 && !Rc::ptr_eq(pane, &active));

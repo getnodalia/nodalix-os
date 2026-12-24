@@ -1,0 +1,13 @@
+[package]
+name = "nodalix-icons"
+description = "The icons of the desktop's icon theme, for the apps built with Nodalia UI."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+gdk-pixbuf.workspace = true
+gio.workspace = true
+glib.workspace = true

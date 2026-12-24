@@ -88,9 +88,9 @@
   opacity: 0.6;
 }
 
-/* The properties dialog. */
-.archivador-properties {
-  padding: var(--ndl-space-xl);
+/* The sheets: more information, "Open With…", a folder's look, the devices nearby. */
+.archivador-sheet {
+  padding: var(--ndl-space-sm) var(--ndl-space-xl) var(--ndl-space-xl);
 }
 
 /* A thumbnail: the picture itself, with softened corners. */
@@ -261,3 +261,9 @@ ndl-dialog .ndl-alert-text entry {
 /* Side by side, the pane that is not in use steps back. */
 .archivador-pane.inactive .archivador-pathbar,
 .archivador-pane.inactive .archivador-status { opacity: 0.5; }
+
+/* The file chooser: the bar under the files with the name, the kind and yes or no. */
+.archivador-chooser-bar {
+  padding: var(--ndl-space-md) var(--ndl-space-lg);
+  border-top: var(--ndl-border-width-thin) solid var(--ndl-color-border-subtle);
+}

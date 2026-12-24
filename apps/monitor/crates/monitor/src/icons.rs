@@ -1,23 +1,25 @@
 //! The icon of a process: the one of the application it belongs to, found from its name or
-//! command line among the installed applications. The applications are read once and each
-//! process name is looked up once, so a refresh never searches again.
+//! command line among the installed applications. The applications are read once, off the
+//! window, and each process name is looked up once, so a refresh never searches again.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::mpsc;
 
-use nodalia_gtk::gtk::{gio, prelude::*};
-
-use crate::process_object::Row;
+use gio::prelude::*;
+use nodalix_icons::Icons;
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{Context, Rect, Ui};
+use nodalix_nui::widgets;
 
 /// A kernel thread or a system helper: no application owns it.
-const SYSTEM: &str = "emblem-system-symbolic";
+const SYSTEM: &str = "settings";
 /// A program that is not an installed application.
-const PROGRAM: &str = "application-x-executable-symbolic";
+const PROGRAM: &str = "window";
 
 /// A shell or other program that lives in a terminal.
-const TERMINAL: &str = "utilities-terminal-symbolic";
+const TERMINAL: &str = "terminal";
 /// A service: something the system runs on its own, for no one in particular.
-const SERVICE: &str = "system-run-symbolic";
+const SERVICE: &str = "run";
 
 /// The icon of a process no application owns, by what kind of program it looks like.
 pub fn generic(name: &str, cmdline: &str, user: &str) -> &'static str {
@@ -81,11 +83,6 @@ pub fn candidates(name: &str, cmdline: &str) -> Vec<String> {
     out
 }
 
-thread_local! {
-    static APPS: RefCell<Option<HashMap<String, gio::Icon>>> = const { RefCell::new(None) };
-    static FOUND: RefCell<HashMap<String, gio::Icon>> = RefCell::new(HashMap::new());
-}
-
 /// Keys an application can be found by: its name, its desktop id (the last part of a
 /// reverse-domain one, then the whole) and its command's file name.
 fn keys_for(name: &str, id: Option<&str>, exe: Option<&std::path::Path>) -> Vec<String> {
@@ -103,11 +100,13 @@ fn keys_for(name: &str, id: Option<&str>, exe: Option<&std::path::Path>) -> Vec<
     keys
 }
 
-/// Every installed application by those keys.
-fn index() -> HashMap<String, gio::Icon> {
+/// Every installed application by those keys, with the name or file of its icon.
+fn index() -> HashMap<String, String> {
     let mut map = HashMap::new();
     for app in gio::AppInfo::all() {
-        let Some(icon) = app.icon() else { continue };
+        let Some(icon) = app.icon().and_then(|i| icon_name(&i)) else {
+            continue;
+        };
         // An entry without an `Exec` line has no executable: asking for it returns NULL, which
         // the bindings turn into a crash. Such an entry cannot own a process anyway.
         if app.commandline().is_none() {
@@ -122,24 +121,84 @@ fn index() -> HashMap<String, gio::Icon> {
     map
 }
 
-/// The icon for a row; the same one every time for the same process name.
-pub fn for_row(row: &Row) -> gio::Icon {
-    let cached = FOUND.with(|f| f.borrow().get(&row.name).cloned());
-    if let Some(icon) = cached {
-        return icon;
+/// What to look for in the icon theme, or the file the entry names.
+fn icon_name(icon: &gio::Icon) -> Option<String> {
+    if let Some(themed) = icon.downcast_ref::<gio::ThemedIcon>() {
+        return themed.names().first().map(ToString::to_string);
     }
-    let icon = APPS.with(|apps| {
-        let mut apps = apps.borrow_mut();
-        let apps = apps.get_or_insert_with(index);
-        candidates(&row.name, &row.cmdline)
-            .iter()
-            .find_map(|c| apps.get(c).cloned())
-    });
-    let icon = icon.unwrap_or_else(|| {
-        gio::ThemedIcon::new(generic(&row.name, &row.cmdline, &row.user)).upcast()
-    });
-    FOUND.with(|f| f.borrow_mut().insert(row.name.clone(), icon.clone()));
-    icon
+    let file = icon.downcast_ref::<gio::FileIcon>()?.file().path()?;
+    Some(file.to_string_lossy().into_owned())
+}
+
+/// The icons of the process table.
+pub struct ProcessIcons {
+    icons: Option<Icons>,
+    reading: Option<mpsc::Receiver<HashMap<String, String>>>,
+    apps: HashMap<String, String>,
+    /// The application's icon for each process name already looked up.
+    found: HashMap<String, Option<String>>,
+}
+
+impl ProcessIcons {
+    /// Only the generic pictures, for tests.
+    pub fn plain() -> Self {
+        Self {
+            icons: None,
+            reading: None,
+            apps: HashMap::new(),
+            found: HashMap::new(),
+        }
+    }
+
+    /// Reads the installed applications off the window.
+    pub fn new(ctx: Context) -> Self {
+        let (tell, reading) = mpsc::channel();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            if tell.send(index()).is_ok() {
+                repaint.request_repaint();
+            }
+        });
+        Self {
+            icons: Some(Icons::new(ctx)),
+            reading: Some(reading),
+            ..Self::plain()
+        }
+    }
+
+    /// Draws the icon of a process in `rect`.
+    pub fn paint(
+        &mut self,
+        ui: &Ui,
+        look: &Look,
+        rect: Rect,
+        name: &str,
+        cmdline: &str,
+        user: &str,
+    ) {
+        if let Some(apps) = self.reading.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.apps = apps;
+            self.reading = None;
+            self.found.clear();
+        }
+        let apps = &self.apps;
+        let app = self.found.entry(name.to_string()).or_insert_with(|| {
+            candidates(name, cmdline)
+                .iter()
+                .find_map(|c| apps.get(c).cloned())
+        });
+        if let (Some(app), Some(icons)) = (app.as_ref(), self.icons.as_mut()) {
+            if icons.paint(ui, rect, app) {
+                return;
+            }
+        }
+        widgets::icon(
+            ui,
+            rect.shrink(2.0),
+            generic(name, cmdline, user),
+            look.quiet(),
+        );
+    }
 }
 
 #[cfg(test)]

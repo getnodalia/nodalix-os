@@ -137,6 +137,35 @@ def reserve_default_shortcuts():
         if remaining!=previous:settings.set_strv(key,remaining)
 
 
+WINDOW_CONTROLS_CSS = Path('/usr/share/nodalix/window-controls.css')
+
+
+def prefer_nodalix_window_controls(config, stylesheet=WINDOW_CONTROLS_CSS):
+    """Give the title bars of GTK 4 apps NDL's window buttons, through the person's own gtk.css.
+
+    GTK reads no system-wide stylesheet, so one @import line goes at the top of theirs and their rules stay.
+    Returns False while the stylesheet is not installed, so the caller can try again later.
+    """
+    if not stylesheet.is_file():
+        return False
+    target = config/'gtk-4.0/gtk.css'
+    # A linked gtk.css belongs to a theme the person chose.
+    if target.is_symlink():
+        return True
+    original = target.read_bytes() if target.exists() else b''
+    if str(stylesheet).encode() in original:
+        return True
+    target.parent.mkdir(parents=True, exist_ok=True)
+    line = f'@import url("file://{stylesheet}");\n'.encode()
+    # Written beside the file and renamed over it: an interrupted login never leaves half a stylesheet.
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+        stream.write(line + original)
+    temporary = Path(stream.name)
+    temporary.chmod(target.stat().st_mode & 0o777 if target.exists() else 0o644)
+    temporary.replace(target)
+    return True
+
+
 def clean_ghostty(path):
     if not path.is_file() or path.is_symlink():
         return

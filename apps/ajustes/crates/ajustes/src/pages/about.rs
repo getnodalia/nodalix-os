@@ -2,70 +2,66 @@
 
 use ajustes_core::sysinfo;
 use monitor_core::format_bytes;
-use nodalia_gtk::{self as ndl, gtk, gtk::prelude::*};
+use nodalix_nui::ui::{self, vec2, Sense, Ui};
+use nodalix_nui::widgets;
 
-use super::{column, scroller};
+use crate::app::{Cx, Page};
 use crate::i18n::tr;
+use crate::kit;
 
 const LOGO: &str = "/usr/share/pixmaps/nodalix-logo.png";
 
-fn row(title: &str, value: &str) -> ndl::ActionRow {
-    let row = ndl::ActionRow::builder()
-        .title(title)
-        .subtitle(value)
-        .build();
-    // The value is something to copy: a long-press or select-all works on the label.
-    row
+pub struct About {
+    info: sysinfo::Info,
+    logo: bool,
 }
 
-pub fn build() -> gtk::ScrolledWindow {
-    let info = sysinfo::read();
-    let content = column();
+impl About {
+    pub fn new() -> Self {
+        Self {
+            info: sysinfo::read(),
+            logo: std::path::Path::new(LOGO).is_file(),
+        }
+    }
+}
 
-    let hero = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    hero.set_halign(gtk::Align::Center);
-    let logo = if std::path::Path::new(LOGO).is_file() {
-        let picture = gtk::Picture::for_filename(LOGO);
-        picture.set_can_shrink(true);
-        picture.set_content_fit(gtk::ContentFit::ScaleDown);
-        picture.set_size_request(-1, 96);
-        picture.upcast::<gtk::Widget>()
-    } else {
-        let image = gtk::Image::from_icon_name("help-about-symbolic");
-        image.set_pixel_size(64);
-        image.upcast::<gtk::Widget>()
-    };
-    logo.add_css_class("settings-logo");
-    hero.append(&logo);
-    let name = gtk::Label::new(Some(&info.os_name));
-    name.add_css_class("settings-os-name");
-    hero.append(&name);
-    content.append(&hero);
-
-    let device = ndl::PreferencesGroup::builder().title(tr("Device")).build();
-    let unknown = tr("Unknown");
-    let or_unknown = |v: &Option<String>| v.clone().unwrap_or_else(|| unknown.to_string());
-    device.add(&row(
-        tr("Device name"),
-        if info.hostname.is_empty() {
-            unknown
+impl Page for About {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let info = &self.info;
+        ui.vertical_centered(|ui| {
+            let side = if self.logo { 96.0 } else { 64.0 };
+            let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+            if !(self.logo && cx.parts.icons.paint(ui, rect, LOGO)) {
+                widgets::icon(ui, rect, "info", look.quiet());
+            }
+            ui.label(
+                ui::RichText::new(&info.os_name)
+                    .font(look.strong(22.0))
+                    .color(look.ink()),
+            );
+        });
+        let unknown = tr("Unknown");
+        let or_unknown = |v: &Option<String>| v.clone().unwrap_or_else(|| unknown.to_string());
+        let hostname = if info.hostname.is_empty() {
+            unknown.to_string()
         } else {
-            &info.hostname
-        },
-    ));
-    device.add(&row(tr("Version"), &or_unknown(&info.nodalix_version)));
-    device.add(&row(tr("Kernel"), &format!("Linux {}", info.kernel)));
-    device.add(&row(tr("Architecture"), &info.arch));
-    device.add(&row(tr("Processor"), &or_unknown(&info.cpu)));
-    device.add(&row(
-        tr("Memory"),
-        &info.memory.map_or(unknown.to_string(), format_bytes),
-    ));
-    device.add(&row(
-        tr("Disk"),
-        &info.disk.map_or(unknown.to_string(), format_bytes),
-    ));
-    content.append(&device);
-
-    scroller(&content)
+            info.hostname.clone()
+        };
+        let size = |v: Option<u64>| v.map_or(unknown.to_string(), format_bytes);
+        kit::group(ui, look, tr("Device"), "", |rows| {
+            for (title, value) in [
+                (tr("Device name"), hostname),
+                (tr("Version"), or_unknown(&info.nodalix_version)),
+                (tr("Kernel"), format!("Linux {}", info.kernel)),
+                (tr("Architecture"), info.arch.clone()),
+                (tr("Processor"), or_unknown(&info.cpu)),
+                (tr("Memory"), size(info.memory)),
+                (tr("Disk"), size(info.disk)),
+            ] {
+                // The value is something to copy.
+                rows.row("", title, "", |ui| kit::value(ui, look, &value));
+            }
+        });
+    }
 }

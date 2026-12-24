@@ -162,7 +162,29 @@ const ES: &[(&str, &str)] = &[
         "Archivador, el gestor de archivos de Nodalix.",
     ),
     ("Close", "Cerrar"),
-    ("Properties", "Propiedades"),
+    ("More information", "Más información"),
+    ("Navigation", "Navegación"),
+    ("Type a location", "Escribir una ubicación"),
+    ("Tabs and window", "Pestañas y ventana"),
+    ("Next tab", "Pestaña siguiente"),
+    ("Previous tab", "Pestaña anterior"),
+    ("General", "General"),
+    ("Dates", "Fechas"),
+    ("Created", "Creado"),
+    ("Owner", "Propietario"),
+    ("Group", "Grupo"),
+    ("Others", "Los demás"),
+    ("Read and write", "Lectura y escritura"),
+    ("Read only", "Solo lectura"),
+    ("Write only", "Solo escritura"),
+    ("No access", "Sin acceso"),
+    ("Recommended", "Recomendadas"),
+    ("Other applications", "Otras aplicaciones"),
+    ("Default", "Predeterminada"),
+    (
+        "No applications found",
+        "No se ha encontrado ninguna aplicación",
+    ),
     ("New text file", "Archivo de texto nuevo"),
     ("Untitled document", "Documento sin título"),
     ("Duplicate", "Duplicar"),
@@ -189,7 +211,77 @@ const ES: &[(&str, &str)] = &[
     ("Moved {} to the trash", "{} movidos a la papelera"),
     ("Deleted {}", "{} eliminados"),
     ("Restored {}", "{} restaurados"),
+    ("Select a folder", "Elegir una carpeta"),
+    ("Open files", "Abrir archivos"),
+    ("Open a file", "Abrir un archivo"),
+    ("Save a file", "Guardar un archivo"),
+    ("Save files", "Guardar archivos"),
+    ("Kind of file", "Tipo de archivo"),
+    ("Select", "Seleccionar"),
+    ("Save", "Guardar"),
+    ("Replace {}?", "¿Reemplazar {}?"),
+    (
+        "A file with this name is already there. Its contents will be lost.",
+        "Ya hay un archivo con este nombre. Se perderá su contenido.",
+    ),
+    ("Replace", "Reemplazar"),
     ("Sending to {}…", "Enviando a {}…"),
+];
+
+/// The keyboard shortcuts by section, as the list shows them (`main.rs` sets them).
+pub const SECTIONS: &[nodalix_ui::Section] = &[
+    (
+        "Navigation",
+        &[
+            ("Back", "<Alt>Left"),
+            ("Forward", "<Alt>Right"),
+            ("Parent folder", "<Alt>Up"),
+            ("Home", "<Alt>Home"),
+            ("Type a location", "<Ctrl>l"),
+            ("Search", "<Ctrl>f"),
+            ("Refresh", "F5"),
+        ],
+    ),
+    (
+        "Files",
+        &[
+            ("Open", "<Ctrl>o"),
+            ("Preview", "space"),
+            ("More information", "<Alt>Return"),
+            ("New folder", "<Ctrl><Shift>n"),
+            ("Rename", "F2"),
+            ("Duplicate", "<Ctrl>d"),
+            ("Copy", "<Ctrl>c"),
+            ("Cut", "<Ctrl>x"),
+            ("Paste", "<Ctrl>v"),
+            ("Copy location", "<Ctrl><Shift>c"),
+            ("Select all", "<Ctrl>a"),
+            ("Move to the trash", "Delete"),
+            ("Delete permanently", "<Shift>Delete"),
+        ],
+    ),
+    (
+        "View",
+        &[
+            ("List", "<Ctrl>1"),
+            ("Grid", "<Ctrl>2"),
+            ("Columns", "<Ctrl>3"),
+            ("Show hidden files", "<Ctrl>h"),
+            ("Split view", "F3"),
+        ],
+    ),
+    (
+        "Tabs and window",
+        &[
+            ("New tab", "<Ctrl>t"),
+            ("Open in new tab", "<Ctrl>Return"),
+            ("Next tab", "<Ctrl>Tab"),
+            ("Previous tab", "<Ctrl><Shift>Tab"),
+            ("Close tab", "<Ctrl>w"),
+            ("Preferences", "<Ctrl>comma"),
+            ("Keyboard shortcuts", "<Ctrl>question"),
+        ],
+    ),
 ];
 
 /// The text in the user's language.
@@ -233,6 +325,12 @@ pub fn fmt(text: &'static str, arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shortcut_is_translated() {
+        let missing = nodalix_ui::lacking(nodalix_ui::texts(SECTIONS), ES);
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 
     #[test]
     fn spanish_strings_are_not_empty_or_repeated() {

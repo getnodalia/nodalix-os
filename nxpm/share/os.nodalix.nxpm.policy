@@ -41,4 +41,27 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/nodalix-nxpm/remove-package</annotate>
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
+  <action id="os.nodalix.nxpm.install-tool">
+    <description>Install a tool from the official repositories</description>
+    <message>Authentication is required to install this tool and update the system.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/nodalix-nxpm/install-tool</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="os.nodalix.nxpm.remove-tool">
+    <description>Remove a tool installed from the official repositories</description>
+    <message>Authentication is required to remove this tool.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/nodalix-nxpm/remove-tool</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
 </policyconfig>

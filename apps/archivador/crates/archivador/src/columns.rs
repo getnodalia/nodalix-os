@@ -285,12 +285,17 @@ impl Columns {
                 open(file.clone());
             }
         });
+        let more = gtk::Button::with_label(tr("More information"));
+        more.add_css_class("flat");
+        more.set_halign(gtk::Align::Center);
+        more.set_action_name(Some("win.properties"));
         for widget in [
             icon.upcast_ref::<gtk::Widget>(),
             name.upcast_ref(),
             kind.upcast_ref(),
             details.upcast_ref(),
             open.upcast_ref(),
+            more.upcast_ref(),
         ] {
             card.append(widget);
         }
