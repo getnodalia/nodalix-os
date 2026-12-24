@@ -15,6 +15,7 @@ use terminal_core::parse_args;
 pub const APP_ID: &str = "os.nodalix.Terminal";
 
 fn main() -> ExitCode {
+    nodalix_nui::adopt_locale();
     let words = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned());

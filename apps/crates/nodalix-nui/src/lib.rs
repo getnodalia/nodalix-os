@@ -4,7 +4,7 @@
 //! An app is a [`Screen`]; [`run`] does the rest.
 
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use eframe::egui;
 
@@ -134,6 +134,19 @@ impl Default for Start {
     }
 }
 
+/// Takes the locale the environment names, once. GTK did this for the apps built on it; here
+/// nothing else does, and in the "C" locale GLib writes dates the American way and its error
+/// messages in English. `setlocale` is not thread safe: an app that talks to the desktop before
+/// [`run`] calls this first.
+pub fn adopt_locale() {
+    static TAKEN: Once = Once::new();
+    TAKEN.call_once(|| {
+        // SAFETY: a NUL-terminated empty name asks for the environment's locale. The apps call
+        // this before they start a thread.
+        unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
+    });
+}
+
 /// Runs a one-window app. A second launch brings the first forward, hands it what it was started
 /// with and ends.
 pub fn run<S: Screen + 'static>(spec: Spec, new: fn(&mut Shell) -> S) -> ExitCode {
@@ -151,6 +164,7 @@ pub fn run_with<S: Screen + 'static>(
     arguments: Vec<String>,
     new: fn(&mut Shell) -> S,
 ) -> ExitCode {
+    adopt_locale();
     let waker: Arc<Mutex<Option<egui::Context>>> = Arc::default();
     let wake = {
         let waker = waker.clone();
@@ -203,5 +217,37 @@ pub fn run_with<S: Screen + 'static>(
             eprintln!("{}: {error}", spec.app_id);
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CStr;
+    use std::process::Command;
+
+    /// The locale belongs to the whole process, so it is taken in a process of its own.
+    #[test]
+    fn the_environments_locale_is_taken_at_start() {
+        const CHILD: &str = "NODALIX_LOCALE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            super::adopt_locale();
+            // SAFETY: a null name only asks which locale is in use.
+            let now = unsafe { CStr::from_ptr(libc::setlocale(libc::LC_TIME, std::ptr::null())) };
+            assert_eq!(now.to_str(), Ok("C.UTF-8"));
+            return;
+        }
+        let run = Command::new(std::env::current_exe().expect("this test binary"))
+            .args([
+                "--exact",
+                "tests::the_environments_locale_is_taken_at_start",
+            ])
+            .env(CHILD, "1")
+            .env("LC_ALL", "C.UTF-8")
+            .output()
+            .expect("the child runs");
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{said}");
+        // A filter that matches nothing also succeeds.
+        assert!(said.contains("1 passed"), "{said}");
     }
 }
