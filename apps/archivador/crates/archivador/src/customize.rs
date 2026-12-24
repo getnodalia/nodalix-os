@@ -12,6 +12,7 @@ use nodalia_gtk as ndl;
 use crate::folders::{self, Color, Kind};
 use crate::i18n::tr;
 use crate::icons::{self, FOLDER_COLOR};
+use crate::sheet;
 
 const CUSTOM_ICON: &str = "metadata::custom-icon";
 
@@ -58,8 +59,7 @@ pub fn present(parent: &impl IsA<gtk::Widget>, path: PathBuf, changed: impl Fn()
         ..Default::default()
     };
 
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    body.add_css_class("archivador-properties");
+    let body = sheet::column();
 
     let preview = gtk::Image::new();
     preview.set_pixel_size(96);
@@ -134,11 +134,8 @@ pub fn present(parent: &impl IsA<gtk::Widget>, path: PathBuf, changed: impl Fn()
     actions.set_halign(gtk::Align::Center);
     let choose = gtk::Button::with_label(tr("Choose image…"));
     let clear = gtk::Button::with_label(tr("Reset"));
-    let close = gtk::Button::with_label(tr("Close"));
-    close.add_css_class("suggested-action");
     actions.append(&choose);
     actions.append(&clear);
-    actions.append(&close);
     body.append(&error);
     body.append(&actions);
 
@@ -175,15 +172,5 @@ pub fn present(parent: &impl IsA<gtk::Widget>, path: PathBuf, changed: impl Fn()
     }
 
     refresh();
-    let dialog = ndl::Dialog::builder()
-        .title(tr("Customize folder"))
-        .child(&body)
-        .content_width(440)
-        .build();
-    {
-        let dialog = dialog.clone();
-        close.connect_clicked(move |_| dialog.force_close());
-    }
-    dialog.set_valign(gtk::Align::Center);
-    dialog.present(Some(parent));
+    sheet::dialog(tr("Customize folder"), 440, &body).present(Some(parent));
 }

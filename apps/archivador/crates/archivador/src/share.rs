@@ -9,6 +9,7 @@ use ndl::gtk::{self, gio, glib, prelude::*};
 use nodalia_gtk::{self as ndl, ActionRow};
 
 use crate::i18n::{fmt, tr};
+use crate::sheet::{self, escape};
 
 /// `GetStatus`: the service's answer as JSON.
 async fn status() -> Result<String, glib::Error> {
@@ -39,30 +40,19 @@ fn send(device: &Device, paths: &[PathBuf], toasts: &ndl::ToastOverlay) {
         Ok(_) => fmt("Sending to {}…", &device.alias),
         Err(error) => error.to_string(),
     };
-    toasts.add_toast(ndl::Toast::new(&message));
+    toasts.add_toast(ndl::Toast::new(&escape(&message)));
 }
 
 /// Opens the list of nearby devices; choosing one sends `paths` to it.
 pub fn present(parent: &impl IsA<gtk::Widget>, paths: Vec<PathBuf>, toasts: &ndl::ToastOverlay) {
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    body.set_margin_start(20);
-    body.set_margin_end(20);
-    body.set_margin_top(20);
-    body.set_margin_bottom(20);
-    let title = gtk::Label::new(Some(tr("Nearby devices")));
-    title.add_css_class("title-3");
-    body.append(&title);
+    let body = sheet::column();
     let spinner = ndl::Spinner::new();
     spinner.set_halign(gtk::Align::Center);
     spinner.set_margin_top(24);
     spinner.set_margin_bottom(24);
     body.append(&spinner);
 
-    let dialog = ndl::Dialog::builder()
-        .title(tr("Send with LocalSend"))
-        .child(&body)
-        .content_width(420)
-        .build();
+    let dialog = sheet::dialog(tr("Send with LocalSend"), 420, &body);
     dialog.present(Some(parent));
 
     let toasts = toasts.clone();
@@ -88,25 +78,22 @@ pub fn present(parent: &impl IsA<gtk::Widget>, paths: Vec<PathBuf>, toasts: &ndl
             ));
             return;
         }
-        let list = gtk::ListBox::new();
-        list.set_selection_mode(gtk::SelectionMode::None);
-        list.add_css_class("boxed-list");
-        for device in &devices {
-            let row = ActionRow::builder().title(device.label()).build();
+        let group = ndl::PreferencesGroup::builder()
+            .title(tr("Nearby devices"))
+            .build();
+        for device in devices {
+            // The name is whatever the other device says it is.
+            let row = ActionRow::builder().title(escape(&device.label())).build();
             row.set_activatable(true);
             row.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
-            list.append(&row);
-        }
-        list.connect_row_activated(move |_, row| {
-            if let Some(device) = usize::try_from(row.index())
-                .ok()
-                .and_then(|i| devices.get(i))
-            {
-                send(device, &paths, &toasts);
+            let (dialog, paths, toasts) = (dialog.clone(), paths.clone(), toasts.clone());
+            row.connect_activated(move |_| {
+                send(&device, &paths, &toasts);
                 dialog.force_close();
-            }
-        });
-        body.append(&list);
+            });
+            group.add(&row);
+        }
+        body.append(&group);
     });
 }
 
