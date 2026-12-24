@@ -147,11 +147,11 @@ fn surface(r: &Raster) -> Option<cairo::ImageSurface> {
         let stride = surface.stride() as usize;
         let mut data = surface.data().ok()?;
         for (y, row) in r.rgba().chunks_exact(r.width() * 4).enumerate() {
-            for (x, px) in row.chunks_exact(4).enumerate() {
-                let a = u32::from(px[3]);
+            for (x, &[r, g, b, alpha]) in row.as_chunks::<4>().0.iter().enumerate() {
+                let a = u32::from(alpha);
                 let m = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
                 let at = y * stride + x * 4;
-                data[at..at + 4].copy_from_slice(&[m(px[2]), m(px[1]), m(px[0]), px[3]]);
+                data[at..at + 4].copy_from_slice(&[m(b), m(g), m(r), alpha]);
             }
         }
     }
