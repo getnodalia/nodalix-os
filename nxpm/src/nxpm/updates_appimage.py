@@ -52,6 +52,32 @@ def look_like_appimage(path: Path) -> bool:
         return False
 
 
+def published_digest(information: str, opener=None) -> str:
+    """The SHA-256 GitHub shows for the file the update channel points at, or ""."""
+
+    match = _GITHUB.match((information or "").strip())
+    if match is None:
+        return ""
+    owner, repo, release, pattern = match.groups()
+    try:
+        payload = release_payload(f"{owner}/{repo}", release, opener or _opener())
+    except (NxpmError, OSError):
+        return ""
+    digests = [
+        str(asset.get("digest") or "").removeprefix("sha256:")
+        for asset in payload.get("assets") or []
+        if isinstance(asset, dict) and _name_matches(pattern, str(asset.get("name") or ""))
+    ]
+    return digests[0] if len(digests) == 1 else ""
+
+
+def installed_digest(path: Path) -> str:
+    try:
+        return _sha256(path)
+    except OSError:
+        return ""
+
+
 def apply_update(path: Path, information: str, opener=None) -> str:
     channel = describe_channel(information)
     if channel == "zsync":
@@ -110,10 +136,13 @@ def _download_release_asset(owner: str, repo: str, release: str, pattern: str, d
         raise NxpmError("failed", "The published AppImage could not be downloaded.") from exc
 
 
-def _stream_limited(response, destination: Path) -> str:
+def _stream_limited(response, destination: Path, report=None) -> str:
+    """Copy a download to ``destination``. ``report(done, total)`` follows it; total 0 if unknown."""
+
     digest = hashlib.sha256()
     total = 0
     declared = response.headers.get("Content-Length")
+    declared_size = None
     if declared is not None:
         try:
             declared_size = int(declared)
@@ -131,6 +160,8 @@ def _stream_limited(response, destination: Path) -> str:
                 raise NxpmError("failed", "The published AppImage is larger than NXPM will download.")
             handle.write(block)
             digest.update(block)
+            if report is not None:
+                report(total, declared_size or 0)
         handle.flush()
     return digest.hexdigest()
 

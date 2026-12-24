@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
 from nxpm.applications import data_home
@@ -77,6 +78,7 @@ def _version(ref) -> str:
 def package_from_ref(scope: str, ref, *, installed: bool, update: bool = False) -> Package:
     formatted = str(ref.format_ref())
     name = str(ref.get_name())
+    download_size = getattr(ref, "get_download_size", None)
     kind = "runtime" if formatted.startswith("runtime/") else "app"
     return Package(
         id=f"flatpak:{scope}:{formatted}",
@@ -89,6 +91,7 @@ def package_from_ref(scope: str, ref, *, installed: bool, update: bool = False) 
         update=update,
         appstream_id=name,
         icon_name=name,
+        size=int(download_size() or 0) if download_size is not None and not installed else 0,
         risk="low",
     )
 
@@ -113,6 +116,19 @@ class FlatpakBackend:
         except Exception as exc:
             log.warning("System Flatpak installation is unavailable: %s", exc)
         self._installations = found
+        return found
+
+    def _fresh(self) -> dict[str, object]:
+        """The installations, re-read in case another program changed them."""
+
+        found = self.installations()
+        for installation in found.values():
+            drop = getattr(installation, "drop_caches", None)
+            if drop is not None:
+                try:
+                    drop(None)
+                except Exception as exc:
+                    log.info("Flatpak caches could not be dropped: %s", exc)
         return found
 
     def search(self, query: str) -> list[Package]:
@@ -141,14 +157,14 @@ class FlatpakBackend:
 
     def list_installed(self) -> list[Package]:
         packages = []
-        for scope, installation in self.installations().items():
+        for scope, installation in self._fresh().items():
             for ref in self._installed_refs(installation):
                 packages.append(package_from_ref(scope, ref, installed=True))
         return packages
 
     def list_updates(self) -> list[Package]:
         packages = []
-        for scope, installation in self.installations().items():
+        for scope, installation in self._fresh().items():
             method = getattr(installation, "list_installed_refs_for_update", None)
             if method is None:
                 continue
@@ -227,7 +243,43 @@ class FlatpakBackend:
             transaction.add_install(remote, ref_text, None)
         self._connect_progress(transaction, progress)
         progress(0.05, "Contacting Flatpak")
-        transaction.run()
+        self._run(transaction, progress)
+
+    def _run(self, transaction, progress) -> None:
+        """Run a Flatpak transaction, stopping it if the person cancels."""
+
+        cancelled = getattr(progress, "cancelled", None)
+        if cancelled is None:
+            transaction.run()
+            return
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio
+
+        stop = Gio.Cancellable()
+        finished = threading.Event()
+
+        def watch() -> None:
+            while not finished.wait(0.2):
+                if cancelled.is_set():
+                    stop.cancel()
+                    return
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        # Flatpak applies each operation atomically, so it can stop at any point.
+        progress.cancellable(True)
+        try:
+            transaction.run(stop)
+        except Exception as exc:
+            if stop.is_cancelled():
+                raise NxpmError("cancelled", "Cancelled.") from exc
+            raise
+        finally:
+            finished.set()
+            watcher.join()
+            progress.cancellable(False)
 
     def _require_installed(self, package_id: str):
         source, payload = parse_package_id(package_id)
