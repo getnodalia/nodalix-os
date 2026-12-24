@@ -1,28 +1,29 @@
 //! A picture that can be changed: the viewer with a toolbar over it to turn, flip, crop, adjust,
-//! resize and draw on the picture, with every step undoable, and saving it.
+//! resize and draw on the picture, with every step undoable.
 //!
 //! The picture being edited is a `Raster` (plain pixels, in `vista-core`); each change makes the
-//! next one in a short history, so undo is a step back. Drawing happens on the pixels with
-//! cairo, so what is saved is what is on the screen.
+//! next one in a short history, so undo is a step back.
 
-use std::cell::{Cell, RefCell};
 use std::path::Path;
-use std::rc::Rc;
 
-use ndl::gtk::{self, cairo, gdk, gdk_pixbuf, glib, prelude::*};
-use nodalia_gtk as ndl;
-use vista_core::raster::{arrow_barbs, crop_area, Adjust, Flip, Raster, Turn};
+use nodalix_nui::theme::{row_fill, Look};
+use nodalix_nui::ui::{
+    self, vec2, Align2, Color32, CornerRadius, Id, Key, PopupCloseBehavior, Rect, Stroke,
+    StrokeKind, Ui,
+};
+use nodalix_nui::widgets;
+use vista_core::raster::{crop_area, Adjust, Flip, Raster, Turn};
 
-use crate::fsutil::{finish, temp_for};
 use crate::i18n::tr;
-use crate::image::ImageView;
+use crate::picture::{self, Placed, Zoom};
+use crate::pixels::{self, Shape};
 
 /// Snapshots of the picture kept for undo, as a whole: more than this and the oldest go.
 const HISTORY_BYTES: usize = 600 * 1024 * 1024;
 /// A crop smaller than this many pixels either way is not one.
 const MIN_CROP: usize = 8;
-/// Pictures are previewed (while a slider moves) at no more than this many pixels.
-const PREVIEW_PIXELS: usize = 1_500_000;
+/// The largest side a picture can be resized to.
+const MAX_SIDE: u32 = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -38,16 +39,6 @@ pub enum Tool {
 /// Two opposite corners of a rectangle, in picture pixels.
 type Corners = ((f64, f64), (f64, f64));
 
-/// One drawn mark, in picture pixels.
-#[derive(Clone, Debug)]
-enum Shape {
-    Pen(Vec<(f64, f64)>),
-    Arrow((f64, f64), (f64, f64)),
-    Rectangle((f64, f64), (f64, f64)),
-    Ellipse((f64, f64), (f64, f64)),
-    Text((f64, f64), String),
-}
-
 struct History {
     steps: Vec<Raster>,
     at: usize,
@@ -56,6 +47,14 @@ struct History {
 }
 
 impl History {
+    fn new(first: Raster) -> Self {
+        Self {
+            steps: vec![first],
+            at: 0,
+            saved: Some(0),
+        }
+    }
+
     fn current(&self) -> &Raster {
         &self.steps[self.at]
     }
@@ -78,256 +77,410 @@ impl History {
     }
 }
 
+/// A word being typed on the picture.
+struct Draft {
+    at: (f64, f64),
+    text: String,
+    focus: bool,
+}
+
+struct Size {
+    width: u32,
+    height: u32,
+    keep: bool,
+}
+
 pub struct Photo {
-    pub widget: gtk::Box,
-    view: Rc<ImageView>,
-    bar: gtk::Revealer,
-    layer: gtk::DrawingArea,
-    history: RefCell<Option<History>>,
-    tool: Cell<Tool>,
-    tools: RefCell<Vec<(Tool, gtk::ToggleButton)>>,
-    colour: gtk::ColorDialogButton,
+    history: History,
+    texture: Option<ui::TextureHandle>,
+    /// The picture as the sliders would leave it, while they are open.
+    preview: Option<(Adjust, ui::TextureHandle)>,
+    pub zoom: Zoom,
+    pub editing: bool,
+    tool: Tool,
+    ink: Color32,
     /// The drag in progress, in picture pixels.
-    drag: RefCell<Vec<(f64, f64)>>,
+    points: Vec<(f64, f64)>,
     /// The crop drawn and not yet applied.
-    crop: Cell<Option<Corners>>,
-    apply_crop: gtk::Button,
-    undo_button: gtk::Button,
-    redo_button: gtk::Button,
-    popover: RefCell<Option<gtk::Popover>>,
-    changed: RefCell<Option<Rc<dyn Fn()>>>,
+    crop: Option<Corners>,
+    draft: Option<Draft>,
+    adjust: Adjust,
+    size: Size,
 }
 
 impl Photo {
-    pub fn new(texture: &gdk::Texture) -> Rc<Self> {
-        let colour = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
-        colour.set_rgba(&gdk::RGBA::new(0.9, 0.12, 0.1, 1.0));
-        colour.set_tooltip_text(Some(tr("Colour")));
-        let this = Rc::new(Self {
-            widget: gtk::Box::new(gtk::Orientation::Vertical, 0),
-            view: ImageView::new(texture),
-            bar: gtk::Revealer::new(),
-            layer: gtk::DrawingArea::new(),
-            history: RefCell::new(None),
-            tool: Cell::new(Tool::Move),
-            tools: RefCell::new(Vec::new()),
-            colour,
-            drag: RefCell::new(Vec::new()),
-            crop: Cell::new(None),
-            apply_crop: gtk::Button::with_label(tr("Apply crop")),
-            undo_button: gtk::Button::from_icon_name("edit-undo-symbolic"),
-            redo_button: gtk::Button::from_icon_name("edit-redo-symbolic"),
-            popover: RefCell::new(None),
-            changed: RefCell::new(None),
-        });
-        this.build();
-        this
+    pub fn new(raster: Raster) -> Self {
+        Self {
+            history: History::new(raster),
+            texture: None,
+            preview: None,
+            zoom: Zoom::default(),
+            editing: false,
+            tool: Tool::Move,
+            ink: Color32::from_rgb(230, 31, 26),
+            points: Vec::new(),
+            crop: None,
+            draft: None,
+            adjust: Adjust {
+                brightness: 0.0,
+                contrast: 0.0,
+                saturation: 0.0,
+            },
+            size: Size {
+                width: 1,
+                height: 1,
+                keep: true,
+            },
+        }
     }
 
-    // ----- showing ------------------------------------------------------------------------
-
-    pub fn zoom_in(&self) {
-        self.view.zoom_in();
-    }
-
-    pub fn zoom_out(&self) {
-        self.view.zoom_out();
-    }
-
-    pub fn fit(&self) {
-        self.view.fit();
-    }
-
-    pub fn actual_size(&self) {
-        self.view.actual_size();
+    pub fn raster(&self) -> &Raster {
+        self.history.current()
     }
 
     /// The picture's size in pixels.
-    pub fn size(&self) -> (i32, i32) {
-        self.view.size()
-    }
-
-    /// The picture as it is on screen, with what was drawn on it.
-    pub fn picture(&self) -> Option<gdk::Texture> {
-        self.view.paintable().and_downcast::<gdk::Texture>()
-    }
-
-    /// Calls `run` whenever the picture or what can be done to it changes.
-    pub fn connect_changed(&self, run: impl Fn() + 'static) {
-        *self.changed.borrow_mut() = Some(Rc::new(run));
-    }
-
-    fn notify(&self) {
-        self.sync_buttons();
-        let run = self.changed.borrow().clone();
-        if let Some(run) = run {
-            run();
-        }
-    }
-
-    // ----- the history --------------------------------------------------------------------
-
-    /// Reads the pixels from the picture the first time it is to be changed.
-    fn begin(&self) -> bool {
-        if self.history.borrow().is_some() {
-            return true;
-        }
-        let Some(paintable) = self.view.paintable() else {
-            return false;
-        };
-        let Some(raster) = raster_of(&paintable) else {
-            return false;
-        };
-        *self.history.borrow_mut() = Some(History {
-            steps: vec![raster],
-            at: 0,
-            saved: Some(0),
-        });
-        true
+    pub fn size(&self) -> (usize, usize) {
+        (self.raster().width(), self.raster().height())
     }
 
     pub fn is_modified(&self) -> bool {
-        self.history
-            .borrow()
-            .as_ref()
-            .is_some_and(|h| h.saved != Some(h.at))
+        self.history.saved != Some(self.history.at)
     }
 
     pub fn can_undo(&self) -> bool {
-        self.history.borrow().as_ref().is_some_and(|h| h.at > 0)
+        self.history.at > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history
-            .borrow()
-            .as_ref()
-            .is_some_and(|h| h.at + 1 < h.steps.len())
+        self.history.at + 1 < self.history.steps.len()
     }
 
-    pub fn forget_changes(&self) {
-        if let Some(h) = self.history.borrow_mut().as_mut() {
-            h.saved = Some(h.at);
-        }
-        self.notify();
+    pub fn forget_changes(&mut self) {
+        self.history.saved = Some(self.history.at);
+    }
+
+    pub fn saved(&mut self) {
+        self.forget_changes();
+    }
+
+    /// True while a word is being typed on the picture.
+    pub fn is_typing(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    /// Takes the word being typed away.
+    pub fn stop_typing(&mut self) {
+        self.draft = None;
+    }
+
+    /// Whether a file called this can be written with the picture's pixels.
+    pub fn can_write(path: &Path) -> bool {
+        pixels::format_of(path).is_some()
+    }
+
+    fn changed(&mut self) {
+        self.texture = None;
+        self.preview = None;
+        self.crop = None;
+        self.points.clear();
     }
 
     /// Makes the next step of the history from the current picture and shows it.
-    fn change(&self, make: impl FnOnce(&Raster) -> Option<Raster>) {
-        if !self.begin() {
-            return;
-        }
-        let next = {
-            let history = self.history.borrow();
-            history.as_ref().and_then(|h| make(h.current()))
-        };
-        if let Some(next) = next {
-            if let Some(h) = self.history.borrow_mut().as_mut() {
-                h.push(next);
-            }
-            self.show_current();
-            self.notify();
+    fn change(&mut self, make: impl FnOnce(&Raster) -> Option<Raster>) {
+        if let Some(next) = make(self.history.current()) {
+            self.history.push(next);
+            self.changed();
         }
     }
 
-    fn show_current(&self) {
-        let texture = self
-            .history
-            .borrow()
-            .as_ref()
-            .map(|h| texture_of(h.current()));
-        if let Some(texture) = texture {
-            self.view.set_texture(&texture);
-        }
-        self.crop.set(None);
-        self.layer.queue_draw();
-    }
-
-    pub fn undo(&self) {
-        let moved = self.history.borrow_mut().as_mut().is_some_and(|h| {
-            let can = h.at > 0;
-            if can {
-                h.at -= 1;
-            }
-            can
-        });
-        if moved {
-            self.show_current();
-            self.notify();
+    pub fn undo(&mut self) {
+        if self.can_undo() {
+            self.history.at -= 1;
+            self.changed();
         }
     }
 
-    pub fn redo(&self) {
-        let moved = self.history.borrow_mut().as_mut().is_some_and(|h| {
-            let can = h.at + 1 < h.steps.len();
-            if can {
-                h.at += 1;
-            }
-            can
-        });
-        if moved {
-            self.show_current();
-            self.notify();
+    pub fn redo(&mut self) {
+        if self.can_redo() {
+            self.history.at += 1;
+            self.changed();
         }
     }
 
-    // ----- the toolbar --------------------------------------------------------------------
-
-    /// Shows or hides the toolbar.
-    pub fn set_editing(&self, on: bool) {
-        self.bar.set_reveal_child(on);
+    pub fn set_editing(&mut self, on: bool) {
+        self.editing = on;
         if !on {
             self.pick(Tool::Move);
         }
     }
 
-    fn build(self: &Rc<Self>) {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_start(8);
-        row.set_margin_end(8);
-        row.set_margin_top(6);
-        row.set_margin_bottom(6);
+    fn pick(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.crop = None;
+        self.draft = None;
+        self.points.clear();
+    }
 
-        let turns = linked();
-        for (icon, tip, run) in [
-            (
-                "object-rotate-left-symbolic",
-                "Rotate left",
-                Op::Turn(Turn::Left),
-            ),
-            (
-                "object-rotate-right-symbolic",
-                "Rotate right",
-                Op::Turn(Turn::Right),
-            ),
-            (
-                "object-flip-horizontal-symbolic",
-                "Flip horizontally",
-                Op::Flip(Flip::Horizontal),
-            ),
-            (
-                "object-flip-vertical-symbolic",
-                "Flip vertically",
-                Op::Flip(Flip::Vertical),
-            ),
-        ] {
-            let button = gtk::Button::from_icon_name(icon);
-            button.set_tooltip_text(Some(tr(tip)));
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.change(|r| {
-                        Some(match run {
-                            Op::Turn(t) => r.turned(t),
-                            Op::Flip(f) => r.flipped(f),
-                        })
-                    });
-                }
-            });
-            turns.append(&button);
+    fn ink(&self) -> pixels::Ink {
+        self.ink.to_srgba_unmultiplied()
+    }
+
+    // ----- drawing on the screen -------------------------------------------------------------
+
+    pub fn show(&mut self, ui: &mut Ui, look: &Look) {
+        if self.editing {
+            self.bar(ui, look);
         }
-        row.append(&turns);
+        ui.painter().rect_filled(
+            ui.available_rect_before_wrap(),
+            CornerRadius::ZERO,
+            look.color(look.palette.surface_sunken),
+        );
+        let size = self.size();
+        if self.texture.is_none() {
+            self.texture = Some(picture::texture(ui.ctx(), "vista-picture", self.raster()));
+        }
+        let Some(texture) = self
+            .preview
+            .as_ref()
+            .map(|(_, t)| t.clone())
+            .or_else(|| self.texture.clone())
+        else {
+            return;
+        };
+        let placed = self.zoom.show(ui, &texture, size, self.tool == Tool::Move);
+        let response = placed.response.clone().on_hover_cursor(match self.tool {
+            Tool::Move => ui::CursorIcon::Default,
+            Tool::Text => ui::CursorIcon::Text,
+            _ => ui::CursorIcon::Crosshair,
+        });
+        let enabled = ui.is_enabled();
+        response.widget_info(|| ui::WidgetInfo::labeled(ui::Role::Image, enabled, tr("Picture")));
+        self.pointer(ui, &placed);
+        self.paint_over(ui, &placed);
+        self.typed(ui, look, &placed);
+    }
 
-        let shape = linked();
+    fn pointer(&mut self, ui: &Ui, placed: &Placed) {
+        if self.tool == Tool::Move {
+            return;
+        }
+        let response = &placed.response;
+        if self.tool == Tool::Text {
+            if let Some(at) = response
+                .interact_pointer_pos()
+                .filter(|_| response.clicked())
+            {
+                self.draft = Some(Draft {
+                    at: placed.to_picture(at),
+                    text: String::new(),
+                    focus: true,
+                });
+            }
+            return;
+        }
+        if response.drag_started() {
+            let from = ui.input(|i| i.pointer.press_origin());
+            self.points = from.map(|p| placed.to_picture(p)).into_iter().collect();
+            self.crop = None;
+        }
+        let at = response
+            .interact_pointer_pos()
+            .map(|p| placed.to_picture(p));
+        if response.dragged() {
+            if let Some(at) = at {
+                if self.tool != Tool::Pen {
+                    self.points.truncate(1);
+                }
+                self.points.push(at);
+            }
+        }
+        if response.drag_stopped() {
+            if let Some(at) = at {
+                if self.tool != Tool::Pen {
+                    self.points.truncate(1);
+                }
+                self.points.push(at);
+            }
+            self.finish();
+        }
+    }
+
+    /// The mark the drag stands for, if it is long enough to be one.
+    fn shape(&self) -> Option<Shape> {
+        let (&start, &end) = (self.points.first()?, self.points.last()?);
+        let moved = (end.0 - start.0).hypot(end.1 - start.1);
+        match self.tool {
+            Tool::Pen if self.points.len() > 1 => Some(Shape::Pen(self.points.clone())),
+            Tool::Arrow if moved > 2.0 => Some(Shape::Arrow(start, end)),
+            Tool::Rectangle if moved > 2.0 => Some(Shape::Rectangle(start, end)),
+            Tool::Ellipse if moved > 2.0 => Some(Shape::Ellipse(start, end)),
+            _ => None,
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.tool == Tool::Crop {
+            if let (Some(&start), Some(&end)) = (self.points.first(), self.points.last()) {
+                if (end.0 - start.0).hypot(end.1 - start.1) > 2.0 {
+                    self.crop = Some((start, end));
+                }
+            }
+        } else if let Some(shape) = self.shape() {
+            let ink = self.ink();
+            self.change(|r| pixels::draw(r, &shape, ink));
+        }
+        self.points.clear();
+    }
+
+    fn crop_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        let (a, b) = self.crop?;
+        crop_area(a, b, self.size(), MIN_CROP)
+    }
+
+    fn commit_crop(&mut self) {
+        if let Some((x, y, w, h)) = self.crop_rect() {
+            self.change(|r| r.cropped(x, y, w, h));
+        }
+        self.pick(Tool::Move);
+    }
+
+    /// The crop and the mark being drawn, over the picture.
+    fn paint_over(&self, ui: &Ui, placed: &Placed) {
+        let painter = ui.painter_at(placed.response.rect);
+        let white = Stroke::new(1.5, Color32::from_white_alpha(240));
+        if let Some((a, b)) = self.crop {
+            let inside =
+                Rect::from_two_pos(placed.to_screen(a), placed.to_screen(b)).intersect(placed.rect);
+            let dim = Color32::from_black_alpha(128);
+            let all = placed.rect;
+            for part in [
+                Rect::from_min_max(all.min, ui::pos2(all.right(), inside.top())),
+                Rect::from_min_max(ui::pos2(all.left(), inside.bottom()), all.max),
+                Rect::from_min_max(
+                    ui::pos2(all.left(), inside.top()),
+                    ui::pos2(inside.left(), inside.bottom()),
+                ),
+                Rect::from_min_max(
+                    ui::pos2(inside.right(), inside.top()),
+                    ui::pos2(all.right(), inside.bottom()),
+                ),
+            ] {
+                painter.rect_filled(part, CornerRadius::ZERO, dim);
+            }
+            painter.rect_stroke(inside, CornerRadius::ZERO, white, StrokeKind::Middle);
+        }
+        let (Some(&start), Some(&end)) = (self.points.first(), self.points.last()) else {
+            return;
+        };
+        if self.tool == Tool::Crop {
+            let drawn = Rect::from_two_pos(placed.to_screen(start), placed.to_screen(end));
+            painter.rect_stroke(drawn, CornerRadius::ZERO, white, StrokeKind::Middle);
+            return;
+        }
+        let (w, h) = self.size();
+        let width = pixels::stroke_for(w, h) as f32 * placed.scale;
+        let stroke = Stroke::new(width, self.ink);
+        match self.shape() {
+            Some(Shape::Pen(points)) => {
+                painter.line(
+                    points.iter().map(|&p| placed.to_screen(p)).collect(),
+                    stroke,
+                );
+            }
+            Some(Shape::Arrow(from, to)) => {
+                painter.line_segment([placed.to_screen(from), placed.to_screen(to)], stroke);
+                let size = pixels::stroke_for(w, h) * 5.0;
+                if let Some([a, b]) = vista_core::raster::arrow_barbs(from, to, size) {
+                    let tip = placed.to_screen(to);
+                    painter.line(vec![placed.to_screen(a), tip, placed.to_screen(b)], stroke);
+                }
+            }
+            Some(Shape::Rectangle(a, b)) => {
+                painter.rect_stroke(
+                    Rect::from_two_pos(placed.to_screen(a), placed.to_screen(b)),
+                    CornerRadius::ZERO,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+            }
+            Some(Shape::Ellipse(a, b)) => {
+                let around = Rect::from_two_pos(placed.to_screen(a), placed.to_screen(b));
+                painter.add(ui::epaint::EllipseShape::stroke(
+                    around.center(),
+                    around.size() / 2.0,
+                    stroke,
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    /// The little field where the word is typed.
+    fn typed(&mut self, ui: &Ui, look: &Look, placed: &Placed) {
+        let ink = self.ink();
+        let Some(draft) = &mut self.draft else { return };
+        let at = placed.to_screen(draft.at);
+        let mut done = false;
+        let mut leave = false;
+        ui::Area::new(Id::unique("vista-picture-text"))
+            .fixed_pos(at)
+            .order(ui::Order::Foreground)
+            .constrain_to(ui.ctx().content_rect())
+            .show(ui.ctx(), |ui| {
+                ui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let field = nodalix_nui::forms::field(ui, look, &mut draft.text, tr("Text"), 1);
+                    if std::mem::take(&mut draft.focus) {
+                        field.request_focus();
+                    }
+                    done = nodalix_nui::forms::enter(ui, &field);
+                    leave = ui.input(|i| i.key_pressed(Key::Escape));
+                });
+            });
+        if done {
+            let (at, text) = (draft.at, draft.text.trim().to_string());
+            self.draft = None;
+            if !text.is_empty() {
+                self.change(|r| pixels::draw(r, &Shape::Text(at, text), ink));
+            }
+        } else if leave {
+            self.draft = None;
+        }
+    }
+
+    // ----- the toolbar -----------------------------------------------------------------------
+
+    fn bar(&mut self, ui: &mut Ui, look: &Look) {
+        let frame = ui::Frame::NONE.inner_margin(ui::Margin::symmetric(8, 6));
+        frame.show(ui, |ui| {
+            // On a narrow window the toolbar scrolls sideways.
+            ui::ScrollArea::horizontal()
+                .id_salt("vista-photo-bar")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| self.tools(ui, look));
+                });
+        });
+    }
+
+    fn tools(&mut self, ui: &mut Ui, look: &Look) {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (icon, tip, turn) in [
+            ("rotate-ccw", "Rotate left", Turn::Left),
+            ("rotate", "Rotate right", Turn::Right),
+        ] {
+            if widgets::icon_button(ui, look, icon, tr(tip)).clicked() {
+                self.change(|r| Some(r.turned(turn)));
+            }
+        }
+        for (icon, tip, flip) in [
+            ("flip", "Flip horizontally", Flip::Horizontal),
+            ("flip-vertical", "Flip vertically", Flip::Vertical),
+        ] {
+            if widgets::icon_button(ui, look, icon, tr(tip)).clicked() {
+                self.change(|r| Some(r.flipped(flip)));
+            }
+        }
+        ui.add_space(10.0);
         for (tool, label) in [
             (Tool::Crop, "Crop"),
             (Tool::Pen, "Pen"),
@@ -336,895 +489,193 @@ impl Photo {
             (Tool::Ellipse, "Oval"),
             (Tool::Text, "Text"),
         ] {
-            let button = gtk::ToggleButton::with_label(tr(label));
-            let weak = Rc::downgrade(self);
-            button.connect_toggled(move |b| {
-                if let Some(this) = weak.upgrade() {
-                    if b.is_active() {
-                        this.pick(tool);
-                    } else if this.tool.get() == tool {
-                        this.pick(Tool::Move);
+            if choice(ui, look, tr(label), self.tool == tool).clicked() {
+                let next = if self.tool == tool { Tool::Move } else { tool };
+                self.pick(next);
+            }
+        }
+        ui.add_space(10.0);
+        ui.color_edit_button_srgba(&mut self.ink)
+            .on_hover_text(tr("Colour"));
+        if self.crop_rect().is_some() && choice(ui, look, tr("Apply crop"), true).clicked() {
+            self.commit_crop();
+        }
+        ui.add_space(10.0);
+        self.adjust_popup(ui, look);
+        self.resize_popup(ui, look);
+        ui.add_space(10.0);
+        ui.add_enabled_ui(self.can_undo(), |ui| {
+            if widgets::icon_button(ui, look, "undo", tr("Undo")).clicked() {
+                self.undo();
+            }
+        });
+        ui.add_enabled_ui(self.can_redo(), |ui| {
+            if widgets::icon_button(ui, look, "redo", tr("Redo")).clicked() {
+                self.redo();
+            }
+        });
+    }
+
+    fn adjust_popup(&mut self, ui: &mut Ui, look: &Look) {
+        let button = choice(ui, look, tr("Adjust"), false);
+        let mut apply = false;
+        let shown = ui::Popup::from_toggle_button_response(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(look.size(240.0));
+                let by = &mut self.adjust;
+                for (label, value) in [
+                    ("Brightness", &mut by.brightness),
+                    ("Contrast", &mut by.contrast),
+                    ("Saturation", &mut by.saturation),
+                ] {
+                    ui.label(tr(label));
+                    let mut percent = (*value * 100.0).round();
+                    let slider = ui::Slider::new(&mut percent, -100.0..=100.0).integer();
+                    let response = ui.add(slider);
+                    let enabled = ui.is_enabled();
+                    response.widget_info(|| ui::WidgetInfo::slider(enabled, percent, tr(label)));
+                    *value = percent / 100.0;
+                }
+                ui.add_space(6.0);
+                ui.with_layout(ui::Layout::right_to_left(ui::Align::Center), |ui| {
+                    if choice(ui, look, tr("Apply"), true).clicked() {
+                        apply = true;
+                        ui.close();
                     }
-                }
-            });
-            shape.append(&button);
-            self.tools.borrow_mut().push((tool, button));
-        }
-        row.append(&shape);
-        row.append(&self.colour);
-
-        self.apply_crop.add_css_class("suggested-action");
-        self.apply_crop.set_visible(false);
-        let weak = Rc::downgrade(self);
-        self.apply_crop.connect_clicked(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.commit_crop();
-            }
-        });
-        row.append(&self.apply_crop);
-
-        let adjust = gtk::MenuButton::new();
-        adjust.set_label(tr("Adjust"));
-        adjust.set_popover(Some(&self.adjust_popover()));
-        let resize = gtk::MenuButton::new();
-        resize.set_label(tr("Resize"));
-        resize.set_popover(Some(&self.resize_popover()));
-        let numbers = linked();
-        numbers.append(&adjust);
-        numbers.append(&resize);
-        row.append(&numbers);
-
-        let history = linked();
-        self.undo_button.set_tooltip_text(Some(tr("Undo")));
-        self.redo_button.set_tooltip_text(Some(tr("Redo")));
-        for (button, redo) in [(&self.undo_button, false), (&self.redo_button, true)] {
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    if redo {
-                        this.redo();
-                    } else {
-                        this.undo();
+                    if choice(ui, look, tr("Reset"), false).clicked() {
+                        by.brightness = 0.0;
+                        by.contrast = 0.0;
+                        by.saturation = 0.0;
                     }
-                }
-            });
-            history.append(button);
-        }
-        row.append(&history);
-
-        // On a narrow window the toolbar scrolls sideways rather than making the window wide.
-        let scroller = gtk::ScrolledWindow::new();
-        scroller.set_child(Some(&row));
-        scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
-        scroller.add_css_class("vista-photo-bar");
-        self.bar.set_child(Some(&scroller));
-        self.bar
-            .set_transition_type(gtk::RevealerTransitionType::SlideDown);
-
-        // The layer over the picture takes the pointer only while a tool is in use.
-        self.layer.set_hexpand(true);
-        self.layer.set_vexpand(true);
-        self.layer.set_can_target(false);
-        let weak = Rc::downgrade(self);
-        self.layer.set_draw_func(move |_, cr, _, _| {
-            if let Some(this) = weak.upgrade() {
-                this.paint_layer(cr);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.view.connect_moved(move || {
-            if let Some(this) = weak.upgrade() {
-                this.layer.queue_draw();
-            }
-        });
-        self.gestures();
-
-        let stage = gtk::Overlay::new();
-        stage.set_child(Some(&self.view.widget));
-        stage.add_overlay(&self.layer);
-        stage.set_hexpand(true);
-        stage.set_vexpand(true);
-        self.widget.append(&self.bar);
-        self.widget.append(&stage);
-        self.widget.set_hexpand(true);
-        self.widget.set_vexpand(true);
-        self.sync_buttons();
-    }
-
-    fn sync_buttons(&self) {
-        self.undo_button.set_sensitive(self.can_undo());
-        self.redo_button.set_sensitive(self.can_redo());
-    }
-
-    fn pick(&self, tool: Tool) {
-        self.dismiss_popover();
-        self.tool.set(tool);
-        self.crop.set(None);
-        self.apply_crop.set_visible(false);
-        for (t, button) in self.tools.borrow().iter() {
-            if button.is_active() != (*t == tool) {
-                button.set_active(*t == tool);
-            }
-        }
-        self.layer.set_can_target(tool != Tool::Move);
-        self.layer.set_cursor_from_name(Some(if tool == Tool::Text {
-            "text"
-        } else {
-            "crosshair"
-        }));
-        self.layer.queue_draw();
-    }
-
-    fn adjust_popover(self: &Rc<Self>) -> gtk::Popover {
-        let popover = gtk::Popover::new();
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        column.set_margin_start(10);
-        column.set_margin_end(10);
-        column.set_margin_top(10);
-        column.set_margin_bottom(10);
-        let scales: Vec<gtk::Scale> = ["Brightness", "Contrast", "Saturation"]
-            .iter()
-            .map(|label| {
-                column.append(&gtk::Label::builder().label(tr(label)).xalign(0.0).build());
-                let scale =
-                    gtk::Scale::with_range(gtk::Orientation::Horizontal, -100.0, 100.0, 1.0);
-                scale.set_width_request(240);
-                scale.set_value(0.0);
-                column.append(&scale);
-                scale
-            })
-            .collect();
-        let read = {
-            let scales = scales.clone();
-            move || Adjust {
-                brightness: scales[0].value() / 100.0,
-                contrast: scales[1].value() / 100.0,
-                saturation: scales[2].value() / 100.0,
-            }
-        };
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        buttons.set_halign(gtk::Align::End);
-        let reset = gtk::Button::with_label(tr("Reset"));
-        let apply = gtk::Button::with_label(tr("Apply"));
-        apply.add_css_class("suggested-action");
-        buttons.append(&reset);
-        buttons.append(&apply);
-        column.append(&buttons);
-        popover.set_child(Some(&column));
-
-        // While a slider moves the picture shown is a smaller copy, changed; the real one is
-        // changed when the change is applied.
-        for scale in &scales {
-            let (weak, read) = (Rc::downgrade(self), read.clone());
-            scale.connect_value_changed(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.preview(&read());
-                }
-            });
-        }
-        {
-            let scales = scales.clone();
-            reset.connect_clicked(move |_| {
-                for s in &scales {
-                    s.set_value(0.0);
-                }
-            });
-        }
-        {
-            let (weak, popover, scales) = (Rc::downgrade(self), popover.clone(), scales.clone());
-            apply.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    let by = read();
-                    this.change(|r| Some(r.adjusted(&by)));
-                }
-                for s in &scales {
-                    s.set_value(0.0);
-                }
-                popover.popdown();
-            });
-        }
-        {
-            let weak = Rc::downgrade(self);
-            popover.connect_closed(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    // Closed without applying: back to the picture as it is.
-                    this.show_current();
-                }
-            });
-        }
-        popover
-    }
-
-    fn preview(&self, by: &Adjust) {
-        if !self.begin() {
-            return;
-        }
-        let texture = self.history.borrow().as_ref().map(|h| {
-            let r = h.current();
-            let small = shrunk(r);
-            texture_of(&small.adjusted(by))
-        });
-        if let Some(texture) = texture {
-            // The preview is smaller, so it is shown at the picture's own size.
-            self.view.show_preview(&texture);
-        }
-    }
-
-    fn resize_popover(self: &Rc<Self>) -> gtk::Popover {
-        let popover = gtk::Popover::new();
-        let grid = gtk::Grid::new();
-        grid.set_row_spacing(8);
-        grid.set_column_spacing(8);
-        grid.set_margin_start(10);
-        grid.set_margin_end(10);
-        grid.set_margin_top(10);
-        grid.set_margin_bottom(10);
-        let width = gtk::SpinButton::with_range(1.0, 20000.0, 1.0);
-        let height = gtk::SpinButton::with_range(1.0, 20000.0, 1.0);
-        grid.attach(&gtk::Label::new(Some(tr("Width"))), 0, 0, 1, 1);
-        grid.attach(&width, 1, 0, 1, 1);
-        grid.attach(&gtk::Label::new(Some(tr("Height"))), 0, 1, 1, 1);
-        grid.attach(&height, 1, 1, 1, 1);
-        let keep = gtk::CheckButton::with_label(tr("Keep the proportions"));
-        keep.set_active(true);
-        grid.attach(&keep, 0, 2, 2, 1);
-        let apply = gtk::Button::with_label(tr("Apply"));
-        apply.add_css_class("suggested-action");
-        apply.set_halign(gtk::Align::End);
-        grid.attach(&apply, 0, 3, 2, 1);
-        popover.set_child(Some(&grid));
-
-        // Filled from the picture each time the popover opens; changing one number moves the
-        // other when the proportions are kept.
-        let busy = Rc::new(Cell::new(false));
-        {
-            let (weak, width, height) = (Rc::downgrade(self), width.clone(), height.clone());
-            let busy = busy.clone();
-            popover.connect_show(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    let (w, h) = this.size();
-                    busy.set(true);
-                    width.set_value(f64::from(w));
-                    height.set_value(f64::from(h));
-                    busy.set(false);
-                }
-            });
-        }
-        for (from, to, wide) in [(&width, &height, true), (&height, &width, false)] {
-            let (weak, to, keep, busy) =
-                (Rc::downgrade(self), to.clone(), keep.clone(), busy.clone());
-            from.connect_value_changed(move |from| {
-                let Some(this) = weak.upgrade() else { return };
-                if busy.get() || !keep.is_active() {
-                    return;
-                }
-                let (w, h) = this.size();
-                let ratio = f64::from(w) / f64::from(h);
-                busy.set(true);
-                to.set_value(if wide {
-                    (from.value() / ratio).round().max(1.0)
-                } else {
-                    (from.value() * ratio).round().max(1.0)
                 });
-                busy.set(false);
+            });
+        let by = self.adjust;
+        if apply {
+            self.change(|r| Some(r.adjusted(&by)));
+        }
+        if apply || shown.is_none() {
+            // Closed without applying: back to the picture as it is.
+            self.adjust = Adjust {
+                brightness: 0.0,
+                contrast: 0.0,
+                saturation: 0.0,
+            };
+            self.preview = None;
+        } else if self.preview.as_ref().is_none_or(|(shown, _)| *shown != by) {
+            // While a slider moves the picture shown is a smaller copy, changed.
+            self.preview = (!by.is_neutral()).then(|| {
+                let small = pixels::shrunk(self.raster()).adjusted(&by);
+                (by, picture::texture(ui.ctx(), "vista-preview", &small))
             });
         }
-        {
-            let (weak, popover) = (Rc::downgrade(self), popover.clone());
-            apply.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    let (w, h) = (width.value_as_int(), height.value_as_int());
-                    this.change(|r| resized(r, w, h));
+    }
+
+    fn resize_popup(&mut self, ui: &mut Ui, look: &Look) {
+        let button = choice(ui, look, tr("Resize"), false);
+        let (w, h) = self.size();
+        if button.clicked() {
+            self.size.width = w as u32;
+            self.size.height = h as u32;
+        }
+        let mut apply = false;
+        ui::Popup::from_toggle_button_response(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(look.size(230.0));
+                let ratio = w as f32 / h.max(1) as f32;
+                let size = &mut self.size;
+                for wide in [true, false] {
+                    ui.horizontal(|ui| {
+                        let label = tr(if wide { "Width" } else { "Height" });
+                        ui.label(label);
+                        let value = if wide {
+                            &mut size.width
+                        } else {
+                            &mut size.height
+                        };
+                        let response =
+                            ui.add(ui::DragValue::new(value).range(1..=MAX_SIDE).suffix(" px"));
+                        let changed = response.changed();
+                        let now = f64::from(*value);
+                        let enabled = ui.is_enabled();
+                        response.widget_info(|| ui::WidgetInfo::drag_value(enabled, now));
+                        if changed && size.keep {
+                            if wide {
+                                size.height = (size.width as f32 / ratio).round().max(1.0) as u32;
+                            } else {
+                                size.width = (size.height as f32 * ratio).round().max(1.0) as u32;
+                            }
+                        }
+                    });
                 }
-                popover.popdown();
+                ui.checkbox(&mut size.keep, tr("Keep the proportions"));
+                ui.add_space(6.0);
+                ui.with_layout(ui::Layout::right_to_left(ui::Align::Center), |ui| {
+                    if choice(ui, look, tr("Apply"), true).clicked() {
+                        apply = true;
+                        ui.close();
+                    }
+                });
             });
+        if apply {
+            let (w, h) = (self.size.width as i32, self.size.height as i32);
+            self.change(|r| pixels::resized(r, w, h));
         }
-        popover
-    }
-
-    // ----- the pointer --------------------------------------------------------------------
-
-    /// A point of the view as a point of the picture.
-    fn to_picture(&self, x: f64, y: f64) -> (f64, f64) {
-        let (scale, ox, oy) = self.view.geometry();
-        ((x - ox) / scale, (y - oy) / scale)
-    }
-
-    fn gestures(self: &Rc<Self>) {
-        let drag = gtk::GestureDrag::new();
-        drag.set_button(gdk::BUTTON_PRIMARY);
-        let weak = Rc::downgrade(self);
-        drag.connect_drag_begin({
-            let weak = weak.clone();
-            move |_, x, y| {
-                if let Some(this) = weak.upgrade() {
-                    this.dismiss_popover();
-                    let at = this.to_picture(x, y);
-                    *this.drag.borrow_mut() = vec![at];
-                    this.layer.queue_draw();
-                }
-            }
-        });
-        drag.connect_drag_update({
-            let weak = weak.clone();
-            move |gesture, dx, dy| {
-                let (Some(this), Some((x, y))) = (weak.upgrade(), gesture.start_point()) else {
-                    return;
-                };
-                let at = this.to_picture(x + dx, y + dy);
-                let mut points = this.drag.borrow_mut();
-                if this.tool.get() == Tool::Pen {
-                    points.push(at);
-                } else {
-                    points.truncate(1);
-                    points.push(at);
-                }
-                drop(points);
-                this.layer.queue_draw();
-            }
-        });
-        drag.connect_drag_end({
-            let weak = weak.clone();
-            move |gesture, dx, dy| {
-                let (Some(this), Some((x, y))) = (weak.upgrade(), gesture.start_point()) else {
-                    return;
-                };
-                let end = this.to_picture(x + dx, y + dy);
-                this.finish_drag(end, (x + dx, y + dy));
-            }
-        });
-        self.layer.add_controller(drag);
-    }
-
-    fn finish_drag(self: &Rc<Self>, end: (f64, f64), at: (f64, f64)) {
-        let points = std::mem::take(&mut *self.drag.borrow_mut());
-        let Some(start) = points.first().copied() else {
-            return;
-        };
-        let moved = (end.0 - start.0).hypot(end.1 - start.1);
-        let shape = match self.tool.get() {
-            Tool::Crop => {
-                if moved > 2.0 {
-                    self.crop.set(Some((start, end)));
-                    self.apply_crop.set_visible(self.crop_rect().is_some());
-                }
-                None
-            }
-            Tool::Pen if points.len() > 1 => Some(Shape::Pen(points)),
-            Tool::Arrow if moved > 2.0 => Some(Shape::Arrow(start, end)),
-            Tool::Rectangle if moved > 2.0 => Some(Shape::Rectangle(start, end)),
-            Tool::Ellipse if moved > 2.0 => Some(Shape::Ellipse(start, end)),
-            Tool::Text if moved <= 2.0 => {
-                self.ask_text(start, at);
-                None
-            }
-            _ => None,
-        };
-        if let Some(shape) = shape {
-            self.commit(&shape);
-        }
-        self.layer.queue_draw();
-    }
-
-    fn crop_rect(&self) -> Option<(usize, usize, usize, usize)> {
-        let (a, b) = self.crop.get()?;
-        let (w, h) = self.view.size();
-        crop_area(a, b, (w.max(1) as usize, h.max(1) as usize), MIN_CROP)
-    }
-
-    fn commit_crop(&self) {
-        if let Some((x, y, w, h)) = self.crop_rect() {
-            self.change(|r| r.cropped(x, y, w, h));
-        }
-        self.pick(Tool::Move);
-    }
-
-    fn commit(&self, shape: &Shape) {
-        let colour = self.colour.rgba();
-        self.change(|r| draw(r, shape, &colour));
-    }
-
-    fn ask_text(self: &Rc<Self>, at: (f64, f64), view_point: (f64, f64)) {
-        self.dismiss_popover();
-        let popover = gtk::Popover::new();
-        popover.set_parent(&self.layer);
-        popover.set_autohide(true);
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(
-            view_point.0 as i32,
-            view_point.1 as i32,
-            1,
-            1,
-        )));
-        let entry = gtk::Entry::new();
-        entry.set_placeholder_text(Some(tr("Text")));
-        entry.set_width_chars(24);
-        popover.set_child(Some(&entry));
-        let weak = Rc::downgrade(self);
-        entry.connect_activate(move |entry| {
-            if let Some(this) = weak.upgrade() {
-                let text = entry.text().trim().to_string();
-                if !text.is_empty() {
-                    this.commit(&Shape::Text(at, text));
-                }
-                this.dismiss_popover();
-            }
-        });
-        popover.popup();
-        entry.grab_focus();
-        *self.popover.borrow_mut() = Some(popover);
-    }
-
-    fn dismiss_popover(&self) {
-        if let Some(popover) = self.popover.borrow_mut().take() {
-            popover.popdown();
-            popover.unparent();
-        }
-    }
-
-    /// True while a word is being typed on the picture.
-    pub fn is_typing(&self) -> bool {
-        self.popover.borrow().is_some()
-    }
-
-    // ----- drawing over the picture -------------------------------------------------------
-
-    fn paint_layer(&self, cr: &cairo::Context) {
-        let (scale, ox, oy) = self.view.geometry();
-        let (iw, ih) = self.view.size();
-        if let Some((a, b)) = self.crop.get() {
-            // The picture dimmed outside the crop.
-            let (x1, x2) = (
-                a.0.min(b.0).clamp(0.0, f64::from(iw)),
-                a.0.max(b.0).clamp(0.0, f64::from(iw)),
-            );
-            let (y1, y2) = (
-                a.1.min(b.1).clamp(0.0, f64::from(ih)),
-                a.1.max(b.1).clamp(0.0, f64::from(ih)),
-            );
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-            cr.rectangle(ox, oy, f64::from(iw) * scale, f64::from(ih) * scale);
-            cr.rectangle(
-                ox + x1 * scale,
-                oy + y1 * scale,
-                (x2 - x1) * scale,
-                (y2 - y1) * scale,
-            );
-            cr.set_fill_rule(cairo::FillRule::EvenOdd);
-            let _ = cr.fill();
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
-            cr.set_line_width(1.5);
-            cr.rectangle(
-                ox + x1 * scale,
-                oy + y1 * scale,
-                (x2 - x1) * scale,
-                (y2 - y1) * scale,
-            );
-            let _ = cr.stroke();
-        }
-        let points = self.drag.borrow().clone();
-        if let (Some(&start), Some(&end)) = (points.first(), points.last()) {
-            let shape = match self.tool.get() {
-                Tool::Crop => {
-                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
-                    cr.set_line_width(1.5);
-                    cr.rectangle(
-                        ox + start.0.min(end.0) * scale,
-                        oy + start.1.min(end.1) * scale,
-                        (end.0 - start.0).abs() * scale,
-                        (end.1 - start.1).abs() * scale,
-                    );
-                    let _ = cr.stroke();
-                    return;
-                }
-                Tool::Pen => Shape::Pen(points),
-                Tool::Arrow => Shape::Arrow(start, end),
-                Tool::Rectangle => Shape::Rectangle(start, end),
-                Tool::Ellipse => Shape::Ellipse(start, end),
-                _ => return,
-            };
-            cr.translate(ox, oy);
-            cr.scale(scale, scale);
-            paint_shape(
-                cr,
-                &shape,
-                &self.colour.rgba(),
-                stroke_for(iw as usize, ih as usize),
-            );
-        }
-    }
-
-    // ----- saving -------------------------------------------------------------------------
-
-    /// Whether a file called this can be written with the picture's pixels.
-    pub fn can_write(path: &Path) -> bool {
-        format_of(path).is_some()
-    }
-
-    /// Writes the picture, as it is now, to `dest` in the format its name asks for.
-    pub fn save_to(&self, dest: &Path) -> Result<(), String> {
-        let Some(format) = format_of(dest) else {
-            return Err(tr("This kind of picture can't be written.").to_string());
-        };
-        let raster = {
-            let history = self.history.borrow();
-            match history.as_ref() {
-                Some(h) => h.current().clone(),
-                None => {
-                    let paintable = self
-                        .view
-                        .paintable()
-                        .ok_or_else(|| tr("Nothing to save.").to_string())?;
-                    raster_of(&paintable).ok_or_else(|| tr("Nothing to save.").to_string())?
-                }
-            }
-        };
-        let pixbuf = pixbuf_of(&raster).ok_or_else(|| tr("Nothing to save.").to_string())?;
-        let temp = temp_for(dest);
-        let options: &[(&str, &str)] = if format == "jpeg" {
-            &[("quality", "92")]
-        } else {
-            &[]
-        };
-        if let Err(e) = pixbuf.savev(&temp, format, options) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(e.message().to_string());
-        }
-        finish(&temp, dest)?;
-        if let Some(h) = self.history.borrow_mut().as_mut() {
-            h.saved = Some(h.at);
-        }
-        self.notify();
-        Ok(())
     }
 }
 
-#[derive(Clone, Copy)]
-enum Op {
-    Turn(Turn),
-    Flip(Flip),
-}
-
-fn linked() -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    b.add_css_class("linked");
-    b
-}
-
-/// The format a file name asks for, among the ones that can be written.
-pub fn format_of(path: &Path) -> Option<&'static str> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => Some("png"),
-        "jpg" | "jpeg" => Some("jpeg"),
-        "webp" => Some("webp"),
-        "tif" | "tiff" => Some("tiff"),
-        "bmp" => Some("bmp"),
-        _ => None,
-    }
-}
-
-// ----- pixels, textures and drawing ---------------------------------------------------------
-
-fn raster_of(paintable: &gdk::Paintable) -> Option<Raster> {
-    let texture = paintable.downcast_ref::<gdk::Texture>()?;
-    let mut downloader = gdk::TextureDownloader::new(texture);
-    downloader.set_format(gdk::MemoryFormat::R8g8b8a8);
-    let (bytes, stride) = downloader.download_bytes();
-    let (w, h) = (texture.width() as usize, texture.height() as usize);
-    let mut rgba = Vec::with_capacity(w * h * 4);
-    for row in 0..h {
-        rgba.extend_from_slice(bytes.get(row * stride..row * stride + w * 4)?);
-    }
-    Raster::new(w, h, rgba)
-}
-
-fn texture_of(raster: &Raster) -> gdk::Texture {
-    let bytes = glib::Bytes::from(raster.rgba());
-    gdk::MemoryTexture::new(
-        raster.width() as i32,
-        raster.height() as i32,
-        gdk::MemoryFormat::R8g8b8a8,
-        &bytes,
-        raster.width() * 4,
-    )
-    .upcast()
-}
-
-fn pixbuf_of(raster: &Raster) -> Option<gdk_pixbuf::Pixbuf> {
-    let bytes = glib::Bytes::from(raster.rgba());
-    Some(gdk_pixbuf::Pixbuf::from_bytes(
-        &bytes,
-        gdk_pixbuf::Colorspace::Rgb,
-        true,
-        8,
-        i32::try_from(raster.width()).ok()?,
-        i32::try_from(raster.height()).ok()?,
-        i32::try_from(raster.width() * 4).ok()?,
-    ))
-}
-
-/// A copy small enough to adjust while a slider moves.
-fn shrunk(r: &Raster) -> Raster {
-    let pixels = r.width() * r.height();
-    if pixels <= PREVIEW_PIXELS {
-        return r.clone();
-    }
-    let factor = (pixels as f64 / PREVIEW_PIXELS as f64).sqrt();
-    let (w, h) = (
-        ((r.width() as f64 / factor) as usize).max(1),
-        ((r.height() as f64 / factor) as usize).max(1),
+/// A button with words that can be left pressed.
+pub fn choice(ui: &mut Ui, look: &Look, label: &str, on: bool) -> ui::Response {
+    let font = look.medium(13.0);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, look.ink());
+    let size = vec2(text.size().x + 20.0, 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, ui::Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| ui::WidgetInfo::selected(ui::Role::Button, enabled, on, label));
+    let hover = ui
+        .ctx()
+        .animate_bool_responsive(response.id, response.hovered() || response.has_focus());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(9), row_fill(look, hover, on));
+    let at = Align2::CENTER_CENTER.anchor_size(rect.center(), text.size());
+    ui.painter().galley(
+        at.min,
+        text,
+        if enabled { look.ink() } else { look.faint() },
     );
-    resized(r, w as i32, h as i32).unwrap_or_else(|| r.clone())
-}
-
-fn resized(r: &Raster, width: i32, height: i32) -> Option<Raster> {
-    if width < 1 || height < 1 {
-        return None;
-    }
-    let pixbuf = pixbuf_of(r)?;
-    let scaled = pixbuf.scale_simple(width, height, gdk_pixbuf::InterpType::Bilinear)?;
-    let (w, h) = (scaled.width() as usize, scaled.height() as usize);
-    let stride = scaled.rowstride() as usize;
-    let channels = scaled.n_channels() as usize;
-    let data = scaled.read_pixel_bytes();
-    let mut rgba = Vec::with_capacity(w * h * 4);
-    for row in 0..h {
-        for col in 0..w {
-            let at = row * stride + col * channels;
-            let px = data.get(at..at + channels)?;
-            rgba.extend_from_slice(&[px[0], px[1], px[2], if channels == 4 { px[3] } else { 255 }]);
-        }
-    }
-    Raster::new(w, h, rgba)
-}
-
-/// The thickness of a stroke for a picture of this size, so that it shows on a photo and on an icon.
-fn stroke_for(width: usize, height: usize) -> f64 {
-    (width.max(height) as f64 / 220.0).max(2.0)
-}
-
-fn draw(r: &Raster, shape: &Shape, colour: &gdk::RGBA) -> Option<Raster> {
-    let (w, h) = (
-        i32::try_from(r.width()).ok()?,
-        i32::try_from(r.height()).ok()?,
-    );
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
-    {
-        // The pixels go in multiplied by their alpha, as cairo keeps them.
-        let stride = surface.stride() as usize;
-        let mut data = surface.data().ok()?;
-        for (y, row) in r.rgba().chunks_exact(r.width() * 4).enumerate() {
-            for (x, px) in row.chunks_exact(4).enumerate() {
-                let a = u32::from(px[3]);
-                let m = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
-                let at = y * stride + x * 4;
-                data[at..at + 4].copy_from_slice(&[m(px[2]), m(px[1]), m(px[0]), px[3]]);
-            }
-        }
-    }
-    {
-        let cr = cairo::Context::new(&surface).ok()?;
-        paint_shape(&cr, shape, colour, stroke_for(r.width(), r.height()));
-    }
-    surface.flush();
-    let stride = surface.stride() as usize;
-    let data = surface.data().ok()?;
-    let mut rgba = Vec::with_capacity(r.rgba().len());
-    for y in 0..r.height() {
-        for x in 0..r.width() {
-            let at = y * stride + x * 4;
-            let (b, g, rr, a) = (data[at], data[at + 1], data[at + 2], data[at + 3]);
-            let un = |c: u8| {
-                if a == 0 {
-                    0
-                } else {
-                    ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
-                }
-            };
-            rgba.extend_from_slice(&[un(rr), un(g), un(b), a]);
-        }
-    }
-    Raster::new(r.width(), r.height(), rgba)
-}
-
-/// Draws one mark with `cr`, whose units are picture pixels.
-fn paint_shape(cr: &cairo::Context, shape: &Shape, colour: &gdk::RGBA, width: f64) {
-    cr.set_source_rgba(
-        f64::from(colour.red()),
-        f64::from(colour.green()),
-        f64::from(colour.blue()),
-        f64::from(colour.alpha()),
-    );
-    cr.set_line_width(width);
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_join(cairo::LineJoin::Round);
-    match shape {
-        Shape::Pen(points) => {
-            if let Some((first, rest)) = points.split_first() {
-                cr.move_to(first.0, first.1);
-                for p in rest {
-                    cr.line_to(p.0, p.1);
-                }
-                let _ = cr.stroke();
-            }
-        }
-        Shape::Arrow(from, to) => {
-            cr.move_to(from.0, from.1);
-            cr.line_to(to.0, to.1);
-            let _ = cr.stroke();
-            if let Some([a, b]) = arrow_barbs(*from, *to, width * 5.0) {
-                cr.move_to(a.0, a.1);
-                cr.line_to(to.0, to.1);
-                cr.line_to(b.0, b.1);
-                let _ = cr.stroke();
-            }
-        }
-        Shape::Rectangle(a, b) => {
-            cr.rectangle(
-                a.0.min(b.0),
-                a.1.min(b.1),
-                (b.0 - a.0).abs(),
-                (b.1 - a.1).abs(),
-            );
-            let _ = cr.stroke();
-        }
-        Shape::Ellipse(a, b) => {
-            let (rx, ry) = ((b.0 - a.0).abs() / 2.0, (b.1 - a.1).abs() / 2.0);
-            if rx > 0.0 && ry > 0.0 {
-                let _ = cr.save();
-                cr.translate((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-                cr.scale(rx, ry);
-                cr.arc(0.0, 0.0, 1.0, 0.0, std::f64::consts::TAU);
-                let _ = cr.restore();
-                let _ = cr.stroke();
-            }
-        }
-        Shape::Text(at, text) => {
-            // Large enough to read on the picture: a thirtieth of its longer side, at least 14.
-            let size = (width * 220.0 / 30.0).max(14.0);
-            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-            cr.set_font_size(size);
-            cr.move_to(at.0, at.1 + size);
-            let _ = cr.show_text(text);
-        }
-    }
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn flat(w: usize, h: usize, px: [u8; 4]) -> Raster {
-        Raster::new(w, h, px.repeat(w * h)).expect("a picture")
-    }
-
-    fn at(r: &Raster, x: usize, y: usize) -> [u8; 4] {
-        let i = (y * r.width() + x) * 4;
-        [
-            r.rgba()[i],
-            r.rgba()[i + 1],
-            r.rgba()[i + 2],
-            r.rgba()[i + 3],
-        ]
-    }
-
-    #[test]
-    fn the_formats_that_can_be_written() {
-        for (name, want) in [
-            ("a.png", Some("png")),
-            ("a.JPG", Some("jpeg")),
-            ("a.jpeg", Some("jpeg")),
-            ("a.webp", Some("webp")),
-            ("a.tif", Some("tiff")),
-            ("a.bmp", Some("bmp")),
-            ("a.svg", None),
-            ("a.heic", None),
-            ("a", None),
-        ] {
-            assert_eq!(format_of(Path::new(name)), want, "{name}");
-        }
+    fn flat(value: u8) -> Raster {
+        Raster::new(1, 1, vec![value, 0, 0, 255]).expect("a picture")
     }
 
     #[test]
     fn a_new_step_cuts_off_what_was_undone() {
-        let mut h = History {
-            steps: vec![flat(1, 1, [0, 0, 0, 255])],
-            at: 0,
-            saved: Some(0),
-        };
-        h.push(flat(1, 1, [1, 0, 0, 255]));
-        h.push(flat(1, 1, [2, 0, 0, 255]));
+        let mut h = History::new(flat(0));
+        h.push(flat(1));
+        h.push(flat(2));
         assert_eq!((h.steps.len(), h.at), (3, 2));
         h.at = 0;
-        h.push(flat(1, 1, [9, 0, 0, 255]));
+        h.push(flat(9));
         assert_eq!((h.steps.len(), h.at), (2, 1));
         assert_eq!(h.current().rgba()[0], 9);
     }
 
     #[test]
     fn the_saved_step_is_forgotten_when_it_is_cut_off() {
-        let mut h = History {
-            steps: vec![flat(1, 1, [0, 0, 0, 255])],
-            at: 0,
-            saved: Some(0),
-        };
-        h.push(flat(1, 1, [1, 0, 0, 255]));
+        let mut h = History::new(flat(0));
+        h.push(flat(1));
         h.saved = Some(1);
         h.at = 0;
-        h.push(flat(1, 1, [2, 0, 0, 255]));
+        h.push(flat(2));
         assert_eq!(h.saved, None);
-    }
-
-    #[test]
-    fn a_rectangle_is_drawn_on_the_pixels_and_the_rest_is_left() {
-        let white = flat(100, 100, [255, 255, 255, 255]);
-        let red = gdk::RGBA::new(1.0, 0.0, 0.0, 1.0);
-        let out = draw(&white, &Shape::Rectangle((20.0, 20.0), (80.0, 80.0)), &red).expect("drawn");
-        // On the outline: red. Inside and outside it: as before.
-        assert_eq!(at(&out, 20, 50), [255, 0, 0, 255]);
-        assert_eq!(at(&out, 50, 50), [255, 255, 255, 255]);
-        assert_eq!(at(&out, 5, 5), [255, 255, 255, 255]);
-        assert_eq!((out.width(), out.height()), (100, 100));
-    }
-
-    #[test]
-    fn drawing_keeps_transparent_pixels_transparent() {
-        let clear = flat(50, 50, [0, 0, 0, 0]);
-        let red = gdk::RGBA::new(1.0, 0.0, 0.0, 1.0);
-        let out = draw(&clear, &Shape::Arrow((5.0, 5.0), (30.0, 30.0)), &red).expect("drawn");
-        assert_eq!(at(&out, 45, 5), [0, 0, 0, 0]);
-        // On the line, the colour comes out as it was chosen, not darkened by the alpha.
-        assert_eq!(at(&out, 17, 17)[3], 255);
-        assert_eq!(&at(&out, 17, 17)[..3], &[255, 0, 0]);
-    }
-
-    #[test]
-    fn a_pen_stroke_and_text_leave_marks() {
-        let white = flat(200, 200, [255, 255, 255, 255]);
-        let black = gdk::RGBA::new(0.0, 0.0, 0.0, 1.0);
-        let pen = draw(
-            &white,
-            &Shape::Pen(vec![(10.0, 10.0), (100.0, 100.0)]),
-            &black,
-        )
-        .expect("drawn");
-        assert_ne!(pen, white);
-        let text =
-            draw(&white, &Shape::Text((10.0, 10.0), "Hi".to_string()), &black).expect("drawn");
-        assert_ne!(text, white);
-    }
-
-    #[test]
-    fn resizing_gives_the_size_asked_for() {
-        let r = flat(40, 20, [10, 20, 30, 255]);
-        let small = resized(&r, 20, 10).expect("resized");
-        assert_eq!((small.width(), small.height()), (20, 10));
-        assert_eq!(at(&small, 3, 3), [10, 20, 30, 255]);
-        assert!(resized(&r, 0, 10).is_none());
-    }
-
-    #[test]
-    fn a_picture_survives_being_saved_as_a_png() {
-        let mut rgba = vec![0u8; 8 * 4 * 4];
-        for px in rgba.chunks_exact_mut(4) {
-            px.copy_from_slice(&[200, 100, 50, 255]);
-        }
-        let r = Raster::new(8, 4, rgba).expect("a picture");
-        let dir = std::env::temp_dir().join(format!("vista-photo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a folder");
-        let file = dir.join("out.png");
-        pixbuf_of(&r)
-            .expect("a pixbuf")
-            .savev(&file, "png", &[])
-            .expect("written");
-        let back = gdk_pixbuf::Pixbuf::from_file(&file).expect("read back");
-        assert_eq!((back.width(), back.height()), (8, 4));
-        assert_eq!(&back.read_pixel_bytes()[..3], &[200, 100, 50]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn strokes_grow_with_the_picture_but_never_vanish() {
-        assert_eq!(stroke_for(100, 100), 2.0);
-        assert!(stroke_for(4400, 3000) > stroke_for(1100, 800));
     }
 }

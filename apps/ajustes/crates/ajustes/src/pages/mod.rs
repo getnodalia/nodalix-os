@@ -6,19 +6,15 @@ pub mod appearance;
 pub mod applications;
 pub mod backgrounds;
 pub mod bluetooth;
-pub mod bus;
 pub mod cloud;
-pub mod cmd;
 pub mod color;
 pub mod datetime;
 pub mod desktop;
 pub mod displays;
-pub mod gs;
 pub mod keyboard;
 pub mod localsend;
 pub mod multitasking;
 pub mod network;
-pub mod nm;
 pub mod notifications;
 pub mod pointing;
 pub mod power;
@@ -34,27 +30,38 @@ pub mod users;
 pub mod vpn;
 pub mod wifi;
 
-use nodalia_gtk::{self as ndl, gtk, gtk::prelude::*};
+use crate::app::Page;
+use crate::bg::Bg;
 
-/// A scrolled page of preference groups, centred and no wider than reads well.
-pub fn scroller(content: &impl gtk::prelude::IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    let clamp = ndl::Clamp::builder()
-        .maximum_size(720)
-        .child(content)
-        .build();
-    gtk::ScrolledWindow::builder()
-        .child(&clamp)
-        .vexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .build()
-}
-
-/// A vertical box with the page's margins.
-pub fn column() -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    b.set_margin_top(12);
-    b.set_margin_bottom(24);
-    b.set_margin_start(16);
-    b.set_margin_end(16);
-    b
+/// The page called `id`. An id that is no page gets About.
+pub fn build(id: &str, bg: &Bg) -> Box<dyn Page> {
+    match id {
+        "appearance" => Box::new(appearance::Appearance::new(bg)),
+        "desktop" => Box::new(desktop::Desktop::new()),
+        "updates" => Box::new(updates::Updates::new(bg)),
+        "network" => Box::new(network::Network::new(bg)),
+        "wifi" => Box::new(wifi::Wifi::new(bg)),
+        "bluetooth" => Box::new(bluetooth::Bluetooth::new(bg)),
+        "sharing" => Box::new(sharing::Sharing::new(bg)),
+        "localsend" => Box::new(localsend::LocalSend::new(bg)),
+        "online-accounts" => Box::new(accounts::Accounts::new(bg)),
+        "cloud" => Box::new(cloud::Cloud::new(bg)),
+        "display" => Box::new(displays::Displays::new(bg)),
+        "sound" => Box::new(sound::Sound::new(bg)),
+        "power" => Box::new(power::Power::new(bg)),
+        "keyboard" => Box::new(keyboard::Keyboard::new(bg)),
+        "mouse" => Box::new(pointing::Pointing::new()),
+        "printers" => Box::new(printers::Printers::new(bg)),
+        "color" => Box::new(color::Color::new(bg)),
+        "notifications" => Box::new(notifications::Notifications::new()),
+        "multitasking" => Box::new(multitasking::Multitasking::new()),
+        "storage" => Box::new(storage::Storage::new(bg)),
+        "applications" => Box::new(applications::Applications::new()),
+        "privacy" => Box::new(privacy::Privacy::new()),
+        "accessibility" => Box::new(accessibility::Accessibility::new()),
+        "datetime" => Box::new(datetime::DateTime::new(bg)),
+        "region" => Box::new(region::Region::new(bg)),
+        "users" => Box::new(users::Users::new(bg)),
+        _ => Box::new(about::About::new()),
+    }
 }

@@ -3,7 +3,7 @@
 use ndl::gtk::{self, gdk, glib, prelude::*};
 use nodalia_gtk as ndl;
 
-use crate::dialogs::Tr;
+use nodalix_base::Tr;
 
 /// What Ctrl+Shift+P shows: a name, and the action of the window that does it.
 pub struct Command {

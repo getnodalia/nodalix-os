@@ -15,6 +15,8 @@
 #   nodalix-weather     Weather
 #   nodalix-maps        Maps
 #
+# All but Archivador are built with Nodalia UI (Rust 1.95 or later); Archivador is still GTK.
+#
 # Ajustes, Monitor and Archivador each provide the GNOME package it replaces, so nothing that depends on those by name is
 # removed, and ships the small compatibility files other software still calls them by. The other
 # others are installed beside their GNOME counterparts and replace nothing.
@@ -28,8 +30,8 @@ pkgdesc="Native Nodalix apps on the Nodalia Design Language"
 arch=("x86_64")
 url="https://github.com/getnodalia/nodalix-os"
 license=("GPL-3.0-or-later" "MIT")
-makedepends=("rust" "pkgconf" "gtk4" "pango" "cairo" "glib2" "vte4" "poppler-glib" "gtksourceview5"
-             "libsoup3" "libshumate")
+makedepends=("rust" "pkgconf" "gtk4" "pango" "cairo" "glib2" "gdk-pixbuf2" "poppler-glib"
+             "gstreamer" "gst-plugins-base-libs" "libsoup3" "fontconfig")
 source=("nodalix-native-apps-$pkgver.tar.zst")
 sha256sums=("SKIP")
 # The Rust code is built from the lock file, not from whatever is newest.
@@ -54,6 +56,13 @@ _licenses() {
   install -Dm644 "$srcdir/ndl/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-NDL"
 }
 
+_nui_licenses() {
+  # Nodalia UI, the framework linked into the apps built with it, is MIT OR Apache-2.0.
+  local from="$srcdir/apps/crates/nodalix-nui/licenses"
+  install -Dm644 "$from/nodalia-ui-LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-Nodalia-UI"
+  install -Dm644 "$from/nodalia-ui-NOTICE" "$pkgdir/usr/share/licenses/$pkgname/NOTICE-Nodalia-UI"
+}
+
 _app() { # binary crate-directory desktop-id
   install -Dm755 "$srcdir/target/release/$1" "$pkgdir/usr/bin/$1"
   install -Dm644 "$srcdir/apps/$2/data/$3.desktop" "$pkgdir/usr/share/applications/$3.desktop"
@@ -66,10 +75,14 @@ _launcher() { # name target: a command other software still calls by its GNOME n
 }
 
 package_nodalix-ajustes() {
-  pkgdesc="Nodalix Settings: the system settings app, on the Nodalia Design Language"
-  depends=("gtk4" "pango" "cairo" "glib2" "nodalix-settings>=0.5.2" "gnome-settings-daemon"
-           "networkmanager" "bluez" "power-profiles-daemon" "accountsservice" "polkit"
-           "colord" "cups" "upower" "udisks2" "gsettings-desktop-schemas" "xdg-utils")
+  pkgdesc="Nodalix Settings: the system settings app, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts. gdk-pixbuf and
+  # librsvg read the icons of applications and the pictures; pango lists the fonts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "gdk-pixbuf2" "librsvg"
+           "nodalix-settings>=0.5.2" "gnome-settings-daemon" "networkmanager" "bluez"
+           "power-profiles-daemon" "accountsservice" "polkit" "colord" "cups" "upower" "udisks2"
+           "gsettings-desktop-schemas" "xdg-utils")
   optdepends=("rclone: cloud storage" "ffmpeg: video wallpaper thumbnails"
               "gnome-online-accounts-gtk: add Google and Microsoft accounts")
   provides=("gnome-control-center=51.0")
@@ -96,11 +109,15 @@ package_nodalix-ajustes() {
       "$srcdir/apps/ajustes/data/os.nodalix.Settings.desktop" \
     > "$pkgdir/usr/share/applications/org.gnome.Settings.desktop"
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-monitor() {
-  pkgdesc="Nodalix System Monitor: processes, resources and file systems, on NDL"
-  depends=("gtk4" "pango" "cairo" "glib2")
+  pkgdesc="Nodalix System Monitor: processes, resources and file systems, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts. gdk-pixbuf and
+  # librsvg read the icons of the processes.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "gdk-pixbuf2" "librsvg")
   provides=("gnome-system-monitor=51.0")
   conflicts=("gnome-system-monitor")
   replaces=("gnome-system-monitor")
@@ -114,6 +131,7 @@ package_nodalix-monitor() {
       "$srcdir/apps/monitor/data/os.nodalix.Monitor.desktop" \
     > "$pkgdir/usr/share/applications/org.gnome.SystemMonitor.desktop"
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-archivador() {
@@ -207,7 +225,9 @@ SERVICE
 
 package_nodalix-terminal() {
   pkgdesc="Nodalix Terminal: a terminal with tabs, on the Nodalia Design Language"
-  depends=("gtk4" "pango" "cairo" "glib2" "vte4")
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-terminal terminal os.nodalix.Terminal
   # What xdg-terminal-exec (Super+Return, "Terminal=true" programs) starts when neither the person
   # nor an administrator lists a terminal of their own.
@@ -216,73 +236,108 @@ os.nodalix.Terminal.desktop
 com.mitchellh.ghostty.desktop
 TERMINALS
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-vista() {
   pkgdesc="Vista: the Nodalix preview app for pictures, PDFs, video, audio and text"
-  # The GStreamer plugins are what GTK plays video and audio with; ffmpeg cuts videos.
-  depends=("gtk4" "pango" "cairo" "glib2" "poppler-glib" "poppler" "gtksourceview5"
-           "gst-plugins-good" "gst-libav" "ffmpeg")
+  # GStreamer plays video and audio, ffmpeg cuts videos, libheif reads AVIF and HEIC pictures.
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "gdk-pixbuf2" "libheif" "poppler-glib" "poppler"
+           "gstreamer" "gst-plugins-base" "gst-plugins-good" "gst-libav" "ffmpeg")
   _app nodalix-vista vista os.nodalix.Vista
   # PDF thumbnails for the file manager (poppler's pdftocairo draws them).
   install -Dm755 "$srcdir/apps/vista/data/pdf-thumbnail" "$pkgdir/usr/lib/nodalix/pdf-thumbnail"
   install -Dm644 "$srcdir/apps/vista/data/nodalix-pdf.thumbnailer" \
     "$pkgdir/usr/share/thumbnailers/nodalix-pdf.thumbnailer"
   _licenses
+  _nui_licenses
+  # The syntax definitions and colour themes compiled into the highlighter.
+  install -Dm644 "$srcdir/apps/editor/licenses/syntax-definitions.md" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE-syntax-definitions.md"
 }
 
 package_nodalix-calculator() {
-  pkgdesc="Nodalix Calculator: basic and scientific, on the Nodalia Design Language"
-  depends=("gtk4" "pango" "cairo" "glib2")
+  pkgdesc="Nodalix Calculator: basic and scientific, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-calculator calculadora os.nodalix.Calculator
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-editor() {
-  pkgdesc="Nodalix Text Editor: plain text and code, on the Nodalia Design Language"
-  depends=("gtk4" "pango" "cairo" "glib2" "gtksourceview5")
+  pkgdesc="Nodalix Text Editor: plain text and code, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-editor editor os.nodalix.Editor
   _licenses
+  _nui_licenses
+  # The syntax definitions and colour themes compiled into the highlighter.
+  install -Dm644 "$srcdir/apps/editor/licenses/syntax-definitions.md" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE-syntax-definitions.md"
 }
 
 package_nodalix-screenshot() {
   pkgdesc="Nodalix Screenshot: pictures of the screen through the desktop portal"
-  depends=("gtk4" "pango" "cairo" "glib2" "xdg-desktop-portal")
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-screenshot capturas os.nodalix.Screenshot
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-calendar() {
-  pkgdesc="Nodalix Calendar: events kept in Evolution Data Server"
-  depends=("gtk4" "pango" "cairo" "glib2" "evolution-data-server")
+  pkgdesc="Nodalix Calendar: events kept in Evolution Data Server, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "evolution-data-server")
   _app nodalix-calendar calendario os.nodalix.Calendar
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-reminders() {
-  pkgdesc="Nodalix Reminders: task lists kept in Evolution Data Server"
-  depends=("gtk4" "pango" "cairo" "glib2" "evolution-data-server")
+  pkgdesc="Nodalix Reminders: task lists kept in Evolution Data Server, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "evolution-data-server")
   _app nodalix-reminders recordatorios os.nodalix.Reminders
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-notes() {
-  pkgdesc="Nodalix Notes: Markdown files in a folder"
-  depends=("gtk4" "pango" "cairo" "glib2")
+  pkgdesc="Nodalix Notes: Markdown files in a folder, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts, so nothing links
+  # them for pacman to see.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal")
   _app nodalix-notes notas os.nodalix.Notes
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-weather() {
-  pkgdesc="Nodalix Weather: forecasts from MET Norway"
-  depends=("gtk4" "pango" "cairo" "glib2" "libsoup3" "glib-networking" "geoclue")
+  pkgdesc="Nodalix Weather: forecasts from MET Norway, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "libsoup3" "glib-networking" "geoclue" "tzdata")
   _app nodalix-weather tiempo os.nodalix.Weather
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-maps() {
-  pkgdesc="Nodalix Maps: OpenStreetMap with search and routes"
-  depends=("gtk4" "pango" "cairo" "glib2" "libshumate" "libsoup3" "glib-networking" "geoclue")
+  pkgdesc="Nodalix Maps: OpenStreetMap with search and routes, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "libsoup3" "glib-networking" "geoclue")
   _app nodalix-maps mapas os.nodalix.Maps
   _licenses
+  _nui_licenses
 }

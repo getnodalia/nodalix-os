@@ -2,28 +2,29 @@
 //! to a saved or a new one and disconnect. Enterprise networks (a login, not a password) and
 //! forgetting a network are not here yet.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use ajustes_core::network::{self, AccessPoint};
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
+use glib::variant::ToVariant;
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{self, pos2, vec2, CornerRadius, Rect, Sense, Ui, WidgetInfo};
 
-use super::{bus, column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Every, Live};
+use crate::bus;
 use crate::i18n::tr;
-
-use super::nm::{
+use crate::kit;
+use crate::nm::{
     ACCESS_POINT, CONNECTION, DEVICE, DEVICE_TYPE_WIFI, NM, NM_PATH, SETTINGS, SETTINGS_PATH,
     WIRELESS,
 };
-const POLL_SECONDS: u32 = 5;
+
+const POLL_SECONDS: f64 = 5.0;
 /// The saved networks change rarely, so they are read again only every this many polls.
 const KNOWN_EVERY: u32 = 6;
 
 /// What one look at NetworkManager found.
+#[derive(Clone)]
 struct Reading {
     enabled: bool,
     /// The Wi-Fi device's object path; none on a machine without one.
@@ -35,43 +36,11 @@ struct Reading {
     known: Option<HashMap<String, String>>,
 }
 
-/// Icons for the connection row, each list tried in order: a theme may lack some names.
-const ONLINE: [&str; 3] = [
-    "network-wireless-signal-excellent-symbolic",
-    "network-wireless-connected-symbolic",
-    "network-wireless-symbolic",
-];
-const OFFLINE: [&str; 3] = [
-    "network-wireless-offline-symbolic",
-    "network-wireless-disabled-symbolic",
-    "network-wireless-symbolic",
-];
-
-/// An image of the first of these icon names the theme has.
-fn themed(names: &[&str]) -> gtk::Image {
-    gtk::Image::from_gicon(&gio::ThemedIcon::from_names(names))
-}
-
-pub struct WifiPage {
-    pub widget: gtk::ScrolledWindow,
-    toasts: RefCell<Option<ndl::ToastOverlay>>,
-    bus: Rc<bus::SystemRefresh>,
-    status: ndl::ActionRow,
-    status_icon: gtk::Image,
-    turn_on: gtk::Button,
-    radio: ndl::SwitchRow,
-    networks: ndl::PreferencesGroup,
-    rows: RefCell<Vec<ndl::ActionRow>>,
-    shown: RefCell<Vec<(AccessPoint, bool, bool)>>,
-    prompt: ndl::PreferencesGroup,
-    password: ndl::PasswordEntryRow,
-    connect: gtk::Button,
-    wanted: RefCell<Option<AccessPoint>>,
-    device: RefCell<Option<String>>,
-    active: RefCell<Option<String>>,
-    known: RefCell<HashMap<String, String>>,
-    polls: Cell<u32>,
-    loading: Cell<bool>,
+#[derive(Default)]
+struct State {
+    /// `None` until the first look ends.
+    reading: Option<Result<Reading, String>>,
+    known: HashMap<String, String>,
 }
 
 async fn read(connection: &gio::DBusConnection, with_known: bool) -> Result<Reading, String> {
@@ -239,286 +208,33 @@ fn new_connection(point: &AccessPoint, password: Option<&str>) -> glib::Variant 
     settings.to_variant()
 }
 
-impl WifiPage {
-    pub fn new() -> Rc<Self> {
-        let content = column();
-
-        let status = ndl::ActionRow::builder()
-            .title(tr("Looking for Wi-Fi…"))
-            .build();
-        let radio = ndl::SwitchRow::builder().title(tr("Wi-Fi")).build();
-        radio.add_prefix(&themed(&[
-            "network-wireless-symbolic",
-            "network-wireless-signal-excellent-symbolic",
-        ]));
-        radio.set_sensitive(false);
-        let status_icon = themed(&OFFLINE);
-        status.add_prefix(&status_icon);
-        let turn_on = gtk::Button::with_label(tr("Turn on"));
-        turn_on.add_css_class("suggested-action");
-        turn_on.set_valign(gtk::Align::Center);
-        turn_on.set_visible(false);
-        status.add_suffix(&turn_on);
-        let top = ndl::PreferencesGroup::new();
-        top.add(&radio);
-        top.add(&status);
-        content.append(&top);
-
-        let prompt = ndl::PreferencesGroup::new();
-        let password = ndl::PasswordEntryRow::builder()
-            .title(tr("Password"))
-            .build();
-        let connect = gtk::Button::with_label(tr("Connect"));
-        connect.add_css_class("suggested-action");
-        connect.set_valign(gtk::Align::Center);
-        connect.set_sensitive(false);
-        let cancel = gtk::Button::with_label(tr("Cancel"));
-        cancel.set_valign(gtk::Align::Center);
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        actions.append(&cancel);
-        actions.append(&connect);
-        password.add_suffix(&actions);
-        prompt.add(&password);
-        prompt.set_visible(false);
-        content.append(&prompt);
-
-        let networks = ndl::PreferencesGroup::builder()
-            .title(tr("Networks"))
-            .build();
-        networks.set_visible(false);
-        content.append(&networks);
-
-        let page = Rc::new(Self {
-            widget: scroller(&content),
-            toasts: RefCell::new(None),
-            bus: Rc::default(),
-            status,
-            status_icon,
-            turn_on,
-            radio,
-            networks,
-            rows: RefCell::new(Vec::new()),
-            shown: RefCell::new(Vec::new()),
-            prompt,
-            password,
-            connect,
-            wanted: RefCell::new(None),
-            device: RefCell::new(None),
-            active: RefCell::new(None),
-            known: RefCell::new(HashMap::new()),
-            polls: Cell::new(0),
-            loading: Cell::new(true),
-        });
-
-        {
-            let page = page.clone();
-            page.radio.clone().connect_active_notify(move |row| {
-                if page.loading.get() {
-                    return;
-                }
-                let on = row.is_active();
-                let page = page.clone();
-                glib::spawn_future_local(async move {
-                    page.set_radio(on).await;
-                });
-            });
-        }
-        {
-            let page2 = page.clone();
-            page.turn_on.connect_clicked(move |_| {
-                let page = page2.clone();
-                glib::spawn_future_local(async move { page.set_radio(true).await });
-            });
-        }
-        {
-            let page2 = page.clone();
-            page.password.connect_changed(move |row| {
-                page2
-                    .connect
-                    .set_sensitive(network::password_is_valid(&row.text()));
-            });
-        }
-        {
-            let page2 = page.clone();
-            page.connect.connect_clicked(move |_| {
-                let page = page2.clone();
-                glib::spawn_future_local(async move { page.submit_password().await });
-            });
-        }
-        {
-            let page2 = page.clone();
-            cancel.connect_clicked(move |_| page2.hide_prompt());
-        }
-        // The networks come and go, so look again now and then, but only while on screen.
-        {
-            let weak = Rc::downgrade(&page);
-            glib::timeout_add_seconds_local(POLL_SECONDS, move || {
-                let Some(page) = weak.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
-                if page.widget.is_mapped() {
-                    page.refresh();
-                }
-                glib::ControlFlow::Continue
-            });
-        }
-        page.refresh();
-        page
-    }
-
-    pub fn set_toasts(&self, toasts: &ndl::ToastOverlay) {
-        *self.toasts.borrow_mut() = Some(toasts.clone());
-    }
-
-    fn toast(&self, text: &str) {
-        if let Some(toasts) = &*self.toasts.borrow() {
-            toasts.add_toast(ndl::Toast::new(text));
-        }
-    }
-
-    fn hide_prompt(&self) {
-        self.prompt.set_visible(false);
-        self.password.set_text("");
-        *self.wanted.borrow_mut() = None;
-    }
-
-    /// Looks at NetworkManager and shows what it found.
-    pub fn refresh(self: &Rc<Self>) {
-        let page = self.clone();
-        self.bus.run(move |connection, guard| async move {
-            let result = match &connection {
-                Some(c) => {
-                    let polls = page.polls.get();
-                    page.polls.set(polls + 1);
-                    read(c, polls % KNOWN_EVERY == 0).await
-                }
-                None => Err(tr("NetworkManager is not available.").to_string()),
-            };
-            match result {
-                Ok(reading) => page.show(reading),
-                Err(message) => page.show_unavailable(&message),
+async fn look(live: &Live<State>, with_known: bool) {
+    let result = match bus::system().await {
+        Some(connection) => read(&connection, with_known).await,
+        None => Err(tr("NetworkManager is not available.").to_string()),
+    };
+    live.set(|state| {
+        if let Ok(reading) = &result {
+            if let Some(known) = &reading.known {
+                state.known = known.clone();
             }
-            drop(guard);
-        });
-    }
+        }
+        state.reading = Some(result);
+    });
+}
 
-    fn show_unavailable(&self, message: &str) {
-        self.loading.set(true);
-        self.status.set_title(message);
-        self.radio.set_sensitive(false);
-        self.networks.set_visible(false);
-        self.loading.set(false);
+/// Connecting takes a moment: look again soon, and once more after it has had time. A new
+/// connection is saved, so the saved ones are read too.
+async fn settle(live: &Live<State>) {
+    for seconds in [1, 3] {
+        glib::timeout_future_seconds(seconds).await;
+        look(live, true).await;
     }
+}
 
-    fn show(self: &Rc<Self>, reading: Reading) {
-        self.loading.set(true);
-        *self.device.borrow_mut() = reading.device.clone();
-        *self.active.borrow_mut() = reading.active.clone();
-        if let Some(known) = reading.known {
-            *self.known.borrow_mut() = known;
-        }
-        let has_device = reading.device.is_some();
-        self.radio.set_sensitive(has_device);
-        self.radio.set_active(reading.enabled && has_device);
-        self.status
-            .set_title(match (has_device, reading.enabled, &reading.active) {
-                (false, _, _) => tr("This computer has no Wi-Fi adapter."),
-                (true, false, _) => tr("Wi-Fi is off."),
-                (true, true, None) => tr("Not connected"),
-                (true, true, Some(_)) => tr("Connected"),
-            });
-        let off = has_device && !reading.enabled;
-        self.turn_on.set_visible(off);
-        self.status.set_subtitle(if off {
-            tr("Turn it on to see and join the networks around.")
-        } else {
-            reading.active.as_deref().unwrap_or("")
-        });
-        let names: &[&str] = if reading.active.is_some() {
-            &ONLINE
-        } else {
-            &OFFLINE
-        };
-        self.status_icon
-            .set_from_gicon(&gio::ThemedIcon::from_names(names));
-        let visible = has_device && reading.enabled;
-        self.networks.set_visible(visible);
-        if visible {
-            self.show_networks(network::visible(reading.points));
-        }
-        self.loading.set(false);
-    }
-
-    /// Shows the list, rebuilt only when it differs from what is on screen.
-    fn show_networks(self: &Rc<Self>, points: Vec<AccessPoint>) {
-        let active = self.active.borrow().clone();
-        let known = self.known.borrow();
-        let wanted: Vec<(AccessPoint, bool, bool)> = points
-            .into_iter()
-            .map(|p| {
-                let is_active = active.as_deref() == Some(p.ssid.as_str());
-                let is_known = known.contains_key(&p.ssid);
-                (p, is_active, is_known)
-            })
-            .collect();
-        drop(known);
-        // A signal that moves a few points does not need the rows rebuilt.
-        let key = |l: &[(AccessPoint, bool, bool)]| -> Vec<(String, u8, bool, bool, bool)> {
-            l.iter()
-                .map(|(p, a, k)| (p.ssid.clone(), p.strength / 20, p.secured, *a, *k))
-                .collect()
-        };
-        if key(&self.shown.borrow()) == key(&wanted) {
-            return;
-        }
-        for row in self.rows.borrow_mut().drain(..) {
-            self.networks.remove(&row);
-        }
-        for (point, is_active, is_known) in &wanted {
-            let row = ndl::ActionRow::builder().title(point.ssid.as_str()).build();
-            row.add_prefix(&themed(&[
-                network::signal_icon(point.strength),
-                "network-wireless-symbolic",
-            ]));
-            if *is_active {
-                row.set_subtitle(tr("Connected"));
-            } else if *is_known {
-                row.set_subtitle(tr("Saved"));
-            }
-            if point.secured {
-                let lock = themed(&[
-                    "changes-prevent-symbolic",
-                    "system-lock-screen-symbolic",
-                    "channel-secure-symbolic",
-                ]);
-                lock.set_tooltip_text(Some(tr("Secured")));
-                row.add_suffix(&lock);
-            }
-            if *is_active {
-                let disconnect = gtk::Button::with_label(tr("Disconnect"));
-                disconnect.set_valign(gtk::Align::Center);
-                let page = self.clone();
-                disconnect.connect_clicked(move |_| {
-                    let page = page.clone();
-                    glib::spawn_future_local(async move { page.disconnect().await });
-                });
-                row.add_suffix(&disconnect);
-            } else {
-                row.set_activatable(true);
-                let (page, point) = (self.clone(), point.clone());
-                row.connect_activated(move |_| {
-                    let (page, point) = (page.clone(), point.clone());
-                    glib::spawn_future_local(async move { page.choose(point).await });
-                });
-            }
-            self.networks.add(&row);
-            self.rows.borrow_mut().push(row);
-        }
-        *self.shown.borrow_mut() = wanted;
-    }
-
-    async fn set_radio(self: &Rc<Self>, on: bool) {
-        let Some(connection) = self.bus.cached() else {
+fn set_radio(live: &Live<State>, on: bool) {
+    live.run(move |live| async move {
+        let Some(connection) = bus::system().await else {
             return;
         };
         let parameters = (NM, "WirelessEnabled", on.to_variant()).to_variant();
@@ -532,61 +248,23 @@ impl WifiPage {
         )
         .await;
         if let Err(error) = result {
-            self.toast(error.message());
+            live.bg.toast(error.message().to_string());
         }
-        self.refresh();
-    }
+        look(&live, false).await;
+    });
+}
 
-    /// What a click on a network does: connect to a saved or open one, ask for the password of
-    /// a new one, or say that a network that needs a login is not supported yet.
-    async fn choose(self: &Rc<Self>, point: AccessPoint) {
-        if self.known.borrow().contains_key(&point.ssid) {
-            let path = self.known.borrow().get(&point.ssid).cloned();
-            if let Some(path) = path {
-                self.activate(&path, &point).await;
-            }
-        } else if point.enterprise {
-            self.toast(tr(
-                "This network needs a login, which is not supported yet.",
-            ));
-        } else if point.secured {
-            self.password
-                .set_title(&format!("{} {}", tr("Password for"), point.ssid));
-            self.password.set_text("");
-            *self.wanted.borrow_mut() = Some(point);
-            self.prompt.set_visible(true);
-            self.password.grab_focus();
-        } else {
-            self.add_and_activate(&point, None).await;
-        }
-    }
-
-    async fn submit_password(self: &Rc<Self>) {
-        let Some(point) = self.wanted.borrow().clone() else {
-            return;
-        };
-        let password = self.password.text().to_string();
-        if !network::password_is_valid(&password) {
-            return;
-        }
-        self.hide_prompt();
-        self.add_and_activate(&point, Some(&password)).await;
-    }
-
-    fn device_path(&self) -> Option<glib::variant::ObjectPath> {
-        self.device.borrow().as_deref().and_then(bus::object_path)
-    }
-
-    async fn activate(self: &Rc<Self>, connection_path: &str, point: &AccessPoint) {
-        let (Some(connection), Some(device), Some(saved), Some(ap)) = (
-            self.bus.cached(),
-            self.device_path(),
-            bus::object_path(connection_path),
-            bus::object_path(&point.path),
+fn activate(live: &Live<State>, device: String, saved: String, point: String) {
+    live.run(move |live| async move {
+        let (Some(connection), Some(device), Some(saved), Some(point)) = (
+            bus::system().await,
+            bus::object_path(&device),
+            bus::object_path(&saved),
+            bus::object_path(&point),
         ) else {
             return;
         };
-        let parameters = (saved, device, ap).to_variant();
+        let parameters = (saved, device, point).to_variant();
         if let Err(error) = bus::call(
             &connection,
             NM,
@@ -597,24 +275,31 @@ impl WifiPage {
         )
         .await
         {
-            self.toast(error.message());
+            live.bg.toast(error.message().to_string());
         }
-        self.settle();
-    }
+        settle(&live).await;
+    });
+}
 
-    async fn add_and_activate(self: &Rc<Self>, point: &AccessPoint, password: Option<&str>) {
-        let (Some(connection), Some(device), Some(ap)) = (
-            self.bus.cached(),
-            self.device_path(),
+fn add_and_activate(
+    live: &Live<State>,
+    device: String,
+    point: AccessPoint,
+    password: Option<String>,
+) {
+    live.run(move |live| async move {
+        let (Some(connection), Some(device), Some(access_point)) = (
+            bus::system().await,
+            bus::object_path(&device),
             bus::object_path(&point.path),
         ) else {
             return;
         };
         // A tuple of the three arguments: a variant inside a Rust tuple would be boxed.
         let parameters = glib::Variant::tuple_from_iter([
-            new_connection(point, password),
+            new_connection(&point, password.as_deref()),
             device.to_variant(),
-            ap.to_variant(),
+            access_point.to_variant(),
         ]);
         if let Err(error) = bus::call(
             &connection,
@@ -626,29 +311,239 @@ impl WifiPage {
         )
         .await
         {
-            self.toast(error.message());
+            live.bg.toast(error.message().to_string());
         }
-        // The new connection is saved; read the saved ones again.
-        self.polls.set(0);
-        self.settle();
-    }
+        settle(&live).await;
+    });
+}
 
-    async fn disconnect(self: &Rc<Self>) {
-        let (Some(connection), Some(device)) = (self.bus.cached(), self.device.borrow().clone())
-        else {
+fn disconnect(live: &Live<State>, device: String) {
+    live.run(move |live| async move {
+        let Some(connection) = bus::system().await else {
             return;
         };
         if let Err(error) = bus::call(&connection, NM, &device, DEVICE, "Disconnect", None).await {
-            self.toast(error.message());
+            live.bg.toast(error.message().to_string());
         }
-        self.settle();
+        settle(&live).await;
+    });
+}
+
+/// How strong a network is, as four bars.
+fn signal(ui: &mut Ui, look: &Look, strength: u8) {
+    let (rect, response) = ui.allocate_exact_size(vec2(18.0, 14.0), Sense::hover());
+    let label = format!("{} {strength}%", tr("Signal"));
+    response.widget_info(|| WidgetInfo::labeled(ui::Role::Image, true, label.as_str()));
+    let lit = 1 + usize::from(strength.min(100)) * 3 / 100;
+    for bar in 0..4 {
+        let height = 4.0 + bar as f32 * 3.0;
+        let left = rect.left() + bar as f32 * 5.0;
+        let ink = if bar < lit {
+            look.ink()
+        } else {
+            look.color(look.palette.border_subtle)
+        };
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                pos2(left, rect.bottom() - height),
+                pos2(left + 3.0, rect.bottom()),
+            ),
+            CornerRadius::same(1),
+            ink,
+        );
+    }
+}
+
+/// The password being typed for a network.
+struct Prompt {
+    point: AccessPoint,
+    password: String,
+    /// The field takes the keyboard when it appears.
+    fresh: bool,
+}
+
+pub struct Wifi {
+    state: Live<State>,
+    every: Every,
+    polls: u32,
+    prompt: Option<Prompt>,
+}
+
+impl Wifi {
+    pub fn new(bg: &Bg) -> Self {
+        Self {
+            state: Live::new(bg, State::default()),
+            every: Every::default(),
+            polls: 0,
+            prompt: None,
+        }
     }
 
-    /// Connecting takes a moment: look again soon, and once more after it has had time.
-    fn settle(self: &Rc<Self>) {
-        for seconds in [1, 4] {
-            let page = self.clone();
-            glib::timeout_add_seconds_local_once(seconds, move || page.refresh());
+    /// The card where the password of a new network is typed.
+    fn prompt(&mut self, ui: &mut Ui, look_of: &Look, device: &str) {
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        let title = format!("{} {}", tr("Password for"), prompt.point.ssid);
+        let (mut connect, mut cancel) = (false, false);
+        kit::group(ui, look_of, "", "", |rows| {
+            rows.row("lock", &title, "", |ui| {
+                let field = kit::entry(ui, look_of, &mut prompt.password, tr("Password"), true);
+                if std::mem::take(&mut prompt.fresh) {
+                    field.request_focus();
+                }
+                connect = field.lost_focus() && ui.input(|i| i.key_pressed(ui::Key::Enter));
+            });
+            rows.row("", "", "", |ui| {
+                let ready = network::password_is_valid(&prompt.password);
+                ui.add_enabled_ui(ready, |ui| {
+                    connect |= kit::primary(ui, look_of, tr("Connect")).clicked();
+                });
+                cancel = kit::button(ui, look_of, tr("Cancel")).clicked();
+            });
+        });
+        if connect && network::password_is_valid(&prompt.password) {
+            add_and_activate(
+                &self.state,
+                device.to_string(),
+                prompt.point.clone(),
+                Some(std::mem::take(&mut prompt.password)),
+            );
+            self.prompt = None;
+        } else if cancel {
+            self.prompt = None;
+        }
+    }
+
+    /// What pressing Connect on a network does: connect to a saved or open one, ask for the
+    /// password of a new one, or say that a network that needs a login is not supported yet.
+    fn choose(&mut self, point: AccessPoint, device: &str) {
+        let saved = self.state.get().known.get(&point.ssid).cloned();
+        if let Some(saved) = saved {
+            activate(&self.state, device.to_string(), saved, point.path);
+        } else if point.enterprise {
+            self.state.bg.toast(tr(
+                "This network needs a login, which is not supported yet.",
+            ));
+        } else if point.secured {
+            self.prompt = Some(Prompt {
+                point,
+                password: String::new(),
+                fresh: true,
+            });
+        } else {
+            add_and_activate(&self.state, device.to_string(), point, None);
+        }
+    }
+}
+
+impl Page for Wifi {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look_of = cx.look;
+        if self.every.due(ui.ctx(), POLL_SECONDS) {
+            let with_known = self.polls.is_multiple_of(KNOWN_EVERY);
+            self.polls += 1;
+            self.state
+                .refresh(move |live| async move { look(&live, with_known).await });
+        }
+        let (reading, known) = {
+            let state = self.state.get();
+            (state.reading.clone(), state.known.clone())
+        };
+        let reading = match reading {
+            None => {
+                kit::group(ui, look_of, "", "", |rows| {
+                    rows.row("wifi", tr("Looking for Wi-Fi…"), "", |ui| {
+                        kit::spinner(ui, look_of);
+                    });
+                });
+                return;
+            }
+            Some(Err(message)) => {
+                kit::group(ui, look_of, "", "", |rows| {
+                    rows.row("warning", &message, "", |_| {});
+                });
+                return;
+            }
+            Some(Ok(reading)) => reading,
+        };
+        let has_device = reading.device.is_some();
+        let off = has_device && !reading.enabled;
+        let status = match (has_device, reading.enabled, &reading.active) {
+            (false, _, _) => tr("This computer has no Wi-Fi adapter."),
+            (true, false, _) => tr("Wi-Fi is off."),
+            (true, true, None) => tr("Not connected"),
+            (true, true, Some(_)) => tr("Connected"),
+        };
+        let detail = if off {
+            tr("Turn it on to see and join the networks around.")
+        } else {
+            reading.active.as_deref().unwrap_or("")
+        };
+        kit::group(ui, look_of, "", "", |rows| {
+            if let Some(on) = kit::switch_row(
+                rows,
+                "wifi",
+                tr("Wi-Fi"),
+                "",
+                reading.enabled && has_device,
+                has_device,
+            ) {
+                set_radio(&self.state, on);
+            }
+            let icon = if reading.active.is_some() {
+                "check"
+            } else {
+                "offline"
+            };
+            rows.row(icon, status, detail, |ui| {
+                if off && kit::primary(ui, look_of, tr("Turn on")).clicked() {
+                    set_radio(&self.state, true);
+                }
+            });
+        });
+        let Some(device) = reading.device.filter(|_| reading.enabled) else {
+            self.prompt = None;
+            return;
+        };
+        self.prompt(ui, look_of, &device);
+        let points = network::visible(reading.points);
+        let mut chosen = None;
+        kit::group(ui, look_of, tr("Networks"), "", |rows| {
+            for point in &points {
+                let is_active = reading.active.as_deref() == Some(point.ssid.as_str());
+                let note = if is_active {
+                    tr("Connected")
+                } else if known.contains_key(&point.ssid) {
+                    tr("Saved")
+                } else {
+                    ""
+                };
+                rows.row("wifi", &point.ssid, note, |ui| {
+                    if is_active {
+                        if kit::button(ui, look_of, tr("Disconnect")).clicked() {
+                            disconnect(&self.state, device.clone());
+                        }
+                    } else {
+                        let name = format!("{}: {}", tr("Connect"), point.ssid);
+                        let pressed = kit::button(ui, look_of, tr("Connect"));
+                        ui.ctx()
+                            .accesskit_node_builder(pressed.id, |node| node.set_label(name));
+                        if pressed.clicked() {
+                            chosen = Some(point.clone());
+                        }
+                    }
+                    if point.secured {
+                        let (rect, lock) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        nodalix_nui::widgets::icon(ui, rect, "lock", look_of.quiet());
+                        lock.on_hover_text(tr("Secured"));
+                    }
+                    signal(ui, look_of, point.strength);
+                });
+            }
+        });
+        if let Some(point) = chosen {
+            self.choose(point, &device);
         }
     }
 }

@@ -5,6 +5,11 @@ pub(crate) const ES: &[(&str, &str)] = &[
     ("History", "Historial"),
     ("Scientific", "Científica"),
     ("Degrees", "Grados"),
+    ("Menu", "Menú"),
+    ("Expression", "Expresión"),
+    ("From", "De"),
+    ("To", "A"),
+    ("Unit of measure", "Magnitud"),
     ("Radians", "Radianes"),
     ("Clear history", "Borrar el historial"),
     ("No calculations yet", "Todavía no hay cálculos"),
@@ -98,7 +103,13 @@ pub(crate) const ES: &[(&str, &str)] = &[
 
 /// The text in the user's language.
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
-nodalix_ui::translation_tests!(ES, include_str!("main.rs"), include_str!("converter.rs"));
+nodalix_base::translation_tests!(
+    ES,
+    include_str!("main.rs"),
+    include_str!("app.rs"),
+    include_str!("keys.rs"),
+    include_str!("converter.rs"),
+);

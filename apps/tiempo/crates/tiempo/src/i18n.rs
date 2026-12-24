@@ -1,9 +1,4 @@
-//! Weather's words: its Spanish, its shortcut list and About.
-
-use ndl::gtk::{self, prelude::*};
-use nodalia_gtk as ndl;
-
-use crate::ICON;
+//! Weather's words: its Spanish and its shortcut list.
 
 pub const ES: &[(&str, &str)] = &[
     ("Weather", "Tiempo"),
@@ -95,14 +90,15 @@ pub const ES: &[(&str, &str)] = &[
     ("SW", "SO"),
     ("W", "O"),
     ("NW", "NO"),
+    ("Menu", "Menú"),
     ("General", "General"),
 ];
 
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
-const SECTIONS: &[nodalix_ui::Section] = &[(
+pub const SECTIONS: &[nodalix_base::Section] = &[(
     "General",
     &[
         ("Add a place", "<Control>n"),
@@ -112,34 +108,23 @@ const SECTIONS: &[nodalix_ui::Section] = &[(
     ],
 )];
 
-pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::shortcuts(parent, tr, SECTIONS);
-}
-
-pub fn about(parent: &impl IsA<gtk::Widget>) {
-    nodalix_ui::about(
-        parent,
-        ICON,
-        tr("Weather"),
-        tr("The forecast for your places, from MET Norway."),
-        env!("CARGO_PKG_VERSION"),
-    );
-}
-
-nodalix_ui::translation_tests!(
+nodalix_base::translation_tests!(
     ES,
-    include_str!("window.rs"),
-    include_str!("views.rs"),
-    include_str!("i18n.rs"),
+    include_str!("app.rs"),
+    include_str!("page.rs"),
+    include_str!("picture.rs"),
+    include_str!("search.rs"),
+    include_str!("net.rs"),
+    include_str!("main.rs"),
 );
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn the_shortcuts_and_compass_are_translated() {
-        let mut shown = nodalix_ui::texts(super::SECTIONS);
-        shown.extend(crate::views::WINDS);
-        let missing = nodalix_ui::lacking(shown, super::ES);
+        let mut shown = nodalix_base::texts(super::SECTIONS);
+        shown.extend(crate::page::WINDS);
+        let missing = nodalix_base::lacking(shown, super::ES);
         assert!(missing.is_empty(), "no Spanish for {missing:?}");
     }
 }

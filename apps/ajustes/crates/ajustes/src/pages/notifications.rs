@@ -1,158 +1,195 @@
 //! Notifications: banners, the lock screen and, for each app that has sent one, whether it may.
 
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, prelude::*},
-};
+use gio::prelude::*;
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{self, vec2, Sense, Ui};
+use nodalix_nui::widgets;
 
-use super::gs;
+use crate::app::{Cx, Page};
+use crate::gs::{self, Gs};
 use crate::i18n::tr;
+use crate::kit;
 
 const SCHEMA: &str = "org.gnome.desktop.notifications";
 const APP_SCHEMA: &str = "org.gnome.desktop.notifications.application";
 
-/// A switch in a popover, bound to a boolean key.
-fn popover_switch(app: &gs::Gs, key: &str, label: &str) -> Option<gtk::Box> {
-    if !app.has(key) {
-        return None;
-    }
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let text = gtk::Label::new(Some(label));
-    text.set_hexpand(true);
-    text.set_xalign(0.0);
-    let switch = gtk::Switch::new();
-    switch.set_valign(gtk::Align::Center);
-    app.settings().bind(key, &switch, "active").build();
-    switch.set_sensitive(app.settings().is_writable(key));
-    row.append(&text);
-    row.append(&switch);
-    Some(row)
+/// What an app that may notify can be told to do.
+const OPTIONS: [(&str, &str); 5] = [
+    ("show-banners", "Show banners"),
+    ("enable-sound-alerts", "Play sounds"),
+    ("show-in-lock-screen", "Show on the lock screen"),
+    (
+        "details-in-lock-screen",
+        "Show the details on the lock screen",
+    ),
+    ("force-expanded", "Always show the whole message"),
+];
+
+struct App {
+    name: String,
+    /// A themed name or a file.
+    icon: String,
+    settings: Gs,
 }
 
-/// The apps that have sent a notification, one row each: a switch for the app and, beside it,
-/// what it may do. An app that is no longer installed is left out: its entry is stale.
-fn app_rows(main: &gs::Gs) -> Vec<(String, ndl::ActionRow)> {
+/// The apps that have sent a notification. An app that is no longer installed is left out: its
+/// entry is stale.
+fn apps(main: &Gs) -> Vec<App> {
     let installed: std::collections::HashMap<String, gio::AppInfo> = gio::AppInfo::all()
         .into_iter()
         .filter_map(|app| Some((app.id()?.to_string(), app)))
         .collect();
     let mut apps = Vec::new();
+    if !main.has("application-children") {
+        return apps;
+    }
     for child in main.settings().strv("application-children") {
         let path = format!("/org/gnome/desktop/notifications/application/{child}/");
-        let Some(app) = gs::open_path(APP_SCHEMA, &path) else {
+        let Some(settings) = gs::open_path(APP_SCHEMA, &path) else {
             continue;
         };
-        if !app.has("application-id") || !app.has("enable") {
+        if !settings.has("application-id") || !settings.has("enable") {
             continue;
         }
-        let id = app.settings().string("application-id");
+        let id = settings.settings().string("application-id");
         let Some(info) = installed.get(id.as_str()) else {
             continue;
         };
-        let name = info.name().to_string();
-        let row = ndl::ActionRow::builder().title(&name).build();
-        let icon = match info.icon() {
-            Some(icon) => gtk::Image::from_gicon(&icon),
-            None => gtk::Image::from_icon_name("application-x-executable-symbolic"),
-        };
-        icon.set_pixel_size(24);
-        row.add_prefix(&icon);
-
-        let options = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        options.set_margin_top(12);
-        options.set_margin_bottom(12);
-        options.set_margin_start(12);
-        options.set_margin_end(12);
-        options.set_size_request(280, -1);
-        for (key, label) in [
-            ("show-banners", tr("Show banners")),
-            ("enable-sound-alerts", tr("Play sounds")),
-            ("show-in-lock-screen", tr("Show on the lock screen")),
-            (
-                "details-in-lock-screen",
-                tr("Show the details on the lock screen"),
-            ),
-            ("force-expanded", tr("Always show the whole message")),
-        ] {
-            if let Some(line) = popover_switch(&app, key, label) {
-                options.append(&line);
-            }
-        }
-        let more = gtk::MenuButton::new();
-        more.set_icon_name("emblem-system-symbolic");
-        more.set_tooltip_text(Some(tr("What this app may do")));
-        more.set_valign(gtk::Align::Center);
-        more.add_css_class("flat");
-        let popover = gtk::Popover::new();
-        popover.set_child(Some(&options));
-        more.set_popover(Some(&popover));
-        row.add_suffix(&more);
-
-        let switch = gtk::Switch::new();
-        switch.set_valign(gtk::Align::Center);
-        app.settings().bind("enable", &switch, "active").build();
-        switch.set_sensitive(app.settings().is_writable("enable"));
-        // The options only matter while the app may notify at all.
-        switch
-            .bind_property("active", &more, "sensitive")
-            .sync_create()
-            .build();
-        row.add_suffix(&switch);
-        row.set_activatable_widget(Some(&switch));
-        apps.push((name, row));
+        apps.push(App {
+            name: info.name().to_string(),
+            icon: super::applications::icon_name(info),
+            settings,
+        });
     }
-    apps.sort_by_key(|(name, _)| name.to_lowercase());
+    apps.sort_by_key(|app| app.name.to_lowercase());
     apps
 }
 
-pub fn build() -> gtk::ScrolledWindow {
-    let main = gs::open(SCHEMA);
-    let general = main.as_ref().and_then(|m| {
-        if !m.has("show-banners") {
-            return None;
+/// A switch bound to a boolean key, when the key is there.
+fn key_switch(ui: &mut Ui, look: &Look, settings: &Gs, key: &str, label: &str, inverted: bool) {
+    if !settings.has(key) {
+        return;
+    }
+    let settings = settings.settings();
+    ui.add_enabled_ui(settings.is_writable(key), |ui| {
+        let on = settings.boolean(key) != inverted;
+        if let Some(on) = kit::switch(ui, look, on, label) {
+            let _ = settings.set_boolean(key, on != inverted);
         }
-        let group = ndl::PreferencesGroup::new();
-        // Do Not Disturb is the banners switched off: the desktop has no separate setting.
-        let quiet = ndl::SwitchRow::builder()
-            .title(tr("Do not disturb"))
-            .subtitle(tr("Hide the banners; notifications still wait in the list"))
-            .build();
-        quiet.add_prefix(&gtk::Image::from_icon_name(
-            "notifications-disabled-symbolic",
-        ));
-        m.settings()
-            .bind("show-banners", &quiet, "active")
-            .flags(gio::SettingsBindFlags::INVERT_BOOLEAN)
-            .build();
-        quiet.set_sensitive(m.settings().is_writable("show-banners"));
-        group.add(&quiet);
-        if let Some(lock) = m.switch(
-            "show-in-lock-screen",
-            tr("Notifications on the lock screen"),
-            "",
-        ) {
-            group.add(&lock);
-        }
-        Some(group)
     });
-    let apps = main.as_ref().map(|m| {
-        let apps = app_rows(m);
-        let group = ndl::PreferencesGroup::builder()
-            .title(tr("Apps"))
-            .description(tr("Choose which apps may notify you."))
-            .build();
-        if apps.is_empty() {
-            group.add(
-                &ndl::ActionRow::builder()
-                    .title(tr("No app has sent a notification yet"))
-                    .subtitle(tr("Apps appear here the first time they notify you"))
-                    .build(),
-            );
+}
+
+pub struct Notifications {
+    main: Option<Gs>,
+    apps: Vec<App>,
+}
+
+impl Notifications {
+    pub fn new() -> Self {
+        let main = gs::open(SCHEMA);
+        let apps = main.as_ref().map(apps).unwrap_or_default();
+        Self { main, apps }
+    }
+}
+
+impl Page for Notifications {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let Some(main) = &self.main else {
+            gs::nothing(ui, look, &[]);
+            return;
+        };
+        if main.has("show-banners") {
+            kit::group(ui, look, "", "", |rows| {
+                // Do Not Disturb is the banners switched off: the desktop has no separate
+                // setting.
+                rows.row(
+                    "bell",
+                    tr("Do not disturb"),
+                    tr("Hide the banners; notifications still wait in the list"),
+                    |ui| key_switch(ui, look, main, "show-banners", tr("Do not disturb"), true),
+                );
+                if main.has("show-in-lock-screen") {
+                    let name = tr("Notifications on the lock screen");
+                    rows.row("lock", name, "", |ui| {
+                        key_switch(ui, look, main, "show-in-lock-screen", name, false);
+                    });
+                }
+            });
         }
-        for (_, row) in &apps {
-            group.add(row);
-        }
-        group
-    });
-    gs::page(vec![general, apps])
+        let icons = &mut cx.parts.icons;
+        kit::group(
+            ui,
+            look,
+            tr("Apps"),
+            tr("Choose which apps may notify you."),
+            |rows| {
+                if self.apps.is_empty() {
+                    rows.row(
+                        "",
+                        tr("No app has sent a notification yet"),
+                        tr("Apps appear here the first time they notify you"),
+                        |_| {},
+                    );
+                }
+                for app in &self.apps {
+                    let ui = rows.next();
+                    let full = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        vec2(full, look.size(48.0)),
+                        ui::Layout::right_to_left(ui::Align::Center),
+                        |ui| {
+                            ui.set_min_height(look.size(48.0));
+                            ui.add_space(14.0);
+                            let allow = format!("{}: {}", tr("Allow"), app.name);
+                            key_switch(ui, look, &app.settings, "enable", &allow, false);
+                            // The options only matter while the app may notify at all.
+                            let on = app.settings.boolean("enable").unwrap_or(false);
+                            ui.add_enabled_ui(on, |ui| {
+                                let what = format!("{}: {}", tr("What this app may do"), app.name);
+                                let more = widgets::icon_button(ui, look, "settings", &what);
+                                ui::Popup::menu(&more)
+                                    .close_behavior(ui::PopupCloseBehavior::CloseOnClickOutside)
+                                    .show(|ui| {
+                                        ui.set_width(look.size(290.0));
+                                        for (key, label) in OPTIONS {
+                                            if !app.settings.has(key) {
+                                                continue;
+                                            }
+                                            kit::row(ui, look, "", tr(label), "", |ui| {
+                                                key_switch(
+                                                    ui,
+                                                    look,
+                                                    &app.settings,
+                                                    key,
+                                                    tr(label),
+                                                    false,
+                                                );
+                                            });
+                                        }
+                                    });
+                            });
+                            ui.with_layout(ui::Layout::left_to_right(ui::Align::Center), |ui| {
+                                ui.add_space(14.0);
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                                if !icons.paint(ui, rect, &app.icon) {
+                                    widgets::icon(ui, rect, "window", look.quiet());
+                                }
+                                ui.add_space(4.0);
+                                ui.add(
+                                    ui::Label::new(
+                                        ui::RichText::new(&app.name)
+                                            .font(look.regular(13.5))
+                                            .color(look.ink()),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        },
+                    );
+                }
+            },
+        );
+    }
 }

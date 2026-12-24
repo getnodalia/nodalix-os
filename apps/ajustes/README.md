@@ -1,9 +1,9 @@
 # Nodalix Settings
 
-The settings app of Nodalix OS, written in Rust on GTK 4 with the
-[Nodalia Design Language](https://github.com/getnodalia/nodalia-design) through the
-`nodalia-gtk` crate. It does not use libadwaita. It replaces the GNOME Control Center that
-Nodalix has been shipping with its own pages.
+The settings app of Nodalix OS, written in Rust on
+[Nodalia UI](https://github.com/getnodalia/nodalia-ui) in the
+[Nodalia Design Language](https://github.com/getnodalia/nodalia-design). It replaces the GNOME
+Control Center that Nodalix has been shipping with its own pages.
 
 ## Pages
 
@@ -13,7 +13,7 @@ Nodalix has been shipping with its own pages.
 | Updates | Native: a client of the session service `com.nodalix.Settings` (the same service the previous Settings used; it keeps running when the window closes and does the privileged work through its own helper). |
 | LocalSend | Native: a client of the same session service (`GetLocalSend`, `SetLocalSend*`); name, receive folder, auto-accept and auto-disable options, nearby devices with favourites. |
 | About | Native. |
-| Network (internet status, wired adapters, VPN, proxy, and the IPv4 address and name servers of a saved connection through `nmcli connection modify`), Wi-Fi, Bluetooth (BlueZ), Sharing, Sound, Power, Keyboard, Mouse and touchpad, Notifications, Multitasking, Desktop and dock (dock, automatic tiling and the features of Nodalix Shell), Privacy and security, Accessibility, Date and time, Backgrounds (still pictures and the animated gallery through the session service), Displays (screens read from mutter, Night Light), Printers (CUPS, `lpstat`), Online accounts (GNOME Online Accounts), Color (colord), Cloud storage (rclone, see below), Apps (default apps, installed apps), Users (your name, picture and password, and other accounts: add, change type, remove; through AccountsService, with polkit asking for an administrator's password; the password is hashed with `openssl passwd -6`, read from standard input, and only the hash goes to the service), Region and language (AccountsService + `org.gnome.system.locale`) | Native: GSettings keys through one set of row helpers (`pages/gs.rs`, which skips a key the system does not have), plus D-Bus for what is not a setting (Wi-Fi through NetworkManager, power mode and battery, time zone and NTP, device name) and `pactl` for sound. Keyboard (layouts, compose key and shortcuts), Printers (find on the network, add by address, remove) and Color (assign and import profiles) are native too. |
+| Network (internet status, wired adapters, VPN, proxy, and the IPv4 address and name servers of a saved connection through `nmcli connection modify`), Wi-Fi, Bluetooth (BlueZ), Sharing, Sound, Power, Keyboard, Mouse and touchpad, Notifications, Multitasking, Desktop and dock (dock, automatic tiling and the features of Nodalix Shell), Privacy and security, Accessibility, Date and time, Backgrounds (still pictures and the animated gallery through the session service), Displays (screens read from mutter, Night Light), Printers (CUPS, `lpstat`), Online accounts (GNOME Online Accounts), Color (colord), Cloud storage (rclone, see below), Apps (default apps, installed apps), Users (your name, picture and password, and other accounts: add, change type, remove; through AccountsService, with polkit asking for an administrator's password; the password is hashed with `openssl passwd -6`, read from standard input, and only the hash goes to the service), Region and language (AccountsService + `org.gnome.system.locale`) | Native: GSettings keys through one set of row helpers (`gs.rs`, which skips a key the system does not have), plus D-Bus for what is not a setting (Wi-Fi through NetworkManager, power mode and battery, time zone and NTP, device name) and `pactl` for sound. Keyboard (layouts, compose key and shortcuts), Printers (find on the network, add by address, remove) and Color (assign and import profiles) are native too. |
 | Adding an online account | Opens `gnome-online-accounts-gtk`, the sign-in window of GNOME's online accounts library (the sign-in for Google or Microsoft is a browser flow that only that library can run). The row is shown only when the program is installed. No page calls `gnome-control-center`: it is not installed with Nodalix OS. |
 
 Every page is native. Enterprise Wi-Fi (a login, not a password) is not supported yet.
@@ -22,15 +22,20 @@ Every page is native. Enterprise Wi-Fi (a login, not a password) is not supporte
 
 | Crate | What it is |
 | --- | --- |
-| `crates/ajustes-core` | Pages, system information and the update service's state. No GTK; unit tested. |
-| `crates/ajustes` | The GTK application. |
-| `../crates/nodalix-ui` | NDL set up for Nodalix OS (system font, text scaling), shared with the other native apps. |
+| `crates/ajustes-core` | Pages, system information and the update service's state. No interface; unit tested. |
+| `crates/ajustes` | The application. Its window is driven in tests without a display. |
+
+Inside the application, `app.rs` is the window and its sidebar, `pages/` has one file per page,
+`kit.rs` the cards and rows they are drawn with and `gs.rs` the rows of a setting. Everything
+that asks the system (D-Bus, commands, files) runs on a second thread (`bg.rs`): a page starts
+the work there and draws what it has left in a `Live<T>`.
 
 Adding a page: add it to `pages::SECTIONS` (the test fails until its title has a Spanish
-translation), build its widget in `crates/ajustes/src/pages/`, add it to the stack in `window.rs`.
+translation), write it in `crates/ajustes/src/pages/` and add it to `pages::build` and to the
+icons in `app.rs`.
 
-`NODALIX_SETTINGS_PAGE=updates` (any page id) opens the app on that page, for screenshots and
-tests.
+`NODALIX_SETTINGS_PAGE=updates` (any page id) opens the app on that page, and
+`NODALIX_SETTINGS_SIZE=1000x1400` sets the size of the window, for screenshots and tests.
 
 ## Opening a page
 
@@ -44,7 +49,7 @@ its place:
   `default-apps`, `wwan`, `usb`, ...). A name nobody knows opens the first page, with no error;
   options and the extra arguments of a panel (`wifi connect-hidden-network`) are ignored.
 - There is one window per session (application id `os.nodalix.Settings`). A second launch takes
-  the open window to that page and brings it forward.
+  the open window to that page (on Wayland the window is not raised).
 - The `open-page` action of the application, with the page name as a string, does the same from
   D-Bus: `gapplication action os.nodalix.Settings open-page "'wifi'"`. To start the app by
   D-Bus activation (`gio launch` with `DBusActivatable=true`, `gapplication` on a closed app)
@@ -74,7 +79,7 @@ shares them with the file manager through one file and one service per account:
 on the name and path the GNOME Settings one had: `org.gnome.Settings.SearchProvider`,
 `/org/gnome/Settings/SearchProvider`. It finds pages by name and by what is in them, in English
 and Spanish (`ajustes-core/src/search.rs`; a term matches the start of a word, every term has to
-match). It has no window and does not start GTK, so it needs no display; D-Bus starts it when the
+match). It has no window, so it needs no display; D-Bus starts it when the
 Shell first asks, and it quits after 45 seconds without a call. Opening a result runs
 `nodalix-settings --page <page>`.
 

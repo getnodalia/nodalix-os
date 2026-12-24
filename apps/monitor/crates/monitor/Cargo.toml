@@ -1,9 +1,9 @@
 [package]
 name = "nodalix-monitor"
-description = "Nodalix System Monitor, built with the Nodalia Design Language."
+description = "Nodalix System Monitor, built with Nodalia UI and the Nodalia Design Language."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.95"
 license.workspace = true
 
 [[bin]]
@@ -11,6 +11,11 @@ name = "nodalix-monitor"
 path = "src/main.rs"
 
 [dependencies]
+gio.workspace = true
 monitor-core.workspace = true
-nodalia-gtk.workspace = true
-nodalix-ui.workspace = true
+nodalix-base.workspace = true
+nodalix-icons.workspace = true
+nodalix-nui.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
