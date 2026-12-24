@@ -6,23 +6,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nodalia_theme::motion;
+use nodalia_theme::{Rgba, motion};
 
 use smithay::{
     backend::renderer::{
         element::{
-            AsRenderElements, Kind,
+            AsRenderElements, Id, Kind,
             memory::MemoryRenderBufferRenderElement,
             solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
         },
         gles::GlesRenderer,
+        utils::CommitCounter,
     },
     desktop::{Window, layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
-    utils::{Logical, Point},
+    utils::{Logical, Point, Rectangle},
     wayland::{compositor, shell::wlr_layer::Layer},
 };
 
@@ -30,6 +31,7 @@ use crate::{
     State,
     anim::{Animations, Look},
     launcher,
+    overview::Area,
     windows::memory,
 };
 
@@ -43,6 +45,15 @@ smithay::backend::renderer::element::render_elements! {
     Cropped=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
     Pointer=MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
+}
+
+/// The rectangles the engine draws itself, each with a name of its own.
+pub mod paint {
+    pub const SELECTED: usize = 0;
+    pub const ACTIVE: usize = 1;
+    pub const ONTO: usize = 2;
+    /// The first of as many as there are workspaces.
+    pub const SPACES: usize = 8;
 }
 
 /// When an application view first had something to show.
@@ -63,6 +74,44 @@ fn hotspot(cursor: &CursorImageStatus) -> Point<i32, Logical> {
 }
 
 impl State {
+    /// A rectangle of one colour. `name` tells it apart from the others drawn.
+    pub fn solid(
+        &self,
+        output: &Output,
+        name: usize,
+        area: Area,
+        color: Rgba,
+        alpha: f64,
+    ) -> Frame {
+        let mut names = self.paint.borrow_mut();
+        if names.len() <= name {
+            names.resize_with(name + 1, Id::new);
+        }
+        let scale = output.current_scale().fractional_scale();
+        let origin = self
+            .space
+            .output_geometry(output)
+            .map_or_else(Point::default, |g| g.loc)
+            .to_f64();
+        let place = Rectangle::new(area.loc - origin, area.size).to_physical_precise_round(scale);
+        let part = |value: u8| f32::from(value) / 255.0;
+        let alpha = alpha as f32 * part(color.a);
+        // Colours go to the renderer already multiplied by how solid they are.
+        let color = [
+            part(color.r) * alpha,
+            part(color.g) * alpha,
+            part(color.b) * alpha,
+            alpha,
+        ];
+        Frame::Solid(SolidColorRenderElement::new(
+            names[name].clone(),
+            place,
+            CommitCounter::default(),
+            color,
+            Kind::Unspecified,
+        ))
+    }
+
     /// The pointer a program draws for itself, at `at` on the screen.
     pub fn program_cursor(
         &self,

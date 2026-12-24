@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Everything the engine keeps: the Wayland protocols it speaks and the windows it holds.
 
-use std::{collections::HashSet, ffi::OsString, process::Command, sync::Arc, time::Instant};
+use std::{
+    cell::RefCell, collections::HashSet, ffi::OsString, process::Command, sync::Arc, time::Instant,
+};
 
 use smithay::{
-    backend::{input::Keycode, renderer::gles::GlesRenderer, winit::WinitGraphicsBackend},
+    backend::{
+        input::Keycode,
+        renderer::{element::Id, gles::GlesRenderer},
+        winit::WinitGraphicsBackend,
+    },
     desktop::{PopupManager, Space, Window},
     input::{Seat, SeatState, keyboard::XkbConfig, pointer::CursorImageStatus},
     reexports::{
@@ -98,6 +104,8 @@ pub struct State {
     pub tap: Option<Keycode>,
     /// A button whose press the overview took, so its release is taken too.
     pub taken_button: Option<u32>,
+    /// Names of the rectangles drawn, kept so that only what changes is drawn again.
+    pub paint: RefCell<Vec<Id>>,
 }
 
 impl State {
@@ -196,6 +204,7 @@ impl State {
             overview: Overview::default(),
             tap: None,
             taken_button: None,
+            paint: RefCell::default(),
         })
     }
 

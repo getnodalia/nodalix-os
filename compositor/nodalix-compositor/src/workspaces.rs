@@ -37,6 +37,15 @@ impl<T> Workspaces<T> {
         self.list.len()
     }
 
+    /// Puts something on a workspace that is not on screen.
+    pub fn put(&mut self, to: usize, item: T) {
+        if to != self.active
+            && let Some(workspace) = self.list.get_mut(to)
+        {
+            workspace.push(item);
+        }
+    }
+
     /// What one workspace holds off screen; nothing for the one on screen.
     pub fn get(&self, index: usize) -> &[T] {
         self.list.get(index).map_or(&[], Vec::as_slice)
@@ -160,6 +169,25 @@ impl State {
         self.show_workspace(to, Some((window.clone(), at)));
     }
 
+    /// Sends a window on screen to another workspace, staying on this one.
+    pub fn send_to_workspace(&mut self, window: &Window, to: usize) {
+        if to == self.workspaces.active() || to >= self.workspaces.count() {
+            return;
+        }
+        let Some(at) = self.space.element_location(window) else {
+            return;
+        };
+        window.set_activated(false);
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.send_pending_configure();
+        }
+        self.space.unmap_elem(window);
+        self.workspaces.put(to, (window.clone(), at));
+        self.tidy_workspaces();
+        self.focus_topmost();
+        self.queue_redraw();
+    }
+
     pub fn tidy_workspaces(&mut self) {
         let shown = self.space.elements().next().is_some();
         self.workspaces.tidy(shown);
@@ -218,6 +246,16 @@ mod tests {
         assert_eq!(spaces.count(), 3);
         spaces.tidy(false);
         assert_eq!((spaces.active(), spaces.count()), (1, 2));
+    }
+
+    #[test]
+    fn something_sent_to_the_empty_workspace_brings_another_after_it() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.put(1, 7);
+        spaces.tidy(true);
+        assert_eq!((spaces.active(), spaces.count()), (0, 3));
+        assert_eq!(spaces.get(1), [7]);
     }
 
     #[test]

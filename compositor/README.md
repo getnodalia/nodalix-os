@@ -73,9 +73,9 @@ title bars are drawn by it, not yet in Nodalia Design.
 
 The Super key alone, or Super+W, shows the windows of the workspace side by side
 and every workspace above them. Click a window to go to it, a workspace to show
-it, or empty room to leave. The arrows, Return, Delete (close), Page Up, Page
-Down, Escape and the mouse wheel work too. Inside a window of another desktop
-only Alt+W opens it.
+it, or empty room to leave. Drag a window onto a workspace to send it there.
+The arrows, Return, Delete (close), Page Up, Page Down, Escape and the mouse
+wheel work too. Inside a window of another desktop only Alt+W opens it.
 
 ## Animations
 
@@ -117,9 +117,9 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, brightness and volume keys, moving windows between workspaces by
-dragging them in the overview, animations for closing, maximising and tiling, blur, the rest of the bar (menu and quick settings), the
-dock, notifications and the lock screen.
+suspend, brightness and volume keys, animations for closing, maximising and
+tiling, blur, the rest of the bar (menu and quick settings), the dock,
+notifications and the lock screen.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
 

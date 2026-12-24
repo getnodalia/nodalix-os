@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The overview: the windows of the workspace side by side, and every workspace above them.
 
-use std::{cell::RefCell, time::Instant};
+use std::time::Instant;
 
-use nodalia_theme::{Accent, Mode, Rgba, motion};
+use nodalia_theme::{Accent, Mode, motion};
 use smithay::{
     backend::renderer::{
         element::{
-            AsRenderElements, Id, Kind,
-            solid::SolidColorRenderElement,
+            AsRenderElements,
             surface::WaylandSurfaceRenderElement,
             utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
         },
         gles::GlesRenderer,
-        utils::CommitCounter,
     },
     desktop::Window,
     input::keyboard::Keysym,
@@ -21,9 +19,12 @@ use smithay::{
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
 };
 
-use crate::{State, anim, render::Frame};
+use crate::{
+    State, anim,
+    render::{Frame, paint},
+};
 
-type Area = Rectangle<f64, Logical>;
+pub type Area = Rectangle<f64, Logical>;
 
 /// Room between windows, and between them and the edges.
 const GAP: f64 = 24.0;
@@ -39,9 +40,25 @@ pub struct Overview {
     since: Option<Instant>,
     /// The window the keyboard or the pointer is on.
     selected: Option<Window>,
-    /// Names of the rectangles drawn, kept so that only what changes is drawn again.
-    paint: RefCell<Vec<Id>>,
+    /// A window being carried to another workspace.
+    carried: Option<Carried>,
 }
+
+/// A window picked up in the overview.
+#[derive(Debug)]
+struct Carried {
+    window: Window,
+    /// Where the pointer was when it took hold, and where it is now.
+    from: Point<f64, Logical>,
+    at: Point<f64, Logical>,
+    /// The pointer's place inside the small window.
+    hold: Point<f64, Logical>,
+    /// It has gone far enough not to be a click.
+    moved: bool,
+}
+
+/// How far the pointer moves before a press becomes a drag.
+const DRAG: f64 = 8.0;
 
 /// A key pressed in the overview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +226,7 @@ impl State {
             return;
         }
         self.overview.open = false;
+        self.overview.carried = None;
         self.overview.since = self.animations.begin(motion::PANEL);
         self.refresh_pointer();
         self.queue_redraw();
@@ -270,8 +288,14 @@ impl State {
         self.overview_layout(output)
     }
 
-    /// Marks the window the pointer is over.
+    /// Marks the window the pointer is over, or carries the one it holds.
     pub fn overview_hover(&mut self, at: Point<f64, Logical>) {
+        if let Some(carried) = &mut self.overview.carried {
+            carried.at = at;
+            carried.moved |= (at.x - carried.from.x).hypot(at.y - carried.from.y) > DRAG;
+            self.queue_redraw();
+            return;
+        }
         let over = self.layout_at(at).and_then(|layout| {
             layout
                 .windows
@@ -285,9 +309,9 @@ impl State {
         }
     }
 
-    /// A click in the overview: on a window goes to it, on a workspace shows it, and anywhere
-    /// else leaves.
-    pub fn overview_click(&mut self, at: Point<f64, Logical>) {
+    /// A button going down: on a window takes hold of it, on a workspace shows it, and
+    /// anywhere else leaves.
+    pub fn overview_down(&mut self, at: Point<f64, Logical>) {
         let Some(layout) = self.layout_at(at) else {
             return;
         };
@@ -299,14 +323,46 @@ impl State {
             }
             return;
         }
-        let picked = layout
+        match layout
             .windows
             .into_iter()
-            .find(|(_, _, target)| target.contains(at));
-        self.close_overview();
-        if let Some((window, _, _)) = picked {
-            self.focus(Some(&window));
+            .find(|(_, _, target)| target.contains(at))
+        {
+            Some((window, _, target)) => {
+                self.overview.selected = Some(window.clone());
+                self.overview.carried = Some(Carried {
+                    window,
+                    from: at,
+                    at,
+                    hold: at - target.loc,
+                    moved: false,
+                });
+                self.queue_redraw();
+            }
+            None => self.close_overview(),
         }
+    }
+
+    /// The button coming up: a window that was not carried anywhere is the one picked.
+    pub fn overview_up(&mut self) {
+        let Some(carried) = self.overview.carried.take() else {
+            return;
+        };
+        if !carried.moved {
+            self.close_overview();
+            self.focus(Some(&carried.window));
+            return;
+        }
+        let onto = self.layout_at(carried.at).and_then(|layout| {
+            layout
+                .spaces
+                .iter()
+                .position(|space| space.contains(carried.at))
+        });
+        if let Some(to) = onto {
+            self.send_to_workspace(&carried.window, to);
+        }
+        self.queue_redraw();
     }
 
     pub fn overview_press(&mut self, press: Press) {
@@ -365,37 +421,6 @@ impl State {
         }
     }
 
-    /// A rectangle of one colour. `name` tells it apart from the others drawn.
-    fn solid(&self, output: &Output, name: usize, area: Area, color: Rgba, alpha: f64) -> Frame {
-        let mut names = self.overview.paint.borrow_mut();
-        if names.len() <= name {
-            names.resize_with(name + 1, Id::new);
-        }
-        let scale = output.current_scale().fractional_scale();
-        let origin = self
-            .space
-            .output_geometry(output)
-            .map_or_else(Point::default, |g| g.loc)
-            .to_f64();
-        let place = Rectangle::new(area.loc - origin, area.size).to_physical_precise_round(scale);
-        let part = |value: u8| f32::from(value) / 255.0;
-        let alpha = alpha as f32 * part(color.a);
-        // Colours go to the renderer already multiplied by how solid they are.
-        let color = [
-            part(color.r) * alpha,
-            part(color.g) * alpha,
-            part(color.b) * alpha,
-            alpha,
-        ];
-        Frame::Solid(SolidColorRenderElement::new(
-            names[name].clone(),
-            place,
-            CommitCounter::default(),
-            color,
-            Kind::Unspecified,
-        ))
-    }
-
     /// The surfaces of a window that is really at `from`, drawn at `to`.
     fn placed(
         &self,
@@ -444,10 +469,38 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         let palette = Mode::Dark.palette_with(Accent::Nodalix);
         let selected = self.selected_window();
+        let carried = self.overview.carried.as_ref().filter(|c| c.moved);
+        let onto = carried.and_then(|c| layout.spaces.iter().position(|s| s.contains(c.at)));
         let mut elements = Vec::new();
+
+        // The one being carried follows the pointer, small, even onto another screen.
+        if let Some(carried) = carried
+            && let Some((window, real, target)) = self.carried_place(&carried.window)
+        {
+            // Over a workspace it shrinks to fit on it.
+            let factor = onto
+                .and_then(|i| layout.spaces.get(i))
+                .map_or(1.0, |space| {
+                    (space.size.w * 0.6 / target.size.w.max(1.0))
+                        .min(space.size.h * 0.6 / target.size.h.max(1.0))
+                        .min(1.0)
+                });
+            let at = Area::new(
+                carried.at - carried.hold.to_f64().upscale(factor),
+                target.size.upscale(factor),
+            );
+            elements.extend(
+                self.placed(renderer, output, &window, real, at, 0.9)
+                    .into_iter()
+                    .map(Frame::Moving),
+            );
+        }
 
         // The windows, on their way between where they are and their places in the grid.
         for (window, real, target) in layout.windows.iter().rev() {
+            if carried.is_some_and(|c| c.window == *window) {
+                continue;
+            }
             let at = between(*real, *target, amount);
             elements.extend(
                 self.placed(renderer, output, window, *real, at, 1.0)
@@ -457,7 +510,7 @@ impl State {
             if Some(window) == selected.as_ref() {
                 elements.push(self.solid(
                     output,
-                    0,
+                    paint::SELECTED,
                     around(at, EDGE),
                     palette.accent_default,
                     amount,
@@ -487,11 +540,23 @@ impl State {
                         .map(Frame::Cropped),
                 );
             }
-            elements.push(self.solid(output, 2 + index, *small, palette.surface_raised, amount));
-            if index == self.workspaces.active() {
+            elements.push(self.solid(
+                output,
+                paint::SPACES + index,
+                *small,
+                palette.surface_raised,
+                amount,
+            ));
+            // The one on screen, and the one a carried window would go to.
+            let mark = match (index == self.workspaces.active(), onto == Some(index)) {
+                (_, true) => Some(paint::ONTO),
+                (true, false) => Some(paint::ACTIVE),
+                (false, false) => None,
+            };
+            if let Some(name) = mark {
                 elements.push(self.solid(
                     output,
-                    1,
+                    name,
                     around(*small, EDGE),
                     palette.accent_default,
                     amount,
@@ -499,6 +564,15 @@ impl State {
             }
         }
         Some(elements)
+    }
+
+    /// A window of the overview, wherever it is: its real place and its place there.
+    fn carried_place(&self, window: &Window) -> Option<(Window, Area, Area)> {
+        self.space
+            .outputs()
+            .filter_map(|output| self.overview_layout(output))
+            .flat_map(|layout| layout.windows)
+            .find(|(found, _, _)| found == window)
     }
 
     /// The windows of a workspace and where each is, from the bottom to the top.

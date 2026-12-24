@@ -375,7 +375,7 @@ impl State {
             let at = pointer.current_location();
             if self.overview_open() && self.surface_under(at).is_none() {
                 self.taken_button = Some(button);
-                self.overview_click(at);
+                self.overview_down(at);
                 return;
             }
         } else if self
@@ -383,6 +383,7 @@ impl State {
             .take_if(|taken| *taken == button)
             .is_some()
         {
+            self.overview_up();
             return;
         }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
