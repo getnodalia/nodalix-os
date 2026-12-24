@@ -32,7 +32,7 @@ use smithay::{
     },
 };
 
-use crate::{binds::Modifier, keyboard};
+use crate::{binds::Modifier, keyboard, toplevels, toplevels::Toplevels};
 
 pub struct State {
     pub started: Instant,
@@ -56,6 +56,7 @@ pub struct State {
     pub primary_selection_state: PrimarySelectionState,
     pub xdg_activation_state: XdgActivationState,
     pub foreign_toplevel_state: ForeignToplevelListState,
+    pub toplevels: Toplevels,
 
     pub seat: Seat<State>,
     pub cursor: CursorImageStatus,
@@ -85,6 +86,8 @@ impl State {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let foreign_toplevel_state = ForeignToplevelListState::new::<Self>(&dh);
+
+        toplevels::announce_global(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -142,6 +145,7 @@ impl State {
             primary_selection_state,
             xdg_activation_state,
             foreign_toplevel_state,
+            toplevels: Toplevels::default(),
             seat,
             cursor: CursorImageStatus::default_named(),
             modifier: Modifier::Super,

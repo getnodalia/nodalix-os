@@ -2,7 +2,7 @@
 # libwayland, libxkbcommon and EGL, which the apps do not need.
 [workspace]
 resolver = "2"
-members = ["nodalix-compositor"]
+members = ["nodalix-compositor", "nodalix-panel"]
 
 [workspace.package]
 version = "0.8.0"
@@ -16,3 +16,11 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Nodalia UI 0.4.0, the same commit the apps use (apps/Cargo.toml): bump both together.
+[patch.crates-io]
+ecolor = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+egui_glow = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+emath = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+epaint = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }

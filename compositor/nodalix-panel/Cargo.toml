@@ -1,0 +1,26 @@
+[package]
+name = "nodalix-panel"
+description = "Nodalix's top bar, drawn with Nodalia UI on the layer-shell protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Nodalia UI keeps egui's crate names; the patch in the workspace hands these Nodalia's.
+egui = "0.37"
+egui_glow = "0.37"
+glow = "0.17"
+glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
+# The Nodalia Design Language for Nodalia UI, at the commit the apps use.
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5", features = ["egui", "enterprise"] }
+raw-window-handle = "0.6"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[lints]
+workspace = true

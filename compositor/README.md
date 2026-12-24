@@ -14,17 +14,21 @@ cd compositor
 cargo run --release
 ```
 
-To open a program in it from the start:
+To start it with its top bar and a program already open:
 
 ```sh
-cargo run --release -- --spawn foot
+cargo build --release
+./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel --spawn foot
 ```
+
+The bar shows the open windows, which you can click to bring forward, and the
+date and time.
 
 Apps that only run once per session (most Nodalix apps) reopen on the outer
 desktop. Give the engine its own session bus to avoid that:
 
 ```sh
-dbus-run-session -- cargo run --release
+dbus-run-session -- ./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel
 ```
 
 It needs Rust 1.95 or newer and the development files of Wayland, xkbcommon and
@@ -55,8 +59,10 @@ drop, and the layer-shell protocol that the bar and the dock will use.
 ## What is missing
 
 Running as a real session (screen, input devices, several monitors, scaling,
-XWayland), workspaces, the overview, animations, blur, the bar, the dock, the
-launcher, notifications and the lock screen.
+XWayland), workspaces, the overview, animations, blur, the rest of the bar
+(menu and quick settings), the dock, the launcher, notifications and the lock
+screen. Any program inside can read the list of open windows; that has to be
+limited to the shell before this becomes a session.
 
 ## Check it
 

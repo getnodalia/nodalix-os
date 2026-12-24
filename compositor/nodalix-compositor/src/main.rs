@@ -9,6 +9,7 @@ mod handlers;
 mod input;
 mod keyboard;
 mod state;
+mod toplevels;
 mod windows;
 mod winit;
 
@@ -55,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.refresh_toplevels();
         if let Err(error) = state.display_handle.flush_clients() {
             tracing::warn!(%error, "could not send events to the programs");
         }
