@@ -24,6 +24,33 @@ pub enum Snap {
     Maximized,
     Left,
     Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// How close to an edge of the screen the pointer has to drag a window for it to snap.
+const EDGE: i32 = 16;
+
+/// What dragging a window to `point` asks for: the top edge maximises, the sides take a
+/// half, and their ends a quarter.
+pub fn edge(screen: Area, usable: Area, (x, y): (i32, i32)) -> Option<Snap> {
+    let left = x < screen.x + EDGE;
+    let right = x >= screen.x + screen.width - EDGE;
+    let corner = usable.height / 5;
+    let top = y < usable.y + corner;
+    let bottom = y >= usable.y + usable.height - corner;
+    match (left, right) {
+        (true, _) if top => Some(Snap::TopLeft),
+        (true, _) if bottom => Some(Snap::BottomLeft),
+        (true, _) => Some(Snap::Left),
+        (_, true) if top => Some(Snap::TopRight),
+        (_, true) if bottom => Some(Snap::BottomRight),
+        (_, true) => Some(Snap::Right),
+        // The bar is part of the top edge.
+        _ => (y < usable.y + EDGE / 2).then_some(Snap::Maximized),
+    }
 }
 
 /// The rectangle a snapped window takes inside the usable area of a screen.
@@ -35,14 +62,21 @@ pub fn snapped(usable: Area, snap: Snap) -> Area {
     let inner = (usable.width - GAP * 3).max(2);
     let left = inner / 2;
     let (x, width) = match snap {
-        Snap::Left => (usable.x + GAP, left),
+        Snap::Left | Snap::TopLeft | Snap::BottomLeft => (usable.x + GAP, left),
         _ => (usable.x + GAP * 2 + left, inner - left),
+    };
+    let tall = (usable.height - GAP * 2).max(1);
+    let upper = (usable.height - GAP * 3).max(2) / 2;
+    let (y, height) = match snap {
+        Snap::TopLeft | Snap::TopRight => (usable.y + GAP, upper),
+        Snap::BottomLeft | Snap::BottomRight => (usable.y + GAP * 2 + upper, tall - GAP - upper),
+        _ => (usable.y + GAP, tall),
     };
     Area {
         x,
-        y: usable.y + GAP,
+        y,
         width,
-        height: (usable.height - GAP * 2).max(1),
+        height,
     }
 }
 
@@ -106,6 +140,32 @@ mod tests {
         assert_eq!(right.x + right.width + GAP, SCREEN.x + SCREEN.width);
         assert_eq!(left.y, SCREEN.y + GAP);
         assert_eq!(left.height, SCREEN.height - GAP * 2);
+    }
+
+    #[test]
+    fn quarters_fill_their_half_with_the_gap() {
+        let top = snapped(SCREEN, Snap::TopRight);
+        let bottom = snapped(SCREEN, Snap::BottomRight);
+        assert_eq!(top.x, snapped(SCREEN, Snap::Right).x);
+        assert_eq!(top.y + top.height + GAP, bottom.y);
+        assert_eq!(bottom.y + bottom.height + GAP, SCREEN.y + SCREEN.height);
+    }
+
+    #[test]
+    fn dragging_to_the_edges_snaps() {
+        let screen = Area {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let at = |x, y| edge(screen, SCREEN, (x, y));
+        assert_eq!(at(0, 500), Some(Snap::Left));
+        assert_eq!(at(1919, 500), Some(Snap::Right));
+        assert_eq!(at(900, 10), Some(Snap::Maximized));
+        assert_eq!(at(3, 40), Some(Snap::TopLeft));
+        assert_eq!(at(1915, 1075), Some(Snap::BottomRight));
+        assert_eq!(at(900, 500), None);
     }
 
     #[test]

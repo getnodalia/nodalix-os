@@ -23,7 +23,7 @@ use crate::{
     grabs::Resize,
 };
 
-const TILED: [Toplevel; 4] = [
+pub const TILED: [Toplevel; 4] = [
     Toplevel::TiledLeft,
     Toplevel::TiledRight,
     Toplevel::TiledTop,
@@ -41,6 +41,12 @@ pub struct Memory {
     pub listed: Option<ForeignToplevelHandle>,
     /// When it first showed, while that is recent enough to animate.
     pub appeared: Option<Instant>,
+    /// A number of its own, in the order windows showed.
+    pub id: u64,
+    /// The mosaic has placed it.
+    pub tiled: bool,
+    /// Kept out of the mosaic by hand.
+    pub loose: bool,
 }
 
 pub fn memory<T>(window: &Window, use_it: impl FnOnce(&mut Memory) -> T) -> T {
@@ -108,7 +114,11 @@ impl State {
         let at = geometry::placement(self.usable_area(&output), size.w, size.h, self.opened);
         self.opened += 1;
         let appeared = self.animations.begin(motion::ENTER);
-        memory(window, |m| m.appeared = appeared);
+        let id = self.opened as u64;
+        memory(window, |m| {
+            m.appeared = appeared;
+            m.id = id;
+        });
         self.space.map_element(window.clone(), at, true);
         // A window may ask to be maximised or full screen before it first draws.
         let (snap, fullscreen) = memory(window, |m| (m.snap, m.fullscreen));
@@ -180,6 +190,10 @@ impl State {
             .element_location(window)
             .map(|at| Rectangle::new(at, window.geometry().size));
         memory(window, |m| {
+            // In the mosaic what it was before is already kept.
+            if std::mem::take(&mut m.tiled) {
+                return;
+            }
             if m.snap.is_none() && !m.fullscreen {
                 m.floating = now;
             }

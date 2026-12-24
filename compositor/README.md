@@ -77,6 +77,17 @@ it, or empty room to leave. Drag a window onto a workspace to send it there.
 The arrows, Return, Delete (close), Page Up, Page Down, Escape and the mouse
 wheel work too. Inside a window of another desktop only Alt+W opens it.
 
+## Snapping and automatic tiling
+
+Drag a window to a side of the screen for half of it, to the top to maximise, or
+towards an end of a side for a quarter. A tinted frame shows where it will go.
+
+Automatic tiling is Nodalix's mosaic: up to four windows share the screen, the
+rest float. Super+T turns it on and off, and it starts on if the desktop already
+had it on (`NODALIX_TILING=1` or `0` decides by hand). Drag a window to move it
+in the mosaic, resize one and its neighbours follow, and Super+Shift+Space takes
+the window in use out of it. Dialogs and windows of a fixed size stay floating.
+
 ## Animations
 
 A window that opens grows into place, a change of workspace slides and the
@@ -96,6 +107,8 @@ shows that case.
 | Alt+W, or Super alone on the real screens | Open or close the overview |
 | Alt+Return | Open a terminal (`NODALIX_TERMINAL` chooses which) |
 | Alt+Left, Alt+Right | Tile to half of the screen |
+| Alt+T | Automatic tiling on or off |
+| Alt+Shift+Space | The window in use out of the mosaic, or back in |
 | Alt+Up, Alt+Down | Maximise, restore |
 | Alt+F | Full screen |
 | Alt+Tab | Next window |
@@ -109,7 +122,7 @@ shows that case.
 
 Windows (open, move, resize, tile, maximise, full screen, close), popups,
 keyboard with your layout, pointer, clipboard and primary selection, drag and
-drop, the overview, workspaces (as many as are in use plus an empty one), and the layer-shell
+drop, snapping by dragging, automatic tiling, the overview, workspaces (as many as are in use plus an empty one), and the layer-shell
 protocol that the bar and the dock use. On the real screens also several of
 them, plugging and unplugging, changing console and tap to click. X11 programs
 when xwayland-satellite is installed. Programs can hold the mouse, as games do.

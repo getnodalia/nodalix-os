@@ -17,7 +17,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
 };
 
-use crate::{State, windows::memory};
+use crate::{State, geometry::Area, tiling::Pulled, windows::memory};
 
 /// The smallest a window can be dragged to.
 const MINIMUM: i32 = 120;
@@ -98,6 +98,12 @@ pub enum Drag {
         edges: Edges,
         size: Size<i32, Logical>,
     },
+    /// Resizing in the mosaic moves the splits, and the neighbours with them.
+    Mosaic {
+        window: Window,
+        edges: Edges,
+        start: Area,
+    },
 }
 
 pub struct DragGrab {
@@ -131,11 +137,13 @@ impl State {
         let Some(origin) = self.space.element_location(&window) else {
             return;
         };
+        let carried = window.clone();
         let grab = DragGrab {
             start_data,
             drag: Drag::Move { window, origin },
         };
         self.begin(grab, CursorIcon::Grabbing);
+        self.carried = Some(carried);
     }
 
     pub fn drag_resize(&mut self, window: Window, edges: Edges, start_data: GrabStartData<State>) {
@@ -143,6 +151,24 @@ impl State {
             return;
         };
         let size = window.geometry().size;
+        if self.mosaic.on && memory(&window, |m| m.tiled) {
+            let start = Area {
+                x: at.x,
+                y: at.y,
+                width: size.w,
+                height: size.h,
+            };
+            let grab = DragGrab {
+                start_data,
+                drag: Drag::Mosaic {
+                    window,
+                    edges,
+                    start,
+                },
+            };
+            self.begin(grab, edges.cursor());
+            return;
+        }
         memory(&window, |m| {
             m.snap = None;
             m.fullscreen = false;
@@ -211,6 +237,33 @@ impl PointerGrab<State> for DragGrab {
             Drag::Move { window, origin } => {
                 data.space
                     .map_element(window.clone(), *origin + delta, true);
+                data.preview_drop(window, event.location);
+            }
+            Drag::Mosaic {
+                window,
+                edges,
+                start,
+            } => {
+                let mut frame = *start;
+                if edges.left {
+                    frame.x += delta.x;
+                    frame.width -= delta.x;
+                } else if edges.right {
+                    frame.width += delta.x;
+                }
+                if edges.top {
+                    frame.y += delta.y;
+                    frame.height -= delta.y;
+                } else if edges.bottom {
+                    frame.height += delta.y;
+                }
+                let pulled = Pulled {
+                    left: edges.left,
+                    right: edges.right,
+                    top: edges.top,
+                    bottom: edges.bottom,
+                };
+                data.resize_in_mosaic(window, pulled, frame);
             }
             Drag::Resize {
                 window,
@@ -248,6 +301,10 @@ impl PointerGrab<State> for DragGrab {
     ) {
         handle.button(data, event);
         if handle.current_pressed().is_empty() {
+            if let Drag::Move { window, origin } = &self.drag {
+                let from = Rectangle::new(*origin, window.geometry().size);
+                data.drop_window(window, handle.current_location(), from);
+            }
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
     }
@@ -266,6 +323,8 @@ impl PointerGrab<State> for DragGrab {
                 toplevel.send_pending_configure();
             }
         }
+        data.carried = None;
+        data.preview = None;
         data.cursor = CursorImageStatus::default_named();
         data.queue_redraw();
     }

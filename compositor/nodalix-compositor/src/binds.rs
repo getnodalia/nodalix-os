@@ -21,6 +21,10 @@ pub enum Action {
     SnapLeft,
     SnapRight,
     Fullscreen,
+    /// Automatic tiling on or off.
+    Mosaic,
+    /// The window in use out of the mosaic, or back in.
+    Loose,
     CycleWindows,
     PreviousWorkspace,
     NextWorkspace,
@@ -65,6 +69,7 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
     if mods.shift {
         return match keysym {
             Keysym::e | Keysym::E => Some(Action::Quit),
+            Keysym::space => Some(Action::Loose),
             Keysym::Page_Up => Some(Action::MoveToPreviousWorkspace),
             Keysym::Page_Down => Some(Action::MoveToNextWorkspace),
             _ => None,
@@ -73,6 +78,7 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
     match keysym {
         Keysym::q | Keysym::Q => Some(Action::Close),
         Keysym::f | Keysym::F => Some(Action::Fullscreen),
+        Keysym::t | Keysym::T => Some(Action::Mosaic),
         Keysym::Return => Some(Action::Terminal),
         Keysym::space => Some(Action::Apps),
         Keysym::w | Keysym::W => Some(Action::Overview),

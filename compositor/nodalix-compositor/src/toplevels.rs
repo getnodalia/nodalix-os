@@ -121,7 +121,7 @@ fn introduce(display: &DisplayHandle, manager: &ZwlrForeignToplevelManagerV1, li
 
 impl State {
     /// Every window that has drawn, on any workspace.
-    fn open_windows(&self) -> impl Iterator<Item = &Window> {
+    pub fn open_windows(&self) -> impl Iterator<Item = &Window> {
         self.space
             .elements()
             .chain(self.workspaces.parked().map(|(window, _)| window))

@@ -11,10 +11,12 @@ mod handlers;
 mod input;
 mod keyboard;
 mod launcher;
+mod mosaic;
 mod overview;
 mod pace;
 mod render;
 mod state;
+mod tiling;
 mod toplevels;
 mod tty;
 mod windows;
@@ -96,6 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.retile();
         state.refresh_workspaces();
         state.refresh_toplevels();
         state.draw_pending();

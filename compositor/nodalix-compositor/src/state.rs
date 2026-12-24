@@ -41,9 +41,19 @@ use smithay::{
 };
 
 use crate::{
-    anim::Animations, binds::Modifier, keyboard, overview::Overview, toplevels,
-    toplevels::Toplevels, tty::Session, workspace_protocol, workspace_protocol::WorkspaceList,
-    workspaces::Parked, workspaces::Workspaces, x11::X11,
+    anim::Animations,
+    binds::Modifier,
+    keyboard,
+    mosaic::{Mosaic, Preview},
+    overview::Overview,
+    toplevels,
+    toplevels::Toplevels,
+    tty::Session,
+    workspace_protocol,
+    workspace_protocol::WorkspaceList,
+    workspaces::Parked,
+    workspaces::Workspaces,
+    x11::X11,
 };
 
 /// Where the engine draws and reads from.
@@ -104,6 +114,11 @@ pub struct State {
     pub tap: Option<Keycode>,
     /// A button whose press the overview took, so its release is taken too.
     pub taken_button: Option<u32>,
+    pub mosaic: Mosaic,
+    /// A window being dragged by the pointer.
+    pub carried: Option<Window>,
+    /// Where it would go if let go.
+    pub preview: Option<Preview>,
     /// Names of the rectangles drawn, kept so that only what changes is drawn again.
     pub paint: RefCell<Vec<Id>>,
 }
@@ -204,6 +219,9 @@ impl State {
             overview: Overview::default(),
             tap: None,
             taken_button: None,
+            mosaic: Mosaic::new(),
+            carried: None,
+            preview: None,
             paint: RefCell::default(),
         })
     }

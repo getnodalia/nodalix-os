@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nodalia_theme::{Rgba, motion};
+use nodalia_theme::{Accent, Mode, Rgba, motion};
 
 use smithay::{
     backend::renderer::{
@@ -28,11 +28,11 @@ use smithay::{
 };
 
 use crate::{
-    State,
+    State, anim,
     anim::{Animations, Look},
     launcher,
     overview::Area,
-    windows::memory,
+    windows::{memory, rectangle},
 };
 
 /// The colour behind everything, until there is a wallpaper.
@@ -52,6 +52,8 @@ pub mod paint {
     pub const SELECTED: usize = 0;
     pub const ACTIVE: usize = 1;
     pub const ONTO: usize = 2;
+    /// The first of five: where a dragged window would go.
+    pub const PREVIEW: usize = 3;
     /// The first of as many as there are workspaces.
     pub const SPACES: usize = 8;
 }
@@ -210,6 +212,38 @@ impl State {
         elements
     }
 
+    /// Where the carried window would go, drawn as a tinted frame.
+    fn preview_elements(&self, output: &Output) -> Vec<Frame> {
+        let Some(preview) = &self.preview else {
+            return Vec::new();
+        };
+        let shown = preview
+            .since
+            .and_then(|since| anim::progress(since, Instant::now(), motion::STATE))
+            .unwrap_or(1.0);
+        let accent = Mode::Dark.palette_with(Accent::Nodalix).accent_default;
+        let area = rectangle(preview.area).to_f64();
+        let (x, y) = (area.loc.x, area.loc.y);
+        let (w, h) = (area.size.w, area.size.h);
+        let line = 2.0;
+        let edges = [
+            Area::new((x, y).into(), (w, line).into()),
+            Area::new((x, y + h - line).into(), (w, line).into()),
+            Area::new((x, y + line).into(), (line, h - line * 2.0).into()),
+            Area::new(
+                (x + w - line, y + line).into(),
+                (line, h - line * 2.0).into(),
+            ),
+        ];
+        let mut elements: Vec<Frame> = edges
+            .into_iter()
+            .enumerate()
+            .map(|(i, edge)| self.solid(output, paint::PREVIEW + 1 + i, edge, accent, shown))
+            .collect();
+        elements.push(self.solid(output, paint::PREVIEW, area, accent, shown * 0.22));
+        elements
+    }
+
     /// Notes when the application view first draws, so that it can fade in.
     pub fn view_shown(&mut self, output: &Output) {
         let map = layer_map_for_output(output);
@@ -251,6 +285,10 @@ impl State {
                 .is_some_and(|bbox| bbox.overlaps(area))
             {
                 elements.extend(self.window_elements(renderer, window, output));
+                // Under the window being carried, over all the rest.
+                if self.carried.as_ref() == Some(window) {
+                    elements.extend(self.preview_elements(output));
+                }
             }
         }
         elements.extend(self.layer_elements(renderer, output, Layer::Bottom));

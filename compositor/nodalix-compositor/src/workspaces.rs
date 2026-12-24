@@ -16,6 +16,9 @@ pub type Parked = (Window, Point<i32, Logical>);
 /// its list here is empty.
 pub struct Workspaces<T> {
     list: Vec<Vec<T>>,
+    /// A name for each, which stays with it when the ones before it go.
+    keys: Vec<u64>,
+    named: u64,
     active: usize,
 }
 
@@ -23,6 +26,8 @@ impl<T> Default for Workspaces<T> {
     fn default() -> Self {
         Self {
             list: vec![Vec::new()],
+            keys: vec![0],
+            named: 0,
             active: 0,
         }
     }
@@ -31,6 +36,17 @@ impl<T> Default for Workspaces<T> {
 impl<T> Workspaces<T> {
     pub fn active(&self) -> usize {
         self.active
+    }
+
+    /// The name of the one on screen.
+    pub fn key(&self) -> u64 {
+        self.keys[self.active]
+    }
+
+    fn add(&mut self) {
+        self.named += 1;
+        self.list.push(Vec::new());
+        self.keys.push(self.named);
     }
 
     pub fn count(&self) -> usize {
@@ -87,6 +103,7 @@ impl<T> Workspaces<T> {
         while index + 1 < self.list.len() {
             if index != self.active && self.list[index].is_empty() {
                 self.list.remove(index);
+                self.keys.remove(index);
                 if index < self.active {
                     self.active -= 1;
                 }
@@ -97,13 +114,14 @@ impl<T> Workspaces<T> {
         let last = self.list.len() - 1;
         if last == self.active {
             if shown {
-                self.list.push(Vec::new());
+                self.add();
             }
         } else if !self.list[last].is_empty() {
-            self.list.push(Vec::new());
+            self.add();
         } else if !shown && self.active + 1 == last {
             // The one on screen has just emptied: it becomes the empty one at the end.
             self.list.pop();
+            self.keys.pop();
         }
     }
 }
@@ -256,6 +274,19 @@ mod tests {
         spaces.tidy(true);
         assert_eq!((spaces.active(), spaces.count()), (0, 3));
         assert_eq!(spaces.get(1), [7]);
+    }
+
+    #[test]
+    fn a_workspace_keeps_its_name_when_one_before_it_goes() {
+        let mut spaces = Workspaces::<u8>::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1]);
+        spaces.tidy(true);
+        let second = spaces.key();
+        // The first loses its window while away from it.
+        spaces.retain(|item| *item != 1);
+        spaces.tidy(true);
+        assert_eq!((spaces.active(), spaces.key()), (0, second));
     }
 
     #[test]

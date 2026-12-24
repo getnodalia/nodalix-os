@@ -171,6 +171,8 @@ impl State {
             }
             (Action::Apps, _) => self.toggle_launcher(),
             (Action::Overview, _) => self.toggle_overview(),
+            (Action::Mosaic, _) => self.toggle_mosaic(),
+            (Action::Loose, Some(window)) => self.toggle_loose(&window),
             (Action::InOverview(press), _) => self.overview_press(press),
             (Action::Console(console), _) => {
                 if let Some(Backend::Session(session)) = &mut self.backend {
