@@ -8,6 +8,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod keyboard;
+mod launcher;
 mod state;
 mod toplevels;
 mod windows;

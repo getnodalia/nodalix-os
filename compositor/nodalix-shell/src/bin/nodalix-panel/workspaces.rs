@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use smithay_client_toolkit::{
+use nodalix_shell::toolkit::{
     dispatch2::Dispatch2,
     reexports::client::{Connection, QueueHandle, backend::ObjectData, globals::GlobalList},
 };
@@ -13,7 +13,7 @@ use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_manager_v1::{self as manager, ExtWorkspaceManagerV1},
 };
 
-use crate::Panel;
+use crate::Host;
 
 pub struct ManagerData;
 
@@ -35,7 +35,7 @@ pub struct WorkspaceList {
 
 impl WorkspaceList {
     /// Asks for the workspaces. A compositor without them just leaves the bar without.
-    pub fn bind(globals: &GlobalList, queue: &QueueHandle<Panel>) -> Self {
+    pub fn bind(globals: &GlobalList, queue: &QueueHandle<Host>) -> Self {
         let manager: Result<ExtWorkspaceManagerV1, _> = globals.bind(queue, 1..=1, ManagerData);
         if let Err(error) = &manager {
             tracing::warn!(%error, "the compositor does not list its workspaces");
@@ -64,37 +64,37 @@ fn is_active(state: handle::State) -> bool {
     state.contains(handle::State::Active)
 }
 
-impl Dispatch2<ExtWorkspaceManagerV1, Panel> for ManagerData {
+impl Dispatch2<ExtWorkspaceManagerV1, Host> for ManagerData {
     fn event(
         &self,
-        panel: &mut Panel,
+        host: &mut Host,
         _: &ExtWorkspaceManagerV1,
         event: manager::Event,
         _: &Connection,
-        _: &QueueHandle<Panel>,
+        _: &QueueHandle<Host>,
     ) {
         match event {
-            manager::Event::Workspace { workspace } => panel.workspaces.list.push(Workspace {
+            manager::Event::Workspace { workspace } => host.app.workspaces.list.push(Workspace {
                 handle: workspace,
                 next: false,
                 active: false,
             }),
             manager::Event::Done => {
-                for workspace in &mut panel.workspaces.list {
+                for workspace in &mut host.app.workspaces.list {
                     workspace.active = workspace.next;
                 }
-                panel.dirty = true;
+                host.redraw();
             }
             manager::Event::Finished => {
-                panel.workspaces.manager = None;
-                panel.workspaces.list.clear();
-                panel.dirty = true;
+                host.app.workspaces.manager = None;
+                host.app.workspaces.list.clear();
+                host.redraw();
             }
             _ => {}
         }
     }
 
-    fn event_created_child(opcode: u16, queue: &QueueHandle<Panel>) -> Arc<dyn ObjectData> {
+    fn event_created_child(opcode: u16, queue: &QueueHandle<Host>) -> Arc<dyn ObjectData> {
         // The order of the events in the protocol: a group first, then a workspace.
         if opcode == 0 {
             queue.make_data::<ExtWorkspaceGroupHandleV1, _>(GroupData)
@@ -104,14 +104,14 @@ impl Dispatch2<ExtWorkspaceManagerV1, Panel> for ManagerData {
     }
 }
 
-impl Dispatch2<ExtWorkspaceGroupHandleV1, Panel> for GroupData {
+impl Dispatch2<ExtWorkspaceGroupHandleV1, Host> for GroupData {
     fn event(
         &self,
-        _: &mut Panel,
+        _: &mut Host,
         group: &ExtWorkspaceGroupHandleV1,
         event: group::Event,
         _: &Connection,
-        _: &QueueHandle<Panel>,
+        _: &QueueHandle<Host>,
     ) {
         if let group::Event::Removed = event {
             group.destroy();
@@ -119,19 +119,20 @@ impl Dispatch2<ExtWorkspaceGroupHandleV1, Panel> for GroupData {
     }
 }
 
-impl Dispatch2<ExtWorkspaceHandleV1, Panel> for HandleData {
+impl Dispatch2<ExtWorkspaceHandleV1, Host> for HandleData {
     fn event(
         &self,
-        panel: &mut Panel,
+        host: &mut Host,
         proxy: &ExtWorkspaceHandleV1,
         event: handle::Event,
         _: &Connection,
-        _: &QueueHandle<Panel>,
+        _: &QueueHandle<Host>,
     ) {
         match event {
             handle::Event::State { state } => {
                 if let Ok(state) = state.into_result()
-                    && let Some(workspace) = panel
+                    && let Some(workspace) = host
+                        .app
                         .workspaces
                         .list
                         .iter_mut()
@@ -141,7 +142,7 @@ impl Dispatch2<ExtWorkspaceHandleV1, Panel> for HandleData {
                 }
             }
             handle::Event::Removed => {
-                panel.workspaces.list.retain(|w| w.handle != *proxy);
+                host.app.workspaces.list.retain(|w| w.handle != *proxy);
                 proxy.destroy();
             }
             _ => {}

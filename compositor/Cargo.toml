@@ -2,7 +2,7 @@
 # libwayland, libxkbcommon and EGL, which the apps do not need.
 [workspace]
 resolver = "2"
-members = ["nodalix-compositor", "nodalix-panel"]
+members = ["nodalix-compositor", "nodalix-shell"]
 
 [workspace.package]
 version = "0.8.0"

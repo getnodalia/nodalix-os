@@ -119,6 +119,14 @@ impl State {
         {
             self.switch_workspace(index);
         }
+        // A window that appears or is picked puts the application view away; with no window
+        // to go to, the keyboard stays with the view.
+        if self.launcher_open() {
+            if window.is_none() {
+                return;
+            }
+            self.close_launcher();
+        }
         if let Some(window) = window {
             self.space.raise_element(window, true);
         } else {
@@ -258,8 +266,12 @@ impl State {
         self.configure(window, to, None, false);
     }
 
-    /// The full screen window on top of a screen, which hides the bar.
+    /// The full screen window on top of a screen, which hides the bar. While the application
+    /// view is open nothing does.
     pub fn fullscreen_on(&self, output: &Output) -> Option<Window> {
+        if self.launcher_open() {
+            return None;
+        }
         self.space
             .elements()
             .rev()

@@ -120,7 +120,7 @@ impl State {
                     None => tracing::warn!("no terminal found; set NODALIX_TERMINAL"),
                 }
             }
-            (Action::Apps, _) => tracing::info!("the app view is not built yet"),
+            (Action::Apps, _) => self.toggle_launcher(),
             (Action::Quit, _) => self.loop_signal.stop(),
             (Action::CycleWindows, _) => self.cycle(),
             (Action::PreviousWorkspace, _) => {
@@ -155,6 +155,8 @@ impl State {
         let output = self.space.output_under(at).next()?;
         let origin = self.space.output_geometry(output)?.loc;
         let local = at - origin.to_f64();
+        // Asked first: it looks at the layers itself, and they cannot be held twice.
+        let covered = self.fullscreen_on(output).is_some();
         let layers = layer_map_for_output(output);
         let on_layer = |layer: Layer| {
             let found = layers.layer_under(layer, local)?;
@@ -170,7 +172,7 @@ impl State {
                 .map(|(surface, offset)| (surface, (offset + place).to_f64()))
         };
         // A full screen window covers the bar.
-        if self.fullscreen_on(output).is_some() {
+        if covered {
             return on_layer(Layer::Overlay).or_else(on_window);
         }
         on_layer(Layer::Overlay)

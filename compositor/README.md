@@ -21,8 +21,14 @@ cargo build --release
 ./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel --spawn foot
 ```
 
-The bar shows the workspaces, the open windows, which you can click to bring
-forward, and the date and time.
+The bar shows the "Aplicaciones" button, the workspaces, the open windows, which
+you can click to bring forward, and the date and time.
+
+The application view (`nodalix-launcher`) opens with that button or with the
+keys below. Type to search, move with the arrows, open with Return and leave
+with Escape. It lists what is installed, with the icons of your icon theme. The
+engine looks for it next to its own program; `NODALIX_LAUNCHER` points elsewhere.
+Build the whole workspace (`cargo build --release`) so both are there.
 
 Apps that only run once per session (most Nodalix apps) reopen on the outer
 desktop. Give the engine its own session bus to avoid that:
@@ -41,6 +47,7 @@ Super key for itself.
 
 | Keys | Action |
 |------|--------|
+| Alt+Space | Open or close the application view |
 | Alt+Return | Open a terminal (`NODALIX_TERMINAL` chooses which) |
 | Alt+Left, Alt+Right | Tile to half of the screen |
 | Alt+Up, Alt+Down | Maximise, restore |
@@ -63,8 +70,7 @@ protocol that the bar and the dock use.
 
 Running as a real session (screen, input devices, several monitors, scaling,
 XWayland), the overview, animations, blur, the rest of the bar
-(menu and quick settings), the dock, the launcher, notifications and the lock
-screen. Any program inside can read the list of open windows; that has to be
+(menu and quick settings), the dock, notifications and the lock screen. Any program inside can read the list of open windows; that has to be
 limited to the shell before this becomes a session.
 
 ## Check it

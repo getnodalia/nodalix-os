@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the bar looks like: the open windows on the left, the date and time in the middle.
 
-use std::sync::Arc;
-
-use egui::{
-    Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, Sense, Stroke, Ui, pos2,
-    vec2,
-};
-use nodalia_theme::{
-    Accent, Density, Mode, Palette,
-    for_egui::{self, Appearance, color},
-};
+use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use nodalia_theme::{Palette, for_egui::color};
 
 /// The height of the bar, in logical pixels.
 pub const HEIGHT: u32 = 32;
@@ -20,6 +12,7 @@ const GAP: f32 = 4.0;
 const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
 const ACTIVE_MARK: f32 = 24.0;
+const APPS_WIDTH: f32 = 100.0;
 
 /// One open window, as the bar shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,37 +22,35 @@ pub struct Entry {
     pub active: bool,
 }
 
-/// Sets the Nodalia look and the system font on a new context.
-pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palette {
-    if let Some(font) = font {
-        let mut fonts = FontDefinitions::default();
-        fonts
-            .font_data
-            .insert("sans".into(), Arc::new(FontData::from_owned(font)));
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "sans".into());
-        ctx.set_fonts(fonts);
-    }
-    for_egui::apply(
-        ctx,
-        &Appearance {
-            mode,
-            accent: Accent::Nodalix,
-            density: Density::REGULAR,
-            reduced_motion: false,
-        },
-    );
-    mode.palette_with(Accent::Nodalix)
-}
-
 /// What the person clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
+    /// The button of the application view.
+    Apps,
     Window(u32),
     Workspace(usize),
+}
+
+/// The button that opens the application view, at the start of the bar.
+fn apps_button(ui: &Ui, palette: &Palette, font: FontId) -> bool {
+    let whole = ui.max_rect();
+    let area = Rect::from_min_size(
+        pos2(whole.left() + 8.0, whole.top() + 4.0),
+        vec2(APPS_WIDTH, 24.0),
+    );
+    let response = ui.interact(area, ui.scope_id().with("apps"), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(area, 6.0, color(palette.control_bg_hover));
+    }
+    ui.painter().text(
+        area.center(),
+        Align2::CENTER_CENTER,
+        "Aplicaciones",
+        font,
+        color(palette.text_primary),
+    );
+    response.clicked()
 }
 
 /// The marks of the workspaces: a dot each, longer for the one on screen. Returns where they
@@ -132,12 +123,17 @@ pub fn draw(
         color(palette.text_primary),
     );
 
-    let (mut left, workspace) = marks(ui, palette, whole.left() + 12.0, workspaces);
+    let apps = apps_button(ui, palette, font.clone());
+    let after = whole.left() + 8.0 + APPS_WIDTH + 12.0;
+    let (mut left, workspace) = marks(ui, palette, after, workspaces);
     if !workspaces.is_empty() {
         left += 12.0;
     }
     let width = button_width(clock_left - left - 16.0, windows.len());
     let mut clicked = workspace.map(Click::Workspace);
+    if apps {
+        clicked = Some(Click::Apps);
+    }
     for window in windows {
         let area = Rect::from_min_size(pos2(left, whole.top() + 4.0), vec2(width, 24.0));
         left += width + GAP;
@@ -173,6 +169,8 @@ pub fn draw(
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+    use nodalia_theme::{Accent, Mode};
+    use nodalix_shell::theme::install;
 
     fn frame(ctx: &egui::Context, events: Vec<Event>) -> Option<Click> {
         let palette = Mode::Dark.palette_with(Accent::Nodalix);
@@ -217,7 +215,8 @@ mod tests {
     }
 
     /// Where the windows start, after two workspace marks.
-    const FIRST_WINDOW: f32 = 12.0 + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
+    const FIRST_MARK: f32 = 8.0 + APPS_WIDTH + 12.0;
+    const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
 
     #[test]
     fn a_click_picks_the_window_under_the_pointer() {
@@ -229,8 +228,13 @@ mod tests {
     #[test]
     fn a_click_on_a_mark_picks_its_workspace() {
         // The second mark, clicked above its dot: the whole height of the bar answers.
-        let at = pos2(12.0 + ACTIVE_MARK + MARK_GAP + 4.0, 4.0);
+        let at = pos2(FIRST_MARK + ACTIVE_MARK + MARK_GAP + 4.0, 4.0);
         assert_eq!(click(at), Some(Click::Workspace(1)));
+    }
+
+    #[test]
+    fn the_first_button_opens_the_applications() {
+        assert_eq!(click(pos2(30.0, 16.0)), Some(Click::Apps));
     }
 
     #[test]

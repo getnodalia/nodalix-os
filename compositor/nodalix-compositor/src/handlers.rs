@@ -66,7 +66,7 @@ use smithay::{
     },
 };
 
-use crate::{State, geometry::Snap, grabs::Edges, state::ClientState, windows::memory};
+use crate::{State, geometry::Snap, grabs::Edges, launcher, state::ClientState, windows::memory};
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -178,6 +178,9 @@ impl State {
         drop(map);
         if changed {
             self.fit_snapped(&output);
+        }
+        if sent {
+            self.focus_exclusive(&layer);
         }
     }
 
@@ -462,6 +465,11 @@ impl WlrLayerShellHandler for State {
             .and_then(Output::from_resource)
             .or_else(|| self.space.outputs().next().cloned());
         let Some(output) = output else { return };
+        // Asking for the view while it is open closes it.
+        if namespace == launcher::NAMESPACE && self.close_launcher() {
+            surface.send_close();
+            return;
+        }
         if let Err(error) =
             layer_map_for_output(&output).map_layer(&LayerSurface::new(surface, namespace))
         {

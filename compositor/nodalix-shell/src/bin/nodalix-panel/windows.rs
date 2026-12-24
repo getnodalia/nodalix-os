@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use smithay_client_toolkit::{
+use nodalix_shell::toolkit::{
     dispatch2::Dispatch2,
     reexports::client::{
         Connection, Proxy, QueueHandle, backend::ObjectData, globals::GlobalList, protocol::wl_seat,
@@ -14,7 +14,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_manager_v1::{self as manager, ZwlrForeignToplevelManagerV1},
 };
 
-use crate::{Panel, bar::Entry};
+use crate::{Host, bar::Entry};
 
 pub struct ManagerData;
 
@@ -63,7 +63,7 @@ fn is_active(states: &[u8]) -> bool {
 
 impl Windows {
     /// Asks for the list. A compositor without it just leaves the bar without windows.
-    pub fn bind(globals: &GlobalList, queue: &QueueHandle<Panel>) -> Self {
+    pub fn bind(globals: &GlobalList, queue: &QueueHandle<Host>) -> Self {
         let manager: Result<ZwlrForeignToplevelManagerV1, _> =
             globals.bind(queue, 1..=3, ManagerData);
         if let Err(error) = manager {
@@ -97,17 +97,17 @@ impl Windows {
     }
 }
 
-impl Dispatch2<ZwlrForeignToplevelManagerV1, Panel> for ManagerData {
+impl Dispatch2<ZwlrForeignToplevelManagerV1, Host> for ManagerData {
     fn event(
         &self,
-        panel: &mut Panel,
+        host: &mut Host,
         _: &ZwlrForeignToplevelManagerV1,
         event: manager::Event,
         _: &Connection,
-        _: &QueueHandle<Panel>,
+        _: &QueueHandle<Host>,
     ) {
         if let manager::Event::Toplevel { toplevel } = event {
-            panel.windows.open.push(Open {
+            host.app.windows.open.push(Open {
                 handle: toplevel,
                 next: Told::default(),
                 shown: None,
@@ -115,27 +115,28 @@ impl Dispatch2<ZwlrForeignToplevelManagerV1, Panel> for ManagerData {
         }
     }
 
-    fn event_created_child(_opcode: u16, queue: &QueueHandle<Panel>) -> Arc<dyn ObjectData> {
+    fn event_created_child(_opcode: u16, queue: &QueueHandle<Host>) -> Arc<dyn ObjectData> {
         queue.make_data::<ZwlrForeignToplevelHandleV1, _>(HandleData)
     }
 }
 
-impl Dispatch2<ZwlrForeignToplevelHandleV1, Panel> for HandleData {
+impl Dispatch2<ZwlrForeignToplevelHandleV1, Host> for HandleData {
     fn event(
         &self,
-        panel: &mut Panel,
+        host: &mut Host,
         proxy: &ZwlrForeignToplevelHandleV1,
         event: handle::Event,
         _: &Connection,
-        _: &QueueHandle<Panel>,
+        _: &QueueHandle<Host>,
     ) {
         if let handle::Event::Closed = event {
-            panel.windows.open.retain(|open| open.handle != *proxy);
+            host.app.windows.open.retain(|open| open.handle != *proxy);
             proxy.destroy();
-            panel.dirty = true;
+            host.redraw();
             return;
         }
-        let Some(open) = panel
+        let Some(open) = host
+            .app
             .windows
             .open
             .iter_mut()
@@ -149,7 +150,7 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, Panel> for HandleData {
             handle::Event::State { state } => open.next.active = is_active(&state),
             handle::Event::Done => {
                 open.shown = Some(open.next.clone());
-                panel.dirty = true;
+                host.redraw();
             }
             _ => {}
         }

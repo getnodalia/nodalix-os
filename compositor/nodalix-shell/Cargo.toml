@@ -1,6 +1,6 @@
 [package]
-name = "nodalix-panel"
-description = "Nodalix's top bar, drawn with Nodalia UI on the layer-shell protocol."
+name = "nodalix-shell"
+description = "Nodalix's shell, drawn with Nodalia UI on the layer-shell protocol."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,8 @@ glutin = { version = "0.32", default-features = false, features = ["egl", "wayla
 # The Nodalia Design Language for Nodalia UI, at the commit the apps use.
 nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5", features = ["egui", "enterprise"] }
 raw-window-handle = "0.6"
+# Application icons are mostly SVG.
+resvg = { version = "0.51", default-features = false }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -24,7 +24,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{calloop::EventLoop, winit::window::Window as HostWindow},
     utils::{Rectangle, Transform},
-    wayland::compositor,
+    wayland::{compositor, shell::wlr_layer::Layer},
 };
 
 use crate::{State, binds::Modifier};
@@ -160,7 +160,24 @@ impl State {
                 ).into_iter().map(Frame::Cursor));
             }
             if let Some(window) = &fullscreen {
-                // Only the window: nothing else may show over or around it.
+                // Only the window, and over it only what belongs on the overlay layer.
+                let map = layer_map_for_output(output);
+                for layer in map.layers_on(Layer::Overlay).rev() {
+                    let Some(place) = map.layer_geometry(layer) else {
+                        continue;
+                    };
+                    elements.extend(
+                        layer
+                            .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                                renderer,
+                                place.loc.to_physical_precise_round(scale),
+                                scale.into(),
+                                1.0,
+                            )
+                            .into_iter()
+                            .map(Frame::Cursor),
+                    );
+                }
                 let origin = self.space.output_geometry(output).unwrap_or_default().loc;
                 let at = self.space.element_location(window).unwrap_or_default()
                     - origin
