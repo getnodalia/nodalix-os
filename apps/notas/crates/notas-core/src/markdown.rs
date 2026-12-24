@@ -1,6 +1,9 @@
 //! The little Markdown Notes draws as you write: which characters of a line are what, and what
 //! Enter does in a list.
 
+use crate::links::Target;
+use crate::{attach, table};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     /// Heading of level 1 to 3.
@@ -8,6 +11,12 @@ pub enum Style {
     Bold,
     Italic,
     Code,
+    /// The words of a link, to a note or the web.
+    Link,
+    /// `==marked like this==`.
+    Highlight,
+    /// `~~struck out~~`.
+    Strike,
     /// The signs themselves (`#`, `**`, `- [ ]`), drawn faintly.
     Mark,
     Quote,
@@ -66,6 +75,96 @@ fn delimited(chars: &[char], sign: &[char], style: Style, used: &mut [bool], out
     }
 }
 
+/// A link of a line: the characters that show it and where it goes.
+pub struct Link {
+    pub from: usize,
+    pub to: usize,
+    pub target: Target,
+}
+
+/// The links of one line. None are found inside `code`.
+pub fn links(line: &str) -> Vec<Link> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut used = vec![false; chars.len()];
+    delimited(&chars, &['`'], Style::Code, &mut used, &mut Vec::new());
+    find_links(&chars, &mut used, &mut Vec::new())
+}
+
+/// Finds `[[note]]`, `[words](address)` and bare web addresses, marking their signs.
+fn find_links(chars: &[char], used: &mut [bool], out: &mut Vec<Span>) -> Vec<Link> {
+    let mut found = Vec::new();
+    let text = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
+    let next = |from: usize, what: char| (from..chars.len()).find(|&i| chars[i] == what);
+    let web = |from: usize| {
+        let rest: String = chars[from..chars.len().min(from + 8)].iter().collect();
+        rest.starts_with("https://") || rest.starts_with("http://")
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        if used[i] {
+            i += 1;
+            continue;
+        }
+        // The characters shown as the link, where the whole of it ends, and where it goes.
+        let mut link = None;
+        if i > 0 && chars[i - 1] == '!' && chars[i] == '[' {
+            // A picture, not a link.
+        } else if chars[i..].starts_with(&['[', '[']) {
+            if let Some(end) = next(i + 2, ']') {
+                let inside = text(i + 2, end);
+                if chars.get(end + 1) == Some(&']') && !inside.contains('[') {
+                    let (name, shown) = match inside.split_once('|') {
+                        Some((name, _)) => (name.to_string(), i + 3 + name.chars().count()),
+                        None => (inside.clone(), i + 2),
+                    };
+                    if !name.trim().is_empty() && shown < end {
+                        let target = Target::Note(name.trim().to_string());
+                        link = Some((shown, end, end + 2, target));
+                    }
+                }
+            }
+        } else if chars[i] == '[' {
+            if let Some(close) = next(i + 1, ']') {
+                if close > i + 1 && chars.get(close + 1) == Some(&'(') && web(close + 2) {
+                    if let Some(end) = next(close + 2, ')') {
+                        let target = Target::Web(text(close + 2, end));
+                        link = Some((i + 1, close, end + 1, target));
+                    }
+                }
+            }
+        } else if web(i) && (i == 0 || !chars[i - 1].is_alphanumeric()) {
+            let mut end = (i..chars.len())
+                .find(|&j| chars[j].is_whitespace() || matches!(chars[j], '<' | '>' | '"'))
+                .unwrap_or(chars.len());
+            while matches!(chars[end - 1], '.' | ',' | ';' | ':' | ')' | '!' | '?') {
+                end -= 1;
+            }
+            link = Some((i, end, end, Target::Web(text(i, end))));
+        }
+        let Some((from, to, end, target)) = link else {
+            i += 1;
+            continue;
+        };
+        if i < from {
+            out.push((i, from, Style::Mark));
+        }
+        out.push((from, to, Style::Link));
+        if to < end {
+            out.push((to, end, Style::Mark));
+        }
+        for slot in used.iter_mut().take(end).skip(i) {
+            *slot = true;
+        }
+        found.push(Link {
+            from: i,
+            to: end,
+            target,
+        });
+        i = end;
+    }
+    found
+}
+
 /// What to draw on one line.
 pub fn spans(line: &str) -> Vec<Span> {
     let chars: Vec<char> = line.chars().collect();
@@ -86,8 +185,9 @@ pub fn spans(line: &str) -> Vec<Span> {
         for slot in used.iter_mut().take(end) {
             *slot = true;
         }
-        if done && end < chars.len() {
-            out.push((end, chars.len(), Style::Done));
+        // The space after the box is not struck through.
+        if done && end + 1 < chars.len() {
+            out.push((end + 1, chars.len(), Style::Done));
         }
     } else if chars.starts_with(&['>', ' ']) {
         out.push((0, 2, Style::Mark));
@@ -101,7 +201,10 @@ pub fn spans(line: &str) -> Vec<Span> {
         }
     }
     delimited(&chars, &['`'], Style::Code, &mut used, &mut out);
+    find_links(&chars, &mut used, &mut out);
     delimited(&chars, &['*', '*'], Style::Bold, &mut used, &mut out);
+    delimited(&chars, &['=', '='], Style::Highlight, &mut used, &mut out);
+    delimited(&chars, &['~', '~'], Style::Strike, &mut used, &mut out);
     delimited(&chars, &['*'], Style::Italic, &mut used, &mut out);
     delimited(&chars, &['_'], Style::Italic, &mut used, &mut out);
     out
@@ -109,10 +212,37 @@ pub fn spans(line: &str) -> Vec<Span> {
 
 /// A note as it goes to the printer: Pango markup, with the signs turned into what they mean.
 pub fn printed(text: &str) -> String {
-    text.split('\n')
-        .map(printed_line)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = Vec::new();
+    let mut next = 0;
+    for found in table::tables(text) {
+        out.extend(
+            lines[next..found.from]
+                .iter()
+                .map(|line| printed_shown(line)),
+        );
+        for line in table::plain(&found) {
+            out.push(format!("<tt>{}</tt>", escaped(&line)));
+        }
+        next = found.to;
+    }
+    out.extend(lines[next..].iter().map(|line| printed_shown(line)));
+    out.join("\n")
+}
+
+/// A line as it is printed. Pictures and drawings are not on paper yet, nor are their addresses.
+fn printed_shown(line: &str) -> String {
+    if attach::picture(line).is_some() {
+        String::new()
+    } else {
+        printed_line(line)
+    }
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn printed_line(line: &str) -> String {
@@ -176,8 +306,10 @@ fn tagged(styles: &[Style], text: &str) -> String {
             Style::Heading(2) => (r#"<span size="large" weight="bold">"#, "</span>"),
             Style::Heading(_) | Style::Bold => ("<b>", "</b>"),
             Style::Italic | Style::Quote => ("<i>", "</i>"),
+            Style::Link => ("<u>", "</u>"),
             Style::Code => ("<tt>", "</tt>"),
-            Style::Done => ("<s>", "</s>"),
+            Style::Done | Style::Strike => ("<s>", "</s>"),
+            Style::Highlight => (r##"<span background="#fff0a0">"##, "</span>"),
             Style::Mark => continue,
         };
         out = format!("{open}{out}{close}");
@@ -242,6 +374,14 @@ mod tests {
     }
 
     #[test]
+    fn highlighting_and_striking_out() {
+        let line = "a ==marked== and ~~gone~~ but a == b";
+        assert_eq!(text_of(line, Style::Highlight), ["marked"]);
+        assert_eq!(text_of(line, Style::Strike), ["gone"]);
+        assert!(printed(line).contains("<s>gone</s>"));
+    }
+
+    #[test]
     fn headings_lists_and_boxes() {
         assert_eq!(text_of("## Two", Style::Heading(2)), ["## Two"]);
         assert!(spans("#not").is_empty());
@@ -249,7 +389,7 @@ mod tests {
         assert_eq!(checkbox("- [ ] open"), Some((2, false)));
         assert_eq!(checkbox("- [y] no"), None);
         assert_eq!(checkbox("-"), None);
-        assert_eq!(text_of("- [x] done", Style::Done), [" done"]);
+        assert_eq!(text_of("- [x] done", Style::Done), ["done"]);
     }
 
     #[test]
@@ -266,6 +406,11 @@ mod tests {
         );
         // What is typed is never read as markup.
         assert_eq!(printed("a < b & c\n\n"), "a &lt; b &amp; c\n\n");
+        assert_eq!(printed("a\n![](adjuntos/b.png)\nc"), "a\n\nc");
+        assert_eq!(
+            printed("x\n| a<b |\n|---|\n| c |\ny"),
+            "x\n<tt>a&lt;b</tt>\n<tt>───</tt>\n<tt>c</tt>\ny"
+        );
     }
 
     #[test]

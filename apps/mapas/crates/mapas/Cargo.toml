@@ -1,9 +1,9 @@
 [package]
 name = "nodalix-maps"
-description = "Nodalix Maps, built with the Nodalia Design Language."
+description = "Nodalix Maps, built with Nodalia UI and the Nodalia Design Language."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.95"
 license.workspace = true
 
 [[bin]]
@@ -11,8 +11,13 @@ name = "nodalix-maps"
 path = "src/main.rs"
 
 [dependencies]
+gio.workspace = true
+glib.workspace = true
+image.workspace = true
 mapas-core.workspace = true
+nodalix-base.workspace = true
+nodalix-nui.workspace = true
 nodalix-online.workspace = true
-nodalia-gtk.workspace = true
-nodalix-ui.workspace = true
-libshumate.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
