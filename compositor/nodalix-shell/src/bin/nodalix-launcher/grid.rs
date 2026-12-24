@@ -81,8 +81,11 @@ impl Grid {
         draw: &mut Draw<'_>,
     ) -> Outcome {
         let whole = ui.max_rect();
-        ui.painter()
-            .rect_filled(whole, 0.0, color(palette.surface_window));
+        ui.painter().rect_filled(
+            whole,
+            0.0,
+            color(palette.surface_window).gamma_multiply(0.72),
+        );
         let background = ui.interact(whole, ui.scope_id().with("background"), Sense::click());
 
         let room = (whole.width() - 64.0).clamp(CELL.x, CELL.x * 8.0);

@@ -49,6 +49,8 @@ use crate::{
     toplevels,
     toplevels::Toplevels,
     tty::Session,
+    wallpaper,
+    wallpaper::Wallpaper,
     workspace_protocol,
     workspace_protocol::WorkspaceList,
     workspaces::Parked,
@@ -114,6 +116,8 @@ pub struct State {
     pub tap: Option<Keycode>,
     /// A button whose press the overview took, so its release is taken too.
     pub taken_button: Option<u32>,
+    pub wallpaper: Option<Wallpaper>,
+    pub wallpaper_source: wallpaper::Source,
     pub mosaic: Mosaic,
     /// A window being dragged by the pointer.
     pub carried: Option<Window>,
@@ -124,6 +128,17 @@ pub struct State {
 }
 
 impl State {
+    /// The pixels it takes to cover any of the screens.
+    pub fn largest_screen(&self) -> (u32, u32) {
+        self.space
+            .outputs()
+            .filter_map(smithay::output::Output::current_mode)
+            .fold((1, 1), |(w, h), mode| {
+                let side = |value: i32| u32::try_from(value).unwrap_or(1);
+                (w.max(side(mode.size.w)), h.max(side(mode.size.h)))
+            })
+    }
+
     pub fn new(
         event_loop: &mut EventLoop<'static, State>,
         display: Display<State>,
@@ -219,6 +234,8 @@ impl State {
             overview: Overview::default(),
             tap: None,
             taken_button: None,
+            wallpaper: None,
+            wallpaper_source: wallpaper::Source::default(),
             mosaic: Mosaic::new(),
             carried: None,
             preview: None,

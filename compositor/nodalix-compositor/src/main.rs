@@ -19,6 +19,7 @@ mod state;
 mod tiling;
 mod toplevels;
 mod tty;
+mod wallpaper;
 mod windows;
 mod winit;
 mod workspace_protocol;
@@ -89,6 +90,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     x11::init(&mut state, &event_loop.handle());
+    let size = state.largest_screen();
+    wallpaper::init(&mut state, &event_loop.handle(), size);
 
     tracing::info!(socket = %state.socket_name.to_string_lossy(), "window engine ready");
     for program in &spawn {

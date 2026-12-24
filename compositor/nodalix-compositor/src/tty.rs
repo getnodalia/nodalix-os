@@ -343,6 +343,7 @@ impl State {
         }
         self.lay_out(&session);
         self.backend = Some(Backend::Session(session));
+        self.wallpaper_source.resize(self.largest_screen());
         self.queue_redraw();
     }
 
@@ -627,7 +628,7 @@ impl State {
         )
         .map_err(|error| tracing::warn!(%error, "could not draw the pointer"))
         .ok()
-        .map(Frame::Pointer)
+        .map(Frame::Picture)
         .into_iter()
         .collect()
     }

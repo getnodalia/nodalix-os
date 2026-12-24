@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use nodalia_theme::{Accent, Mode, motion};
+use nodalia_theme::{Accent, Mode, Rgba, motion};
 use smithay::{
     backend::renderer::{
         element::{
@@ -540,13 +540,17 @@ impl State {
                         .map(Frame::Cropped),
                 );
             }
-            elements.push(self.solid(
-                output,
-                paint::SPACES + index,
-                *small,
-                palette.surface_raised,
-                amount,
-            ));
+            let region = Rectangle::new(small.loc - screen.loc, small.size).to_i32_round();
+            match self.small_wallpaper(renderer, output, region, amount as f32) {
+                Some(picture) => elements.push(picture),
+                None => elements.push(self.solid(
+                    output,
+                    paint::SPACES + index,
+                    *small,
+                    palette.surface_raised,
+                    amount,
+                )),
+            }
             // The one on screen, and the one a carried window would go to.
             let mark = match (index == self.workspaces.active(), onto == Some(index)) {
                 (_, true) => Some(paint::ONTO),
@@ -562,6 +566,17 @@ impl State {
                     amount,
                 ));
             }
+        }
+        // The wallpaper goes soft and dim behind it all.
+        let black = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        elements.push(self.solid(output, paint::SCRIM, screen, black, amount * 0.35));
+        if self.wallpaper.is_some() {
+            elements.push(self.blurred(renderer, output, amount as f32));
         }
         Some(elements)
     }

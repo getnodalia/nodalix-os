@@ -77,6 +77,14 @@ it, or empty room to leave. Drag a window onto a workspace to send it there.
 The arrows, Return, Delete (close), Page Up, Page Down, Escape and the mouse
 wheel work too. Inside a window of another desktop only Alt+W opens it.
 
+## Wallpaper and blur
+
+The engine draws the desktop's wallpaper (JPEG, PNG or WebP;
+`NODALIX_WALLPAPER` names another file) and makes a blurred copy of it once, off
+the main thread. The bar, the application view and the overview sit on that
+copy, so the blur costs nothing while you work. Windows are not blurred, and
+animated wallpapers do not play yet.
+
 ## Snapping and automatic tiling
 
 Drag a window to a side of the screen for half of it, to the top to maximise, or
@@ -131,7 +139,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, brightness and volume keys, animations for closing, maximising and
-tiling, blur, the rest of the bar (menu and quick settings), the dock,
+tiling, animated wallpapers, blur behind menus, the rest of the bar (menu and quick settings), the dock,
 notifications and the lock screen.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.

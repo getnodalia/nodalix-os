@@ -107,7 +107,12 @@ pub fn draw(
 ) -> Option<Click> {
     let whole = ui.max_rect();
     let painter = ui.painter().clone();
-    painter.rect_filled(whole, 0.0, color(palette.surface_panel));
+    // Lets the blurred wallpaper through, which the engine draws behind the bar.
+    painter.rect_filled(
+        whole,
+        0.0,
+        color(palette.surface_panel).gamma_multiply(0.78),
+    );
     painter.hline(
         whole.x_range(),
         whole.bottom() - 0.5,

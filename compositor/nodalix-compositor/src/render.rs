@@ -32,6 +32,7 @@ use crate::{
     anim::{Animations, Look},
     launcher,
     overview::Area,
+    wallpaper,
     windows::{memory, rectangle},
 };
 
@@ -43,7 +44,7 @@ smithay::backend::renderer::element::render_elements! {
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     Moving=RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
     Cropped=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
-    Pointer=MemoryRenderBufferRenderElement<GlesRenderer>,
+    Picture=MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
 }
 
@@ -54,8 +55,12 @@ pub mod paint {
     pub const ONTO: usize = 2;
     /// The first of five: where a dragged window would go.
     pub const PREVIEW: usize = 3;
+    /// Dims what is behind the overview.
+    pub const SCRIM: usize = 8;
+    /// Stands in for the blurred wallpaper where there is none.
+    pub const COVER: usize = 9;
     /// The first of as many as there are workspaces.
-    pub const SPACES: usize = 8;
+    pub const SPACES: usize = 10;
 }
 
 /// When an application view first had something to show.
@@ -266,9 +271,11 @@ impl State {
         // The overview keeps the bar, and shows the windows its own way.
         if let Some(overview) = self.overview_elements(renderer, output) {
             elements.extend(self.layer_elements(renderer, output, Layer::Top));
+            elements.extend(self.behind_bars(renderer, output));
             elements.extend(overview);
             elements.extend(self.layer_elements(renderer, output, Layer::Bottom));
             elements.extend(self.layer_elements(renderer, output, Layer::Background));
+            elements.extend(self.wallpaper_element(renderer, output, None, false, 1.0));
             return elements;
         }
         // Only a full screen window has nothing but the overlay layer over it.
@@ -277,6 +284,11 @@ impl State {
             return elements;
         }
         elements.extend(self.layer_elements(renderer, output, Layer::Top));
+        elements.extend(self.behind_bars(renderer, output));
+        // The application view sits on the blurred wallpaper, not on the windows.
+        if let Some(shown) = self.launcher_opacity(output) {
+            elements.push(self.blurred(renderer, output, shown));
+        }
         let area = self.space.output_geometry(output).unwrap_or_default();
         for window in self.space.elements().rev() {
             if self
@@ -293,7 +305,109 @@ impl State {
         }
         elements.extend(self.layer_elements(renderer, output, Layer::Bottom));
         elements.extend(self.layer_elements(renderer, output, Layer::Background));
+        elements.extend(self.wallpaper_element(renderer, output, None, false, 1.0));
         elements
+    }
+
+    /// The wallpaper, or its blurred copy, behind a region of a screen or behind all of it.
+    fn wallpaper_element(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        region: Option<Rectangle<i32, Logical>>,
+        soft: bool,
+        alpha: f32,
+    ) -> Option<Frame> {
+        let wallpaper = self.wallpaper.as_ref()?;
+        let picture = if soft {
+            &wallpaper.soft
+        } else {
+            &wallpaper.sharp
+        };
+        let screen = self.space.output_geometry(output)?.size;
+        let region = region.unwrap_or_else(|| Rectangle::from_size(screen));
+        let part = wallpaper::behind(wallpaper::cover(picture.size, screen), screen, region);
+        let scale = output.current_scale().fractional_scale();
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            region.loc.to_f64().to_physical(scale),
+            &picture.buffer,
+            Some(alpha),
+            Some(part),
+            Some(region.size),
+            Kind::Unspecified,
+        )
+        .ok()
+        .map(Frame::Picture)
+    }
+
+    /// The whole wallpaper, small, in a region of a screen.
+    pub fn small_wallpaper(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        region: Rectangle<i32, Logical>,
+        alpha: f32,
+    ) -> Option<Frame> {
+        let picture = &self.wallpaper.as_ref()?.sharp;
+        let screen = self.space.output_geometry(output)?.size;
+        let scale = output.current_scale().fractional_scale();
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            region.loc.to_f64().to_physical(scale),
+            &picture.buffer,
+            Some(alpha),
+            Some(wallpaper::cover(picture.size, screen)),
+            Some(region.size),
+            Kind::Unspecified,
+        )
+        .ok()
+        .map(Frame::Picture)
+    }
+
+    /// The blurred wallpaper over a whole screen, or the plain colour without one.
+    pub fn blurred(&self, renderer: &mut GlesRenderer, output: &Output, alpha: f32) -> Frame {
+        if let Some(element) = self.wallpaper_element(renderer, output, None, true, alpha) {
+            return element;
+        }
+        let area = self
+            .space
+            .output_geometry(output)
+            .unwrap_or_default()
+            .to_f64();
+        let part = |value: f32| (value * 255.0).round() as u8;
+        let [r, g, b, _] = BACKGROUND;
+        let color = Rgba {
+            r: part(r),
+            g: part(g),
+            b: part(b),
+            a: 255,
+        };
+        self.solid(output, paint::COVER, area, color, f64::from(alpha))
+    }
+
+    /// The blurred wallpaper under each bar, which lets it through.
+    fn behind_bars(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
+        let map = layer_map_for_output(output);
+        let bars: Vec<Rectangle<i32, Logical>> = map
+            .layers_on(Layer::Top)
+            .filter(|layer| matches!(layer.namespace(), "panel" | "dock"))
+            .filter_map(|layer| map.layer_geometry(layer))
+            .collect();
+        drop(map);
+        bars.into_iter()
+            .filter_map(|bar| self.wallpaper_element(renderer, output, Some(bar), true, 1.0))
+            .collect()
+    }
+
+    /// How much of the application view is showing on a screen, if it is open there.
+    fn launcher_opacity(&self, output: &Output) -> Option<f32> {
+        let map = layer_map_for_output(output);
+        let view = map
+            .layers()
+            .find(|layer| layer.namespace() == launcher::NAMESPACE)?;
+        let since = view.user_data().get::<RefCell<Appeared>>()?.borrow().0;
+        Some(Animations::view(since).opacity)
     }
 
     /// Tells the programs on a screen they may draw their next picture.
