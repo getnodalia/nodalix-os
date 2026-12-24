@@ -23,6 +23,31 @@ LIVE=os.environ.get('NODALIX_CI_LIVE')=='1'
 def user_script(source):
     return run('runuser','-u',GUEST_USER,'--','env','DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/'+GUEST_UID+'/bus','XDG_RUNTIME_DIR=/run/user/'+GUEST_UID,'NODALIX_CI_FRESH='+os.environ.get('NODALIX_CI_FRESH','0'),'XDG_CURRENT_DESKTOP=GNOME','/usr/bin/python3','-c',source)
 
+def diagnose(execute=subprocess.run,pause=time.sleep,proc=Path('/proc')):
+    """Say why the Shell stopped answering: it crashed, was stopped, or hangs. Never raises."""
+    pause(10)  # systemd-coredump needs a moment to write what it caught.
+    for command in (
+            ['journalctl','-b','--no-pager','-n','80',
+             r'--grep=org\.gnome\.Shell|gnome-shell|segfault|dumped core|[Oo]ut of memory|oom-kill'],
+            ['journalctl','-b','-k','--no-pager','-n','40'],
+            ['coredumpctl','--no-pager','list'],
+            ['coredumpctl','--no-pager','info','gnome-shell'],
+    ):
+        try:
+            result=execute(command,capture_output=True,text=True,timeout=120)
+            print('$',' '.join(command),result.stdout[-20000:]+result.stderr[-2000:],sep='\n',flush=True)
+        except Exception as error:
+            print(f'{command[0]} failed: {error}',flush=True)
+    # A Shell that is still there but silent: which threads wait, and on what.
+    for comm in proc.glob('[0-9]*/task/[0-9]*/comm'):
+        try:
+            if (comm.parents[2]/'comm').read_text().strip()!='gnome-shell':continue
+            state=(comm.parent/'stat').read_text().rsplit(')',1)[1].split()[0]
+            print('gnome-shell thread',comm.parent.name,comm.read_text().strip(),state,
+                  (comm.parent/'wchan').read_text().strip(),flush=True)
+        except OSError:
+            continue
+
 try:
     deadline=time.monotonic()+360
     qa_idle_configured=False
@@ -288,6 +313,7 @@ print('Real GNOME screenshot portal produced a PNG')
     print('NODALIX_VM_MIGRATION_PASS',flush=True)
 except Exception:
     traceback.print_exc()
+    diagnose()
     print(run('journalctl','-b','--no-pager','-n','100','_COMM=gnome-shell'))
     print(run('journalctl','-b','--no-pager','-n','90','--grep=nodalix|gnome-session|gdm'))
     print(run('journalctl','-b','--no-pager','-n','100','--user-unit=xdg-desktop-portal.service','--user-unit=xdg-desktop-portal-gnome.service'))
