@@ -1,32 +1,29 @@
 //! Nodalix Notes: Markdown files in a folder.
 
+mod app;
+mod drawing;
+mod editor;
 mod i18n;
-mod text;
-mod window;
+mod panes;
+mod pictures;
+mod tables;
+#[cfg(test)]
+mod tests;
 
-use ndl::gtk::glib;
-use nodalia_gtk as ndl;
+use std::process::ExitCode;
+
+use nodalix_nui::Spec;
 
 const APP_ID: &str = "os.nodalix.Notes";
-const STYLE: &str = include_str!("style.css");
-/// The app's own icon (`os.nodalix.Notes`) comes with the icon theme; until it does, the theme's
-/// generic text editor icon stands in.
-const ICON: &str = "accessories-text-editor";
 
-const ACCELS: &[(&str, &[&str])] = &[
-    ("win.new", &["<Control>n"]),
-    ("win.new-folder", &["<Control><Shift>n"]),
-    ("win.find", &["<Control>f"]),
-    ("win.save", &["<Control>s"]),
-    ("win.print", &["<Control>p"]),
-    ("win.pin", &["<Control>d"]),
-    ("win.bold", &["<Control>b"]),
-    ("win.italic", &["<Control>i"]),
-    ("win.checklist", &["<Control><Shift>l"]),
-    ("win.refresh", &["<Control>r", "F5"]),
-    ("window.close", &["<Control>w"]),
-];
-
-fn main() -> glib::ExitCode {
-    nodalix_ui::run(APP_ID, STYLE, ACCELS, window::Window::new)
+fn main() -> ExitCode {
+    nodalix_nui::run(
+        Spec {
+            app_id: APP_ID,
+            title: i18n::tr("Notes"),
+            size: [1040.0, 680.0],
+            min_size: [640.0, 360.0],
+        },
+        app::Notes::new,
+    )
 }

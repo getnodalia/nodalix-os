@@ -1,0 +1,10 @@
+[package]
+name = "nodalix-base"
+description = "What every native Nodalix app shares whatever it draws with: language, settings, dates and pages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+glib.workspace = true

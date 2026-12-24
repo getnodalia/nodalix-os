@@ -12,7 +12,11 @@ class NxpmPackagingTests(unittest.TestCase):
         paths = re.findall(r'exec\.path">([^<]+)<', policy)
         self.assertEqual(
             sorted(paths),
-            ["/usr/lib/nodalix-nxpm/remove-package", "/usr/lib/nodalix-nxpm/upgrade-system"],
+            [
+                "/usr/lib/nodalix-nxpm/install-package",
+                "/usr/lib/nodalix-nxpm/remove-package",
+                "/usr/lib/nodalix-nxpm/upgrade-system",
+            ],
         )
         pkgbuild = (ROOT / "packaging/nodalix-nxpm/PKGBUILD").read_text(encoding="utf-8")
         for path in paths:
@@ -21,14 +25,14 @@ class NxpmPackagingTests(unittest.TestCase):
             self.assertTrue((ROOT / "nxpm/share" / name).is_file())
 
     def test_helpers_ignore_the_user_environment(self):
-        for name in ("nxpm", "upgrade-system", "remove-package"):
+        for name in ("nxpm", "upgrade-system", "remove-package", "install-package"):
             first = (ROOT / "nxpm/share" / name).read_text(encoding="utf-8").splitlines()[0]
             self.assertEqual(first, "#!/usr/bin/python -I")
 
     def test_engine_helper_names_match_the_installed_programs(self):
         engine = (ROOT / "nxpm/src/nxpm/engine.py").read_text(encoding="utf-8")
         self.assertIn('HELPER_DIR = "/usr/lib/nodalix-nxpm"', engine)
-        for name in ("upgrade-system", "remove-package"):
+        for name in ("upgrade-system", "remove-package", "install-package"):
             self.assertIn(f'("{name}", ', engine)
 
     def test_package_is_part_of_the_release_and_the_installer(self):

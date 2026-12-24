@@ -1,6 +1,7 @@
 """Read official packages through pyalpm and apply changes only as root.
 
-Partial upgrades are refused. A system update uses libalpm's full sysupgrade.
+Partial upgrades are refused. Updates and installs run pacman with a full
+upgrade (see ``nxpm.pacman_cli``); removal stays in libalpm.
 """
 
 from __future__ import annotations
@@ -8,13 +9,29 @@ from __future__ import annotations
 import logging
 import os
 import re
+import subprocess
 from pathlib import Path
 
+from nxpm import pacman_cli
 from nxpm.errors import NxpmError
+from nxpm.grouping import relevance
 from nxpm.model import Package, parse_package_id
 
 log = logging.getLogger("nxpm.pacman")
 _RESULT_LIMIT = 80
+_DATABASES = (Path("/var/lib/pacman/local"), Path("/var/lib/pacman/sync"))
+
+
+def database_stamp() -> tuple:
+    """Changes whenever pacman installs, removes or syncs something."""
+
+    stamp = []
+    for path in _DATABASES:
+        try:
+            stamp.append(path.stat().st_mtime_ns)
+        except OSError:
+            stamp.append(0)
+    return tuple(stamp)
 
 
 def open_handle(config_path: str = "/etc/pacman.conf"):
@@ -46,14 +63,26 @@ def package_from_alpm(pkg, *, installed: bool, available: str = "", update: bool
 class PacmanBackend:
     source = "pacman"
 
-    def __init__(self, handle_factory=None, appstream_ids: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, handle_factory=None, appstream_ids: dict[str, str] | None = None, update_checker=None,
+        stamp=database_stamp,
+    ) -> None:
         self._handle_factory = handle_factory or open_handle
         self._appstream_ids = appstream_ids
         self._handle = None
+        self._update_checker = update_checker
+        self._stamp = stamp
+        self._seen = None
+        # False when the last check could only compare against old databases.
+        self.updates_are_fresh = False
 
     def handle(self):
-        if self._handle is None:
+        # A long-running service would otherwise keep showing what was installed
+        # when it started.
+        current = self._stamp()
+        if self._handle is None or current != self._seen:
             self._handle = self._handle_factory()
+            self._seen = current
         return self._handle
 
     def search(self, query: str) -> list[Package]:
@@ -81,9 +110,8 @@ class PacmanBackend:
                     found[package.id] = package
                 elif not current.installed:
                     found[package.id] = package
-                if len(found) >= _RESULT_LIMIT:
-                    return list(found.values())
-        return list(found.values())
+        # Cut after ranking: an exact match must not be lost to eighty descriptions.
+        return sorted(found.values(), key=lambda item: (-relevance(query, item), item.name))[:_RESULT_LIMIT]
 
     def list_installed(self) -> list[Package]:
         packages = []
@@ -92,6 +120,11 @@ class PacmanBackend:
         return packages
 
     def list_updates(self) -> list[Package]:
+        fresh = self._update_checker() if self._update_checker is not None else None
+        self.updates_are_fresh = fresh is not None
+        if fresh is not None:
+            return self._updates_from(fresh)
+
         import pyalpm
 
         handle = self.handle()
@@ -123,6 +156,21 @@ class PacmanBackend:
                 )
         return updates
 
+    def _updates_from(self, found: list[tuple[str, str, str]]) -> list[Package]:
+        local = self.handle().get_localdb()
+        updates = []
+        for name, installed, available in found:
+            pkg = local.get_pkg(name)
+            if pkg is None:
+                package = Package(
+                    id=f"pacman:{name}", name=name, source="pacman", version=installed,
+                    available_version=available, installed=True, update=True, icon_name=name, risk="medium",
+                )
+            else:
+                package = package_from_alpm(pkg, installed=True, available=available, update=True)
+            updates.append(self._decorate(package))
+        return updates
+
     def details(self, package_id: str) -> Package:
         source, name = parse_package_id(package_id)
         if source != "pacman":
@@ -145,24 +193,24 @@ class PacmanBackend:
         raise NxpmError("not-found", "The official repositories do not contain that package.")
 
     def upgrade_system(self, progress) -> None:
+        self._apply([], progress)
+
+    def install_packages(self, names: list[str], progress) -> None:
+        self._apply(names, progress)
+
+    def _apply(self, names: list[str], progress) -> None:
         if os.geteuid() != 0:
             raise NxpmError(
                 "authorization-required",
-                "Updating official packages needs administrator authorization.",
+                "Changing official packages needs administrator authorization.",
             )
-        handle = self.handle()
-        self._write_inventory(handle)
-        progress(0.1, "Preparing a full system update")
-        transaction = handle.init_transaction()
-        try:
-            transaction.sysupgrade(False)
-            progress(0.4, "Resolving official packages")
-            transaction.prepare()
-            progress(0.7, "Applying the system update")
-            transaction.commit()
-        finally:
-            transaction.release()
-        progress(1.0, "System update finished")
+        record_inventory()
+        pacman_cli.apply_packages(
+            names,
+            progress,
+            getattr(progress, "cancelled", None),
+            getattr(progress, "cancellable", lambda _flag: None),
+        )
 
     def remove_package(self, package_id: str, progress) -> None:
         """Remove one installed package. libalpm refuses when something still needs it."""
@@ -222,6 +270,21 @@ class PacmanBackend:
         lines = [f"{pkg.name} {pkg.version}" for pkg in handle.get_localdb().pkgcache]
         path = state_dir() / "pacman-inventory.txt"
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def record_inventory() -> None:
+    """Note what was installed before a change.
+
+    Asked to pacman, not pyalpm: a system whose Python bindings are broken must
+    still be able to update itself.
+    """
+
+    try:
+        completed = subprocess.run(["pacman", "-Q"], capture_output=True, text=True, check=False, timeout=60)
+        if completed.returncode == 0:
+            inventory_path().write_text(completed.stdout, encoding="utf-8")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("The package inventory could not be saved: %s", exc)
 
 
 def package_id_installed(handle, name: str) -> bool:

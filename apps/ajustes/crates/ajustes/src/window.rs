@@ -8,7 +8,7 @@ use nodalia_gtk::{self as ndl, gtk, gtk::prelude::*};
 use crate::i18n::tr;
 use crate::pages::{
     about, accessibility, accounts, appearance, applications, bluetooth::BluetoothPage, cloud,
-    color, datetime, displays, keyboard, localsend::LocalSendPage, multitasking,
+    color, datetime, desktop, displays, keyboard, localsend::LocalSendPage, multitasking,
     network::NetworkPage, notifications, pointing, power, printers, privacy, region, sharing,
     sound, storage, updates::UpdatesPage, users, wifi::WifiPage,
 };
@@ -133,6 +133,7 @@ pub fn present(app: &gtk::Application, page: Option<&Page>) {
         lazy!("mouse", _t => pointing::build());
         lazy!("notifications", _t => notifications::build());
         lazy!("multitasking", _t => multitasking::build());
+        lazy!("desktop", _t => desktop::build());
         lazy!("privacy", _t => privacy::build());
         lazy!("accessibility", _t => accessibility::build());
         lazy!("applications", _t => applications::build());
