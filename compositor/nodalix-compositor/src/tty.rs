@@ -281,6 +281,17 @@ impl State {
         }
     }
 
+    /// The real screens, taken out to work on them; a window inside another desktop stays.
+    fn take_session(&mut self) -> Option<Box<Session>> {
+        match self.backend.take() {
+            Some(Backend::Session(session)) => Some(session),
+            other => {
+                self.backend = other;
+                None
+            }
+        }
+    }
+
     fn resume_screens(&mut self) {
         if let Some(session) = self.session() {
             if let Err(error) = session.manager.lock().activate(false) {
@@ -302,7 +313,7 @@ impl State {
     /// Finds out what is plugged in and lays the screens out again.
     fn scan_screens(&mut self) {
         // Taken out while working, which also needs the rest of the engine.
-        let Some(Backend::Session(mut session)) = self.backend.take() else {
+        let Some(mut session) = self.take_session() else {
             return;
         };
         match session.scanner.scan_connectors(session.manager.device()) {
@@ -507,7 +518,7 @@ impl State {
 
     /// Draws the screens that have something new to show and are ready for it.
     pub fn draw_pending(&mut self) {
-        let Some(Backend::Session(mut session)) = self.backend.take() else {
+        let Some(mut session) = self.take_session() else {
             return;
         };
         if session.active {
