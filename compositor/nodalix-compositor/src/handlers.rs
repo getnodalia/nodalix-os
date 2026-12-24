@@ -129,6 +129,7 @@ impl State {
             // A window that takes its picture away is hidden until it draws again.
             (None, false) => {
                 self.space.unmap_elem(window);
+                self.workspaces.retain(|(parked, _)| parked != window);
                 self.pending.push(window.clone());
                 self.focus_topmost();
             }
@@ -279,6 +280,7 @@ impl XdgShellHandler for State {
         }
         self.pending.retain(|pending| *pending != window);
         self.space.unmap_elem(&window);
+        self.workspaces.retain(|(parked, _)| *parked != window);
         self.focus_topmost();
     }
 

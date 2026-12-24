@@ -32,7 +32,10 @@ use smithay::{
     },
 };
 
-use crate::{binds::Modifier, keyboard, toplevels, toplevels::Toplevels};
+use crate::{
+    binds::Modifier, keyboard, toplevels, toplevels::Toplevels, workspace_protocol,
+    workspace_protocol::WorkspaceList, workspaces::Parked, workspaces::Workspaces,
+};
 
 pub struct State {
     pub started: Instant,
@@ -44,6 +47,8 @@ pub struct State {
     /// Windows that exist but have not drawn yet, so they have no size to be placed by.
     pub pending: Vec<Window>,
     pub popups: PopupManager,
+    pub workspaces: Workspaces<Parked>,
+    pub workspace_list: WorkspaceList,
     pub opened: usize,
 
     pub compositor_state: CompositorState,
@@ -88,6 +93,7 @@ impl State {
         let foreign_toplevel_state = ForeignToplevelListState::new::<Self>(&dh);
 
         toplevels::announce_global(&dh);
+        workspace_protocol::announce_global(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -134,6 +140,8 @@ impl State {
             space: Space::default(),
             pending: Vec::new(),
             popups: PopupManager::default(),
+            workspaces: Workspaces::default(),
+            workspace_list: WorkspaceList::default(),
             opened: 0,
             compositor_state,
             xdg_shell_state,

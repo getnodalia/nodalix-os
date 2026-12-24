@@ -14,6 +14,10 @@ pub enum Action {
     SnapRight,
     Fullscreen,
     CycleWindows,
+    PreviousWorkspace,
+    NextWorkspace,
+    MoveToPreviousWorkspace,
+    MoveToNextWorkspace,
     Quit,
 }
 
@@ -44,7 +48,12 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
         return None;
     }
     if mods.shift {
-        return (keysym == Keysym::e || keysym == Keysym::E).then_some(Action::Quit);
+        return match keysym {
+            Keysym::e | Keysym::E => Some(Action::Quit),
+            Keysym::Page_Up => Some(Action::MoveToPreviousWorkspace),
+            Keysym::Page_Down => Some(Action::MoveToNextWorkspace),
+            _ => None,
+        };
     }
     match keysym {
         Keysym::q | Keysym::Q => Some(Action::Close),
@@ -56,6 +65,8 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
         Keysym::Left => Some(Action::SnapLeft),
         Keysym::Right => Some(Action::SnapRight),
         Keysym::Tab => Some(Action::CycleWindows),
+        Keysym::Page_Up => Some(Action::PreviousWorkspace),
+        Keysym::Page_Down => Some(Action::NextWorkspace),
         _ => None,
     }
 }
@@ -114,6 +125,22 @@ mod tests {
         assert_eq!(
             action(Modifier::Super, &mods(true, false, false), Keysym::e),
             None
+        );
+    }
+
+    #[test]
+    fn page_keys_walk_the_workspaces_and_shift_takes_the_window() {
+        assert_eq!(
+            action(
+                Modifier::Super,
+                &mods(true, false, false),
+                Keysym::Page_Down
+            ),
+            Some(Action::NextWorkspace)
+        );
+        assert_eq!(
+            action(Modifier::Super, &mods(true, false, true), Keysym::Page_Up),
+            Some(Action::MoveToPreviousWorkspace)
         );
     }
 

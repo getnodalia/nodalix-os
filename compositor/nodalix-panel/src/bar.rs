@@ -17,6 +17,9 @@ pub const HEIGHT: u32 = 32;
 
 const WINDOW_WIDTH: f32 = 180.0;
 const GAP: f32 = 4.0;
+const MARK: f32 = 8.0;
+const MARK_GAP: f32 = 8.0;
+const ACTIVE_MARK: f32 = 24.0;
 
 /// One open window, as the bar shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +55,48 @@ pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palett
     mode.palette_with(Accent::Nodalix)
 }
 
+/// What the person clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    Window(u32),
+    Workspace(usize),
+}
+
+/// The marks of the workspaces: a dot each, longer for the one on screen. Returns where they
+/// end and the one clicked.
+fn marks(ui: &Ui, palette: &Palette, left: f32, active: &[bool]) -> (f32, Option<usize>) {
+    let whole = ui.max_rect();
+    let mut left = left;
+    let mut clicked = None;
+    for (position, &on) in active.iter().enumerate() {
+        let width = if on { ACTIVE_MARK } else { MARK };
+        // The whole height answers, so a small dot is not hard to hit.
+        let area = Rect::from_min_size(
+            pos2(left, whole.top()),
+            vec2(width + MARK_GAP, whole.height()),
+        );
+        let response = ui.interact(
+            area,
+            ui.scope_id().with(("workspace", position)),
+            Sense::click(),
+        );
+        let ink = if on {
+            palette.text_primary
+        } else if response.hovered() {
+            palette.text_secondary
+        } else {
+            palette.text_tertiary
+        };
+        let mark = Rect::from_center_size(area.center(), vec2(width, MARK));
+        ui.painter().rect_filled(mark, MARK / 2.0, color(ink));
+        if response.clicked() {
+            clicked = Some(position);
+        }
+        left += width + MARK_GAP;
+    }
+    (left, clicked)
+}
+
 /// How wide each window's button is when `count` of them share `room`.
 fn button_width(room: f32, count: usize) -> f32 {
     if count == 0 {
@@ -61,8 +106,14 @@ fn button_width(room: f32, count: usize) -> f32 {
     ((room - GAP * (count - 1.0)) / count).clamp(0.0, WINDOW_WIDTH)
 }
 
-/// Draws the bar and returns the window the person clicked, if any.
-pub fn draw(ui: &mut Ui, palette: &Palette, windows: &[Entry], time: &str) -> Option<u32> {
+/// Draws the bar and returns what the person clicked, if anything.
+pub fn draw(
+    ui: &mut Ui,
+    palette: &Palette,
+    workspaces: &[bool],
+    windows: &[Entry],
+    time: &str,
+) -> Option<Click> {
     let whole = ui.max_rect();
     let painter = ui.painter().clone();
     painter.rect_filled(whole, 0.0, color(palette.surface_panel));
@@ -81,10 +132,12 @@ pub fn draw(ui: &mut Ui, palette: &Palette, windows: &[Entry], time: &str) -> Op
         color(palette.text_primary),
     );
 
-    let room = clock_left - whole.left() - 24.0;
-    let width = button_width(room, windows.len());
-    let mut clicked = None;
-    let mut left = whole.left() + 8.0;
+    let (mut left, workspace) = marks(ui, palette, whole.left() + 12.0, workspaces);
+    if !workspaces.is_empty() {
+        left += 12.0;
+    }
+    let width = button_width(clock_left - left - 16.0, windows.len());
+    let mut clicked = workspace.map(Click::Workspace);
     for window in windows {
         let area = Rect::from_min_size(pos2(left, whole.top() + 4.0), vec2(width, 24.0));
         left += width + GAP;
@@ -110,7 +163,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, windows: &[Entry], time: &str) -> Op
             ink,
         );
         if response.clicked() {
-            clicked = Some(window.id);
+            clicked = Some(Click::Window(window.id));
         }
     }
     clicked
@@ -121,7 +174,7 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
 
-    fn frame(ctx: &egui::Context, events: Vec<Event>) -> Option<u32> {
+    fn frame(ctx: &egui::Context, events: Vec<Event>) -> Option<Click> {
         let palette = Mode::Dark.palette_with(Accent::Nodalix);
         let windows = [
             Entry {
@@ -142,19 +195,16 @@ mod tests {
         };
         let mut clicked = None;
         let mut frame = ctx.run_ui(input, |ui| {
-            clicked = draw(ui, &palette, &windows, "jue 24 dic  07:05");
+            clicked = draw(ui, &palette, &[true, false], &windows, "jue 24 dic  07:05");
         });
         // Nothing uploads the textures here.
         frame.textures_delta.clear();
         clicked
     }
 
-    #[test]
-    fn a_click_picks_the_window_under_the_pointer() {
+    fn click(at: Pos2) -> Option<Click> {
         let ctx = egui::Context::default();
         install(&ctx, Mode::Dark, None);
-        // The second button starts after the first one and its gap.
-        let at = pos2(8.0 + WINDOW_WIDTH + GAP + 20.0, 16.0);
         let button = |pressed| Event::PointerButton {
             pos: at,
             button: PointerButton::Primary,
@@ -163,7 +213,24 @@ mod tests {
         };
         assert_eq!(frame(&ctx, vec![Event::PointerMoved(at)]), None);
         assert_eq!(frame(&ctx, vec![button(true)]), None);
-        assert_eq!(frame(&ctx, vec![button(false)]), Some(9));
+        frame(&ctx, vec![button(false)])
+    }
+
+    /// Where the windows start, after two workspace marks.
+    const FIRST_WINDOW: f32 = 12.0 + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
+
+    #[test]
+    fn a_click_picks_the_window_under_the_pointer() {
+        // The second button starts after the first one and its gap.
+        let at = pos2(FIRST_WINDOW + WINDOW_WIDTH + GAP + 20.0, 16.0);
+        assert_eq!(click(at), Some(Click::Window(9)));
+    }
+
+    #[test]
+    fn a_click_on_a_mark_picks_its_workspace() {
+        // The second mark, clicked above its dot: the whole height of the bar answers.
+        let at = pos2(12.0 + ACTIVE_MARK + MARK_GAP + 4.0, 4.0);
+        assert_eq!(click(at), Some(Click::Workspace(1)));
     }
 
     #[test]

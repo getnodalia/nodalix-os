@@ -123,6 +123,17 @@ impl State {
             (Action::Apps, _) => tracing::info!("the app view is not built yet"),
             (Action::Quit, _) => self.loop_signal.stop(),
             (Action::CycleWindows, _) => self.cycle(),
+            (Action::PreviousWorkspace, _) => {
+                self.switch_workspace(self.workspaces.active().saturating_sub(1));
+            }
+            (Action::NextWorkspace, _) => self.switch_workspace(self.workspaces.active() + 1),
+            (Action::MoveToPreviousWorkspace, Some(window)) => {
+                let to = self.workspaces.active().saturating_sub(1);
+                self.move_to_workspace(&window, to);
+            }
+            (Action::MoveToNextWorkspace, Some(window)) => {
+                self.move_to_workspace(&window, self.workspaces.active() + 1);
+            }
             (Action::Close, Some(window)) => self.close(&window),
             (Action::Maximize, Some(window)) => self.snap(&window, Snap::Maximized),
             (Action::SnapLeft, Some(window)) => self.snap(&window, Snap::Left),

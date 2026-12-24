@@ -12,6 +12,8 @@ mod state;
 mod toplevels;
 mod windows;
 mod winit;
+mod workspace_protocol;
+mod workspaces;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
@@ -56,6 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.refresh_workspaces();
         state.refresh_toplevels();
         if let Err(error) = state.display_handle.flush_clients() {
             tracing::warn!(%error, "could not send events to the programs");

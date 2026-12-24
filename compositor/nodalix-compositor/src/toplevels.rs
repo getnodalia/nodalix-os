@@ -120,11 +120,18 @@ fn introduce(display: &DisplayHandle, manager: &ZwlrForeignToplevelManagerV1, li
 }
 
 impl State {
+    /// Every window that has drawn, on any workspace.
+    fn open_windows(&self) -> impl Iterator<Item = &Window> {
+        self.space
+            .elements()
+            .chain(self.workspaces.parked().map(|(window, _)| window))
+    }
+
     /// Sends what has changed in the windows since the last turn of the event loop.
     pub fn refresh_toplevels(&mut self) {
-        let space = &self.space;
+        let windows: Vec<Window> = self.open_windows().cloned().collect();
         self.toplevels.listed.retain(|listed| {
-            let open = space.elements().any(|window| *window == listed.window);
+            let open = windows.contains(&listed.window);
             if !open {
                 for handle in &listed.handles {
                     handle.closed();
@@ -132,7 +139,7 @@ impl State {
             }
             open
         });
-        for window in self.space.elements() {
+        for window in &windows {
             let now = details(window);
             let known = self
                 .toplevels
@@ -218,12 +225,15 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
     ) {
         let window = &self.0;
         // The window may have closed while the request was on its way.
-        if !state.space.elements().any(|open| open == window) {
+        if !state.open_windows().any(|open| open == window) {
             return;
         }
+        let on_screen = state.space.elements().any(|open| open == window);
         match request {
             handle::Request::Activate { .. } => state.focus(Some(window)),
             handle::Request::Close => state.close(window),
+            // The rest changes where a window is, which needs it on screen.
+            _ if !on_screen => {}
             handle::Request::SetMaximized => state.snap(window, Snap::Maximized),
             handle::Request::SetFullscreen { .. } => state.set_fullscreen(window, true),
             handle::Request::UnsetFullscreen => state.set_fullscreen(window, false),

@@ -58,6 +58,7 @@ impl State {
         self.space
             .elements()
             .chain(self.pending.iter())
+            .chain(self.workspaces.parked().map(|(window, _)| window))
             .find(|window| window.wl_surface().is_some_and(|own| *own == *surface))
             .cloned()
     }
@@ -112,6 +113,12 @@ impl State {
     }
 
     pub fn focus(&mut self, window: Option<&Window>) {
+        // Focusing a window on another workspace goes there first.
+        if let Some(window) = window
+            && let Some(index) = self.workspaces.index_of(|(parked, _)| parked == window)
+        {
+            self.switch_workspace(index);
+        }
         if let Some(window) = window {
             self.space.raise_element(window, true);
         } else {

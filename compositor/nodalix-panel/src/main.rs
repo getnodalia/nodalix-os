@@ -6,6 +6,7 @@ mod bar;
 mod clock;
 mod gl;
 mod windows;
+mod workspaces;
 
 use std::{process::Command, time::Instant};
 
@@ -38,7 +39,7 @@ use smithay_client_toolkit::{
     },
 };
 
-use crate::{gl::Gl, windows::Windows};
+use crate::{bar::Click, gl::Gl, windows::Windows, workspaces::WorkspaceList};
 
 struct Panel {
     registry: RegistryState,
@@ -56,6 +57,7 @@ struct Panel {
     palette: Palette,
     spanish: bool,
     windows: Windows,
+    workspaces: WorkspaceList,
     events: Vec<Event>,
     started: Instant,
     width: u32,
@@ -101,12 +103,19 @@ impl Panel {
 
         let time = clock::label(chrono::Local::now().naive_local(), self.spanish);
         let entries = self.windows.entries();
+        let workspaces = self.workspaces.active();
         let mut clicked = None;
         let frame = self.ui.run_ui(input, |ui| {
-            clicked = bar::draw(ui, &self.palette, &entries, &time);
+            clicked = bar::draw(ui, &self.palette, &workspaces, &entries, &time);
         });
-        if let (Some(id), Some(seat)) = (clicked, self.seat.as_ref()) {
-            self.windows.activate(id, seat);
+        match clicked {
+            Some(Click::Window(id)) => {
+                if let Some(seat) = self.seat.as_ref() {
+                    self.windows.activate(id, seat);
+                }
+            }
+            Some(Click::Workspace(position)) => self.workspaces.activate(position),
+            None => {}
         }
         self.repaint_at = frame
             .viewport_output
@@ -176,6 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         palette,
         spanish: clock::spanish(|name| std::env::var(name).ok()),
         windows: Windows::bind(&globals, &handle),
+        workspaces: WorkspaceList::bind(&globals, &handle),
         events: Vec::new(),
         started: Instant::now(),
         width: 0,

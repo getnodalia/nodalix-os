@@ -21,8 +21,8 @@ cargo build --release
 ./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel --spawn foot
 ```
 
-The bar shows the open windows, which you can click to bring forward, and the
-date and time.
+The bar shows the workspaces, the open windows, which you can click to bring
+forward, and the date and time.
 
 Apps that only run once per session (most Nodalix apps) reopen on the outer
 desktop. Give the engine its own session bus to avoid that:
@@ -46,6 +46,8 @@ Super key for itself.
 | Alt+Up, Alt+Down | Maximise, restore |
 | Alt+F | Full screen |
 | Alt+Tab | Next window |
+| Alt+Page Up, Alt+Page Down | Previous, next workspace |
+| Alt+Shift+Page Up, Alt+Shift+Page Down | Take the window there |
 | Alt+Q or Alt+F4 | Close the window |
 | Alt+Shift+E | Quit the engine |
 | Alt+drag, Alt+right drag | Move, resize |
@@ -54,12 +56,13 @@ Super key for itself.
 
 Windows (open, move, resize, tile, maximise, full screen, close), popups,
 keyboard with your layout, pointer, clipboard and primary selection, drag and
-drop, and the layer-shell protocol that the bar and the dock will use.
+drop, workspaces (as many as are in use plus an empty one), and the layer-shell
+protocol that the bar and the dock use.
 
 ## What is missing
 
 Running as a real session (screen, input devices, several monitors, scaling,
-XWayland), workspaces, the overview, animations, blur, the rest of the bar
+XWayland), the overview, animations, blur, the rest of the bar
 (menu and quick settings), the dock, the launcher, notifications and the lock
 screen. Any program inside can read the list of open windows; that has to be
 limited to the shell before this becomes a session.
