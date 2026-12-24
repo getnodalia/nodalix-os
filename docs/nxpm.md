@@ -2,7 +2,7 @@
 
 NXPM (Nodalix Package Manager) vive en este repositorio, en `nxpm/`, porque es una herramienta del propio sistema. Nodalix Store (repositorio `tienda`) es un cliente que depende de su servicio D-Bus `os.nodalix.Nxpm1`.
 
-El paquete de Arch es `nodalix-nxpm`. Instala `/usr/bin/nxpm`, el servicio de D-Bus de sesión, el temporizador de comprobación (sin activar) y la política de Polkit. Las operaciones con privilegios (`upgrade-system`, `install-package` y `remove-package`) las ejecuta `pkexec` sobre programas de `/usr/lib/nodalix-nxpm/`, propiedad de root, que Polkit autoriza por ruta. `pkexec` nunca ejecuta el intérprete del usuario ni un módulo encontrado por su entorno. Fuera de una instalación del sistema, esas operaciones se rechazan.
+El paquete de Arch es `nodalix-nxpm`. Instala `/usr/bin/nxpm`, el servicio de D-Bus de sesión, el temporizador de comprobación (sin activar) y la política de Polkit. Las operaciones con privilegios (`upgrade-system`, `install-package`, `remove-package`, `install-tool` y `remove-tool`) las ejecuta `pkexec` sobre programas de `/usr/lib/nodalix-nxpm/`, propiedad de root, que Polkit autoriza por ruta. `pkexec` nunca ejecuta el intérprete del usuario ni un módulo encontrado por su entorno. Fuera de una instalación del sistema, esas operaciones se rechazan.
 
 ## Requisitos
 
@@ -17,7 +17,7 @@ La interfaz `os.nodalix.Nxpm1` ofrece:
 | `ApiVersion` | | `u` |
 | `ListSources` | | `aa{sv}` |
 | `ListInstalled` | `s` fuente, vacía para todas | `aa{sv}` |
-| `ListCatalog` | `s` fuente (hoy solo `nodalia`) | `aa{sv}` |
+| `ListCatalog` | `s` fuente (`nodalia`, `vendor`, `release` o `tool`) | `aa{sv}` |
 | `Search` | `s` texto | `aa{sv}` |
 | `GetDetails` | `s` id | `a{sv}` |
 | `ListUpdates` | | `aa{sv}` |
@@ -46,6 +46,8 @@ Los identificadores válidos son:
 - `pacman:nombre`
 - `appimage:Nombre`
 - `nodalia:brujula`
+- `vendor:claude`
+- `tool:git`
 
 Cualquier otro texto se rechaza antes de tocar el sistema.
 
@@ -109,6 +111,28 @@ La fuente `nodalia` ofrece las aplicaciones de la suite Nodalia para instalarlas
 - `nodalix-apps`: aplicaciones que Nodalix OS ya instala con `nodalix-apps` bajo `~/.local/opt/nodalix/apps` (Vinilo). NXPM lee la versión instalada de `current/version`, pregunta a GitHub por la última release y, para instalar o actualizar, ejecuta `nodalix-apps update <manager>`. Quitarlas se hace desde la biblioteca de aplicaciones.
 
 `Search` y `ListCatalog` no usan la red: muestran la última versión conocida si ya se consultó. La última release se consulta al pedir `GetDetails` o `ListUpdates` (y por tanto en `nxpm check`) y se recuerda una hora. Sin red, la comprobación de actualizaciones no da error: no ofrece nada. Las aplicaciones de Nodalia no aparecen además como AppImages sueltos.
+
+## Apps oficiales de otros fabricantes
+
+La fuente `vendor` ofrece programas que Flathub no tiene y que sus propios autores publican como paquetes Debian en un repositorio apt firmado (Claude y Claude Code de Anthropic, ChatGPT de OpenAI y Visual Studio Code de Microsoft). El catálogo es `nxpm/share/vendor-apps.json` (instalado en `/usr/share/nodalix/vendor-apps.json`; `NXPM_VENDOR_CATALOG` apunta a otro, para pruebas). Cada entrada fija la dirección del repositorio, la de la clave y la huella de la clave.
+
+NXPM lee el repositorio como lo haría apt, sin instalar nada en el sistema: comprueba la firma de `Release` (`Release.gpg`) contra la huella fijada y que no haya caducado, el índice `Packages` contra el SHA-256 firmado y el paquete contra el SHA-256 del índice. Lo desempaqueta en `~/Applications/vendor/<id>/v-<versión>/` sin ejecutar scripts de mantenedor ni conservar bits setuid, apunta `current` a esa versión y escribe la entrada de menú a partir de la del fabricante (conserva `MimeType`, para que enlaces como `claude://` sigan abriendo el programa). Nunca instala una versión anterior a la que ya hay. Quitarlo borra esa carpeta.
+
+Una entrada con `command` es un programa de terminal: en lugar de una entrada de menú recibe un lanzador con ese nombre en `~/.local/bin`, con las variables de `env` (Claude Code lleva desactivada su actualización propia, para que se actualice desde la Tienda). Si ya hay un archivo con ese nombre que NXPM no puso, no se toca y la instalación falla. El paquete añade `~/.local/bin` al `PATH` de la sesión (`/usr/lib/environment.d/60-nodalix-local-bin.conf`); hace falta volver a entrar la primera vez.
+
+Que un programa se instale así no significa que su fabricante admita este sistema: los enlaces con bibliotecas del sistema dependen de Arch. La Tienda lo dice en la ficha.
+
+## AppImage y binarios
+
+La fuente `release` ofrece aplicaciones que sus autores publican en GitHub como AppImage o como archivo comprimido (Obsidian, Telegram, Zed, Godot, Heroic y otras). El catálogo es `nxpm/share/release-apps.json` (instalado en `/usr/share/nodalix/release-apps.json`; `NXPM_RELEASE_CATALOG` apunta a otro, para pruebas). Cada entrada fija el repositorio y el nombre del archivo, con `{version}` donde lleva la versión, así que no se confunde con la compilación para otra arquitectura.
+
+NXPM descarga el archivo de la última versión estable por HTTPS y, cuando la página de la versión publica su SHA-256, exige que coincida. Ninguna de estas apps publica una firma que NXPM compruebe: se confía en el repositorio de su autor, como al descargarla a mano. Todo queda en `~/Applications` sin root y sin ejecutar nada al instalar; los archivos comprimidos se rechazan si algo en ellos apunta fuera de su carpeta. El icono del menú es el de la propia aplicación, leído del AppImage con `unsquashfs` sin arrancarlo; la Tienda lleva una copia de cada uno en `nxpm/share/app-icons/`, tomada de esos mismos paquetes (son marcas de sus autores).
+
+## Herramientas de terminal y del sistema
+
+La fuente `tool` ofrece lo que normalmente se instala escribiendo en una terminal: Git, Node, Docker, Ollama, FFmpeg y similares, desde los repositorios oficiales. El catálogo es `nxpm/share/tools.json` (instalado en `/usr/share/nodalix/tools.json`; `NXPM_TOOLS_CATALOG` apunta a otro, solo para listar). `ListCatalog("tool")` muestra cada entrada cuyos paquetes existen en los repositorios del equipo, instalada si lo están todos.
+
+Instalar y quitar se hacen como root con `pkexec` (`install-tool` y `remove-tool`). El programa privilegiado solo recibe el identificador: los nombres de paquete salen siempre del catálogo de `/usr/share/nodalix`, propiedad de root, así que quien lo llame no puede instalar otra cosa. Arch no admite actualizaciones parciales, por lo que instalar es una sola transacción `pacman -Syu --needed --noconfirm --ignore linux-nodalix`, con las mismas opciones que el actualizador de Nodalix. Una entrada con `enable` activa además esa unidad de systemd. Quitar usa `pacman -Rs`, que se niega si otro paquete lo necesita. Las herramientas no se actualizan una a una: llegan con las actualizaciones del sistema.
 
 ## Permisos Flatpak
 
