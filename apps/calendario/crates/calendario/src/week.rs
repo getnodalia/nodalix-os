@@ -1,259 +1,291 @@
 //! The day and week views: a column per day, hours down the side.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use ndl::gtk::{self, gdk, glib, prelude::*};
-use nodalia_gtk as ndl;
-
-use calendario_core::{places, OnDay, Place, SHORTEST};
+use calendario_core::{places, OnDay, SHORTEST};
+use nodalix_base::dates::{long_date, weekday_short};
+use nodalix_base::format_time;
+use nodalix_nui::theme::{focus_ring, Look};
+use nodalix_nui::ui::{
+    self, pos2, vec2, Align2, CornerRadius, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo,
+};
 use nodalix_pim::date::Date;
 use nodalix_pim::event::Occurrence;
 
-use crate::i18n::tr;
-use crate::month::{chip, Shown};
-use crate::window::Ask;
+use crate::month::{capitalised, chip, line_of, title_of, Ask, Shown};
 
 /// The height of an hour.
-const HOUR: i32 = 48;
+pub const HOUR: f32 = 48.0;
 /// The width of the hour labels.
-const SIDE: i32 = 52;
+const SIDE: f32 = 52.0;
+/// Dragged events land on quarters of an hour.
+const STEP: f32 = 15.0;
 
-fn y_of(minute: u16) -> i32 {
-    i32::from(minute) * HOUR / 60
+fn y_of(minute: u16) -> f32 {
+    f32::from(minute) * HOUR / 60.0
 }
 
-/// The view and the scroll over its hours, which the window keeps between redraws.
-pub struct Built {
-    pub widget: gtk::Widget,
-    pub scroll: gtk::ScrolledWindow,
-    /// The columns' backgrounds, redrawn as the time passes.
-    pub lines: Vec<gtk::DrawingArea>,
+/// How far a drag moves an event, in minutes: whole columns and quarters of an hour.
+fn carried(delta: ui::Vec2, column: f32) -> i64 {
+    let days = (delta.x / column).round() as i64;
+    let minutes = (delta.y / HOUR * 60.0 / STEP).round() as i64 * STEP as i64;
+    days * 1440 + minutes
 }
 
-fn columns() -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    row.set_homogeneous(true);
-    row.set_hexpand(true);
-    row
+/// The time and the place, under the title.
+fn details_of(occurrence: &Occurrence, start_minute: u16) -> String {
+    let time = format_time(start_minute);
+    if occurrence.location.is_empty() {
+        time
+    } else {
+        format!("{time} · {}", occurrence.location)
+    }
 }
 
-/// A row starting with a space as wide as the hour labels.
-fn beside_hours(row: &gtk::Box) -> gtk::Box {
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    let space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    space.set_size_request(SIDE, -1);
-    line.append(&space);
-    line.append(row);
-    line
+/// How far a dragged widget has been carried, and whether it was just let go.
+fn carry(ui: &Ui, response: &ui::Response) -> Option<(ui::Vec2, bool)> {
+    let id = response.id.with("carried from");
+    if response.dragged() {
+        let origin = ui.input(|i| i.pointer.press_origin())?;
+        ui.data_mut(|d| d.insert_temp(id, origin));
+    } else if !response.drag_stopped() {
+        return None;
+    }
+    let origin = ui.data(|d| d.get_temp::<ui::Pos2>(id))?;
+    let pointer = response.interact_pointer_pos()?;
+    Some((pointer - origin, response.drag_stopped()))
 }
 
-pub fn build(days: &[Date], shown: &Shown) -> Built {
-    let headings = columns();
-    let banners = columns();
-    let bodies = columns();
-    let mut lines = Vec::new();
-    for &day in days {
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        heading.set_halign(gtk::Align::Center);
-        let name = gtk::Label::new(Some(&nodalix_ui::dates::weekday_short(day.weekday())));
-        name.add_css_class("dim-label");
-        let number = gtk::Label::new(Some(&day.day.to_string()));
-        number.add_css_class("calendar-number");
+/// `scroll` is where to put the hours, the first time they are shown; `minute` is now.
+pub fn show(
+    ui: &mut Ui,
+    look: &Look,
+    area: Rect,
+    days: &[Date],
+    shown: &Shown,
+    scroll: Option<f32>,
+    minute: u16,
+) -> Option<Ask> {
+    let mut ask = None;
+    let column = (area.width() - SIDE) / days.len().max(1) as f32;
+    let left = |n: usize| area.left() + SIDE + column * n as f32;
+    let line = Stroke::new(1.0, look.color(look.palette.border_subtle));
+
+    // The days' names, which open the day.
+    for (n, &day) in days.iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(left(n), area.top()), vec2(column, 30.0));
+        let response = ui.interact(rect, ui.scope_id().with(("heading", n)), Sense::click());
+        let label = long_date(day.month, day.day, day.weekday());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+        let name = capitalised(&weekday_short(day.weekday()));
+        let name = line_of(ui, &name, look.medium(12.0), look.quiet(), column);
+        let wide = name.size().x + 28.0;
+        let x = rect.center().x - wide / 2.0;
+        ui.painter().galley(
+            pos2(x, rect.center().y - name.size().y / 2.0),
+            name,
+            look.quiet(),
+        );
+        let at = pos2(x + wide - 11.0, rect.center().y);
+        let mut ink = look.ink();
         if day == shown.today {
-            number.add_css_class("today");
+            ui.painter()
+                .circle_filled(at, 11.0, look.color(look.palette.accent_default));
+            ink = look.color(look.palette.text_on_accent);
         }
-        heading.append(&name);
-        heading.append(&number);
-        let button = gtk::Button::new();
-        button.set_child(Some(&heading));
-        button.add_css_class("flat");
-        let act = shown.act.clone();
-        button.connect_clicked(move |_| act(Ask::ShowDay(day)));
-        headings.append(&button);
+        ui.painter()
+            .text(at, Align2::CENTER_CENTER, day.day, look.medium(12.5), ink);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                focus_ring(look),
+                ui::StrokeKind::Inside,
+            );
+        }
+        if response.clicked() {
+            ask = Some(Ask::ShowDay(day));
+        }
+    }
 
-        let stack = gtk::Box::new(gtk::Orientation::Vertical, 1);
-        stack.set_margin_start(1);
-        stack.set_margin_end(1);
-        for occurrence in shown
+    // What lasts all day, across the top.
+    let row = look.size(18.0);
+    let mut deepest = 0;
+    for (n, &day) in days.iter().enumerate() {
+        let banners = shown
             .occurrences
             .iter()
-            .filter(|o| o.is_banner() && o.touches(day))
-        {
-            stack.append(&chip(occurrence, shown));
+            .filter(|o| o.is_banner() && o.touches(day));
+        for (at, occurrence) in banners.enumerate() {
+            let rect = Rect::from_min_size(
+                pos2(left(n) + 2.0, area.top() + 32.0 + (row + 2.0) * at as f32),
+                vec2(column - 4.0, row),
+            );
+            let id = ui.scope_id().with(("banner", n, at));
+            if chip(ui, look, rect, id, occurrence, shown.color(occurrence)).clicked() {
+                ask = Some(Ask::Open(Box::new(occurrence.clone())));
+            }
+            deepest = deepest.max(at + 1);
         }
-        banners.append(&stack);
-
-        let (column, area) = day_column(day, shown);
-        bodies.append(&column);
-        lines.push(area);
     }
 
-    let hours = gtk::Fixed::new();
-    hours.set_size_request(SIDE, 24 * HOUR);
-    for hour in 1..24u16 {
-        let label = gtk::Label::new(Some(&nodalix_ui::format_time(hour * 60)));
-        label.add_css_class("calendar-hours");
-        label.add_css_class("dim-label");
-        label.add_css_class("numeric");
-        hours.put(&label, 8.0, f64::from(y_of(hour * 60) - 9));
+    let top = area.top() + 34.0 + (row + 2.0) * deepest as f32;
+    let hours = Rect::from_min_max(pos2(area.left(), top), area.max);
+    ui.painter().hline(area.x_range(), top, line);
+    let mut child = ui.new_child(UiBuilder::new().id_salt("hours").max_rect(hours));
+    let mut scroller = ui::ScrollArea::vertical().auto_shrink(false);
+    if let Some(offset) = scroll {
+        scroller = scroller.vertical_scroll_offset(offset);
     }
-    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    body.append(&hours);
-    body.append(&bodies);
-    let scroll = gtk::ScrolledWindow::new();
-    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-    scroll.set_vexpand(true);
-    scroll.set_child(Some(&body));
-
-    let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let top = beside_hours(&headings);
-    top.add_css_class("calendar-heading");
-    view.append(&top);
-    let all_day = beside_hours(&banners);
-    all_day.add_css_class("calendar-banners");
-    view.append(&all_day);
-    view.append(&scroll);
-    Built {
-        widget: view.upcast(),
-        scroll,
-        lines,
-    }
-}
-
-struct Block {
-    widget: gtk::Widget,
-    from: u16,
-    to: u16,
-    place: Place,
-}
-
-fn day_column(day: Date, shown: &Shown) -> (gtk::Overlay, gtk::DrawingArea) {
-    let area = gtk::DrawingArea::new();
-    area.set_content_height(24 * HOUR);
-    let today = day == shown.today;
-    area.set_draw_func(move |area, cr, width, _| {
-        let color = area.color();
-        let (r, g, b) = (
-            f64::from(color.red()),
-            f64::from(color.green()),
-            f64::from(color.blue()),
-        );
-        cr.set_source_rgba(r, g, b, 0.12);
-        cr.set_line_width(1.0);
-        for hour in 0..24 {
-            let y = f64::from(y_of(hour * 60)) + 0.5;
-            cr.move_to(0.0, y);
-            cr.line_to(f64::from(width), y);
+    scroller.show(&mut child, |ui| {
+        let (body, _) = ui.allocate_exact_size(vec2(area.width(), 24.0 * HOUR), Sense::hover());
+        for hour in 0..24u16 {
+            let y = body.top() + y_of(hour * 60);
+            ui.painter()
+                .hline(body.left() + SIDE..=body.right(), y, line);
+            if hour > 0 {
+                ui.painter().text(
+                    pos2(body.left() + SIDE - 8.0, y),
+                    Align2::RIGHT_CENTER,
+                    format_time(hour * 60),
+                    look.regular(10.5),
+                    look.faint(),
+                );
+            }
         }
-        cr.move_to(0.5, 0.0);
-        cr.line_to(0.5, f64::from(24 * HOUR));
-        // Drawing that fails leaves the column blank, which is all there is to do about it.
-        let _ = cr.stroke();
-        if today {
-            if let Ok(now) = glib::DateTime::now_local() {
-                let minute = (now.hour() * 60 + now.minute()) as u16;
-                let y = f64::from(y_of(minute));
-                cr.set_source_rgb(0.88, 0.11, 0.14);
-                cr.set_line_width(2.0);
-                cr.move_to(0.0, y);
-                cr.line_to(f64::from(width), y);
-                let _ = cr.stroke();
-                cr.arc(3.0, y, 3.5, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
+        for (n, &day) in days.iter().enumerate() {
+            let x = body.left() + SIDE + column * n as f32;
+            let rect = Rect::from_min_size(pos2(x, body.top()), vec2(column, 24.0 * HOUR));
+            ui.painter().vline(x, rect.y_range(), line);
+            if let Some(found) = day_column(ui, look, rect, n, day, shown) {
+                ask = Some(found);
+            }
+            if day == shown.today {
+                let y = body.top() + y_of(minute);
+                let now = look.color(look.palette.status_danger_fg);
+                ui.painter().hline(rect.x_range(), y, Stroke::new(2.0, now));
+                ui.painter().circle_filled(pos2(x + 3.0, y), 3.5, now);
             }
         }
     });
-    let click = gtk::GestureClick::new();
-    let act = shown.act.clone();
-    click.connect_released(move |_, presses, _, y| {
-        if presses == 2 {
-            // To the half hour that was clicked.
-            let minute = ((y.max(0.0) / f64::from(HOUR) * 2.0) as u16).min(47) * 30;
-            act(Ask::New(day, Some(minute)));
-        } else {
-            act(Ask::Point(day));
-        }
-    });
-    area.add_controller(click);
-    area.update_property(&[gtk::accessible::Property::Label(
-        &nodalix_ui::dates::long_date(day.month, day.day, day.weekday()),
-    )]);
+    ask
+}
 
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&area));
+fn day_column(
+    ui: &mut Ui,
+    look: &Look,
+    rect: Rect,
+    n: usize,
+    day: Date,
+    shown: &Shown,
+) -> Option<Ask> {
+    let mut ask = None;
+    let response = ui.interact(rect, ui.scope_id().with(("column", n)), Sense::click());
+    let label = format!("{} 0–24", long_date(day.month, day.day, day.weekday()));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    if response.double_clicked() {
+        // To the half hour that was clicked.
+        if let Some(at) = response.interact_pointer_pos() {
+            let halves = ((at.y - rect.top()).max(0.0) / HOUR * 2.0) as u16;
+            ask = Some(Ask::New(day, Some(halves.min(47) * 30)));
+        }
+    } else if response.clicked() {
+        ask = Some(Ask::Select(day));
+    }
+
     let timed: Vec<&Occurrence> = shown
         .occurrences
         .iter()
         .filter(|o| !o.is_banner() && o.touches(day))
         .collect();
     let spans: Vec<(u16, u16)> = timed.iter().map(|o| o.minutes(day)).collect();
-    let blocks: Vec<Block> = timed
-        .iter()
-        .zip(places(&spans))
-        .zip(&spans)
-        .map(|((occurrence, place), &(from, to))| {
-            let widget = block(occurrence, shown, to.saturating_sub(from));
-            overlay.add_overlay(&widget);
-            Block {
-                widget: widget.upcast(),
-                from,
-                to: to.max(from + SHORTEST).min(1440),
-                place,
+    for (at, ((occurrence, place), &(from, to))) in
+        timed.iter().zip(places(&spans)).zip(&spans).enumerate()
+    {
+        let each = (rect.width() - 4.0) / place.columns.max(1) as f32;
+        let to = to.max(from + SHORTEST).min(1440);
+        let block = Rect::from_min_size(
+            pos2(
+                rect.left() + 2.0 + each * place.column as f32,
+                rect.top() + y_of(from),
+            ),
+            vec2((each - 1.0).max(8.0), y_of(to) - y_of(from) - 1.0),
+        );
+        let writable = shown.writable(occurrence);
+        let sense = if writable {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let response = ui.interact(block, ui.scope_id().with(("block", n, at)), sense);
+        let title = title_of(occurrence);
+        let spoken = format!(
+            "{} {title}",
+            details_of(occurrence, occurrence.start_minute)
+        );
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
+        if response.clicked() {
+            ask = Some(Ask::Open(Box::new((*occurrence).clone())));
+        }
+        let mut drawn = block;
+        // While it is carried, it says the time it would start at.
+        let mut at_time = occurrence.start_minute;
+        if let Some((delta, dropped)) = carry(ui, &response).filter(|_| writable) {
+            let minutes = carried(delta, rect.width());
+            at_time = (i64::from(at_time) + minutes).rem_euclid(1440) as u16;
+            drawn = block.translate(vec2(
+                (minutes + 720).div_euclid(1440) as f32 * rect.width(),
+                ((minutes + 720).rem_euclid(1440) - 720) as f32 / 60.0 * HOUR,
+            ));
+            if dropped && minutes != 0 {
+                ask = Some(Ask::Move(Box::new((*occurrence).clone()), minutes));
             }
-        })
-        .collect();
-    let blocks = Rc::new(RefCell::new(blocks));
-    overlay.connect_get_child_position(move |overlay, widget| {
-        let blocks = blocks.borrow();
-        let block = blocks.iter().find(|b| b.widget == *widget)?;
-        let width = overlay.width();
-        let columns = i32::try_from(block.place.columns).unwrap_or(1).max(1);
-        let column = i32::try_from(block.place.column).unwrap_or(0);
-        let each = (width - 4) / columns;
-        Some(gdk::Rectangle::new(
-            2 + column * each,
-            y_of(block.from),
-            each.max(8),
-            (y_of(block.to) - y_of(block.from)).max(16),
-        ))
-    });
-    (overlay, area)
+        }
+        let color = shown.color(occurrence);
+        let hover = ui
+            .ctx()
+            .animate_bool_responsive(response.id, response.hovered() || response.dragged());
+        let painter = if drawn == block {
+            ui.painter().with_clip_rect(drawn.intersect(ui.clip_rect()))
+        } else {
+            ui.ctx().layer_painter(ui::LayerId::new(
+                ui::Order::Foreground,
+                ui::Id::unique("carried event"),
+            ))
+        };
+        let round = CornerRadius::same(6);
+        painter.rect_filled(drawn, round, look.color(look.palette.surface_panel));
+        painter.rect_filled(drawn, round, color.gamma_multiply(0.24 + 0.1 * hover));
+        let bar = Rect::from_min_size(drawn.min + vec2(2.0, 3.0), vec2(3.0, drawn.height() - 6.0));
+        painter.rect_filled(bar, CornerRadius::same(2), color);
+        if response.has_focus() {
+            painter.rect_stroke(drawn, round, focus_ring(look), ui::StrokeKind::Inside);
+        }
+        let details = details_of(occurrence, at_time);
+        let width = drawn.width() - 12.0;
+        let name = line_of(ui, &title, look.medium(12.0), look.ink(), width);
+        let below = drawn.top() + 2.0 + name.size().y;
+        painter.galley(
+            pos2(drawn.left() + 9.0, drawn.top() + 2.0),
+            name,
+            look.ink(),
+        );
+        // Short blocks only have room for the title.
+        if to - from >= 45 {
+            let line = line_of(ui, &details, look.regular(11.0), look.quiet(), width);
+            painter.galley(pos2(drawn.left() + 9.0, below), line, look.quiet());
+        }
+    }
+    ask
 }
 
-fn block(occurrence: &Occurrence, shown: &Shown, minutes: u16) -> gtk::Button {
-    let title = if occurrence.summary.is_empty() {
-        tr("Untitled event").to_string()
-    } else {
-        occurrence.summary.clone()
-    };
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    text.set_valign(gtk::Align::Start);
-    let name = gtk::Label::new(Some(&title));
-    name.set_xalign(0.0);
-    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    name.set_width_chars(1);
-    text.append(&name);
-    let mut details = nodalix_ui::format_time(occurrence.start_minute);
-    if !occurrence.location.is_empty() {
-        details = format!("{details} · {}", occurrence.location);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drags_land_on_days_and_quarters() {
+        assert_eq!(carried(vec2(0.0, 2.0), 100.0), 0);
+        assert_eq!(carried(vec2(0.0, HOUR), 100.0), 60);
+        assert_eq!(carried(vec2(0.0, -HOUR / 3.0), 100.0), -15);
+        assert_eq!(carried(vec2(210.0, HOUR / 4.0), 100.0), 2 * 1440 + 15);
     }
-    // Short blocks only have room for the title.
-    if minutes >= 45 {
-        let line = gtk::Label::new(Some(&details));
-        line.set_xalign(0.0);
-        line.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        line.set_width_chars(1);
-        line.add_css_class("calendar-time");
-        text.append(&line);
-    }
-    let button = gtk::Button::new();
-    button.set_child(Some(&text));
-    button.add_css_class("calendar-block");
-    button.add_css_class(&(shown.class)(occurrence));
-    button.set_overflow(gtk::Overflow::Hidden);
-    button.set_tooltip_text(Some(&format!("{title}\n{details}")));
-    let (act, occurrence) = (shown.act.clone(), occurrence.clone());
-    button.connect_clicked(move |_| act(Ask::Open(Box::new(occurrence.clone()))));
-    button
 }

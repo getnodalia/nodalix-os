@@ -1,16 +1,9 @@
 //! The unit converter: what is typed is in one unit and the line under it shows it in another.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-
 use calculadora_core::{convert, Category, Unit, CATEGORIES};
-use ndl::gtk::{self, glib, prelude::*};
-use nodalia_gtk as ndl;
-
-use crate::i18n::tr;
 
 /// The units each category starts with, in the order of [`CATEGORIES`]: from, to.
-const START: [(u32, u32); 8] = [
+const START: [(usize, usize); 8] = [
     (3, 7),
     (2, 5),
     (0, 1),
@@ -21,188 +14,54 @@ const START: [(u32, u32); 8] = [
     (3, 7),
 ];
 
-type Changed = Rc<RefCell<Option<Box<dyn Fn()>>>>;
-
+/// What is converted into what.
+#[derive(Clone, Copy, Debug)]
 pub struct Converter {
-    header: gtk::Revealer,
-    category: gtk::DropDown,
-    swap: gtk::Button,
-    from: gtk::DropDown,
-    to: gtk::DropDown,
-    on: Cell<bool>,
-    /// Called when what it converts between changes.
-    changed: Changed,
+    pub on: bool,
+    pub category: usize,
+    pub from: usize,
+    pub to: usize,
+}
+
+impl Default for Converter {
+    fn default() -> Self {
+        let (from, to) = START[0];
+        Self {
+            on: false,
+            category: 0,
+            from,
+            to,
+        }
+    }
 }
 
 impl Converter {
-    pub fn new() -> Self {
-        let names: Vec<&str> = CATEGORIES.iter().map(|c| tr(c.name)).collect();
-        let category = gtk::DropDown::from_strings(&names);
-        category.set_halign(gtk::Align::Start);
-        category.set_hexpand(true);
-        let swap = gtk::Button::from_icon_name("object-flip-vertical-symbolic");
-        swap.set_tooltip_text(Some(tr("Swap units")));
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.append(&category);
-        row.append(&swap);
-        let header = gtk::Revealer::new();
-        header.set_child(Some(&row));
-        header.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-
-        let this = Self {
-            header,
-            category,
-            swap,
-            from: unit_picker(),
-            to: unit_picker(),
-            on: Cell::new(false),
-            changed: Rc::default(),
-        };
-        this.fill(0);
-        this.wire();
-        this
+    pub fn category(&self) -> &'static Category {
+        &CATEGORIES[self.category.min(CATEGORIES.len() - 1)]
     }
 
-    fn wire(&self) {
-        let changed = self.changed.clone();
-        let tell: Rc<dyn Fn()> = Rc::new(move || {
-            if let Some(changed) = changed.borrow().as_ref() {
-                changed();
-            }
-        });
-        for picker in [&self.from, &self.to] {
-            let tell = tell.clone();
-            picker.connect_selected_notify(move |_| tell());
+    pub fn unit(&self, at: usize) -> &'static Unit {
+        let units = self.category().units;
+        &units[at.min(units.len() - 1)]
+    }
+
+    /// Changes what is measured, at the pair of units it starts with.
+    pub fn choose(&mut self, category: usize) {
+        if category != self.category && category < CATEGORIES.len() {
+            self.category = category;
+            (self.from, self.to) = START[category];
         }
-        let (from, to) = (self.from.downgrade(), self.to.downgrade());
-        self.category.connect_selected_notify(move |category| {
-            if let (Some(from), Some(to)) = (from.upgrade(), to.upgrade()) {
-                fill(&from, &to, category.selected() as usize);
-                tell();
-            }
-        });
-        let (from, to) = (self.from.downgrade(), self.to.downgrade());
-        self.swap.connect_clicked(move |_| {
-            if let (Some(from), Some(to)) = (from.upgrade(), to.upgrade()) {
-                let (a, b) = (from.selected(), to.selected());
-                from.set_selected(b);
-                to.set_selected(a);
-            }
-        });
     }
 
-    fn fill(&self, category: usize) {
-        fill(&self.from, &self.to, category);
-    }
-
-    /// The row with the category, to put above the display.
-    pub fn header(&self) -> &gtk::Revealer {
-        &self.header
-    }
-
-    pub fn from(&self) -> &gtk::DropDown {
-        &self.from
-    }
-
-    pub fn to(&self) -> &gtk::DropDown {
-        &self.to
-    }
-
-    /// A line of the display with its unit at the end.
-    pub fn line(&self, value: &impl IsA<gtk::Widget>, unit: &gtk::DropDown) -> gtk::Box {
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        line.append(value);
-        line.append(unit);
-        line
-    }
-
-    pub fn connect_changed(&self, changed: impl Fn() + 'static) {
-        *self.changed.borrow_mut() = Some(Box::new(changed));
-    }
-
-    pub fn show(&self, on: bool) {
-        self.on.set(on);
-        self.header.set_reveal_child(on);
-        self.from.set_visible(on);
-        self.to.set_visible(on);
-    }
-
-    pub fn on(&self) -> bool {
-        self.on.get()
+    pub fn swap(&mut self) {
+        std::mem::swap(&mut self.from, &mut self.to);
     }
 
     /// `value` converted, when the converter is on.
     pub fn convert(&self, value: f64) -> Option<f64> {
-        if !self.on() {
-            return None;
-        }
-        let category = category(self.category.selected() as usize)?;
-        let from = category.units.get(self.from.selected() as usize)?;
-        let to = category.units.get(self.to.selected() as usize)?;
-        Some(convert(value, from, to))
+        self.on
+            .then(|| convert(value, self.unit(self.from), self.unit(self.to)))
     }
-}
-
-fn category(at: usize) -> Option<&'static Category> {
-    CATEGORIES.get(at)
-}
-
-fn unit_by_symbol(symbol: &str) -> Option<&'static Unit> {
-    CATEGORIES
-        .iter()
-        .flat_map(|c| c.units)
-        .find(|u| u.symbol == symbol)
-}
-
-/// Puts a category's units in both pickers, at the pair it starts with.
-fn fill(from: &gtk::DropDown, to: &gtk::DropDown, at: usize) {
-    let Some(category) = category(at) else {
-        return;
-    };
-    let symbols: Vec<&str> = category.units.iter().map(|u| u.symbol).collect();
-    let (a, b) = START.get(at).copied().unwrap_or((0, 1));
-    for (picker, selected) in [(from, a), (to, b)] {
-        picker.set_model(Some(&gtk::StringList::new(&symbols)));
-        picker.set_selected(selected);
-    }
-}
-
-/// A list of units: the symbol when closed, the name with it when open.
-fn unit_picker() -> gtk::DropDown {
-    let picker = gtk::DropDown::from_strings(&[]);
-    let button = gtk::SignalListItemFactory::new();
-    let names = gtk::SignalListItemFactory::new();
-    for (factory, named) in [(&button, false), (&names, true)] {
-        factory.connect_setup(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-                let label = gtk::Label::new(None);
-                label.set_xalign(0.0);
-                item.set_child(Some(&label));
-            }
-        });
-        factory.connect_bind(move |_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            let (Some(symbol), Some(label)) = (
-                item.item().and_downcast::<gtk::StringObject>(),
-                item.child().and_downcast::<gtk::Label>(),
-            ) else {
-                return;
-            };
-            let symbol: glib::GString = symbol.string();
-            match unit_by_symbol(&symbol).filter(|_| named) {
-                Some(unit) => label.set_text(&format!("{} ({symbol})", tr(unit.name))),
-                None => label.set_text(&symbol),
-            }
-        });
-    }
-    picker.set_factory(Some(&button));
-    picker.set_list_factory(Some(&names));
-    picker.set_valign(gtk::Align::Center);
-    picker.set_visible(false);
-    picker.add_css_class("calc-unit");
-    picker
 }
 
 #[cfg(test)]
@@ -214,8 +73,8 @@ mod tests {
         assert_eq!(START.len(), CATEGORIES.len());
         for (category, (from, to)) in CATEGORIES.iter().zip(START) {
             assert!(from != to, "{}", category.name);
-            assert!((from as usize) < category.units.len(), "{}", category.name);
-            assert!((to as usize) < category.units.len(), "{}", category.name);
+            assert!(from < category.units.len(), "{}", category.name);
+            assert!(to < category.units.len(), "{}", category.name);
         }
     }
 
@@ -224,7 +83,7 @@ mod tests {
         let names = CATEGORIES
             .iter()
             .flat_map(|c| std::iter::once(c.name).chain(c.units.iter().map(|u| u.name)));
-        let missing = nodalix_ui::lacking(names, crate::i18n::ES);
+        let missing = nodalix_base::lacking(names, crate::i18n::ES);
         assert!(missing.is_empty(), "no Spanish for {missing:?}");
     }
 }

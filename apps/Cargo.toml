@@ -11,6 +11,13 @@ rust-version = "1.85"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+ropey = "1.6"
+# The terminal emulation of Alacritty, without its window: grid, escape sequences and PTY.
+alacritty_terminal = "0.26"
+unicode-width = "0.2"
+# Sublime Text grammars and themes, with a pure Rust regex engine.
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 # Fixed to an exact commit. When NDL changes, bump it here, for every app at once.
 nodalia-gtk = { git = "https://github.com/getnodalia/nodalia-design", rev = "376ca8c42c1269e109f9f84665a9ac81d90068a1" }
 archivador-core = { path = "archivador/crates/archivador-core" }
@@ -20,12 +27,13 @@ vista-core = { path = "vista/crates/vista-core" }
 calculadora-core = { path = "calculadora/crates/calculadora-core" }
 capturas-core = { path = "capturas/crates/capturas-core" }
 editor-core = { path = "editor/crates/editor-core" }
-sourceview5 = "0.11"
 pangocairo = "0.22"
 poppler-rs = { version = "0.26", features = ["v0_82"] }
 lopdf = { version = "0.48", default-features = false }
-vte4 = { version = "0.10", features = ["v0_70"] }
 nodalix-ui = { path = "crates/nodalix-ui" }
+nodalix-base = { path = "crates/nodalix-base" }
+nodalix-code = { path = "crates/nodalix-code" }
+nodalix-nui = { path = "crates/nodalix-nui" }
 nodalix-pim = { path = "crates/nodalix-pim" }
 nodalix-online = { path = "crates/nodalix-online" }
 calendario-core = { path = "calendario/crates/calendario-core" }
@@ -33,5 +41,36 @@ recordatorios-core = { path = "recordatorios/crates/recordatorios-core" }
 notas-core = { path = "notas/crates/notas-core" }
 tiempo-core = { path = "tiempo/crates/tiempo-core" }
 mapas-core = { path = "mapas/crates/mapas-core" }
+# Nodalia UI, the framework of the Nodalia suite: its engine keeps egui's crate names, so the
+# apps ask for egui 0.37 and the patch below hands them Nodalia's.
+egui = "0.37"
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+egui_system_font_provider = "0.37"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Drives a window in tests, without a display. From the same commit as the patch below.
+egui_kittest = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+# The Nodalia Design Language for Nodalia UI. This is the newest commit of its egui 0.37 line.
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5", features = ["egui", "enterprise"] }
+gio = "0.22"
+glib = "0.22"
+pango = "0.22"
+gdk-pixbuf = "0.22"
+# Video and sound for Preview: playbin, with the frames handed to the window.
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+cairo-rs = { version = "0.22", features = ["pdf"] }
 soup3 = "0.9"
-libshumate = { version = "0.8", features = ["v1_4"] }
+
+# Nodalia UI 0.4.0. Every egui-family crate and winit come from the same commit of one release.
+[patch.crates-io]
+ecolor = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+eframe = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+egui-winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+egui_glow = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+egui_system_font_provider = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+emath = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+epaint = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+epaint_default_fonts = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
