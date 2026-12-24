@@ -20,6 +20,8 @@ use smithay::{
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
+        pointer_constraints::PointerConstraintsState,
+        relative_pointer::RelativePointerManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::{
             wlr_layer::WlrLayerShellState,
@@ -105,6 +107,9 @@ impl State {
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         OutputManagerState::new_with_xdg_output::<Self>(&dh);
         ViewporterState::new::<Self>(&dh);
+        // What games need to take hold of the mouse.
+        PointerConstraintsState::new::<Self>(&dh);
+        RelativePointerManagerState::new::<Self>(&dh);
         FractionalScaleManagerState::new::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);

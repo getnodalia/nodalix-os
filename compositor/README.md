@@ -96,11 +96,11 @@ keyboard with your layout, pointer, clipboard and primary selection, drag and
 drop, workspaces (as many as are in use plus an empty one), and the layer-shell
 protocol that the bar and the dock use. On the real screens also several of
 them, plugging and unplugging, changing console and tap to click. X11 programs
-when xwayland-satellite is installed.
+when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 ## What is missing
 
-Games cannot yet capture the mouse. A second graphics card, settings for the screens (place, size, refresh rate),
+A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, brightness and volume keys, the overview, animations, blur, the rest of
 the bar (menu and quick settings), the dock, notifications and the lock screen.
 Any program inside can read the list of open windows; that has to be limited to

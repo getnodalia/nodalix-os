@@ -17,7 +17,7 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
-        pointer::{CursorImageStatus, Focus, GrabStartData},
+        pointer::{CursorImageStatus, Focus, GrabStartData, PointerHandle},
     },
     output::Output,
     reexports::{
@@ -40,7 +40,7 @@ use smithay::{
         foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
-        pointer_constraints::PointerConstraintsHandler,
+        pointer_constraints::{PointerConstraintsHandler, with_pointer_constraint},
         selection::{
             SelectionHandler,
             data_device::{
@@ -516,7 +516,18 @@ impl SeatHandler for State {
     }
 }
 
-impl PointerConstraintsHandler for State {}
+impl PointerConstraintsHandler for State {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        // At once if the pointer is already there, otherwise when it arrives.
+        if pointer.current_focus().as_ref() == Some(surface) {
+            with_pointer_constraint(surface, pointer, |constraint| {
+                if let Some(constraint) = constraint {
+                    constraint.activate();
+                }
+            });
+        }
+    }
+}
 
 impl SelectionHandler for State {
     type SelectionUserData = ();

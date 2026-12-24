@@ -10,11 +10,15 @@ use smithay::{
     desktop::{WindowSurfaceType, layer_map_for_output},
     input::{
         keyboard::FilterResult,
-        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent, RelativeMotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, SERIAL_COUNTER},
-    wayland::shell::wlr_layer::{KeyboardInteractivity, Layer},
+    wayland::{
+        compositor::RegionAttributes,
+        pointer_constraints::{PointerConstraint, with_pointer_constraint},
+        shell::wlr_layer::{KeyboardInteractivity, Layer},
+    },
 };
 
 use crate::{
@@ -45,6 +49,13 @@ fn installed(program: &str) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
+/// What a program asked of the pointer.
+enum Held {
+    Free,
+    Still,
+    Within(Option<RegionAttributes>),
+}
+
 impl State {
     pub fn handle_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         match event {
@@ -62,18 +73,7 @@ impl State {
                 self.move_pointer(at, event.time());
             }
             // A mouse on the real screens says how far it moved, not where it is.
-            InputEvent::PointerMotion { event } => {
-                let Some(pointer) = self.seat.get_pointer() else {
-                    return;
-                };
-                let screens: Vec<_> = self
-                    .space
-                    .outputs()
-                    .filter_map(|o| self.space.output_geometry(o))
-                    .collect();
-                let to = pointer.current_location() + event.delta();
-                self.move_pointer(geometry::clamp(to, &screens), event.time());
-            }
+            InputEvent::PointerMotion { event } => self.travel::<B>(&event),
             InputEvent::PointerButton { event } => {
                 self.button(event.button_code(), event.state(), event.time());
             }
@@ -204,6 +204,92 @@ impl State {
             .or_else(|| on_layer(Layer::Background))
     }
 
+    /// Moves the pointer as far as the mouse did, unless a program holds it.
+    fn travel<B: InputBackend>(&mut self, event: &B::PointerMotionEvent) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let at = pointer.current_location();
+        let under = self.surface_under(at);
+        let mut held = Held::Free;
+        if let Some((surface, origin)) = &under {
+            with_pointer_constraint(surface, &pointer, |constraint| {
+                let Some(constraint) = constraint else {
+                    return;
+                };
+                let here = (at - *origin).to_i32_round();
+                if !constraint.is_active()
+                    || !constraint.region().is_none_or(|area| area.contains(here))
+                {
+                    return;
+                }
+                held = match &*constraint {
+                    PointerConstraint::Locked(_) => Held::Still,
+                    PointerConstraint::Confined(confined) => {
+                        Held::Within(confined.region().cloned())
+                    }
+                };
+            });
+        }
+        // Games read the mouse's own movement, even with the pointer still.
+        pointer.relative_motion(
+            self,
+            under.clone(),
+            &RelativeMotionEvent {
+                delta: event.delta(),
+                delta_unaccel: event.delta_unaccel(),
+                time: event.time(),
+            },
+        );
+        let screens: Vec<_> = self
+            .space
+            .outputs()
+            .filter_map(|o| self.space.output_geometry(o))
+            .collect();
+        let wanted = geometry::clamp(at + event.delta(), &screens);
+        let to = match (held, under) {
+            (Held::Free, _) => Some(wanted),
+            (Held::Still, _) | (Held::Within(_), None) => None,
+            // Kept inside: along an edge it still slides.
+            (Held::Within(area), Some((surface, origin))) => {
+                [wanted, (wanted.x, at.y).into(), (at.x, wanted.y).into()]
+                    .into_iter()
+                    .find(|&to| {
+                        self.surface_under(to)
+                            .is_some_and(|(under, _)| under == surface)
+                            && area
+                                .as_ref()
+                                .is_none_or(|area| area.contains((to - origin).to_i32_round()))
+                    })
+            }
+        };
+        match to {
+            Some(to) => self.move_pointer(to, event.time()),
+            None => pointer.frame(self),
+        }
+    }
+
+    /// Starts holding the pointer, if the program now under it asked for that.
+    fn hold_pointer(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let at = pointer.current_location();
+        let Some((surface, origin)) = self.surface_under(at) else {
+            return;
+        };
+        with_pointer_constraint(&surface, &pointer, |constraint| {
+            if let Some(constraint) = constraint
+                && !constraint.is_active()
+                && constraint
+                    .region()
+                    .is_none_or(|area| area.contains((at - origin).to_i32_round()))
+            {
+                constraint.activate();
+            }
+        });
+    }
+
     fn move_pointer(&mut self, at: Point<f64, Logical>, time: InputTime) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
@@ -220,6 +306,7 @@ impl State {
             },
         );
         pointer.frame(self);
+        self.hold_pointer();
         // On the real screens the pointer is part of the picture.
         self.queue_redraw();
     }
