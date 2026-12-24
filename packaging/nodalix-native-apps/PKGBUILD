@@ -15,8 +15,7 @@
 #   nodalix-weather     Weather
 #   nodalix-maps        Maps
 #
-# Terminal, Vista, Calculator, Text Editor, Screenshot, Calendar, Reminders, Notes, Weather and
-# Maps are built with Nodalia UI (Rust 1.95 or later); the others are still GTK.
+# All but Archivador are built with Nodalia UI (Rust 1.95 or later); Archivador is still GTK.
 #
 # Ajustes, Monitor and Archivador each provide the GNOME package it replaces, so nothing that depends on those by name is
 # removed, and ships the small compatibility files other software still calls them by. The other
@@ -76,10 +75,14 @@ _launcher() { # name target: a command other software still calls by its GNOME n
 }
 
 package_nodalix-ajustes() {
-  pkgdesc="Nodalix Settings: the system settings app, on the Nodalia Design Language"
-  depends=("gtk4" "pango" "cairo" "glib2" "nodalix-settings>=0.5.2" "gnome-settings-daemon"
-           "networkmanager" "bluez" "power-profiles-daemon" "accountsservice" "polkit"
-           "colord" "cups" "upower" "udisks2" "gsettings-desktop-schemas" "xdg-utils")
+  pkgdesc="Nodalix Settings: the system settings app, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts. gdk-pixbuf and
+  # librsvg read the icons of applications and the pictures; pango lists the fonts.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "gdk-pixbuf2" "librsvg"
+           "nodalix-settings>=0.5.2" "gnome-settings-daemon" "networkmanager" "bluez"
+           "power-profiles-daemon" "accountsservice" "polkit" "colord" "cups" "upower" "udisks2"
+           "gsettings-desktop-schemas" "xdg-utils")
   optdepends=("rclone: cloud storage" "ffmpeg: video wallpaper thumbnails"
               "gnome-online-accounts-gtk: add Google and Microsoft accounts")
   provides=("gnome-control-center=51.0")
@@ -106,11 +109,15 @@ package_nodalix-ajustes() {
       "$srcdir/apps/ajustes/data/os.nodalix.Settings.desktop" \
     > "$pkgdir/usr/share/applications/org.gnome.Settings.desktop"
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-monitor() {
-  pkgdesc="Nodalix System Monitor: processes, resources and file systems, on NDL"
-  depends=("gtk4" "pango" "cairo" "glib2")
+  pkgdesc="Nodalix System Monitor: processes, resources and file systems, built with Nodalia UI"
+  # OpenGL, Wayland and the keyboard library are loaded when the app starts. gdk-pixbuf and
+  # librsvg read the icons of the processes.
+  depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
+           "adwaita-fonts" "xdg-desktop-portal" "gdk-pixbuf2" "librsvg")
   provides=("gnome-system-monitor=51.0")
   conflicts=("gnome-system-monitor")
   replaces=("gnome-system-monitor")
@@ -124,6 +131,7 @@ package_nodalix-monitor() {
       "$srcdir/apps/monitor/data/os.nodalix.Monitor.desktop" \
     > "$pkgdir/usr/share/applications/org.gnome.SystemMonitor.desktop"
   _licenses
+  _nui_licenses
 }
 
 package_nodalix-archivador() {

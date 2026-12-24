@@ -34,6 +34,7 @@ lopdf = { version = "0.48", default-features = false }
 nodalix-ui = { path = "crates/nodalix-ui" }
 nodalix-base = { path = "crates/nodalix-base" }
 nodalix-code = { path = "crates/nodalix-code" }
+nodalix-icons = { path = "crates/nodalix-icons" }
 nodalix-nui = { path = "crates/nodalix-nui" }
 nodalix-pim = { path = "crates/nodalix-pim" }
 nodalix-online = { path = "crates/nodalix-online" }
