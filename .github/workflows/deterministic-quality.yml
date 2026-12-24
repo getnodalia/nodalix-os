@@ -6,6 +6,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
+# A newer push makes the older run pointless.
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   quality:
     name: quality
@@ -23,10 +28,27 @@ jobs:
           else
             git show --format= --check HEAD
           fi
-      - name: Install native test dependencies
-        run: sudo apt-get update && sudo apt-get install -y python3-gi gnome-shell-common gnome-settings-daemon-common gsettings-desktop-schemas gir1.2-nautilus-4.0 gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-ebookcontacts-1.2 nodejs libarchive-tools gjs xvfb dbus-x11 libadwaita-1-dev libjson-glib-dev ffmpeg
-      - name: Release notes and OS regression suite
+      # CI runs the same suite on every change except the ones it ignores, so it runs here only then.
+      - name: Look for a change that CI ignores
+        id: ci
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          /usr/bin/python3 tools/release_notes.py validate --version "$(cat VERSION)"
+          skipped=false
+          if [[ -n $BASE_SHA ]] && files=$(git diff --name-only --no-renames "$BASE_SHA" HEAD) &&
+              ! grep -qvxE 'packaging/nodalix-brujula/PKGBUILD|release/components\.json' <<<"$files"; then
+            skipped=true
+          fi
+          [[ $GITHUB_EVENT_NAME == workflow_dispatch ]] && skipped=true
+          echo "ignored=$skipped" >>"$GITHUB_OUTPUT"
+      - name: Install native test dependencies
+        if: steps.ci.outputs.ignored == 'true'
+        run: sudo apt-get update && sudo apt-get install -y python3-gi gnome-shell-common gnome-settings-daemon-common gsettings-desktop-schemas gir1.2-nautilus-4.0 gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-ebookcontacts-1.2 nodejs libarchive-tools gjs xvfb dbus-x11 libadwaita-1-dev libjson-glib-dev ffmpeg
+      - name: Release notes
+        run: /usr/bin/python3 tools/release_notes.py validate --version "$(cat VERSION)"
+      - name: OS regression suite
+        if: steps.ci.outputs.ignored == 'true'
+        run: |
           /usr/bin/python3 -m unittest discover -s tests -v
           bash tools/test-native-restart.sh
