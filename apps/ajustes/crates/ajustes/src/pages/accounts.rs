@@ -3,22 +3,21 @@
 //! the sign-in window of GNOME's online accounts library.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{glib, prelude::*},
-};
+use nodalix_nui::ui::Ui;
+use nodalix_nui::widgets;
 
-use super::{bus, column, gs, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Live};
+use crate::bus;
 use crate::i18n::tr;
-use crate::rows;
+use crate::kit;
 
 const GOA: &str = "org.gnome.OnlineAccounts";
 const GOA_PATH: &str = "/org/gnome/OnlineAccounts";
 const ACCOUNT: &str = "org.gnome.OnlineAccounts.Account";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Account {
     path: String,
     provider: String,
@@ -67,15 +66,6 @@ fn parse(reply: &glib::Variant) -> Vec<Account> {
     out
 }
 
-/// An icon for a provider: GNOME's `goa-account-<type>` when the theme has one.
-fn icon_for(kind: &str) -> String {
-    let wanted = format!("goa-account-{kind}");
-    match gtk::gdk::Display::default() {
-        Some(display) if gtk::IconTheme::for_display(&display).has_icon(&wanted) => wanted,
-        _ => "goa-panel-symbolic".to_owned(),
-    }
-}
-
 /// The program that signs in to Google, Microsoft and the others: the sign-in is a browser flow
 /// that only GNOME's online accounts library can run, and that library ships its own window.
 const ADD_ACCOUNT: &str = "gnome-online-accounts-gtk";
@@ -93,136 +83,151 @@ fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<std::path::PathBuf
         })
 }
 
-/// "Add an account", when the system has the program that does it. Without it the row is not
-/// shown: a button that does nothing is worse than none.
-fn add_account_group(toasts: &ndl::ToastOverlay) -> Option<ndl::PreferencesGroup> {
-    let program = find_program(ADD_ACCOUNT, &std::env::var_os("PATH")?)?;
-    let row = ndl::ActionRow::builder()
-        .title(tr("Add an account"))
-        .subtitle(tr("Sign in to Google, Nextcloud, Microsoft and others"))
-        .build();
-    row.set_activatable(true);
-    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-    let toasts = toasts.clone();
-    row.connect_activated(
-        move |_| match std::process::Command::new(&program).spawn() {
-            // A child that is never waited for stays a zombie after it exits. A short-lived thread
-            // waits for it, so the GTK thread never does.
+#[derive(Clone, Default)]
+enum State {
+    #[default]
+    Looking,
+    Missing,
+    Read(Vec<Account>),
+}
+
+async fn read(live: &Live<State>) {
+    let found = async {
+        let connection = bus::session().await?;
+        let reply = bus::call(
+            &connection,
+            GOA,
+            GOA_PATH,
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+            None,
+        )
+        .await
+        .ok()?;
+        Some(parse(&reply))
+    }
+    .await;
+    let state = found.map_or(State::Missing, State::Read);
+    live.set(|s| *s = state);
+}
+
+fn remove(live: &Live<State>, path: String) {
+    live.run(move |live| async move {
+        let Some(connection) = bus::session().await else {
+            return;
+        };
+        if let Err(error) = bus::call(&connection, GOA, &path, ACCOUNT, "Remove", None).await {
+            live.bg.toast(error.message().to_string());
+        }
+        read(&live).await;
+    });
+}
+
+pub struct Accounts {
+    state: Live<State>,
+    /// The sign-in program, if the system has it.
+    add: Option<std::path::PathBuf>,
+}
+
+impl Accounts {
+    pub fn new(bg: &Bg) -> Self {
+        let state = Live::new(bg, State::Looking);
+        state.run(|live| async move { read(&live).await });
+        Self {
+            state,
+            add: std::env::var_os("PATH").and_then(|path| find_program(ADD_ACCOUNT, &path)),
+        }
+    }
+
+    fn open_sign_in(&self, program: &std::path::Path) {
+        match std::process::Command::new(program).spawn() {
+            // A child that is never waited for stays a zombie after it exits. A short-lived
+            // thread waits for it, so the window never does.
             Ok(mut child) => {
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
             }
-            Err(error) => toasts.add_toast(ndl::Toast::new(&format!(
+            Err(error) => self.state.bg.toast(format!(
                 "{}: {error}",
                 tr("Could not open the sign-in window")
-            ))),
-        },
-    );
-    gs::group("", rows![Some(row)])
+            )),
+        }
+    }
 }
 
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-    let group = ndl::PreferencesGroup::builder()
-        .title(tr("Accounts"))
-        .build();
-    let placeholder = ndl::ActionRow::builder()
-        .title(tr("Looking for accounts…"))
-        .build();
-    group.add(&placeholder);
-    content.append(&group);
-    if let Some(more) = add_account_group(toasts) {
-        content.append(&more);
-    }
-
-    let toasts = toasts.clone();
-    glib::spawn_future_local(async move {
-        let shown: Rc<std::cell::RefCell<Vec<gtk::Widget>>> = Rc::default();
-        shown.borrow_mut().push(placeholder.clone().upcast());
-        let accounts = async {
-            let connection = bus::session().await?;
-            let reply = bus::call(
-                &connection,
-                GOA,
-                GOA_PATH,
-                "org.freedesktop.DBus.ObjectManager",
-                "GetManagedObjects",
-                None,
-            )
-            .await
-            .ok()?;
-            Some((connection, parse(&reply)))
-        }
-        .await;
-        for old in shown.borrow_mut().drain(..) {
-            group.remove(&old);
-        }
-        let Some((connection, accounts)) = accounts else {
-            let row = ndl::ActionRow::builder()
-                .title(tr("The accounts service is not available"))
-                .build();
-            group.add(&row);
-            return;
-        };
-        if accounts.is_empty() {
-            let row = ndl::ActionRow::builder()
-                .title(tr("No online accounts"))
-                .build();
-            group.add(&row);
-        }
-        for account in accounts {
-            let row = ndl::ActionRow::builder().title(&account.provider).build();
-            let mut subtitle = account.identity.clone();
-            if account.attention {
-                subtitle.push_str(" · ");
-                subtitle.push_str(tr("Sign in again"));
-            }
-            row.set_subtitle(&subtitle);
-            row.add_prefix(&gtk::Image::from_icon_name(&icon_for(&account.kind)));
-            let remove = gtk::Button::from_icon_name("user-trash-symbolic");
-            remove.set_valign(gtk::Align::Center);
-            remove.set_tooltip_text(Some(tr("Remove account")));
-            remove.add_css_class("flat");
-            row.add_suffix(&remove);
-            group.add(&row);
-            let (connection, toasts, group2, row2) = (
-                connection.clone(),
-                toasts.clone(),
-                group.clone(),
-                row.clone(),
-            );
-            remove.connect_clicked(move |button| {
-                let (connection, toasts, group, row, path) = (
-                    connection.clone(),
-                    toasts.clone(),
-                    group2.clone(),
-                    row2.clone(),
-                    account.path.clone(),
-                );
-                let window = button.root().and_downcast::<gtk::Window>();
-                let title = format!("{} · {}", account.provider, account.identity);
-                glib::spawn_future_local(async move {
-                    let dialog = gtk::AlertDialog::builder()
-                        .message(tr("Remove this account?"))
-                        .detail(title)
-                        .buttons([tr("Cancel"), tr("Remove")])
-                        .cancel_button(0)
-                        .default_button(0)
-                        .modal(true)
-                        .build();
-                    if dialog.choose_future(window.as_ref()).await != Ok(1) {
-                        return;
-                    }
-                    match bus::call(&connection, GOA, &path, ACCOUNT, "Remove", None).await {
-                        Ok(_) => group.remove(&row),
-                        Err(error) => toasts.add_toast(ndl::Toast::new(error.message())),
-                    }
+impl Page for Accounts {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let state = self.state.get().clone();
+        let mut forget = None;
+        let icons = &mut cx.parts.icons;
+        kit::group(ui, look, tr("Accounts"), "", |rows| match &state {
+            State::Looking => {
+                rows.row("users", tr("Looking for accounts…"), "", |ui| {
+                    kit::spinner(ui, look);
                 });
+            }
+            State::Missing => {
+                rows.row(
+                    "warning",
+                    tr("The accounts service is not available"),
+                    "",
+                    |_| {},
+                );
+            }
+            State::Read(accounts) if accounts.is_empty() => {
+                rows.row("users", tr("No online accounts"), "", |_| {});
+            }
+            State::Read(accounts) => {
+                for account in accounts {
+                    let mut subtitle = account.identity.clone();
+                    if account.attention {
+                        subtitle.push_str(" · ");
+                        subtitle.push_str(tr("Sign in again"));
+                    }
+                    let art = |ui: &mut Ui, rect| {
+                        // GNOME's `goa-account-<type>` picture when the theme has one.
+                        if !icons.paint(ui, rect, &format!("goa-account-{}", account.kind)) {
+                            widgets::icon(ui, rect, "users", look.quiet());
+                        }
+                    };
+                    rows.row_art(art, &account.provider, &subtitle, |ui| {
+                        let name = format!("{}: {}", tr("Remove account"), account.identity);
+                        if kit::icon_button(ui, look, "delete", &name).clicked() {
+                            forget = Some(account.clone());
+                        }
+                    });
+                }
+            }
+        });
+        // Without the sign-in program the row is not shown: a button that does nothing is worse
+        // than none.
+        if let Some(program) = self.add.clone() {
+            let mut open = false;
+            kit::group(ui, look, "", "", |rows| {
+                open = rows
+                    .link(
+                        "plus",
+                        tr("Add an account"),
+                        tr("Sign in to Google, Nextcloud, Microsoft and others"),
+                    )
+                    .clicked();
             });
+            if open {
+                self.open_sign_in(&program);
+            }
         }
-    });
-    scroller(&content)
+        if let Some(account) = forget {
+            let live = self.state.clone();
+            cx.confirm(
+                tr("Remove this account?"),
+                format!("{} · {}", account.provider, account.identity),
+                tr("Remove"),
+                move || remove(&live, account.path),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

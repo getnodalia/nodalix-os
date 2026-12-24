@@ -193,8 +193,10 @@ def test_engine_routes_pacman_removal_through_the_installed_helper(monkeypatch, 
     transaction = engine.remove("pacman:bash", "pacman")
     assert transaction.state == "succeeded"
     assert calls == [["pkexec", str(helper), "pacman:bash"]]
+    # One official package is never updated on its own; installing goes through
+    # its own helper with a full upgrade (tests/test_system_changes.py).
     with pytest.raises(NxpmError):
-        engine.install("pacman:bash", "pacman")
+        engine.update("pacman:bash")
 
 
 def test_privileged_work_needs_the_installed_helper(monkeypatch, tmp_path):

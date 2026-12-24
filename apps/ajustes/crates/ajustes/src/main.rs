@@ -1,14 +1,25 @@
 //! Nodalix Settings.
 
+mod accelerator;
+mod app;
+mod bg;
+mod bus;
+mod cmd;
+mod gs;
 mod i18n;
+mod kit;
+mod nm;
 mod pages;
 mod search_provider;
-mod window;
+#[cfg(test)]
+mod tests;
+mod thumbs;
 
-use nodalia_gtk::gtk::{self, gio, glib, prelude::*};
+use std::process::ExitCode;
+
+use nodalix_nui::{Spec, Start};
 
 const APP_ID: &str = "os.nodalix.Settings";
-const STYLE: &str = include_str!("style.css");
 
 /// Writes a panic where it can be found afterwards: the standard error (the journal, when the
 /// app starts from the launcher) and `~/.cache/nodalix/settings-crash.log`.
@@ -40,46 +51,45 @@ fn keep_panics() {
     }));
 }
 
-fn main() -> glib::ExitCode {
+/// `1000x1400` as a size.
+fn size(text: &str) -> Option<[f32; 2]> {
+    let (w, h) = text.split_once('x')?;
+    let (w, h): (u16, u16) = (w.parse().ok()?, h.parse().ok()?);
+    Some([w.into(), h.into()])
+}
+
+fn main() -> ExitCode {
     keep_panics();
-    // The Shell's search of Settings: a small process with no window and no GTK.
+    // The Shell's search of Settings: a small process with no window.
     if std::env::args().nth(1).as_deref() == Some("--search-provider") {
         return search_provider::run();
     }
-    let app = gtk::Application::builder()
-        .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
-        .build();
-    app.connect_startup(|app| {
-        nodalix_ui::init(STYLE);
-        nodalix_ui::closing_keys(app);
-        // Settings decides the system's style: an old `default` becomes light.
-        pages::appearance::settle_style();
-        // `gapplication action os.nodalix.Settings open-page "'wifi'"`, and what a desktop
-        // file's actions and `gio launch` use: the name of a page, or of a GNOME panel.
-        let open = gio::SimpleAction::new("open-page", Some(glib::VariantTy::STRING));
-        let handle = app.downgrade();
-        open.connect_activate(move |_, name| {
-            let Some(app) = handle.upgrade() else { return };
-            let page = name
-                .and_then(|name| name.str())
-                .and_then(ajustes_core::pages::resolve);
-            window::present(&app, page);
-        });
-        app.add_action(&open);
-    });
     // `nodalix-settings wifi`, `nodalix-settings --page wifi`: the command line of
     // `gnome-control-center`, so what launches that keeps working. A name that is no page opens
     // the first one, without an error. A second launch is passed to the first one.
-    app.connect_command_line(|app, line| {
-        let args: Vec<String> = line
-            .arguments()
-            .iter()
-            .skip(1)
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        window::present(app, ajustes_core::pages::from_args(&args));
-        glib::ExitCode::SUCCESS
-    });
-    app.run()
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let arguments = ajustes_core::pages::from_args(&args)
+        .map(|page| app::argument(page.id))
+        .into_iter()
+        .collect();
+    // `NODALIX_SETTINGS_SIZE=1000x1400` opens a taller window, to see a whole page in one
+    // picture.
+    let window = std::env::var("NODALIX_SETTINGS_SIZE")
+        .ok()
+        .and_then(|v| size(&v))
+        .unwrap_or([1000.0, 700.0]);
+    nodalix_nui::run_with(
+        Spec {
+            app_id: APP_ID,
+            title: i18n::tr("Settings"),
+            size: window,
+            min_size: [720.0, 480.0],
+        },
+        Start::default(),
+        arguments,
+        app::Settings::new,
+    )
 }

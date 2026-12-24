@@ -1,26 +1,26 @@
 //! Nodalix Reminders: task lists kept in Evolution Data Server.
 
-mod dialog;
+mod app;
 mod i18n;
-mod window;
+mod sheets;
+mod store;
+#[cfg(test)]
+mod tests;
 
-use ndl::gtk::glib;
-use nodalia_gtk as ndl;
+use std::process::ExitCode;
+
+use nodalix_nui::Spec;
 
 const APP_ID: &str = "os.nodalix.Reminders";
-const STYLE: &str = include_str!("style.css");
-/// The app's own icon (`os.nodalix.Reminders`) comes with the icon theme; until it does, the
-/// theme's generic one stands in.
-const ICON: &str = "view-list-bullet-symbolic";
 
-const ACCELS: &[(&str, &[&str])] = &[
-    ("win.new", &["<Control>n"]),
-    ("win.new-list", &["<Control><Shift>n"]),
-    ("win.show-done", &["<Control>h"]),
-    ("win.refresh", &["<Control>r", "F5"]),
-    ("window.close", &["<Control>w"]),
-];
-
-fn main() -> glib::ExitCode {
-    nodalix_ui::run(APP_ID, STYLE, ACCELS, window::Window::new)
+fn main() -> ExitCode {
+    nodalix_nui::run(
+        Spec {
+            app_id: APP_ID,
+            title: i18n::tr("Reminders"),
+            size: [880.0, 640.0],
+            min_size: [560.0, 360.0],
+        },
+        app::Reminders::new,
+    )
 }

@@ -1,0 +1,77 @@
+//! Keyboard shortcuts written once, `<Control><Shift>n`: the same text is matched against the
+//! keys and shown to the person.
+
+use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
+
+/// The shortcut `text` stands for.
+pub fn parse(text: &str) -> Option<KeyboardShortcut> {
+    let mut rest = text;
+    let mut modifiers = Modifiers::NONE;
+    while let Some(after) = rest.strip_prefix('<') {
+        let (name, after) = after.split_once('>')?;
+        modifiers = modifiers.plus(match name {
+            "Control" => Modifiers::COMMAND,
+            "Shift" => Modifiers::SHIFT,
+            "Alt" => Modifiers::ALT,
+            _ => return None,
+        });
+        rest = after;
+    }
+    let key = Key::from_name(rest).or_else(|| Key::from_name(&rest.to_uppercase()))?;
+    Some(KeyboardShortcut::new(modifiers, key))
+}
+
+/// The shortcut as the person reads it.
+pub fn label(text: &str, spanish: bool) -> String {
+    let Some(shortcut) = parse(text) else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    if shortcut.modifiers.command {
+        parts.push("Ctrl".to_string());
+    }
+    if shortcut.modifiers.alt {
+        parts.push("Alt".to_string());
+    }
+    if shortcut.modifiers.shift {
+        parts.push(if spanish { "Mayús" } else { "Shift" }.to_string());
+    }
+    parts.push(shortcut.logical_key.name().to_string());
+    parts.join("+")
+}
+
+/// Whether the keys of `text` were just pressed. They are taken: nothing else sees them.
+pub fn pressed(ctx: &Context, text: &str) -> bool {
+    let Some(shortcut) = parse(text) else {
+        return false;
+    };
+    ctx.input_mut(|i| i.consume_shortcut(&shortcut))
+}
+
+/// The first of `table` whose keys were just pressed. Shortcuts with more modifiers are tried
+/// first, so that `<Control><Shift>n` is not read as `<Control>n`.
+pub fn first<T: Copy>(ctx: &Context, table: &[(&str, T)]) -> Option<T> {
+    let mut ordered: Vec<&(&str, T)> = table.iter().collect();
+    ordered.sort_by_key(|(text, _)| usize::MAX - text.matches('<').count());
+    ordered
+        .into_iter()
+        .find(|(text, _)| pressed(ctx, text))
+        .map(|(_, action)| *action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_are_read_and_written_back() {
+        let shortcut = parse("<Control><Shift>n").expect("a shortcut");
+        assert_eq!(shortcut.logical_key, Key::N);
+        assert!(shortcut.modifiers.command && shortcut.modifiers.shift);
+        assert_eq!(label("<Control><Shift>n", false), "Ctrl+Shift+N");
+        assert_eq!(label("<Control>z", true), "Ctrl+Z");
+        assert_eq!(label("F5", true), "F5");
+        assert!(parse("<Super>x").is_none());
+        assert!(parse("<Control>nothing").is_none());
+    }
+}
