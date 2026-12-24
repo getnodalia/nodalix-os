@@ -20,6 +20,7 @@ use smithay::{
 use crate::{
     State,
     geometry::{self, Area, Snap},
+    ghost::Morph,
     grabs::Resize,
 };
 
@@ -47,6 +48,8 @@ pub struct Memory {
     pub tiled: bool,
     /// Kept out of the mosaic by hand.
     pub loose: bool,
+    /// It is being drawn on its way to a new size or place.
+    pub morph: Option<Morph>,
 }
 
 pub fn memory<T>(window: &Window, use_it: impl FnOnce(&mut Memory) -> T) -> T {
@@ -240,6 +243,7 @@ impl State {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
+        self.start_morph(window, to);
         if self.space.element_location(window).is_some() {
             self.space.map_element(window.clone(), to.loc, false);
         }

@@ -15,15 +15,16 @@ use smithay::{
             memory::MemoryRenderBufferRenderElement,
             solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            texture::TextureRenderElement,
             utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
         },
-        gles::GlesRenderer,
+        gles::{GlesRenderer, GlesTexture},
         utils::CommitCounter,
     },
     desktop::{Window, layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Scale},
     wayland::{compositor, shell::wlr_layer::Layer},
 };
 
@@ -47,6 +48,7 @@ smithay::backend::renderer::element::render_elements! {
     Picture=MemoryRenderBufferRenderElement<GlesRenderer>,
     Window=CropRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     Solid=SolidColorRenderElement,
+    Ghost=RescaleRenderElement<TextureRenderElement<GlesTexture>>,
 }
 
 /// The rectangles the engine draws itself, each with a name of its own.
@@ -157,12 +159,34 @@ impl State {
         let area = self.space.output_geometry(output).unwrap_or_default();
         let at = self.space.element_location(window).unwrap_or_default() - area.loc;
         let look = self.animations.window(memory(window, |m| m.appeared));
+        let now = Rectangle::new(at + area.loc, window.geometry().size);
+        let drawn = self.drawn(window, now);
         let surfaces = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
             (at - window.geometry().loc).to_physical_precise_round(scale),
             scale.into(),
             look.opacity,
         );
+        if drawn != now && now.size.w > 0 && now.size.h > 0 {
+            // Its picture is stretched into where it is on its way.
+            let corner = at.to_physical_precise_round(scale);
+            let scaled = Scale {
+                x: f64::from(drawn.size.w) / f64::from(now.size.w),
+                y: f64::from(drawn.size.h) / f64::from(now.size.h),
+            };
+            let moved: Point<i32, _> = (drawn.loc - now.loc).to_physical_precise_round(scale);
+            return surfaces
+                .into_iter()
+                .map(|surface| {
+                    let sized = RescaleRenderElement::from_element(surface, corner, scaled);
+                    Frame::Moving(RelocateRenderElement::from_element(
+                        sized,
+                        moved,
+                        Relocate::Relative,
+                    ))
+                })
+                .collect();
+        }
         if look == Look::STILL {
             return surfaces.into_iter().map(Frame::Surface).collect();
         }
@@ -261,6 +285,7 @@ impl State {
 
     /// Notes when the application view first draws, so that it can fade in.
     pub fn view_shown(&mut self, output: &Output) {
+        self.drop_ghosts();
         let map = layer_map_for_output(output);
         for layer in map
             .layers()
@@ -292,7 +317,10 @@ impl State {
             return elements;
         }
         // Only a full screen window has nothing but the overlay layer over it.
-        if let Some(window) = self.fullscreen_on(output) {
+        // While it is still growing into it, the rest is still to be seen.
+        if let Some(window) = self.fullscreen_on(output)
+            && memory(&window, |m| m.morph).is_none()
+        {
             elements.extend(self.window_elements(renderer, &window, output));
             return elements;
         }
@@ -303,6 +331,7 @@ impl State {
             elements.push(self.blurred(renderer, output, shown));
         }
         let area = self.space.output_geometry(output).unwrap_or_default();
+        elements.extend(self.ghost_elements(output));
         for window in self.space.elements().rev() {
             if self
                 .space

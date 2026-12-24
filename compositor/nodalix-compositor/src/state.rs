@@ -49,7 +49,9 @@ use smithay::{
 use crate::{
     anim::Animations,
     binds::Modifier,
-    dock, keyboard,
+    dock,
+    ghost::Ghost,
+    keyboard,
     lock::Lock,
     mosaic::{Mosaic, Preview},
     overview::Overview,
@@ -114,6 +116,8 @@ pub struct State {
     /// Keys taken by a shortcut: their release must not reach the program either.
     pub swallowed: HashSet<Keycode>,
     pub lock: Lock,
+    /// Windows that have closed and are still being seen off.
+    pub ghosts: Vec<Ghost>,
     pub idle_notifier: IdleNotifierState<State>,
     /// The surfaces that ask for the screen not to be taken as unused.
     pub inhibiting: Vec<WlSurface>,
@@ -252,6 +256,7 @@ impl State {
             modifier: Modifier::Super,
             swallowed: HashSet::new(),
             lock,
+            ghosts: Vec::new(),
             idle_notifier: IdleNotifierState::new(&dh_kept, event_loop.handle()),
             inhibiting: Vec::new(),
             loop_handle: event_loop.handle(),

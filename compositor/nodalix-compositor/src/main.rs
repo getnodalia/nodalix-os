@@ -7,6 +7,7 @@ mod binds;
 mod cursor;
 mod dock;
 mod geometry;
+mod ghost;
 mod grabs;
 mod handlers;
 mod idle;

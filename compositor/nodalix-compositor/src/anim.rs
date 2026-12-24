@@ -8,6 +8,7 @@ use std::{
 };
 
 use nodalia_theme::{Transition, motion};
+use smithay::utils::{Logical, Rectangle};
 
 /// A window appearing: how small it starts.
 const APPEAR_FROM: f64 = 0.92;
@@ -62,6 +63,32 @@ impl Look {
             scale: APPEAR_FROM + (1.0 - APPEAR_FROM) * progress,
             shift: 0.0,
         }
+    }
+}
+
+/// Where a rectangle on its way from one place to another is, `done` being from 0 to 1.
+pub fn between(
+    from: Rectangle<i32, Logical>,
+    to: Rectangle<i32, Logical>,
+    done: f64,
+) -> Rectangle<i32, Logical> {
+    let mix = |a: i32, b: i32| a + (f64::from(b - a) * done).round() as i32;
+    Rectangle::new(
+        (mix(from.loc.x, to.loc.x), mix(from.loc.y, to.loc.y)).into(),
+        (
+            mix(from.size.w, to.size.w).max(1),
+            mix(from.size.h, to.size.h).max(1),
+        )
+            .into(),
+    )
+}
+
+/// How a window that has been closed is drawn as it leaves.
+pub fn leaving(done: f64) -> Look {
+    Look {
+        opacity: 1.0 - done as f32,
+        scale: 1.0 - (1.0 - APPEAR_FROM) * done,
+        shift: 0.0,
     }
 }
 
@@ -180,6 +207,25 @@ mod tests {
         assert!(at(0).is_some_and(|done| done < 0.001));
         assert!(at(120).is_some_and(|done| done > 0.5 && done < 1.0));
         assert_eq!(at(240), None);
+    }
+
+    #[test]
+    fn a_window_changes_size_from_where_it_was_to_where_it_goes() {
+        let rect = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+        let (from, to) = (rect(100, 100, 600, 400), rect(0, 32, 1600, 868));
+        assert_eq!(between(from, to, 0.0), from);
+        assert_eq!(between(from, to, 1.0), to);
+        assert_eq!(between(from, to, 0.5), rect(50, 66, 1100, 634));
+        // Never nothing, which cannot be drawn.
+        assert_eq!(between(rect(0, 0, 0, 0), to, 0.0).size, (1, 1).into());
+    }
+
+    #[test]
+    fn a_closed_window_shrinks_and_fades_away() {
+        assert_eq!(leaving(0.0), Look::STILL);
+        let end = leaving(1.0);
+        assert!(end.opacity < 0.001);
+        assert!(end.scale < 1.0 && end.scale > 0.85);
     }
 
     #[test]

@@ -204,6 +204,7 @@ impl State {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
+        self.start_morph(window, to);
         self.queue_redraw();
         if at == Some(to.loc) {
             return false;

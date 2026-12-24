@@ -35,7 +35,10 @@ use smithay::{
     utils::Serial,
     wayland::{
         buffer::BufferHandler,
-        compositor::{self, CompositorClientState, CompositorHandler, CompositorState},
+        compositor::{
+            self, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            SurfaceAttributes,
+        },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
@@ -89,6 +92,12 @@ impl CompositorHandler for State {
             }
             if let Some(window) = self.window_for(&root) {
                 window.on_commit();
+                // It has drawn at the size it was asked for: it can set off.
+                if memory(&window, |m| m.morph).is_some_and(|morph| {
+                    morph.since.is_none() && morph.from.size != window.geometry().size
+                }) {
+                    self.begin_morph(&window);
+                }
                 if *surface == root {
                     self.commit_window(&window);
                 }
@@ -268,9 +277,20 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let drawn_on = surface.wl_surface().clone();
         let window = Window::new_wayland_window(surface);
         let handle = self.foreign_toplevel_state.new_toplevel::<Self>("", "");
         memory(&window, |m| m.listed = Some(handle));
+        // Most programs take their picture away before closing: it is kept just before that.
+        compositor::add_pre_commit_hook::<Self, _>(&drawn_on, |state, _, surface| {
+            let going = compositor::with_states(surface, |states| {
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                matches!(attributes.pending().buffer, Some(BufferAssignment::Removed))
+            });
+            if going && let Some(window) = state.window_for(surface) {
+                state.leave_ghost(&window);
+            }
+        });
         self.pending.push(window);
     }
 
@@ -281,6 +301,7 @@ impl XdgShellHandler for State {
         if let Some(handle) = memory(&window, |m| m.listed.take()) {
             handle.send_closed();
         }
+        self.leave_ghost(&window);
         self.pending.retain(|pending| *pending != window);
         self.space.unmap_elem(&window);
         self.workspaces.retain(|(parked, _)| *parked != window);

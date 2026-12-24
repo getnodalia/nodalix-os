@@ -162,10 +162,12 @@ the window in use out of it. Dialogs and windows of a fixed size stay floating.
 
 ## Animations
 
-A window that opens grows into place, a change of workspace slides and the
-application view fades in, with the times and curves of Nodalia Design. They
-follow the desktop's "reduce animations" setting, and `NODALIX_ANIMATIONS=0`
-turns them off.
+A window that opens grows into place and one that closes shrinks and fades.
+Maximising, restoring, snapping to an edge and arranging the mosaic take a
+window from where it was to where it goes. A change of workspace slides and the
+application view fades in. All of it with the times and curves of Nodalia Design.
+They follow the desktop's "reduce animations" setting, and
+`NODALIX_ANIMATIONS=0` turns them off.
 
 ## Keys
 
@@ -202,8 +204,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, the keys of the keyboard's light, animations for closing, maximising and
-tiling, animated wallpapers, blur behind menus, the global menu, the
+suspend, the keys of the keyboard's light, animated wallpapers, blur behind menus, the global menu, the
 events of the calendar, choosing a network or a Bluetooth device, the sound
 devices, and turning the screen off when unused. The dock is on one screen only, does not shrink
 when it has many applications, and cannot be reordered.
