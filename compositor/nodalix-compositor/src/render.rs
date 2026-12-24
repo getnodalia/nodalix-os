@@ -13,8 +13,9 @@ use smithay::{
         element::{
             AsRenderElements, Kind,
             memory::MemoryRenderBufferRenderElement,
+            solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-            utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
+            utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
         },
         gles::GlesRenderer,
     },
@@ -39,7 +40,9 @@ smithay::backend::renderer::element::render_elements! {
     pub Frame<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     Moving=RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
+    Cropped=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
     Pointer=MemoryRenderBufferRenderElement<GlesRenderer>,
+    Solid=SolidColorRenderElement,
 }
 
 /// When an application view first had something to show.
@@ -177,6 +180,14 @@ impl State {
     /// Everything on a screen but the pointer, from the front to the back.
     pub fn screen_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
         let mut elements = self.layer_elements(renderer, output, Layer::Overlay);
+        // The overview keeps the bar, and shows the windows its own way.
+        if let Some(overview) = self.overview_elements(renderer, output) {
+            elements.extend(self.layer_elements(renderer, output, Layer::Top));
+            elements.extend(overview);
+            elements.extend(self.layer_elements(renderer, output, Layer::Bottom));
+            elements.extend(self.layer_elements(renderer, output, Layer::Background));
+            return elements;
+        }
         // Only a full screen window has nothing but the overlay layer over it.
         if let Some(window) = self.fullscreen_on(output) {
             elements.extend(self.window_elements(renderer, &window, output));

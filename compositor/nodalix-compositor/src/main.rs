@@ -11,6 +11,7 @@ mod handlers;
 mod input;
 mod keyboard;
 mod launcher;
+mod overview;
 mod pace;
 mod render;
 mod state;

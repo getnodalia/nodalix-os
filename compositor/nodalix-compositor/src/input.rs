@@ -9,7 +9,7 @@ use smithay::{
     },
     desktop::{WindowSurfaceType, layer_map_for_output},
     input::{
-        keyboard::FilterResult,
+        keyboard::{FilterResult, Keysym},
         pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent, RelativeMotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -23,9 +23,10 @@ use smithay::{
 
 use crate::{
     State,
-    binds::{self, Action},
+    binds::{self, Action, Modifier},
     geometry::{self, Snap},
     grabs::Edges,
+    overview::Press,
     state::Backend,
     windows::memory,
 };
@@ -71,9 +72,13 @@ impl State {
                 };
                 let at = event.position_transformed(screen.size) + screen.loc.to_f64();
                 self.move_pointer(at, event.time());
+                self.hover();
             }
             // A mouse on the real screens says how far it moved, not where it is.
-            InputEvent::PointerMotion { event } => self.travel::<B>(&event),
+            InputEvent::PointerMotion { event } => {
+                self.travel::<B>(&event);
+                self.hover();
+            }
             InputEvent::PointerButton { event } => {
                 self.button(event.button_code(), event.state(), event.time());
             }
@@ -89,6 +94,7 @@ impl State {
         let code = event.key_code();
         let pressed = event.state() == KeyState::Pressed;
         let serial = SERIAL_COUNTER.next_serial();
+        let mut tapped = false;
         let action = keyboard.input(
             self,
             code,
@@ -96,6 +102,17 @@ impl State {
             serial,
             event.time(),
             |state, mods, key| {
+                let sym = key.modified_sym();
+                // Super alone, pressed and let go, opens the overview.
+                if pressed {
+                    state.tap = (state.modifier == Modifier::Super
+                        && matches!(sym, Keysym::Super_L | Keysym::Super_R))
+                    .then_some(code);
+                } else if state.tap == Some(code) {
+                    // The program saw it go down, so it sees it come up.
+                    state.tap = None;
+                    tapped = true;
+                }
                 if !pressed {
                     return if state.swallowed.remove(&code) {
                         FilterResult::Intercept(None)
@@ -104,25 +121,40 @@ impl State {
                     };
                 }
                 // Ctrl+Alt+F1 and friends arrive as their own keys.
-                let action = binds::console(key.modified_sym()).or_else(|| {
+                let action = binds::console(sym).or_else(|| {
                     key.raw_latin_sym_or_raw_current_sym()
                         .and_then(|sym| binds::action(state.modifier, mods, sym))
                 });
-                match action {
-                    Some(action) => {
-                        state.swallowed.insert(code);
-                        FilterResult::Intercept(Some(action))
-                    }
-                    None => FilterResult::Forward,
+                // In the overview nothing is typed into the programs.
+                let taken = action.is_some() || (state.overview_open() && !sym.is_modifier_key());
+                if !taken {
+                    return FilterResult::Forward;
                 }
+                state.swallowed.insert(code);
+                FilterResult::Intercept(action.or_else(|| Press::of(sym).map(Action::InOverview)))
             },
         );
         if let Some(Some(action)) = action {
             self.run(action);
+        } else if tapped {
+            self.run(Action::Overview);
         }
     }
 
     pub fn run(&mut self, action: Action) {
+        if self.overview_open() {
+            match action {
+                Action::Overview
+                | Action::InOverview(_)
+                | Action::PreviousWorkspace
+                | Action::NextWorkspace
+                | Action::Console(_)
+                | Action::Quit => {}
+                // The window marked, not the one that was being written to.
+                Action::Close => return self.overview_press(Press::CloseWindow),
+                _ => self.close_overview(),
+            }
+        }
         let focused = self.focused_window();
         match (action, focused) {
             (Action::Terminal, _) => {
@@ -138,6 +170,8 @@ impl State {
                 }
             }
             (Action::Apps, _) => self.toggle_launcher(),
+            (Action::Overview, _) => self.toggle_overview(),
+            (Action::InOverview(press), _) => self.overview_press(press),
             (Action::Console(console), _) => {
                 if let Some(Backend::Session(session)) = &mut self.backend {
                     session.change_console(console);
@@ -194,6 +228,10 @@ impl State {
                 .map(|(surface, offset)| (surface, (offset + place).to_f64()))
         };
         // A full screen window covers the bar.
+        if self.overview_open() {
+            // The windows shown there are pictures: only the bar and the like take the pointer.
+            return on_layer(Layer::Overlay).or_else(|| on_layer(Layer::Top));
+        }
         if covered {
             return on_layer(Layer::Overlay).or_else(on_window);
         }
@@ -290,6 +328,22 @@ impl State {
         });
     }
 
+    /// Marks what the mouse is over in the overview.
+    fn hover(&mut self) {
+        if self.overview_open()
+            && let Some(pointer) = self.seat.get_pointer()
+        {
+            self.overview_hover(pointer.current_location());
+        }
+    }
+
+    /// Looks again at what is under the pointer, after what is shown there has changed.
+    pub fn refresh_pointer(&mut self) {
+        if let Some(pointer) = self.seat.get_pointer() {
+            self.move_pointer(pointer.current_location(), InputTime::now());
+        }
+    }
+
     fn move_pointer(&mut self, at: Point<f64, Logical>, time: InputTime) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
@@ -316,6 +370,21 @@ impl State {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
+        if state == ButtonState::Pressed {
+            self.tap = None;
+            let at = pointer.current_location();
+            if self.overview_open() && self.surface_under(at).is_none() {
+                self.taken_button = Some(button);
+                self.overview_click(at);
+                return;
+            }
+        } else if self
+            .taken_button
+            .take_if(|taken| *taken == button)
+            .is_some()
+        {
+            return;
+        }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             let at = pointer.current_location();
             let window = self
@@ -327,6 +396,7 @@ impl State {
                 .get_keyboard()
                 .is_some_and(|k| self.modifier.held(&k.modifier_state()));
             if shortcut
+                && !self.overview_open()
                 && (button == BUTTON_LEFT || button == BUTTON_RIGHT)
                 && let Some((window, place)) = window
             {
@@ -408,6 +478,16 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if self.overview_open() {
+            // The wheel walks the workspaces.
+            let steps = event.amount_v120(Axis::Vertical).unwrap_or(0.0);
+            if steps > 0.0 {
+                self.overview_press(Press::NextWorkspace);
+            } else if steps < 0.0 {
+                self.overview_press(Press::PreviousWorkspace);
+            }
+            return;
+        }
         let mut frame = AxisFrame::new(event.time()).source(event.source());
         for axis in [Axis::Horizontal, Axis::Vertical] {
             let steps = event.amount_v120(axis);

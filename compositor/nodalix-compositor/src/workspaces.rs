@@ -37,6 +37,11 @@ impl<T> Workspaces<T> {
         self.list.len()
     }
 
+    /// What one workspace holds off screen; nothing for the one on screen.
+    pub fn get(&self, index: usize) -> &[T] {
+        self.list.get(index).map_or(&[], Vec::as_slice)
+    }
+
     /// What is off screen, workspace by workspace, each from the bottom to the top.
     pub fn parked(&self) -> impl Iterator<Item = &T> {
         self.list.iter().flatten()

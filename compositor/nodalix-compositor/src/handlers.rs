@@ -470,6 +470,9 @@ impl WlrLayerShellHandler for State {
             surface.send_close();
             return;
         }
+        if namespace == launcher::NAMESPACE {
+            self.close_overview();
+        }
         if let Err(error) =
             layer_map_for_output(&output).map_layer(&LayerSurface::new(surface, namespace))
         {
@@ -633,6 +636,7 @@ impl XdgActivationHandler for State {
             && let Some(window) = self.window_for(&surface)
             && !self.pending.contains(&window)
         {
+            self.close_overview();
             self.focus(Some(&window));
         }
     }

@@ -3,6 +3,8 @@
 
 use smithay::input::keyboard::{Keysym, ModifiersState};
 
+use crate::overview::Press;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Close,
@@ -10,6 +12,10 @@ pub enum Action {
     Console(i32),
     Terminal,
     Apps,
+    /// Show or leave the overview.
+    Overview,
+    /// A key pressed in the overview.
+    InOverview(Press),
     Maximize,
     Restore,
     SnapLeft,
@@ -69,6 +75,7 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
         Keysym::f | Keysym::F => Some(Action::Fullscreen),
         Keysym::Return => Some(Action::Terminal),
         Keysym::space => Some(Action::Apps),
+        Keysym::w | Keysym::W => Some(Action::Overview),
         Keysym::Up => Some(Action::Maximize),
         Keysym::Down => Some(Action::Restore),
         Keysym::Left => Some(Action::SnapLeft),

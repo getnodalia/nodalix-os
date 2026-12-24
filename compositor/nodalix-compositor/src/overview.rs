@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The overview: the windows of the workspace side by side, and every workspace above them.
+
+use std::{cell::RefCell, time::Instant};
+
+use nodalia_theme::{Accent, Mode, Rgba, motion};
+use smithay::{
+    backend::renderer::{
+        element::{
+            AsRenderElements, Id, Kind,
+            solid::SolidColorRenderElement,
+            surface::WaylandSurfaceRenderElement,
+            utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
+        },
+        gles::GlesRenderer,
+        utils::CommitCounter,
+    },
+    desktop::Window,
+    input::keyboard::Keysym,
+    output::Output,
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+};
+
+use crate::{State, anim, render::Frame};
+
+type Area = Rectangle<f64, Logical>;
+
+/// Room between windows, and between them and the edges.
+const GAP: f64 = 24.0;
+/// The share of the screen's height that a workspace in the strip takes.
+const STRIP: f64 = 0.14;
+/// How far a highlight shows around what it marks.
+const EDGE: f64 = 3.0;
+
+#[derive(Debug, Default)]
+pub struct Overview {
+    open: bool,
+    /// When it last started to open or to close, while that is recent enough to animate.
+    since: Option<Instant>,
+    /// The window the keyboard or the pointer is on.
+    selected: Option<Window>,
+    /// Names of the rectangles drawn, kept so that only what changes is drawn again.
+    paint: RefCell<Vec<Id>>,
+}
+
+/// A key pressed in the overview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Leave,
+    Pick,
+    Left,
+    Right,
+    Up,
+    Down,
+    PreviousWorkspace,
+    NextWorkspace,
+    CloseWindow,
+}
+
+impl Press {
+    pub fn of(keysym: Keysym) -> Option<Self> {
+        match keysym {
+            Keysym::Escape => Some(Press::Leave),
+            Keysym::Return | Keysym::KP_Enter => Some(Press::Pick),
+            Keysym::Left => Some(Press::Left),
+            Keysym::Right => Some(Press::Right),
+            Keysym::Up => Some(Press::Up),
+            Keysym::Down => Some(Press::Down),
+            Keysym::Page_Up => Some(Press::PreviousWorkspace),
+            Keysym::Page_Down => Some(Press::NextWorkspace),
+            Keysym::Delete => Some(Press::CloseWindow),
+            _ => None,
+        }
+    }
+}
+
+/// Where each window goes, in the order given: rows as they are on screen, none larger than
+/// it is, with the number of columns that leaves them largest.
+pub fn grid(windows: &[Area], area: Area, gap: f64) -> Vec<Area> {
+    let count = windows.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let cell = |columns: usize| {
+        let rows = count.div_ceil(columns);
+        (
+            (area.size.w - gap * (columns - 1) as f64) / columns as f64,
+            (area.size.h - gap * (rows - 1) as f64) / rows as f64,
+        )
+    };
+    let fit = |window: &Area, (w, h): (f64, f64)| {
+        (w / window.size.w.max(1.0))
+            .min(h / window.size.h.max(1.0))
+            .clamp(0.0, 1.0)
+    };
+    let smallest = |columns: usize| {
+        windows
+            .iter()
+            .map(|window| fit(window, cell(columns)))
+            .fold(1.0, f64::min)
+    };
+    let mut columns = 1;
+    for more in 2..=count {
+        // More columns when they leave the windows at least as large.
+        if smallest(more) >= smallest(columns) {
+            columns = more;
+        }
+    }
+    let (width, height) = cell(columns);
+    let rows = count.div_ceil(columns);
+
+    let middle = |i: usize| {
+        let window = windows[i];
+        (
+            window.loc.x + window.size.w / 2.0,
+            window.loc.y + window.size.h / 2.0,
+        )
+    };
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by(|&a, &b| middle(a).1.total_cmp(&middle(b).1));
+
+    let mut places = vec![Area::default(); count];
+    let top = area.loc.y + (area.size.h - rows as f64 * height - (rows - 1) as f64 * gap) / 2.0;
+    for (row, line) in order.chunks_mut(columns).enumerate() {
+        line.sort_by(|&a, &b| middle(a).0.total_cmp(&middle(b).0));
+        let left = area.loc.x
+            + (area.size.w - line.len() as f64 * width - (line.len() - 1) as f64 * gap) / 2.0;
+        for (column, &i) in line.iter().enumerate() {
+            let scale = fit(&windows[i], (width, height));
+            let (w, h) = (windows[i].size.w * scale, windows[i].size.h * scale);
+            let x = left + column as f64 * (width + gap) + (width - w) / 2.0;
+            let y = top + row as f64 * (height + gap) + (height - h) / 2.0;
+            places[i] = Area::new((x, y).into(), (w, h).into());
+        }
+    }
+    places
+}
+
+/// The workspaces in a row at the top of `area`, each in the shape of the screen.
+pub fn strip(count: usize, screen: (f64, f64), area: Area) -> Vec<Area> {
+    let gap = GAP / 2.0;
+    let gaps = gap * count.saturating_sub(1) as f64;
+    let shape = screen.0 / screen.1.max(1.0);
+    let width = (area.size.h * STRIP * shape).min((area.size.w - GAP * 2.0 - gaps) / count as f64);
+    let height = width / shape;
+    let left = area.loc.x + (area.size.w - width * count as f64 - gaps) / 2.0;
+    (0..count)
+        .map(|i| {
+            let x = left + i as f64 * (width + gap);
+            Area::new((x, area.loc.y + gap).into(), (width, height).into())
+        })
+        .collect()
+}
+
+/// Part of the way from one rectangle to another.
+fn between(from: Area, to: Area, done: f64) -> Area {
+    let mix = |a: f64, b: f64| a + (b - a) * done;
+    Area::new(
+        (mix(from.loc.x, to.loc.x), mix(from.loc.y, to.loc.y)).into(),
+        (mix(from.size.w, to.size.w), mix(from.size.h, to.size.h)).into(),
+    )
+}
+
+fn around(area: Area, edge: f64) -> Area {
+    Area::new(
+        (area.loc.x - edge, area.loc.y - edge).into(),
+        (area.size.w + edge * 2.0, area.size.h + edge * 2.0).into(),
+    )
+}
+
+/// Where everything of one screen's overview is, once open.
+struct Layout {
+    /// Each window on the screen: where it really is, and where the overview shows it.
+    windows: Vec<(Window, Area, Area)>,
+    spaces: Vec<Area>,
+}
+
+impl State {
+    pub fn overview_open(&self) -> bool {
+        self.overview.open
+    }
+
+    pub fn toggle_overview(&mut self) {
+        if self.overview.open {
+            self.close_overview();
+            return;
+        }
+        // A drag in progress would go on moving a window that is shown elsewhere.
+        if let Some(pointer) = self.seat.get_pointer()
+            && pointer.is_grabbed()
+        {
+            pointer.unset_grab(
+                self,
+                SERIAL_COUNTER.next_serial(),
+                smithay::backend::input::InputTime::now(),
+            );
+        }
+        self.close_launcher();
+        self.overview.open = true;
+        self.overview.since = self.animations.begin(motion::PANEL);
+        self.overview.selected = self.focused_window();
+        // The window under the pointer is not to be written or clicked through.
+        self.refresh_pointer();
+        self.queue_redraw();
+    }
+
+    pub fn close_overview(&mut self) {
+        if !self.overview.open {
+            return;
+        }
+        self.overview.open = false;
+        self.overview.since = self.animations.begin(motion::PANEL);
+        self.refresh_pointer();
+        self.queue_redraw();
+    }
+
+    /// How far open the overview is drawn: nothing when it is closed.
+    fn overview_amount(&self) -> Option<f64> {
+        let moving = self
+            .overview
+            .since
+            .and_then(|since| anim::progress(since, Instant::now(), motion::PANEL));
+        match (self.overview.open, moving) {
+            (true, moving) => Some(moving.unwrap_or(1.0)),
+            (false, Some(done)) => Some(1.0 - done),
+            (false, None) => None,
+        }
+    }
+
+    fn overview_layout(&self, output: &Output) -> Option<Layout> {
+        let screen = self.space.output_geometry(output)?.to_f64();
+        let usable = self.usable_area(output);
+        let usable = Area::new(
+            (f64::from(usable.x), f64::from(usable.y)).into(),
+            (f64::from(usable.width), f64::from(usable.height)).into(),
+        );
+        let spaces = strip(
+            self.workspaces.count(),
+            (screen.size.w, screen.size.h),
+            usable,
+        );
+        let used = spaces
+            .first()
+            .map_or(0.0, |space| space.loc.y + space.size.h - usable.loc.y);
+        let free = Area::new(
+            (usable.loc.x + GAP * 2.0, usable.loc.y + used + GAP).into(),
+            (usable.size.w - GAP * 4.0, usable.size.h - used - GAP * 3.0).into(),
+        );
+        let shown: Vec<(Window, Area)> = self
+            .space
+            .elements()
+            .filter(|window| self.output_of(window).as_ref() == Some(output))
+            .filter_map(|window| {
+                let at = self.space.element_location(window)?;
+                let place = Rectangle::new(at, window.geometry().size).to_f64();
+                Some((window.clone(), place))
+            })
+            .collect();
+        let real: Vec<Area> = shown.iter().map(|(_, place)| *place).collect();
+        let windows = shown
+            .into_iter()
+            .zip(grid(&real, free, GAP))
+            .map(|((window, place), target)| (window, place, target))
+            .collect();
+        Some(Layout { windows, spaces })
+    }
+
+    fn layout_at(&self, at: Point<f64, Logical>) -> Option<Layout> {
+        let output = self.space.output_under(at).next()?;
+        self.overview_layout(output)
+    }
+
+    /// Marks the window the pointer is over.
+    pub fn overview_hover(&mut self, at: Point<f64, Logical>) {
+        let over = self.layout_at(at).and_then(|layout| {
+            layout
+                .windows
+                .into_iter()
+                .find(|(_, _, target)| target.contains(at))
+                .map(|(window, _, _)| window)
+        });
+        if over.is_some() && over != self.overview.selected {
+            self.overview.selected = over;
+            self.queue_redraw();
+        }
+    }
+
+    /// A click in the overview: on a window goes to it, on a workspace shows it, and anywhere
+    /// else leaves.
+    pub fn overview_click(&mut self, at: Point<f64, Logical>) {
+        let Some(layout) = self.layout_at(at) else {
+            return;
+        };
+        if let Some(to) = layout.spaces.iter().position(|space| space.contains(at)) {
+            if to == self.workspaces.active() {
+                self.close_overview();
+            } else {
+                self.switch_workspace(to);
+            }
+            return;
+        }
+        let picked = layout
+            .windows
+            .into_iter()
+            .find(|(_, _, target)| target.contains(at));
+        self.close_overview();
+        if let Some((window, _, _)) = picked {
+            self.focus(Some(&window));
+        }
+    }
+
+    pub fn overview_press(&mut self, press: Press) {
+        match press {
+            Press::Leave => self.close_overview(),
+            Press::Pick => {
+                let selected = self.selected_window();
+                self.close_overview();
+                if let Some(window) = selected {
+                    self.focus(Some(&window));
+                }
+            }
+            Press::PreviousWorkspace => {
+                self.switch_workspace(self.workspaces.active().saturating_sub(1));
+            }
+            Press::NextWorkspace => self.switch_workspace(self.workspaces.active() + 1),
+            Press::CloseWindow => {
+                if let Some(window) = self.selected_window() {
+                    self.close(&window);
+                }
+            }
+            Press::Left | Press::Right | Press::Up | Press::Down => self.overview_move(press),
+        }
+    }
+
+    /// The window marked, if it is still on screen.
+    fn selected_window(&self) -> Option<Window> {
+        let selected = self.overview.selected.as_ref()?;
+        self.space
+            .elements()
+            .find(|&window| window == selected)
+            .cloned()
+    }
+
+    /// Marks the next window in one direction.
+    fn overview_move(&mut self, press: Press) {
+        let windows: Vec<(Window, Area)> = self
+            .space
+            .outputs()
+            .filter_map(|output| self.overview_layout(output))
+            .flat_map(|layout| layout.windows)
+            .map(|(window, _, target)| (window, target))
+            .collect();
+        let places: Vec<Area> = windows.iter().map(|(_, target)| *target).collect();
+        let selected = self.selected_window();
+        let from = windows
+            .iter()
+            .position(|(window, _)| Some(window) == selected.as_ref());
+        let next = match from {
+            Some(from) => toward(&places, from, press),
+            None => (!windows.is_empty()).then_some(0),
+        };
+        if let Some(next) = next {
+            self.overview.selected = Some(windows[next].0.clone());
+            self.queue_redraw();
+        }
+    }
+
+    /// A rectangle of one colour. `name` tells it apart from the others drawn.
+    fn solid(&self, output: &Output, name: usize, area: Area, color: Rgba, alpha: f64) -> Frame {
+        let mut names = self.overview.paint.borrow_mut();
+        if names.len() <= name {
+            names.resize_with(name + 1, Id::new);
+        }
+        let scale = output.current_scale().fractional_scale();
+        let origin = self
+            .space
+            .output_geometry(output)
+            .map_or_else(Point::default, |g| g.loc)
+            .to_f64();
+        let place = Rectangle::new(area.loc - origin, area.size).to_physical_precise_round(scale);
+        let part = |value: u8| f32::from(value) / 255.0;
+        let alpha = alpha as f32 * part(color.a);
+        // Colours go to the renderer already multiplied by how solid they are.
+        let color = [
+            part(color.r) * alpha,
+            part(color.g) * alpha,
+            part(color.b) * alpha,
+            alpha,
+        ];
+        Frame::Solid(SolidColorRenderElement::new(
+            names[name].clone(),
+            place,
+            CommitCounter::default(),
+            color,
+            Kind::Unspecified,
+        ))
+    }
+
+    /// The surfaces of a window that is really at `from`, drawn at `to`.
+    fn placed(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        window: &Window,
+        from: Area,
+        to: Area,
+        alpha: f64,
+    ) -> Vec<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>
+    {
+        let scale = output.current_scale().fractional_scale();
+        let origin = self
+            .space
+            .output_geometry(output)
+            .map_or_else(Point::default, |g| g.loc)
+            .to_f64();
+        let corner: Point<i32, _> = (from.loc - origin).to_physical_precise_round(scale);
+        let moved: Point<i32, _> = (to.loc - from.loc).to_physical_precise_round(scale);
+        let inside = window.geometry().loc.to_physical_precise_round(scale);
+        let factor = to.size.w / from.size.w.max(1.0);
+        window
+            .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                corner - inside,
+                scale.into(),
+                alpha as f32,
+            )
+            .into_iter()
+            .map(|surface| {
+                let small = RescaleRenderElement::from_element(surface, corner, factor);
+                RelocateRenderElement::from_element(small, moved, Relocate::Relative)
+            })
+            .collect()
+    }
+
+    /// The overview of a screen, front first, or nothing when it is closed.
+    pub fn overview_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+    ) -> Option<Vec<Frame>> {
+        let amount = self.overview_amount()?;
+        let layout = self.overview_layout(output)?;
+        let screen = self.space.output_geometry(output)?.to_f64();
+        let scale = output.current_scale().fractional_scale();
+        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let selected = self.selected_window();
+        let mut elements = Vec::new();
+
+        // The windows, on their way between where they are and their places in the grid.
+        for (window, real, target) in layout.windows.iter().rev() {
+            let at = between(*real, *target, amount);
+            elements.extend(
+                self.placed(renderer, output, window, *real, at, 1.0)
+                    .into_iter()
+                    .map(Frame::Moving),
+            );
+            if Some(window) == selected.as_ref() {
+                elements.push(self.solid(
+                    output,
+                    0,
+                    around(at, EDGE),
+                    palette.accent_default,
+                    amount,
+                ));
+            }
+        }
+
+        // Every workspace in small.
+        for (index, small) in layout.spaces.iter().enumerate() {
+            let factor = small.size.w / screen.size.w.max(1.0);
+            let crop =
+                Rectangle::new(small.loc - screen.loc, small.size).to_physical_precise_round(scale);
+            for (window, at) in self.windows_of(index).iter().rev() {
+                let real = Rectangle::new(*at, window.geometry().size).to_f64();
+                let to = Area::new(
+                    (
+                        small.loc.x + (real.loc.x - screen.loc.x) * factor,
+                        small.loc.y + (real.loc.y - screen.loc.y) * factor,
+                    )
+                        .into(),
+                    (real.size.w * factor, real.size.h * factor).into(),
+                );
+                elements.extend(
+                    self.placed(renderer, output, window, real, to, amount)
+                        .into_iter()
+                        .filter_map(|surface| CropRenderElement::from_element(surface, scale, crop))
+                        .map(Frame::Cropped),
+                );
+            }
+            elements.push(self.solid(output, 2 + index, *small, palette.surface_raised, amount));
+            if index == self.workspaces.active() {
+                elements.push(self.solid(
+                    output,
+                    1,
+                    around(*small, EDGE),
+                    palette.accent_default,
+                    amount,
+                ));
+            }
+        }
+        Some(elements)
+    }
+
+    /// The windows of a workspace and where each is, from the bottom to the top.
+    fn windows_of(&self, index: usize) -> Vec<(Window, Point<i32, Logical>)> {
+        if index != self.workspaces.active() {
+            return self.workspaces.get(index).to_vec();
+        }
+        self.space
+            .elements()
+            .filter_map(|window| {
+                let at = self.space.element_location(window)?;
+                Some((window.clone(), at))
+            })
+            .collect()
+    }
+}
+
+/// The nearest rectangle from `from` in the direction of an arrow.
+fn toward(places: &[Area], from: usize, press: Press) -> Option<usize> {
+    let middle = |area: &Area| {
+        (
+            area.loc.x + area.size.w / 2.0,
+            area.loc.y + area.size.h / 2.0,
+        )
+    };
+    let start = middle(&places[from]);
+    places
+        .iter()
+        .enumerate()
+        .filter_map(|(i, place)| {
+            let (dx, dy) = (middle(place).0 - start.0, middle(place).1 - start.1);
+            let (ahead, aside) = match press {
+                Press::Left => (-dx, dy),
+                Press::Right => (dx, dy),
+                Press::Up => (-dy, dx),
+                Press::Down => (dy, dx),
+                _ => return None,
+            };
+            (ahead > 1.0).then(|| (i, ahead + aside.abs() * 2.0))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(x: f64, y: f64, w: f64, h: f64) -> Area {
+        Area::new((x, y).into(), (w, h).into())
+    }
+
+    const ROOM: (f64, f64, f64, f64) = (0.0, 200.0, 1920.0, 800.0);
+
+    fn room() -> Area {
+        area(ROOM.0, ROOM.1, ROOM.2, ROOM.3)
+    }
+
+    fn overlap(a: Area, b: Area) -> bool {
+        a.loc.x < b.loc.x + b.size.w
+            && b.loc.x < a.loc.x + a.size.w
+            && a.loc.y < b.loc.y + b.size.h
+            && b.loc.y < a.loc.y + a.size.h
+    }
+
+    #[test]
+    fn a_small_window_alone_keeps_its_size_in_the_middle() {
+        let places = grid(&[area(10.0, 40.0, 400.0, 300.0)], room(), GAP);
+        assert_eq!(places, [area(760.0, 450.0, 400.0, 300.0)]);
+    }
+
+    #[test]
+    fn windows_never_overlap_nor_leave_their_room() {
+        for count in 1..=12 {
+            let windows: Vec<Area> = (0..count)
+                .map(|i| area(f64::from(i) * 37.0, f64::from(i % 3) * 91.0, 1200.0, 800.0))
+                .collect();
+            let places = grid(&windows, room(), GAP);
+            assert_eq!(places.len(), windows.len());
+            for (i, a) in places.iter().enumerate() {
+                assert!(a.loc.x >= ROOM.0 - 0.01 && a.loc.x + a.size.w <= ROOM.2 + 0.01);
+                assert!(a.loc.y >= ROOM.1 - 0.01 && a.loc.y + a.size.h <= ROOM.1 + ROOM.3 + 0.01);
+                for b in &places[i + 1..] {
+                    assert!(!overlap(*a, *b), "{count} windows: {a:?} over {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_stay_on_their_sides() {
+        let left = area(0.0, 40.0, 960.0, 1000.0);
+        let right = area(960.0, 40.0, 960.0, 1000.0);
+        let places = grid(&[right, left], room(), GAP);
+        assert!(places[1].loc.x < places[0].loc.x);
+    }
+
+    #[test]
+    fn workspaces_are_screens_in_small() {
+        let spaces = strip(3, (1920.0, 1080.0), area(0.0, 32.0, 1920.0, 1048.0));
+        assert_eq!(spaces.len(), 3);
+        assert!((spaces[0].size.w / spaces[0].size.h - 16.0 / 9.0).abs() < 0.001);
+        assert!(spaces[0].loc.x + spaces[0].size.w < spaces[1].loc.x);
+        // Many of them shrink to fit.
+        let many = strip(30, (1920.0, 1080.0), area(0.0, 32.0, 1920.0, 1048.0));
+        assert!(many[0].loc.x >= 0.0 && many[29].loc.x + many[29].size.w <= 1920.0);
+    }
+
+    #[test]
+    fn arrows_go_to_the_window_that_way() {
+        let places = [
+            area(0.0, 0.0, 100.0, 100.0),
+            area(200.0, 0.0, 100.0, 100.0),
+            area(0.0, 200.0, 100.0, 100.0),
+        ];
+        assert_eq!(toward(&places, 0, Press::Right), Some(1));
+        assert_eq!(toward(&places, 0, Press::Down), Some(2));
+        assert_eq!(toward(&places, 0, Press::Left), None);
+        assert_eq!(toward(&places, 1, Press::Left), Some(0));
+    }
+}

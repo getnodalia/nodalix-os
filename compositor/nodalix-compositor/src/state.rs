@@ -35,9 +35,9 @@ use smithay::{
 };
 
 use crate::{
-    anim::Animations, binds::Modifier, keyboard, toplevels, toplevels::Toplevels, tty::Session,
-    workspace_protocol, workspace_protocol::WorkspaceList, workspaces::Parked,
-    workspaces::Workspaces, x11::X11,
+    anim::Animations, binds::Modifier, keyboard, overview::Overview, toplevels,
+    toplevels::Toplevels, tty::Session, workspace_protocol, workspace_protocol::WorkspaceList,
+    workspaces::Parked, workspaces::Workspaces, x11::X11,
 };
 
 /// Where the engine draws and reads from.
@@ -93,6 +93,11 @@ pub struct State {
     /// The display of X11 programs, when they can be served.
     pub x11: Option<X11>,
     pub animations: Animations,
+    pub overview: Overview,
+    /// The Super key, while nothing else has been pressed with it.
+    pub tap: Option<Keycode>,
+    /// A button whose press the overview took, so its release is taken too.
+    pub taken_button: Option<u32>,
 }
 
 impl State {
@@ -188,6 +193,9 @@ impl State {
             backend: None,
             x11: None,
             animations: Animations::new(),
+            overview: Overview::default(),
+            tap: None,
+            taken_button: None,
         })
     }
 

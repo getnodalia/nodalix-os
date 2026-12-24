@@ -103,6 +103,7 @@ impl State {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
+        self.close_overview();
         let size = window.geometry().size;
         let at = geometry::placement(self.usable_area(&output), size.w, size.h, self.opened);
         self.opened += 1;

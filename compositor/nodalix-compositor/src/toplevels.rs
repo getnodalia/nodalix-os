@@ -230,7 +230,10 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
         }
         let on_screen = state.space.elements().any(|open| open == window);
         match request {
-            handle::Request::Activate { .. } => state.focus(Some(window)),
+            handle::Request::Activate { .. } => {
+                state.close_overview();
+                state.focus(Some(window));
+            }
             handle::Request::Close => state.close(window),
             // The rest changes where a window is, which needs it on screen.
             _ if !on_screen => {}

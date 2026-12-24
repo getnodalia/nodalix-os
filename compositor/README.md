@@ -69,6 +69,14 @@ asks for the display, so it uses nothing until then, and without it everything
 else works the same. `NODALIX_XWAYLAND` names another copy of the program. Their
 title bars are drawn by it, not yet in Nodalia Design.
 
+## Overview
+
+The Super key alone, or Super+W, shows the windows of the workspace side by side
+and every workspace above them. Click a window to go to it, a workspace to show
+it, or empty room to leave. The arrows, Return, Delete (close), Page Up, Page
+Down, Escape and the mouse wheel work too. Inside a window of another desktop
+only Alt+W opens it.
+
 ## Animations
 
 A window that opens grows into place, a change of workspace slides and the
@@ -85,6 +93,7 @@ shows that case.
 | Keys | Action |
 |------|--------|
 | Alt+Space | Open or close the application view |
+| Alt+W, or Super alone on the real screens | Open or close the overview |
 | Alt+Return | Open a terminal (`NODALIX_TERMINAL` chooses which) |
 | Alt+Left, Alt+Right | Tile to half of the screen |
 | Alt+Up, Alt+Down | Maximise, restore |
@@ -100,7 +109,7 @@ shows that case.
 
 Windows (open, move, resize, tile, maximise, full screen, close), popups,
 keyboard with your layout, pointer, clipboard and primary selection, drag and
-drop, workspaces (as many as are in use plus an empty one), and the layer-shell
+drop, the overview, workspaces (as many as are in use plus an empty one), and the layer-shell
 protocol that the bar and the dock use. On the real screens also several of
 them, plugging and unplugging, changing console and tap to click. X11 programs
 when xwayland-satellite is installed. Programs can hold the mouse, as games do.
@@ -108,8 +117,8 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, brightness and volume keys, the overview, animations for closing,
-maximising and tiling, blur, the rest of the bar (menu and quick settings), the
+suspend, brightness and volume keys, moving windows between workspaces by
+dragging them in the overview, animations for closing, maximising and tiling, blur, the rest of the bar (menu and quick settings), the
 dock, notifications and the lock screen.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
