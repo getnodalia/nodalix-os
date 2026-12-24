@@ -12,6 +12,8 @@ use crate::State;
 
 /// The name the view gives its surface.
 pub const NAMESPACE: &str = "launcher";
+/// The card of quick settings, which is another such view.
+pub const QUICK: &str = "quick";
 
 /// Next to the engine's own program, unless `NODALIX_LAUNCHER` says otherwise.
 fn program() -> Option<String> {
@@ -36,10 +38,15 @@ impl State {
 
     /// Asks an open view to leave. Says whether there was one.
     pub fn close_launcher(&self) -> bool {
+        self.close_view(NAMESPACE)
+    }
+
+    /// Asks the open views of a name to leave. Says whether there was any.
+    pub fn close_view(&self, namespace: &str) -> bool {
         let mut found = false;
         for output in self.space.outputs() {
             let map = layer_map_for_output(output);
-            for layer in map.layers().filter(|layer| layer.namespace() == NAMESPACE) {
+            for layer in map.layers().filter(|layer| layer.namespace() == namespace) {
                 layer.layer_surface().send_close();
                 found = true;
             }

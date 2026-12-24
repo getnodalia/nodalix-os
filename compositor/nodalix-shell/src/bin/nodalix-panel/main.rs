@@ -6,10 +6,11 @@ mod bar;
 mod clock;
 mod workspaces;
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
+    battery,
     host::{self, App, Surface},
     toolkit::{
         reexports::client::{QueueHandle, globals::GlobalList, protocol::wl_seat},
@@ -45,6 +46,8 @@ impl HasWindows for Panel {
 }
 
 impl App for Panel {
+    const LASTS: bool = true;
+
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
         let time = clock::label(chrono::Local::now().naive_local(), self.spanish);
         let windows: Vec<bar::Entry> = self
@@ -57,9 +60,18 @@ impl App for Panel {
                 active: window.active,
             })
             .collect();
-        let clicked = bar::draw(ui, palette, &self.workspaces.active(), &windows, &time);
+        let battery = battery::battery(Path::new(battery::SUPPLIES));
+        let clicked = bar::draw(
+            ui,
+            palette,
+            &self.workspaces.active(),
+            &windows,
+            &time,
+            battery,
+        );
         match clicked {
-            Some(Click::Apps) => nodalix_shell::open_apps(),
+            Some(Click::Apps) => nodalix_shell::open_view("nodalix-launcher"),
+            Some(Click::Quick) => nodalix_shell::open_view("nodalix-quick"),
             Some(Click::Window(id)) => {
                 if let Some(seat) = seat {
                     self.windows.activate(id, seat);

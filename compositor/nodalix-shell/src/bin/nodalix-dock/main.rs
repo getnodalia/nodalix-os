@@ -21,6 +21,7 @@ use nodalix_shell::{
         },
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
     },
+    watch::Watch,
     windows::{HasWindows, Windows},
 };
 
@@ -42,7 +43,7 @@ struct Dock {
     windows: Windows,
     view: View,
     /// Kept so that it is stopped with the dock.
-    watching: Option<pins::Watch>,
+    watching: Option<Watch>,
 }
 
 impl Dock {
@@ -81,6 +82,8 @@ impl HasWindows for Dock {
 }
 
 impl App for Dock {
+    const LASTS: bool = true;
+
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
         let items = self.items();
         let (apps, data_dirs, themes) = (&self.apps, &self.data_dirs, &self.themes);
@@ -122,7 +125,7 @@ impl App for Dock {
                     ui.ctx().request_repaint();
                 }
             }
-            Some(Click::Apps) => nodalix_shell::open_apps(),
+            Some(Click::Apps) => nodalix_shell::open_view("nodalix-launcher"),
             None => {}
         }
         // The area that answers grows with the menu, which takes another frame to be told.

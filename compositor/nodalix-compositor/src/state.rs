@@ -268,6 +268,12 @@ impl State {
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "Nodalix");
+        // The shell only offers to log out when this engine is the session.
+        if matches!(self.backend, Some(Backend::Session(_))) {
+            command.env("NODALIX_SESSION", "1");
+        } else {
+            command.env_remove("NODALIX_SESSION");
+        }
         match &self.x11 {
             Some(x11) => command.env("DISPLAY", x11.name()),
             // X11 programs must not open on the desktop outside.

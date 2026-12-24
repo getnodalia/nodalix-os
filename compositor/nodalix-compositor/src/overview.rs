@@ -213,6 +213,7 @@ impl State {
             );
         }
         self.close_launcher();
+        self.close_view(crate::launcher::QUICK);
         self.overview.open = true;
         self.overview.since = self.animations.begin(motion::PANEL);
         self.overview.selected = self.focused_window();

@@ -22,7 +22,8 @@ cargo build --release
 ```
 
 The bar shows the "Aplicaciones" button, the workspaces, the open windows, which
-you can click to bring forward, and the date and time.
+you can click to bring forward, the date and time, and the button of quick
+settings.
 
 The application view (`nodalix-launcher`) opens with that button or with the
 keys below. Type to search, move with the arrows, open with Return and leave
@@ -88,6 +89,16 @@ buttons and a cross. A banner leaves by itself unless it is urgent or the pointe
 is on it, and the desktop's "do not disturb" switch silences all but the urgent
 ones. It starts with the engine on the real screens. Inside a desktop that
 already shows notifications it needs its own session bus.
+
+## Quick settings
+
+The speaker button at the right of the bar, which also shows the battery, opens
+`nodalix-quick`: volume (PipeWire, `wpctl`), the screen's light (logind), Wi-Fi
+(NetworkManager), Bluetooth, dark mode, "do not disturb", the power profile,
+the settings app, and suspend, restart, power off and log out. What a machine
+does not have is not shown. Restarting and powering off take a second press,
+also inside a window, where they act on the real computer. Logging out is only
+offered when the engine is the session.
 
 ## Overview
 
@@ -159,9 +170,10 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, brightness and volume keys, animations for closing, maximising and
-tiling, animated wallpapers, blur behind menus, the rest of the bar (menu and
-quick settings), a list of past notifications and the lock screen. The dock is on one screen
-only, does not shrink when it has many applications, and cannot be reordered.
+tiling, animated wallpapers, blur behind menus, the global menu, the calendar
+with the past notifications, choosing a network or a Bluetooth device, the sound
+devices and the lock screen. The dock is on one screen only, does not shrink
+when it has many applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
 

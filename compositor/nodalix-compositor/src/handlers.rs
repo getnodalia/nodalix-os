@@ -465,12 +465,14 @@ impl WlrLayerShellHandler for State {
             .and_then(Output::from_resource)
             .or_else(|| self.space.outputs().next().cloned());
         let Some(output) = output else { return };
-        // Asking for the view while it is open closes it.
-        if namespace == launcher::NAMESPACE && self.close_launcher() {
-            surface.send_close();
-            return;
-        }
-        if namespace == launcher::NAMESPACE {
+        // Asking for a view while it is open closes it, and one view puts the other away.
+        if [launcher::NAMESPACE, launcher::QUICK].contains(&namespace.as_str()) {
+            if self.close_view(&namespace) {
+                surface.send_close();
+                return;
+            }
+            self.close_launcher();
+            self.close_view(launcher::QUICK);
             self.close_overview();
         }
         if let Err(error) =

@@ -13,6 +13,7 @@ const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
 const ACTIVE_MARK: f32 = 24.0;
 const APPS_WIDTH: f32 = 100.0;
+const STATUS_WIDTH: f32 = 96.0;
 
 /// One open window, as the bar shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +30,8 @@ pub enum Click {
     Apps,
     Window(u32),
     Workspace(usize),
+    /// The sound, the battery and the rest, at the right end.
+    Quick,
 }
 
 /// The button that opens the application view, at the start of the bar.
@@ -104,6 +107,7 @@ pub fn draw(
     workspaces: &[bool],
     windows: &[Entry],
     time: &str,
+    battery: Option<(u8, bool)>,
 ) -> Option<Click> {
     let whole = ui.max_rect();
     let painter = ui.painter().clone();
@@ -167,7 +171,60 @@ pub fn draw(
             clicked = Some(Click::Window(window.id));
         }
     }
+    if status(ui, palette, battery) {
+        clicked = Some(Click::Quick);
+    }
     clicked
+}
+
+/// The button of quick settings: the sound's sign and, on a laptop, the battery.
+fn status(ui: &Ui, palette: &Palette, battery: Option<(u8, bool)>) -> bool {
+    let whole = ui.max_rect();
+    let width = if battery.is_some() {
+        STATUS_WIDTH
+    } else {
+        40.0
+    };
+    let area = Rect::from_min_size(
+        pos2(whole.right() - 8.0 - width, whole.top() + 4.0),
+        vec2(width, 24.0),
+    );
+    let response = ui.interact(area, ui.scope_id().with("status"), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(area, 6.0, color(palette.control_bg_hover));
+    }
+    let ink = color(palette.text_primary);
+    let centre = pos2(area.left() + 20.0, area.center().y);
+    let at = |x: f32, y: f32| centre + vec2(x, y);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            at(-7.0, -2.5),
+            at(-3.5, -2.5),
+            at(0.5, -6.0),
+            at(0.5, 6.0),
+            at(-3.5, 2.5),
+            at(-7.0, 2.5),
+        ],
+        ink,
+        Stroke::NONE,
+    ));
+    let line = Stroke::new(1.5, ink);
+    ui.painter()
+        .line_segment([at(3.5, -2.5), at(3.5, 2.5)], line);
+    ui.painter()
+        .line_segment([at(6.5, -5.0), at(6.5, 5.0)], line);
+    if let Some((percent, charging)) = battery {
+        let says = format!("{}{percent} %", if charging { "+ " } else { "" });
+        ui.painter().text(
+            pos2(area.right() - 8.0, area.center().y),
+            Align2::RIGHT_CENTER,
+            says,
+            FontId::proportional(13.0),
+            ink,
+        );
+    }
+    response.clicked()
 }
 
 #[cfg(test)]
@@ -198,7 +255,14 @@ mod tests {
         };
         let mut clicked = None;
         let mut frame = ctx.run_ui(input, |ui| {
-            clicked = draw(ui, &palette, &[true, false], &windows, "jue 24 dic  07:05");
+            clicked = draw(
+                ui,
+                &palette,
+                &[true, false],
+                &windows,
+                "jue 24 dic  07:05",
+                Some((80, false)),
+            );
         });
         // Nothing uploads the textures here.
         frame.textures_delta.clear();
@@ -222,6 +286,11 @@ mod tests {
     /// Where the windows start, after two workspace marks.
     const FIRST_MARK: f32 = 8.0 + APPS_WIDTH + 12.0;
     const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
+
+    #[test]
+    fn a_click_on_the_status_opens_quick_settings() {
+        assert_eq!(click(pos2(1280.0 - 30.0, 16.0)), Some(Click::Quick));
+    }
 
     #[test]
     fn a_click_picks_the_window_under_the_pointer() {

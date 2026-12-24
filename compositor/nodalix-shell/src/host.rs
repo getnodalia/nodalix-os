@@ -17,7 +17,7 @@ use smithay_client_toolkit::{
     delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
-        calloop::{EventLoop, LoopHandle},
+        calloop::{EventLoop, LoopHandle, channel},
         calloop_wayland_source::WaylandSource,
         client::{
             Connection, QueueHandle,
@@ -43,10 +43,17 @@ use smithay_client_toolkit::{
     },
 };
 
-use crate::{gl::Gl, theme};
+use crate::{
+    gl::Gl,
+    theme,
+    watch::{self, Watch},
+};
 
 /// One part of the shell.
 pub trait App: Sized + 'static {
+    /// Whether it stays on long enough to have to change with the desktop's light or dark.
+    const LASTS: bool = false;
+
     /// Draws one frame. `false` closes the program.
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool;
 
@@ -254,6 +261,22 @@ impl<A: App> Host<A> {
     }
 }
 
+/// Takes on the desktop's light or dark whenever it changes.
+fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> {
+    let arguments = ["monitor", "org.gnome.desktop.interface", "color-scheme"];
+    let (watching, changes) = watch::lines("gsettings", &arguments)?;
+    let added = handle.insert_source(changes, |event, (), host: &mut Host<A>| {
+        if let channel::Event::Msg(()) = event {
+            host.palette = theme::install(&host.ui, theme::mode(), None);
+            host.redraw();
+        }
+    });
+    added
+        .map_err(|error| tracing::warn!(%error, "the theme is not followed"))
+        .ok()?;
+    Some(watching)
+}
+
 /// Puts the part on the screen and runs it until it closes. `make` asks for whatever else the
 /// part needs from the compositor.
 pub fn run<A: App>(
@@ -290,6 +313,9 @@ pub fn run<A: App>(
     let palette = theme::install(&ui, theme::mode(), theme::font());
     let mut event_loop: EventLoop<'static, Host<A>> = EventLoop::try_new()?;
     app.watch(&event_loop.handle());
+    let _theme = A::LASTS
+        .then(|| follow_theme(&event_loop.handle()))
+        .flatten();
     let mut host = Host {
         app,
         registry: RegistryState::new(&globals),

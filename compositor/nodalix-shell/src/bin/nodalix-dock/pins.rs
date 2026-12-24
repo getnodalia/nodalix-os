@@ -2,13 +2,12 @@
 //! The pinned applications, kept where the desktop keeps its favourites, so that whoever
 //! comes from GNOME Shell finds theirs.
 
-use std::{
-    io::{BufRead, BufReader},
-    os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
-};
+use std::process::Command;
 
-use nodalix_shell::toolkit::reexports::calloop::channel::{Channel, Sender, channel};
+use nodalix_shell::{
+    toolkit::reexports::calloop::channel::Channel,
+    watch::{self, Watch},
+};
 
 use crate::model;
 
@@ -45,44 +44,12 @@ pub fn write(pins: &[String]) {
     }
 }
 
-/// The program that tells of changes to the pins. It ends with the dock.
-pub struct Watch(Child);
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        // It may have ended already; there is nothing to do about either.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// Says something on the channel each time the pins change.
 pub fn watch() -> Option<(Watch, Channel<()>)> {
     let known = answer("gsettings", &["list-keys", SCHEMA]).is_some();
-    let mut command = if known {
-        let mut command = Command::new("gsettings");
-        command.args(["monitor", SCHEMA, KEY]);
-        command
+    if known {
+        watch::lines("gsettings", &["monitor", SCHEMA, KEY])
     } else {
-        let mut command = Command::new("dconf");
-        command.args(["watch", PATH]);
-        command
-    };
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| tracing::warn!(%error, "the pins are not watched"))
-        .ok()?;
-    let lines = child.stdout.take()?;
-    let (sender, channel): (Sender<()>, Channel<()>) = channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(lines).lines() {
-            if line.is_err() || sender.send(()).is_err() {
-                break;
-            }
-        }
-    });
-    Some((Watch(child), channel))
+        watch::lines("dconf", &["watch", PATH])
+    }
 }

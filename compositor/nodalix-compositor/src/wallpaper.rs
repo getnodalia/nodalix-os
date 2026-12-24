@@ -258,11 +258,21 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
     }
     let _ = wanted.send(size);
 
-    let watch = Command::new("gsettings")
-        .args(["monitor", "org.gnome.desktop.background"])
+    // `setpriv` has the kernel end the watcher if the engine is stopped without a goodbye.
+    let watched = ["gsettings", "monitor", "org.gnome.desktop.background"];
+    let watch = Command::new("setpriv")
+        .args(["--pdeathsig", "TERM", "--"])
+        .args(watched)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+        .or_else(|_| {
+            Command::new(watched[0])
+                .args(&watched[1..])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        });
     let mut source = Source {
         wanted: Some(wanted.clone()),
         watch: None,
