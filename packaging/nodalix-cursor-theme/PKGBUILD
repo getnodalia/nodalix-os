@@ -1,20 +1,20 @@
 pkgname=nodalix-cursor-theme
 pkgver=0.5.1
-pkgrel=6
+pkgrel=7
 options=("!strip")
-pkgdesc="Capitaine Cursors with scalable GNOME and Xcursor formats"
+pkgdesc="Nodalix cursors in scalable GNOME and Xcursor formats"
 arch=("any")
 url="https://github.com/getnodalia/nodalix-icon-theme"
-license=("LGPL-3.0-or-later")
+license=("GPL-3.0-only")
 depends=("adwaita-cursors" "python" "glib2")
 makedepends=("python" "librsvg" "xorg-xcursorgen")
 install=nodalix-cursor-theme.install
-_theme_commit=a46de6810beeb258512e8c5ffd03ffc99c387bc8
+_theme_commit=fe76381c0ccd6c42ea12423cd1f6dbae9d63df21
 source=("nodalix-icon-theme-$_theme_commit.tar.gz::https://codeload.github.com/getnodalia/nodalix-icon-theme/tar.gz/$_theme_commit"
         "nodalix-cursor.conf" "UPSTREAM.md" "migrate-cursor-theme" "sync-session-cursor.py" "nodalix-cursor-sync.desktop" "default.index.theme")
-sha256sums=("88fc372c8433610ba0047b67e21f87b232e298e39c635b3148c2713c423c2a91"
+sha256sums=("cebf37007e4a5ee5d7bd8fb5f75f90aa79919607ecd5ed9e38660a00fc79a314"
             "940bccb9b018c6bd360f0c18ccdd8669662e02c0ade0e4e51c44578c56eecb7a"
-            "61aebd040d6abdd597999f3cb6fef2ddd33074527cadeba4fbbe28eb56715c34"
+            "0e38776de5836db65f7f19bbc42a0d1cfa671e29d92f52358c3c3d1c6b9261a6"
             "85589b27c7ed21f831d3958189a635f56c0572bdbe38308305d8eb380785e1f9"
             "8f83d507f3428122c821ae61ffca526633b0a5b85bb0c51282753e74f41cbd1d"
             "996a72736b47a3f3a9808a77415a5b26e3c3a6cce81269d7521cc08a767c6baf"
@@ -29,12 +29,12 @@ package() {
     local target="$pkgdir/usr/share/nodalix/cursor-theme/Nodalix"
     install -d "$target"
     cp -a "$srcdir/Nodalix/." "$target/"
-    printf '[Icon Theme]\nName=Capitaine Cursors (Nodalix)\nInherits=Adwaita\n' > "$target/index.theme"
+    printf '[Icon Theme]\nName=Nodalix cursors\nInherits=Adwaita\n' > "$target/index.theme"
     install -Dm755 migrate-cursor-theme "$pkgdir/usr/lib/nodalix/migrate-cursor-theme"
     install -Dm755 sync-session-cursor.py "$pkgdir/usr/lib/nodalix/sync-session-cursor"
     install -Dm644 nodalix-cursor-sync.desktop "$pkgdir/etc/xdg/autostart/nodalix-cursor-sync.desktop"
     install -Dm644 default.index.theme "$pkgdir/usr/share/nodalix/cursor-theme/default/index.theme"
     install -Dm644 nodalix-cursor.conf "$pkgdir/etc/environment.d/90-nodalix-cursor.conf"
     install -Dm644 UPSTREAM.md "$pkgdir/usr/share/doc/nodalix-cursor-theme/UPSTREAM.md"
-    install -Dm644 "nodalix-icon-theme-$_theme_commit/cursors/nodalix/COPYING" "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+    install -Dm644 "nodalix-icon-theme-$_theme_commit/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/COPYING"
 }
