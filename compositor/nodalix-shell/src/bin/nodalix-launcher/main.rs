@@ -1,26 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Nodalix's application view. It opens over the windows, launches one thing and leaves.
 
-mod apps;
 mod grid;
-mod icons;
 
-use std::{os::unix::process::CommandExt, path::PathBuf, process::Command};
+use std::path::PathBuf;
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
+    apps::{self, Entry},
     host::{self, App, Surface},
-    theme,
+    icons, theme,
     toolkit::{
         reexports::client::protocol::wl_seat,
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
     },
 };
 
-use crate::{
-    apps::Entry,
-    grid::{Grid, Outcome},
-};
+use crate::grid::{Grid, Outcome};
 
 struct Launcher {
     list: Vec<Entry>,
@@ -45,20 +41,6 @@ impl Launcher {
     }
 }
 
-/// Starts a program that lives on after the view has closed.
-fn launch(exec: &[String]) {
-    let Some((program, arguments)) = exec.split_first() else {
-        return;
-    };
-    if let Err(error) = Command::new(program)
-        .args(arguments)
-        .process_group(0)
-        .spawn()
-    {
-        tracing::warn!(program, %error, "could not start");
-    }
-}
-
 impl App for Launcher {
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let (data_dirs, themes) = (&self.data_dirs, &self.themes);
@@ -71,7 +53,7 @@ impl App for Launcher {
             Outcome::Close => false,
             Outcome::Launch(position) => {
                 if let Some(entry) = self.list.get(position) {
-                    launch(&entry.exec);
+                    nodalix_shell::launch(&entry.exec);
                 }
                 false
             }
@@ -89,7 +71,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         namespace: "launcher",
         layer: Layer::Overlay,
         anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+        width: 0,
         height: 0,
+        margin_bottom: 0,
         // Below the bar, not under it.
         exclusive_zone: 0,
         keyboard: KeyboardInteractivity::Exclusive,

@@ -24,6 +24,7 @@ use smithay::{
 use crate::{
     State,
     binds::{self, Action, Modifier},
+    dock,
     geometry::{self, Snap},
     grabs::Edges,
     overview::Press,
@@ -215,9 +216,12 @@ impl State {
         let local = at - origin.to_f64();
         // Asked first: it looks at the layers itself, and they cannot be held twice.
         let covered = self.fullscreen_on(output).is_some();
+        let dock_away = self.dock.hidden();
         let layers = layer_map_for_output(output);
         let on_layer = |layer: Layer| {
-            let found = layers.layer_under(layer, local)?;
+            let found = layers
+                .layer_under(layer, local)
+                .filter(|found| !(dock_away && found.namespace() == dock::NAMESPACE))?;
             let place = layers.layer_geometry(found)?.loc;
             found
                 .surface_under(local - place.to_f64(), WindowSurfaceType::ALL)

@@ -11,6 +11,10 @@ const DESKTOPS: [&str; 2] = ["Nodalix", "GNOME"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
+    /// The file's name without `.desktop`: what its windows usually call themselves.
+    pub id: String,
+    /// What its windows call themselves when it is not that.
+    pub wm_class: Option<String>,
     pub name: String,
     /// The program and its arguments.
     pub exec: Vec<String>,
@@ -118,6 +122,10 @@ pub fn parse(text: &str, language: &str) -> Option<Entry> {
     }
     let keywords = localised("Keywords").unwrap_or_default();
     Some(Entry {
+        id: String::new(),
+        wm_class: values
+            .get("StartupWMClass")
+            .map(|class| (*class).to_owned()),
         words: plain(&format!("{name};{keywords}")),
         name,
         exec,
@@ -157,8 +165,11 @@ pub fn scan(dirs: &[PathBuf], language: &str) -> Vec<Entry> {
                 continue;
             }
             if let Ok(text) = std::fs::read_to_string(&path)
-                && let Some(entry) = parse(&text, language)
+                && let Some(mut entry) = parse(&text, language)
             {
+                if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    id.clone_into(&mut entry.id);
+                }
                 found.push(entry);
             }
         }
@@ -195,6 +206,18 @@ mod tests {
     }
 
     #[test]
+    fn an_application_knows_what_its_windows_call_themselves() {
+        let root = std::env::temp_dir().join(format!("nodalix-names-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("applications")).expect("a folder");
+        let text = format!("{NOTES}[Desktop Entry]\nStartupWMClass=NotesX\n");
+        std::fs::write(root.join("applications/os.nodalix.Notas.desktop"), text).expect("a file");
+        let found = scan(std::slice::from_ref(&root), "es");
+        assert_eq!(found[0].id, "os.nodalix.Notas");
+        assert_eq!(found[0].wm_class.as_deref(), Some("NotesX"));
+        std::fs::remove_dir_all(root).expect("cleaned up");
+    }
+
+    #[test]
     fn what_is_hidden_or_belongs_elsewhere_is_left_out() {
         let with = |line: &str| parse(&format!("[Desktop Entry]\n{line}\n{NOTES_BODY}"), "es");
         const NOTES_BODY: &str = "Type=Application\nName=X\nExec=x";
@@ -222,6 +245,8 @@ mod tests {
     #[test]
     fn the_search_forgives_accents_and_puts_beginnings_first() {
         let app = |name: &str| Entry {
+            id: name.into(),
+            wm_class: None,
             name: name.into(),
             exec: vec!["x".into()],
             icon: None,

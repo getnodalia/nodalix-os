@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the dock looks like: a pill of icons with a dot under the open ones, and above it
+//! the name of the one under the pointer.
+
+use std::collections::HashMap;
+
+use egui::{
+    Align2, Color32, FontId, PointerButton, Rect, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Ui, pos2, vec2,
+};
+use nodalia_theme::{Palette, for_egui::color};
+
+use crate::model::Item;
+
+/// The height of the pill.
+pub const HEIGHT: f32 = 60.0;
+/// Room over the pill for the name of an application.
+const LABEL_ROOM: f32 = 40.0;
+/// Room beside the pill for a name longer than the icon it belongs to.
+const SIDE: f32 = 80.0;
+const CELL: f32 = 56.0;
+const ICON: f32 = 44.0;
+const PAD: f32 = 6.0;
+/// The room the line between pinned and other applications takes.
+const BREAK: f32 = 13.0;
+
+/// What the person asked for, on the item at a position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    Item(usize),
+    /// Another window of it.
+    NewWindow(usize),
+    /// Keep it in the dock, or stop keeping it.
+    Pin(usize),
+    /// The application view.
+    Apps,
+}
+
+/// Draws the icon of an item to the given side, in pixels.
+pub type Draw<'a> = dyn FnMut(&Item, u32) -> Option<Vec<u8>> + 'a;
+
+#[derive(Default)]
+pub struct View {
+    /// The application whose menu is open.
+    menu: Option<String>,
+    icons: HashMap<String, Option<TextureHandle>>,
+}
+
+/// Where the line between the pinned applications and the rest goes: before this position.
+fn split(items: &[Item]) -> Option<usize> {
+    let at = items.iter().position(|item| !item.pinned)?;
+    (at > 0).then_some(at)
+}
+
+/// The place of the icon at `index`; the one after the last is the application view's button.
+pub fn cell(items: &[Item], index: usize) -> Rect {
+    let past = match split(items) {
+        Some(at) if index >= at => BREAK,
+        _ => 0.0,
+    };
+    let left = SIDE + PAD + index as f32 * CELL + past;
+    Rect::from_min_size(pos2(left, LABEL_ROOM), vec2(CELL, HEIGHT))
+}
+
+pub fn pill(items: &[Item]) -> Rect {
+    let right = cell(items, items.len()).right() + PAD;
+    Rect::from_min_max(pos2(SIDE, LABEL_ROOM), pos2(right, LABEL_ROOM + HEIGHT))
+}
+
+/// How big the dock's surface has to be for these items.
+pub fn size(items: &[Item]) -> (u32, u32) {
+    (
+        (pill(items).right() + SIDE).ceil() as u32,
+        (LABEL_ROOM + HEIGHT) as u32,
+    )
+}
+
+impl View {
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        items: &[Item],
+        draw: &mut Draw<'_>,
+    ) -> Option<Click> {
+        let pill = pill(items);
+        ui.painter().rect(
+            pill,
+            18.0,
+            color(palette.surface_panel).gamma_multiply(0.80),
+            Stroke::new(1.0, color(palette.border_subtle)),
+            StrokeKind::Inside,
+        );
+        if let Some(at) = split(items) {
+            let x = cell(items, at).left() - BREAK / 2.0;
+            ui.painter().vline(
+                x,
+                pill.shrink(14.0).y_range(),
+                Stroke::new(1.0, color(palette.border_default)),
+            );
+        }
+
+        let mut clicked = None;
+        let mut hovered = None;
+        // A press that lands on nothing that keeps the menu open puts it away.
+        let mut away = ui.input(|input| input.pointer.any_click());
+        for index in 0..=items.len() {
+            let area = cell(items, index);
+            let item = items.get(index);
+            let id = item.map_or("", |item| item.id.as_str());
+            let response = ui.interact(area, ui.scope_id().with(("item", id)), Sense::click());
+            let lit = ui
+                .ctx()
+                .animate_bool_with_time(response.id, response.hovered(), 0.12);
+            if lit > 0.0 {
+                ui.painter().rect_filled(
+                    area.shrink2(vec2(2.0, 4.0)),
+                    12.0,
+                    color(palette.control_bg_hover).gamma_multiply(lit),
+                );
+            }
+            if response.hovered() {
+                hovered = Some((index, area));
+            }
+            let picture = Rect::from_center_size(
+                pos2(area.center().x, area.top() + 6.0 + ICON / 2.0),
+                vec2(ICON, ICON),
+            );
+            let Some(item) = item else {
+                grid_mark(ui, palette, picture);
+                if response.clicked() {
+                    clicked = Some(Click::Apps);
+                }
+                continue;
+            };
+            self.icon(ui, palette, item, picture, draw);
+            if !item.windows.is_empty() {
+                let (ink, width) = if item.active {
+                    (palette.accent_default, 14.0)
+                } else {
+                    (palette.text_tertiary, 5.0)
+                };
+                let dot = Rect::from_center_size(
+                    pos2(area.center().x, pill.bottom() - 5.0),
+                    vec2(width, 4.0),
+                );
+                ui.painter().rect_filled(dot, 2.0, color(ink));
+            }
+            if response.clicked() {
+                clicked = Some(Click::Item(index));
+            }
+            if response.clicked_by(PointerButton::Middle) {
+                clicked = Some(Click::NewWindow(index));
+            }
+            if response.secondary_clicked() && item.entry.is_some() {
+                self.menu = Some(item.id.clone());
+                away = false;
+            }
+        }
+
+        let menu = self
+            .menu
+            .as_ref()
+            .and_then(|id| items.iter().position(|item| item.id == *id));
+        if let Some(index) = menu {
+            let text = if items[index].pinned {
+                "Quitar del dock"
+            } else {
+                "Fijar en el dock"
+            };
+            let chip = label(ui, palette, cell(items, index).center().x, text);
+            let response = ui.interact(chip, ui.scope_id().with("pin"), Sense::click());
+            if response.clicked() {
+                clicked = Some(Click::Pin(index));
+                away = true;
+            }
+        } else if let Some((index, area)) = hovered {
+            let name = items
+                .get(index)
+                .map_or("Aplicaciones", |item| item.name.as_str());
+            label(ui, palette, area.center().x, name);
+        }
+        if away {
+            self.menu = None;
+        }
+        clicked
+    }
+
+    fn icon(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        item: &Item,
+        picture: Rect,
+        draw: &mut Draw<'_>,
+    ) {
+        let texture = self.icons.entry(item.id.clone()).or_insert_with(|| {
+            let side = (ICON * ui.ctx().pixels_per_point()).round() as u32;
+            let pixels = draw(item, side)?;
+            let size = [side as usize, side as usize];
+            let image = egui::ColorImage::from_rgba_premultiplied(size, &pixels);
+            Some(
+                ui.ctx()
+                    .load_texture(&item.id, image, TextureOptions::LINEAR),
+            )
+        });
+        if let Some(texture) = texture {
+            egui::Image::new(&*texture).paint_at(ui, picture);
+            return;
+        }
+        // No icon to show: its first letter on a tile.
+        ui.painter()
+            .rect_filled(picture, 12.0, color(palette.accent_subtle));
+        ui.painter().text(
+            picture.center(),
+            Align2::CENTER_CENTER,
+            item.name.chars().next().unwrap_or('?'),
+            FontId::proportional(22.0),
+            color(palette.accent_text),
+        );
+    }
+}
+
+/// The application view's button: nine dots.
+fn grid_mark(ui: &Ui, palette: &Palette, area: Rect) {
+    for row in [-1.0, 0.0, 1.0] {
+        for column in [-1.0, 0.0, 1.0] {
+            ui.painter().circle_filled(
+                area.center() + vec2(column, row) * 10.0,
+                3.0,
+                color(palette.text_primary),
+            );
+        }
+    }
+}
+
+/// A short text over the pill, centred on `middle`. Returns where it was drawn.
+fn label(ui: &Ui, palette: &Palette, middle: f32, text: &str) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        FontId::proportional(13.0),
+        color(palette.text_primary),
+    );
+    job.wrap.max_width = 2.0 * SIDE;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(job);
+    let chip = Rect::from_center_size(
+        pos2(middle, LABEL_ROOM / 2.0),
+        galley.size() + vec2(20.0, 10.0),
+    );
+    // Near an end it is pushed back inside the surface.
+    let inside = ui.max_rect();
+    let shift = (inside.left() - chip.left()).max(0.0) - (chip.right() - inside.right()).max(0.0);
+    let chip = chip.translate(vec2(shift, 0.0));
+    ui.painter().rect(
+        chip,
+        8.0,
+        color(palette.surface_raised),
+        Stroke::new(1.0, color(palette.border_subtle)),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(chip.min + vec2(10.0, 5.0), galley, Color32::PLACEHOLDER);
+    chip
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, Pos2, RawInput};
+    use nodalia_theme::{Accent, Mode};
+
+    fn item(id: &str, pinned: bool) -> Item {
+        Item {
+            entry: Some(0),
+            id: id.into(),
+            name: id.into(),
+            pinned,
+            windows: Vec::new(),
+            active: false,
+        }
+    }
+
+    struct Screen {
+        ctx: egui::Context,
+        view: View,
+        items: Vec<Item>,
+    }
+
+    impl Screen {
+        fn new() -> Self {
+            let mut screen = Self {
+                ctx: egui::Context::default(),
+                view: View::default(),
+                items: vec![item("a", true), item("b", false)],
+            };
+            screen.frame(Vec::new());
+            screen
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> Option<Click> {
+            let palette = Mode::Light.palette_with(Accent::Nodalix);
+            let (width, height) = size(&self.items);
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    vec2(width as f32, height as f32),
+                )),
+                events,
+                ..RawInput::default()
+            };
+            let mut clicked = None;
+            let mut frame = self.ctx.run_ui(input, |ui| {
+                clicked = self.view.show(ui, &palette, &self.items, &mut |_, _| None);
+            });
+            frame.textures_delta.clear();
+            clicked
+        }
+
+        fn click(&mut self, at: Pos2, button: PointerButton) -> Option<Click> {
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(vec![button(true)]);
+            let clicked = self.frame(vec![button(false)]);
+            self.frame(Vec::new());
+            clicked
+        }
+    }
+
+    #[test]
+    fn a_click_picks_the_application_under_it_or_the_view() {
+        let mut screen = Screen::new();
+        let [first, second, apps] = [0, 1, 2].map(|i| cell(&screen.items, i).center());
+        assert_eq!(
+            screen.click(first, PointerButton::Primary),
+            Some(Click::Item(0))
+        );
+        assert_eq!(
+            screen.click(second, PointerButton::Primary),
+            Some(Click::Item(1))
+        );
+        assert_eq!(
+            screen.click(apps, PointerButton::Primary),
+            Some(Click::Apps)
+        );
+        assert_eq!(
+            screen.click(first, PointerButton::Middle),
+            Some(Click::NewWindow(0))
+        );
+    }
+
+    #[test]
+    fn the_second_button_offers_to_pin_and_a_press_on_the_offer_does_it() {
+        let mut screen = Screen::new();
+        let icon = cell(&screen.items, 1).center();
+        assert_eq!(screen.click(icon, PointerButton::Secondary), None);
+        assert!(screen.view.menu_open());
+        let offer = pos2(icon.x, LABEL_ROOM / 2.0);
+        assert_eq!(
+            screen.click(offer, PointerButton::Primary),
+            Some(Click::Pin(1))
+        );
+        assert!(!screen.view.menu_open());
+
+        // A press anywhere else puts the offer away.
+        screen.click(icon, PointerButton::Secondary);
+        screen.click(cell(&screen.items, 0).center(), PointerButton::Primary);
+        assert!(!screen.view.menu_open());
+    }
+
+    #[test]
+    fn a_line_parts_the_pinned_from_the_rest() {
+        let both = [item("a", true), item("b", false)];
+        let only = [item("a", true), item("b", true)];
+        assert_eq!(cell(&both, 1).left(), cell(&only, 1).left() + BREAK);
+        assert_eq!(cell(&both, 2).left(), cell(&only, 2).left() + BREAK);
+        assert_eq!(pill(&[]).width(), CELL + 2.0 * PAD);
+        let (width, height) = size(&both);
+        assert!(width as f32 >= pill(&both).width() + 2.0 * SIDE);
+        assert_eq!(height, 100);
+    }
+}

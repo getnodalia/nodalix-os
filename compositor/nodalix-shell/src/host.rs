@@ -13,7 +13,7 @@ use egui::{
 };
 use nodalia_theme::Palette;
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
@@ -30,7 +30,9 @@ use smithay_client_toolkit::{
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as Held, RawModifiers},
-        pointer::{BTN_LEFT, PointerEvent, PointerEventKind, PointerHandler},
+        pointer::{
+            BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerEvent, PointerEventKind, PointerHandler,
+        },
     },
     shell::{
         WaylandSurface,
@@ -52,6 +54,27 @@ pub trait App: Sized + 'static {
     fn next_change(&self) -> Option<Duration> {
         None
     }
+
+    /// How big it wants to be and where it takes the pointer, for a part that grows and
+    /// shrinks with what it holds.
+    fn shape(&self) -> Option<Shape> {
+        None
+    }
+
+    /// Lets the part listen to something of its own.
+    fn watch(&mut self, _: &LoopHandle<'static, Host<Self>>) {}
+}
+
+/// The size of a part and where it answers to the pointer, in logical pixels. Rectangles are
+/// left, top, width and height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub size: (u32, u32),
+    /// What can be seen of the part. The engine reads it from the input region, where it
+    /// goes first, to know where to blur and what a window covers.
+    pub body: [i32; 4],
+    /// Something that also answers for now, such as an open menu.
+    pub extra: Option<[i32; 4]>,
 }
 
 /// Where the part sits on the screen.
@@ -59,8 +82,12 @@ pub struct Surface {
     pub namespace: &'static str,
     pub layer: Layer,
     pub anchor: Anchor,
+    /// In logical pixels; 0 fills the width between the anchors.
+    pub width: u32,
     /// In logical pixels; 0 fills the height between the anchors.
     pub height: u32,
+    /// The room left under it.
+    pub margin_bottom: i32,
     pub exclusive_zone: i32,
     pub keyboard: KeyboardInteractivity,
 }
@@ -79,6 +106,9 @@ pub struct Host<A: App> {
     gl: Option<Gl>,
     layer: LayerSurface,
     connection: Connection,
+    compositor: CompositorState,
+    /// What the compositor was last told of the part's shape.
+    shape: Option<Shape>,
 
     ui: egui::Context,
     palette: Palette,
@@ -147,14 +177,42 @@ impl<A: App> Host<A> {
         self.dirty = true;
     }
 
+    /// Tells the compositor when the part's size or the place it answers to has changed. It
+    /// goes with the next frame.
+    fn reshape(&mut self) {
+        let Some(shape) = self.app.shape() else {
+            return;
+        };
+        if self.shape == Some(shape) {
+            return;
+        }
+        if self.shape.is_none_or(|told| told.size != shape.size) {
+            self.layer.set_size(shape.size.0, shape.size.1);
+        }
+        match Region::new(&self.compositor) {
+            Ok(region) => {
+                for [left, top, width, height] in
+                    [Some(shape.body), shape.extra].into_iter().flatten()
+                {
+                    region.add(left, top, width, height);
+                }
+                self.layer
+                    .wl_surface()
+                    .set_input_region(Some(region.wl_region()));
+            }
+            Err(error) => tracing::warn!(%error, "could not limit where the part answers"),
+        }
+        self.shape = Some(shape);
+    }
+
     fn draw(&mut self, queue: &QueueHandle<Self>) {
         if self.size.contains(&0) || self.waiting || !self.dirty {
             return;
         }
         let size = self.pixels();
-        let Some(gl) = self.gl.as_mut() else {
+        if self.gl.is_none() {
             return;
-        };
+        }
         self.dirty = false;
 
         let mut input = RawInput {
@@ -181,10 +239,14 @@ impl<A: App> Host<A> {
             .get(&ViewportId::ROOT)
             .and_then(|view| Instant::now().checked_add(view.repaint_delay));
         self.done |= !open;
+        self.reshape();
 
         let surface = self.layer.wl_surface();
         surface.frame(queue, FrameCallbackData(surface.clone()));
         self.waiting = true;
+        let Some(gl) = self.gl.as_mut() else {
+            return;
+        };
         if let Err(error) = gl.paint(&self.ui, size, frame) {
             tracing::error!(%error, "could not draw");
             self.done = true;
@@ -213,7 +275,13 @@ pub fn run<A: App>(
         None,
     );
     layer.set_anchor(surface.anchor);
-    layer.set_size(0, surface.height);
+    let mut app = make(&globals, &handle);
+    let shape = app.shape();
+    let [width, height] = shape.map_or([surface.width, surface.height], |shape| {
+        [shape.size.0, shape.size.1]
+    });
+    layer.set_size(width, height);
+    layer.set_margin(0, 0, surface.margin_bottom, 0);
     layer.set_exclusive_zone(surface.exclusive_zone);
     layer.set_keyboard_interactivity(surface.keyboard);
     layer.commit();
@@ -221,8 +289,9 @@ pub fn run<A: App>(
     let ui = egui::Context::default();
     let palette = theme::install(&ui, theme::mode(), theme::font());
     let mut event_loop: EventLoop<'static, Host<A>> = EventLoop::try_new()?;
+    app.watch(&event_loop.handle());
     let mut host = Host {
-        app: make(&globals, &handle),
+        app,
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &handle),
         seats: SeatState::new(&globals, &handle),
@@ -233,6 +302,8 @@ pub fn run<A: App>(
         gl: None,
         layer,
         connection: connection.clone(),
+        compositor,
+        shape: None,
         ui,
         palette,
         events: Vec::new(),
@@ -491,9 +562,15 @@ impl<A: App> PointerHandler for Host<A> {
                 continue;
             }
             let at = pos2(event.position.0 as f32, event.position.1 as f32);
-            let button = |pressed| Event::PointerButton {
+            let pressed_button = |code| match code {
+                BTN_LEFT => Some(PointerButton::Primary),
+                BTN_RIGHT => Some(PointerButton::Secondary),
+                BTN_MIDDLE => Some(PointerButton::Middle),
+                _ => None,
+            };
+            let button = |button, pressed| Event::PointerButton {
                 pos: at,
-                button: PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: Modifiers::NONE,
             };
@@ -502,12 +579,18 @@ impl<A: App> PointerHandler for Host<A> {
                     self.events.push(Event::PointerMoved(at));
                 }
                 PointerEventKind::Leave { .. } => self.events.push(Event::PointerGone),
-                PointerEventKind::Press {
-                    button: BTN_LEFT, ..
-                } => self.events.push(button(true)),
-                PointerEventKind::Release {
-                    button: BTN_LEFT, ..
-                } => self.events.push(button(false)),
+                PointerEventKind::Press { button: code, .. } => {
+                    let Some(pressed) = pressed_button(code) else {
+                        continue;
+                    };
+                    self.events.push(button(pressed, true));
+                }
+                PointerEventKind::Release { button: code, .. } => {
+                    let Some(released) = pressed_button(code) else {
+                        continue;
+                    };
+                    self.events.push(button(released, false));
+                }
                 PointerEventKind::Axis {
                     horizontal,
                     vertical,
@@ -519,7 +602,6 @@ impl<A: App> PointerHandler for Host<A> {
                     phase: TouchPhase::Move,
                     source: MouseWheelSource::Unknown,
                 }),
-                _ => continue,
             }
             self.dirty = true;
         }

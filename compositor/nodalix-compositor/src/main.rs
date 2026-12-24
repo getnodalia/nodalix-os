@@ -5,6 +5,7 @@
 mod anim;
 mod binds;
 mod cursor;
+mod dock;
 mod geometry;
 mod grabs;
 mod handlers;
@@ -41,11 +42,12 @@ const USAGE: &str = "nodalix-compositor [--nested | --session] [--spawn PROGRAM]
   Down restore, F full screen, Tab next window, Shift+E leave.\n\
   Dragging with the key held moves a window, with the right button it resizes it.";
 
-/// The bar that goes with the engine, if it was built next to it.
-fn bar() -> Option<String> {
-    let path = std::env::current_exe()
-        .ok()?
-        .with_file_name("nodalix-panel");
+/// The parts of the shell that are always there.
+const SHELL: [&str; 2] = ["nodalix-panel", "nodalix-dock"];
+
+/// A part of the shell, if it was built next to the engine.
+fn beside(name: &str) -> Option<String> {
+    let path = std::env::current_exe().ok()?.with_file_name(name);
     path.is_file().then(|| path.to_str().map(String::from))?
 }
 
@@ -67,13 +69,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             other => return Err(format!("unknown argument {other}\n\n{USAGE}").into()),
         }
     }
-    // On the real screens there would be nothing to see without the bar.
-    if !nested
-        && !spawn
-            .iter()
-            .any(|program| program.ends_with("nodalix-panel"))
-    {
-        spawn.splice(0..0, bar());
+    // On the real screens there would be nothing to see without the shell.
+    if !nested {
+        let missing: Vec<String> = SHELL
+            .into_iter()
+            .filter(|part| !spawn.iter().any(|program| program.ends_with(part)))
+            .filter_map(beside)
+            .collect();
+        spawn.splice(0..0, missing);
     }
 
     let filter =
@@ -102,6 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.space.refresh();
         state.popups.cleanup();
         state.retile();
+        state.refresh_dock();
         state.refresh_workspaces();
         state.refresh_toplevels();
         state.draw_pending();

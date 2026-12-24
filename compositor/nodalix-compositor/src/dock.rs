@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The dock gives way: it slides off the screen while the window in use needs its place, and
+//! comes back when the pointer pushes against the bottom edge.
+
+use std::time::Instant;
+
+use nodalia_theme::motion;
+use smithay::{
+    desktop::{LayerSurface, layer_map_for_output},
+    output::Output,
+    utils::{Logical, Point, Rectangle},
+    wayland::compositor::{self, RectangleKind, SurfaceAttributes},
+};
+
+use crate::{anim, state::State};
+
+pub const NAMESPACE: &str = "dock";
+/// The round of its corners, as the shell draws them.
+pub const RADIUS: i32 = 18;
+
+/// How near the bottom edge the pointer has to be to call the dock back.
+const EDGE: f64 = 2.0;
+/// How far around the dock the pointer may stray without sending it away.
+const SLACK: i32 = 8;
+
+type Area = Rectangle<i32, Logical>;
+
+/// Whether the pointer keeps the dock out. `answering` is where the dock takes the pointer,
+/// and both are measured from the screen's corner.
+pub fn revealed(was: bool, pointer: Point<f64, Logical>, screen: Area, answering: Area) -> bool {
+    let slack = if was { SLACK } else { 0 };
+    let left = f64::from(answering.loc.x - slack);
+    let right = f64::from(answering.loc.x + answering.size.w + slack);
+    let top = if was {
+        f64::from(answering.loc.y - slack)
+    } else {
+        f64::from(screen.loc.y + screen.size.h) - EDGE
+    };
+    pointer.x >= left && pointer.x < right && pointer.y >= top
+}
+
+/// Where the dock is on its way off the screen.
+#[derive(Default)]
+pub struct Hiding {
+    hidden: bool,
+    /// When it last turned round, and how far gone it was then.
+    since: Option<Instant>,
+    from: f64,
+}
+
+impl Hiding {
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Turns it round if that is a change. `since` is nothing with animations off.
+    pub fn turn(&mut self, hidden: bool, since: Option<Instant>) -> bool {
+        if hidden == self.hidden {
+            return false;
+        }
+        self.from = self.gone(since.unwrap_or_else(Instant::now));
+        self.hidden = hidden;
+        self.since = since;
+        true
+    }
+
+    /// From 0, in its place, to 1, off the screen.
+    pub fn gone(&self, now: Instant) -> f64 {
+        let to = f64::from(u8::from(self.hidden));
+        self.since
+            .and_then(|since| anim::progress(since, now, motion::PANEL))
+            .map_or(to, |done| self.from + (to - self.from) * done)
+    }
+}
+
+/// A rectangle with round corners as upright strips, none of them poking out of the curve.
+pub fn rounded(area: Area, radius: i32) -> Vec<Area> {
+    let radius = radius.min(area.size.w / 2).min(area.size.h / 2).max(0);
+    // How far in the curve starts on a row, counted from the nearer end.
+    let inset = |row: i32| {
+        let from_end = row.min(area.size.h - 1 - row);
+        if from_end >= radius {
+            return 0;
+        }
+        let r = f64::from(radius);
+        let rise = r - f64::from(from_end) - 0.5;
+        (r - (r * r - rise * rise).sqrt()).ceil() as i32
+    };
+    let mut strips: Vec<Area> = Vec::new();
+    for row in 0..area.size.h {
+        let inset = inset(row);
+        let (left, width) = (area.loc.x + inset, area.size.w - 2 * inset);
+        match strips.last_mut() {
+            Some(last) if last.loc.x == left => last.size.h += 1,
+            _ => strips.push(Rectangle::new(
+                (left, area.loc.y + row).into(),
+                (width, 1).into(),
+            )),
+        }
+    }
+    strips
+}
+
+/// The dock's visible body and everywhere it takes the pointer, measured from the screen's
+/// corner. The first rectangle of its input region is the body; without a region all of it is.
+fn places(surface: &LayerSurface, whole: Area) -> (Area, Area) {
+    let region = compositor::with_states(surface.wl_surface(), |states| {
+        states
+            .cached_state
+            .get::<SurfaceAttributes>()
+            .current()
+            .input_region
+            .clone()
+    });
+    let mut added = region
+        .iter()
+        .flat_map(|region| &region.rects)
+        .filter(|(kind, _)| matches!(kind, RectangleKind::Add))
+        .map(|(_, rect)| Rectangle::new(rect.loc + whole.loc, rect.size));
+    let Some(body) = added.next() else {
+        return (whole, whole);
+    };
+    (body, added.fold(body, Area::merge))
+}
+
+impl State {
+    /// The dock's body and where it answers on a screen, if it is there.
+    pub fn dock_places(&self, output: &Output) -> Option<(Area, Area)> {
+        let map = layer_map_for_output(output);
+        let surface = map.layers().find(|layer| layer.namespace() == NAMESPACE)?;
+        let whole = map.layer_geometry(surface)?;
+        Some(places(surface, whole))
+    }
+
+    /// How far down from its place the dock is drawn, in logical pixels, and whether it is
+    /// altogether gone.
+    pub fn dock_drop(&self, output: &Output) -> (i32, bool) {
+        let gone = self.dock.gone(Instant::now());
+        let (Some((body, _)), Some(screen)) =
+            (self.dock_places(output), self.space.output_geometry(output))
+        else {
+            return (0, false);
+        };
+        let distance = f64::from(screen.size.h - body.loc.y);
+        ((distance * gone).round() as i32, gone >= 1.0)
+    }
+
+    /// Looks whether the dock has to get out of the way or come back.
+    pub fn refresh_dock(&mut self) {
+        let found = self.space.outputs().find_map(|output| {
+            let places = self.dock_places(output)?;
+            Some((output.clone(), places))
+        });
+        let Some((output, (body, answering))) = found else {
+            self.dock_revealed = false;
+            return;
+        };
+        let Some(screen) = self.space.output_geometry(&output) else {
+            return;
+        };
+        // The window in use is the one on top of this screen.
+        let covered = self
+            .space
+            .elements()
+            .rev()
+            .find(|window| self.output_of(window).as_ref() == Some(&output))
+            .and_then(|window| {
+                let at = self.space.element_location(window)? - screen.loc;
+                Some(Rectangle::new(at, window.geometry().size))
+            })
+            .is_some_and(|window| window.overlaps(body));
+        if covered != self.dock_covered {
+            self.dock_covered = covered;
+            self.queue_redraw();
+        }
+        let pointer = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location() - screen.loc.to_f64());
+        let here = Rectangle::from_size(screen.size);
+        self.dock_revealed = pointer.is_some_and(|at| {
+            here.to_f64().contains(at) && revealed(self.dock_revealed, at, here, answering)
+        });
+        // The application view takes the whole screen; the overview keeps the dock at hand.
+        let hidden =
+            self.launcher_open() || (covered && !self.dock_revealed && !self.overview_open());
+        if hidden == self.dock.hidden() {
+            return;
+        }
+        let since = self.animations.begin(motion::PANEL);
+        self.dock.turn(hidden, since);
+        self.queue_redraw();
+        self.refresh_pointer();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn area(x: i32, y: i32, w: i32, h: i32) -> Area {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn the_edge_calls_the_dock_and_leaving_it_sends_it_away() {
+        let screen = area(0, 0, 1000, 800);
+        let dock = area(300, 732, 400, 60);
+        let at = |was, x, y| revealed(was, (x, y).into(), screen, dock);
+        // Only the edge under it calls it.
+        assert!(at(false, 500.0, 799.0));
+        assert!(!at(false, 100.0, 799.0));
+        assert!(!at(false, 500.0, 750.0));
+        // Once out it stays while the pointer is on it or just around it, down to the edge.
+        assert!(at(true, 500.0, 750.0));
+        assert!(at(true, 500.0, 726.0));
+        assert!(at(true, 500.0, 796.0));
+        assert!(!at(true, 500.0, 700.0));
+        assert!(!at(true, 280.0, 750.0));
+    }
+
+    #[test]
+    fn it_leaves_and_returns_from_where_it_is() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut dock = Hiding::default();
+        assert!(!dock.turn(false, Some(start)));
+        assert_eq!(dock.gone(start), 0.0);
+
+        assert!(dock.turn(true, Some(start)));
+        assert!(dock.hidden());
+        assert!(dock.gone(start) < 0.001);
+        let midway = dock.gone(after(60));
+        assert!(midway > 0.0 && midway < 1.0);
+        assert_eq!(dock.gone(after(2000)), 1.0);
+
+        // Turned round halfway it starts from where it was, not from either end.
+        assert!(dock.turn(false, Some(after(60))));
+        assert!((dock.gone(after(60)) - midway).abs() < 0.001);
+        assert_eq!(dock.gone(after(2000)), 0.0);
+
+        // Without animations it is there at once.
+        assert!(dock.turn(true, None));
+        assert_eq!(dock.gone(start), 1.0);
+    }
+
+    #[test]
+    fn rounded_strips_stay_inside_the_curve_and_fill_the_rest() {
+        let whole = area(10, 20, 100, 60);
+        let strips = rounded(whole, 18);
+        assert!(strips.iter().all(|s| whole.contains_rect(*s)));
+        // Every row once, in order, without gaps.
+        let mut next = whole.loc.y;
+        for strip in &strips {
+            assert_eq!(strip.loc.y, next);
+            next += strip.size.h;
+        }
+        assert_eq!(next, whole.loc.y + whole.size.h);
+        // No corner of a strip is outside the circle of its corner.
+        for strip in &strips {
+            let top = strip.loc.y - whole.loc.y;
+            let bottom = top + strip.size.h;
+            let inset = f64::from(strip.loc.x - whole.loc.x);
+            for y in [
+                top.min(whole.size.h - top),
+                bottom.min(whole.size.h - bottom),
+            ] {
+                if y < 18 {
+                    let (dx, dy) = (18.0 - inset, 18.0 - f64::from(y));
+                    assert!(dx.hypot(dy) <= 18.8, "{strip:?}");
+                }
+            }
+        }
+        // The middle is whole.
+        assert!(strips.iter().any(|s| s.size.w == 100 && s.size.h >= 24));
+        assert_eq!(rounded(whole, 0), [whole]);
+    }
+}

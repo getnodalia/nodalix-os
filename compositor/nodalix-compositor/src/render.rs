@@ -30,7 +30,7 @@ use smithay::{
 use crate::{
     State, anim,
     anim::{Animations, Look},
-    launcher,
+    dock, launcher,
     overview::Area,
     wallpaper,
     windows::{memory, rectangle},
@@ -45,6 +45,7 @@ smithay::backend::renderer::element::render_elements! {
     Moving=RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
     Cropped=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
     Picture=MemoryRenderBufferRenderElement<GlesRenderer>,
+    Window=CropRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     Solid=SolidColorRenderElement,
 }
 
@@ -190,13 +191,22 @@ impl State {
         layer: Layer,
     ) -> Vec<Frame> {
         let scale = output.current_scale().fractional_scale();
+        // Asked first: it looks at the layers itself, and they cannot be held twice.
+        let (dock_drop, dock_gone) = self.dock_drop(output);
         let map = layer_map_for_output(output);
         let mut elements = Vec::new();
         for surface in map.layers_on(layer).rev() {
             let Some(place) = map.layer_geometry(surface) else {
                 continue;
             };
-            let place = place.loc.to_physical_precise_round(scale);
+            let mut place = place.loc;
+            if surface.namespace() == dock::NAMESPACE {
+                if dock_gone {
+                    continue;
+                }
+                place.y += dock_drop;
+            }
+            let place = place.to_physical_precise_round(scale);
             let since = surface
                 .user_data()
                 .get::<RefCell<Appeared>>()
@@ -388,15 +398,49 @@ impl State {
 
     /// The blurred wallpaper under each bar, which lets it through.
     fn behind_bars(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
+        // Both ask the layers themselves, and they cannot be held twice.
+        let places = self.dock_places(output);
+        let (dock_drop, dock_gone) = self.dock_drop(output);
         let map = layer_map_for_output(output);
-        let bars: Vec<Rectangle<i32, Logical>> = map
+        let behind: Vec<Rectangle<i32, Logical>> = map
             .layers_on(Layer::Top)
-            .filter(|layer| matches!(layer.namespace(), "panel" | "dock"))
+            .filter(|layer| layer.namespace() == "panel")
             .filter_map(|layer| map.layer_geometry(layer))
             .collect();
         drop(map);
-        bars.into_iter()
-            .filter_map(|bar| self.wallpaper_element(renderer, output, Some(bar), true, 1.0))
+        let mut behind: Vec<Frame> = behind
+            .into_iter()
+            .filter_map(|area| self.wallpaper_element(renderer, output, Some(area), true, 1.0))
+            .collect();
+        // The dock is a pill that floats: its blur has its round corners and leaves with it.
+        // Called over a window it lets the window through instead, without a blur.
+        if let (Some((mut body, _)), false, false) = (places, dock_gone, self.dock_covered) {
+            body.loc.y += dock_drop;
+            behind.extend(self.rounded_wallpaper(renderer, output, body));
+        }
+        behind
+    }
+
+    /// The blurred wallpaper in a region with round corners: one picture of the whole region,
+    /// seen through upright strips.
+    fn rounded_wallpaper(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        body: Rectangle<i32, Logical>,
+    ) -> Vec<Frame> {
+        let scale = output.current_scale().fractional_scale();
+        dock::rounded(body, dock::RADIUS)
+            .into_iter()
+            .filter_map(|strip| {
+                let Some(Frame::Picture(whole)) =
+                    self.wallpaper_element(renderer, output, Some(body), true, 1.0)
+                else {
+                    return None;
+                };
+                let strip = strip.to_physical_precise_round(scale);
+                CropRenderElement::from_element(whole, scale, strip).map(Frame::Window)
+            })
             .collect()
     }
 

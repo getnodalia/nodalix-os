@@ -43,7 +43,7 @@ use smithay::{
 use crate::{
     anim::Animations,
     binds::Modifier,
-    keyboard,
+    dock, keyboard,
     mosaic::{Mosaic, Preview},
     overview::Overview,
     toplevels,
@@ -123,6 +123,11 @@ pub struct State {
     pub carried: Option<Window>,
     /// Where it would go if let go.
     pub preview: Option<Preview>,
+    /// How far the dock is out of the way, and whether the pointer has called it back.
+    pub dock: dock::Hiding,
+    pub dock_revealed: bool,
+    /// The window in use lies where the dock is.
+    pub dock_covered: bool,
     /// Names of the rectangles drawn, kept so that only what changes is drawn again.
     pub paint: RefCell<Vec<Id>>,
 }
@@ -239,6 +244,9 @@ impl State {
             mosaic: Mosaic::new(),
             carried: None,
             preview: None,
+            dock: dock::Hiding::default(),
+            dock_revealed: false,
+            dock_covered: false,
             paint: RefCell::default(),
         })
     }

@@ -260,9 +260,17 @@ impl State {
         let used = spaces
             .first()
             .map_or(0.0, |space| space.loc.y + space.size.h - usable.loc.y);
+        // The dock stays out in the overview, and the windows keep off it.
+        let dock = self
+            .dock_places(output)
+            .map_or(0.0, |(body, _)| screen.size.h - f64::from(body.loc.y));
         let free = Area::new(
             (usable.loc.x + GAP * 2.0, usable.loc.y + used + GAP).into(),
-            (usable.size.w - GAP * 4.0, usable.size.h - used - GAP * 3.0).into(),
+            (
+                usable.size.w - GAP * 4.0,
+                usable.size.h - used - dock - GAP * 3.0,
+            )
+                .into(),
         );
         let shown: Vec<(Window, Area)> = self
             .space

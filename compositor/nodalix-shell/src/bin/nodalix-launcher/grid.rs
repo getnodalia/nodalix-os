@@ -9,7 +9,7 @@ use egui::{
 };
 use nodalia_theme::{Palette, for_egui::color};
 
-use crate::apps::{self, Entry};
+use nodalix_shell::apps::{self, Entry};
 
 const CELL: egui::Vec2 = vec2(128.0, 120.0);
 const ICON: f32 = 64.0;

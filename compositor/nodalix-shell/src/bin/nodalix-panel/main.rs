@@ -4,10 +4,9 @@
 
 mod bar;
 mod clock;
-mod windows;
 mod workspaces;
 
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
@@ -16,9 +15,10 @@ use nodalix_shell::{
         reexports::client::{QueueHandle, globals::GlobalList, protocol::wl_seat},
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
     },
+    windows::{HasWindows, Windows},
 };
 
-use crate::{bar::Click, windows::Windows, workspaces::WorkspaceList};
+use crate::{bar::Click, workspaces::WorkspaceList};
 
 type Host = host::Host<Panel>;
 
@@ -38,31 +38,28 @@ impl Panel {
     }
 }
 
-/// Starts the application view. The engine closes it if one is already open.
-fn open_apps() {
-    let beside = std::env::current_exe().map(|own| own.with_file_name("nodalix-launcher"));
-    let child = beside.and_then(|program| Command::new(program).spawn());
-    match child {
-        // Waiting on a thread keeps closed views from lingering as zombies.
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(error) => tracing::warn!(%error, "could not open the applications"),
+impl HasWindows for Panel {
+    fn windows(&mut self) -> &mut Windows {
+        &mut self.windows
     }
 }
 
 impl App for Panel {
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
         let time = clock::label(chrono::Local::now().naive_local(), self.spanish);
-        let clicked = bar::draw(
-            ui,
-            palette,
-            &self.workspaces.active(),
-            &self.windows.entries(),
-            &time,
-        );
+        let windows: Vec<bar::Entry> = self
+            .windows
+            .list()
+            .into_iter()
+            .map(|window| bar::Entry {
+                id: window.id,
+                name: window.name(),
+                active: window.active,
+            })
+            .collect();
+        let clicked = bar::draw(ui, palette, &self.workspaces.active(), &windows, &time);
         match clicked {
-            Some(Click::Apps) => open_apps(),
+            Some(Click::Apps) => nodalix_shell::open_apps(),
             Some(Click::Window(id)) => {
                 if let Some(seat) = seat {
                     self.windows.activate(id, seat);
@@ -88,7 +85,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         namespace: "panel",
         layer: Layer::Top,
         anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+        width: 0,
         height: bar::HEIGHT,
+        margin_bottom: 0,
         exclusive_zone: bar::HEIGHT as i32,
         keyboard: KeyboardInteractivity::None,
     };

@@ -69,6 +69,17 @@ asks for the display, so it uses nothing until then, and without it everything
 else works the same. `NODALIX_XWAYLAND` names another copy of the program. Their
 title bars are drawn by it, not yet in Nodalia Design.
 
+## Dock
+
+`nodalix-dock` shows the pinned applications (the desktop's favourites, so those
+from GNOME Shell carry over), the other open ones after a line, and the button of
+the application view. A click starts an application or brings it forward, and
+walks its windows when it is already in front; the middle button opens another
+window; the right button offers to pin or unpin it. The engine slides it away
+while the window in use needs its place; push the pointer against the bottom
+edge to call it back. On the real screens it starts with the engine; inside a
+window add `--spawn ./target/release/nodalix-dock`.
+
 ## Overview
 
 The Super key alone, or Super+W, shows the windows of the workspace side by side
@@ -139,8 +150,9 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, brightness and volume keys, animations for closing, maximising and
-tiling, animated wallpapers, blur behind menus, the rest of the bar (menu and quick settings), the dock,
-notifications and the lock screen.
+tiling, animated wallpapers, blur behind menus, the rest of the bar (menu and
+quick settings), notifications and the lock screen. The dock is on one screen
+only, does not shrink when it has many applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
 
