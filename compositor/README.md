@@ -60,6 +60,15 @@ sets the size by hand (`1.25`), `NODALIX_DRM_DEVICE` chooses the graphics card
 picture, for hardware that shows it wrongly. Only the screens wired to one
 graphics card are used.
 
+## X11 programs
+
+Games and older applications that only speak X11 open through
+[xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) (on Arch
+and CachyOS: `sudo pacman -S xwayland-satellite`). It starts when the first one
+asks for the display, so it uses nothing until then, and without it everything
+else works the same. `NODALIX_XWAYLAND` names another copy of the program. Their
+title bars are drawn by it, not yet in Nodalia Design.
+
 ## Keys
 
 On the real screens the shortcuts use **Super**. Inside a window they use
@@ -86,12 +95,12 @@ Windows (open, move, resize, tile, maximise, full screen, close), popups,
 keyboard with your layout, pointer, clipboard and primary selection, drag and
 drop, workspaces (as many as are in use plus an empty one), and the layer-shell
 protocol that the bar and the dock use. On the real screens also several of
-them, plugging and unplugging, changing console and tap to click.
+them, plugging and unplugging, changing console and tap to click. X11 programs
+when xwayland-satellite is installed.
 
 ## What is missing
 
-X11 programs (XWayland), so some applications and many games do not open yet.
-A second graphics card, settings for the screens (place, size, refresh rate),
+Games cannot yet capture the mouse. A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, brightness and volume keys, the overview, animations, blur, the rest of
 the bar (menu and quick settings), the dock, notifications and the lock screen.
 Any program inside can read the list of open windows; that has to be limited to

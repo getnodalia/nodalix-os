@@ -34,7 +34,7 @@ use smithay::{
 
 use crate::{
     binds::Modifier, keyboard, toplevels, toplevels::Toplevels, tty::Session, workspace_protocol,
-    workspace_protocol::WorkspaceList, workspaces::Parked, workspaces::Workspaces,
+    workspace_protocol::WorkspaceList, workspaces::Parked, workspaces::Workspaces, x11::X11,
 };
 
 /// Where the engine draws and reads from.
@@ -87,6 +87,8 @@ pub struct State {
     pub swallowed: HashSet<Keycode>,
 
     pub backend: Option<Backend>,
+    /// The display of X11 programs, when they can be served.
+    pub x11: Option<X11>,
 }
 
 impl State {
@@ -177,6 +179,7 @@ impl State {
             modifier: Modifier::Super,
             swallowed: HashSet::new(),
             backend: None,
+            x11: None,
         })
     }
 
@@ -192,13 +195,17 @@ impl State {
 
     /// Starts a program inside this session.
     pub fn spawn(&self, program: &str) {
-        let child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_SESSION_TYPE", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "Nodalix")
-            // No X11 support yet: X11 programs must not open on the desktop outside.
-            .env_remove("DISPLAY")
-            .spawn();
+            .env("XDG_CURRENT_DESKTOP", "Nodalix");
+        match &self.x11 {
+            Some(x11) => command.env("DISPLAY", x11.name()),
+            // X11 programs must not open on the desktop outside.
+            None => command.env_remove("DISPLAY"),
+        };
+        let child = command.spawn();
         match child {
             // Waiting on a thread keeps closed programs from lingering as zombies.
             Ok(mut child) => {

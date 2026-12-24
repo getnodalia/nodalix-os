@@ -19,6 +19,7 @@ mod windows;
 mod winit;
 mod workspace_protocol;
 mod workspaces;
+mod x11;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
@@ -82,6 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         tty::init(&mut event_loop, &mut state)?;
     }
+
+    x11::init(&mut state, &event_loop.handle());
 
     tracing::info!(socket = %state.socket_name.to_string_lossy(), "window engine ready");
     for program in &spawn {
