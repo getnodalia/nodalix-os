@@ -25,18 +25,36 @@ const NOT_FOR_THE_SHELL: &[&str] = &[
     "NOTIFY_SOCKET",
 ];
 
-/// The environment of a new shell, as `NAME=value` words: ours, minus what only concerns the
-/// launch, plus what makes programs use colour.
-pub fn child_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
-    let mut env: Vec<(String, String)> = vars
-        .into_iter()
-        .filter(|(k, _)| !NOT_FOR_THE_SHELL.contains(&k.as_str()))
-        .filter(|(k, _)| !matches!(k.as_str(), "TERM" | "COLORTERM" | "TERM_PROGRAM"))
-        .collect();
-    env.push(("TERM".into(), "xterm-256color".into()));
-    env.push(("COLORTERM".into(), "truecolor".into()));
-    env.push(("TERM_PROGRAM".into(), "nodalix-terminal".into()));
-    env.into_iter().map(|(k, v)| format!("{k}={v}")).collect()
+/// What makes programs use colour, added to the environment of a new shell.
+pub const ADDED_ENV: [(&str, &str); 3] = [
+    ("TERM", "xterm-256color"),
+    ("COLORTERM", "truecolor"),
+    ("TERM_PROGRAM", "nodalix-terminal"),
+];
+
+/// How to run `argv` with the environment a new shell should have: ours, minus what only
+/// concerns the launch and what the emulation adds as if it were Alacritty.
+pub fn command(argv: &[String]) -> (String, Vec<String>) {
+    let (program, rest) = match argv.split_first() {
+        Some((program, rest)) => (program.clone(), rest),
+        None => ("/bin/sh".to_string(), &[][..]),
+    };
+    // `env` would read a name with `=` as a variable to set.
+    if program.contains('=') {
+        return (program, rest.to_vec());
+    }
+    let mut words = Vec::new();
+    for name in NOT_FOR_THE_SHELL
+        .iter()
+        .chain(&["ALACRITTY_WINDOW_ID", "WINDOWID"])
+    {
+        words.push("-u".to_string());
+        words.push((*name).to_string());
+    }
+    words.push("--".to_string());
+    words.push(program);
+    words.extend(rest.iter().cloned());
+    ("/usr/bin/env".to_string(), words)
 }
 
 /// The name of the program for a tab title: `/usr/bin/fish` is `fish`.
@@ -68,17 +86,18 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_gets_colour_and_not_the_launch() {
-        let env = child_env([
-            ("HOME".to_string(), "/home/a".to_string()),
-            ("TERM".to_string(), "dumb".to_string()),
-            ("DESKTOP_STARTUP_ID".to_string(), "x".to_string()),
-        ]);
-        assert!(env.contains(&"HOME=/home/a".to_string()));
-        assert!(env.contains(&"TERM=xterm-256color".to_string()));
-        assert!(env.contains(&"COLORTERM=truecolor".to_string()));
-        assert!(!env.iter().any(|w| w.starts_with("DESKTOP_STARTUP_ID")));
-        assert_eq!(env.iter().filter(|w| w.starts_with("TERM=")).count(), 1);
+    fn the_shell_does_not_get_what_concerns_the_launch() {
+        let (program, words) = command(&["/usr/bin/fish".into(), "-l".into()]);
+        assert_eq!(program, "/usr/bin/env");
+        let after = words
+            .iter()
+            .position(|w| w == "--")
+            .expect("the end of options");
+        assert_eq!(words[after + 1..], ["/usr/bin/fish", "-l"]);
+        assert!(words[..after]
+            .windows(2)
+            .any(|w| w == ["-u", "DESKTOP_STARTUP_ID"]));
+        assert_eq!(command(&["a=b".into()]), ("a=b".into(), Vec::new()));
     }
 
     #[test]

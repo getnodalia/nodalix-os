@@ -64,6 +64,22 @@ pub struct Source {
     data: String,
 }
 
+impl Source {
+    /// A list with no service behind it, for the apps' own tests.
+    pub fn sample(uid: &str, name: &str, color: &str) -> Self {
+        Self {
+            uid: uid.to_string(),
+            name: name.to_string(),
+            account: String::new(),
+            color: color.to_string(),
+            shown: true,
+            removable: true,
+            path: String::new(),
+            data: String::new(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Opened {
     bus: String,

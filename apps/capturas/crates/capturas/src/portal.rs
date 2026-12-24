@@ -8,10 +8,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use capturas_core::Mode;
-use nodalia_gtk::gtk::{
-    gio::{self, prelude::*},
-    glib,
-};
+use gio::prelude::*;
+use glib::variant::ToVariant;
 
 pub enum Outcome {
     Taken(PathBuf),
@@ -113,46 +111,6 @@ fn request(connection: &gio::DBusConnection, mode: Mode, finish: impl Fn(Outcome
                 subscription.borrow_mut().take();
                 failed(Outcome::Failed(e.message().to_string()));
             }
-        },
-    );
-}
-
-/// Shows `path` selected in the file manager (Archivador answers `FileManager1`); if there is
-/// none, opens the folder.
-pub fn show_in_folder(path: &std::path::Path) {
-    let uri = gio::File::for_path(path).uri().to_string();
-    let folder = path
-        .parent()
-        .map(|p| gio::File::for_path(p).uri().to_string());
-    gio::bus_get(
-        gio::BusType::Session,
-        gio::Cancellable::NONE,
-        move |connection| {
-            let Ok(connection) = connection else {
-                return;
-            };
-            let parameters = (vec![uri], "").to_variant();
-            connection.call(
-                Some("org.freedesktop.FileManager1"),
-                "/org/freedesktop/FileManager1",
-                "org.freedesktop.FileManager1",
-                "ShowItems",
-                Some(&parameters),
-                None,
-                gio::DBusCallFlags::NONE,
-                -1,
-                gio::Cancellable::NONE,
-                move |reply| {
-                    if reply.is_err() {
-                        if let Some(folder) = folder {
-                            let _ = gio::AppInfo::launch_default_for_uri(
-                                &folder,
-                                gio::AppLaunchContext::NONE,
-                            );
-                        }
-                    }
-                },
-            );
         },
     );
 }

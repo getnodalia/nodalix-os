@@ -1,127 +1,277 @@
 //! The month view: six weeks of days with what happens on each.
 
-use ndl::gtk::{self, prelude::*};
-use nodalia_gtk as ndl;
-
 use calendario_core::{month_grid, OnDay};
+use nodalix_base::dates::{long_date, weekday_short};
+use nodalix_base::format_time;
+use nodalix_nui::theme::{focus_ring, Look};
+use nodalix_nui::ui::{
+    self, pos2, vec2, Align2, Color32, CornerRadius, Id, Rect, Response, Role, Sense, Stroke, Ui,
+    WidgetInfo,
+};
+use nodalix_nui::widgets;
 use nodalix_pim::date::Date;
+use nodalix_pim::eds::Snapshot;
 use nodalix_pim::event::Occurrence;
 
 use crate::i18n::tr;
-use crate::window::{Act, Ask};
 
-/// Events written on a day before the rest are counted.
-const CHIPS: usize = 3;
+/// What a view asks of the window.
+pub enum Ask {
+    Open(Box<Occurrence>),
+    /// A new event on a day, at a time or for the whole day.
+    New(Date, Option<u16>),
+    /// A click on a day.
+    Select(Date),
+    ShowDay(Date),
+    /// An event dragged elsewhere, by so many minutes.
+    Move(Box<Occurrence>, i64),
+}
 
 /// What the views draw from.
 pub struct Shown<'a> {
     pub occurrences: &'a [Occurrence],
     pub today: Date,
     pub selected: Date,
-    /// The calendar's colour class for an occurrence.
-    pub class: &'a dyn Fn(&Occurrence) -> String,
-    pub act: Act,
+    pub calendars: &'a Snapshot,
 }
 
-/// One event as a line: in a tinted bar if it lasts, else with its time.
-pub fn chip(occurrence: &Occurrence, shown: &Shown) -> gtk::Button {
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    let title = if occurrence.summary.is_empty() {
+impl Shown<'_> {
+    pub fn color(&self, occurrence: &Occurrence) -> Color32 {
+        widgets::hex(
+            self.calendars
+                .source(&occurrence.calendar)
+                .map_or("#62a0ea", |s| s.color.as_str()),
+        )
+    }
+
+    pub fn writable(&self, occurrence: &Occurrence) -> bool {
+        self.calendars.writable.contains(&occurrence.calendar)
+    }
+}
+
+pub fn title_of(occurrence: &Occurrence) -> String {
+    if occurrence.summary.is_empty() {
         tr("Untitled event").to_string()
     } else {
         occurrence.summary.clone()
-    };
-    let button = gtk::Button::new();
-    button.add_css_class("calendar-chip");
-    if occurrence.is_banner() {
-        button.add_css_class(&(shown.class)(occurrence));
-    } else {
-        let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        bar.add_css_class(&format!("{}-bar", (shown.class)(occurrence)));
-        bar.set_size_request(3, -1);
-        line.append(&bar);
-        let time = gtk::Label::new(Some(&nodalix_ui::format_time(occurrence.start_minute)));
-        time.add_css_class("calendar-time");
-        time.add_css_class("numeric");
-        line.append(&time);
     }
-    let label = gtk::Label::new(Some(&title));
-    label.set_xalign(0.0);
-    label.set_hexpand(true);
-    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label.set_width_chars(1);
-    line.append(&label);
-    button.set_child(Some(&line));
-    button.set_tooltip_text(Some(&title));
-    let (act, occurrence) = (shown.act.clone(), occurrence.clone());
-    button.connect_clicked(move |_| act(Ask::Open(Box::new(occurrence.clone()))));
-    button
+}
+
+pub fn capitalised(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// One line of text cut to a width.
+pub fn line_of(ui: &Ui, text: &str, font: ui::FontId, ink: Color32, width: f32) -> Galley {
+    let mut job = ui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
+    job.wrap = ui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    ui.painter().layout_job(job)
+}
+
+pub type Galley = std::sync::Arc<ui::Galley>;
+
+/// One event as a line: in a tinted bar if it lasts, else with its time.
+pub fn chip(
+    ui: &mut Ui,
+    look: &Look,
+    rect: Rect,
+    id: Id,
+    occurrence: &Occurrence,
+    color: Color32,
+) -> Response {
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let title = title_of(occurrence);
+    let banner = occurrence.is_banner();
+    let text = if banner {
+        title.clone()
+    } else {
+        format!("{} {title}", format_time(occurrence.start_minute))
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &text));
+    let hover = ui
+        .ctx()
+        .animate_bool_responsive(response.id, response.hovered());
+    let round = CornerRadius::same(4);
+    let fill = if banner {
+        color.gamma_multiply(0.24 + 0.1 * hover)
+    } else {
+        look.ink().gamma_multiply(0.07 * hover)
+    };
+    ui.painter().rect_filled(rect, round, fill);
+    let bar = Rect::from_min_size(rect.min + vec2(1.0, 2.0), vec2(3.0, rect.height() - 4.0));
+    ui.painter().rect_filled(bar, CornerRadius::same(2), color);
+    if response.has_focus() {
+        ui.painter()
+            .rect_stroke(rect, round, focus_ring(look), ui::StrokeKind::Inside);
+    }
+    let galley = line_of(
+        ui,
+        &text,
+        look.regular(11.5),
+        look.ink(),
+        rect.width() - 10.0,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        look.ink(),
+    );
+    response.on_hover_text(text)
 }
 
 /// The month holding `month`, with weeks starting on `first_weekday`.
-pub fn build(month: Date, first_weekday: u8, shown: &Shown) -> gtk::Widget {
-    let grid = gtk::Grid::new();
-    grid.set_column_homogeneous(true);
-    for n in 0..7 {
-        let name = gtk::Label::new(Some(&nodalix_ui::dates::weekday_short(
-            (first_weekday + n) % 7,
-        )));
-        name.add_css_class("calendar-weekday");
-        name.set_xalign(1.0);
-        grid.attach(&name, i32::from(n), 0, 1, 1);
+pub fn show(
+    ui: &mut Ui,
+    look: &Look,
+    area: Rect,
+    month: Date,
+    first_weekday: u8,
+    shown: &Shown,
+) -> Option<Ask> {
+    let mut ask = None;
+    let head = 22.0;
+    let width = area.width() / 7.0;
+    let height = (area.height() - head) / 6.0;
+    let grid = month_grid(month, first_weekday);
+    for n in 0..7u8 {
+        ui.painter().text(
+            pos2(
+                area.left() + width * f32::from(n + 1) - 8.0,
+                area.top() + head / 2.0,
+            ),
+            Align2::RIGHT_CENTER,
+            capitalised(&weekday_short((first_weekday + n) % 7)),
+            look.medium(11.5),
+            look.quiet(),
+        );
     }
-    for (index, day) in month_grid(month, first_weekday).into_iter().enumerate() {
-        let cell = gtk::Box::new(gtk::Orientation::Vertical, 1);
-        cell.add_css_class("calendar-day");
-        cell.set_vexpand(true);
-        cell.set_hexpand(true);
-        if day.month != month.month {
-            cell.add_css_class("outside");
+    let cell_at = |index: usize| {
+        Rect::from_min_size(
+            pos2(
+                area.left() + width * (index % 7) as f32,
+                area.top() + head + height * (index / 7) as f32,
+            ),
+            vec2(width, height),
+        )
+    };
+    let line = Stroke::new(1.0, look.color(look.palette.border_subtle));
+    let row = look.size(18.0);
+    let mut dragged = None;
+    for (index, day) in grid.iter().copied().enumerate() {
+        let cell = cell_at(index);
+        let response = ui.interact(cell, ui.scope_id().with(("day", index)), Sense::click());
+        let label = long_date(day.month, day.day, day.weekday());
+        let chosen = day == shown.selected;
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, &label));
+        if chosen {
+            ui.painter().rect_filled(
+                cell,
+                CornerRadius::ZERO,
+                look.color(look.palette.accent_default).gamma_multiply(0.10),
+            );
+        } else if day.month != month.month {
+            ui.painter().rect_filled(
+                cell,
+                CornerRadius::ZERO,
+                look.color(look.palette.surface_sunken).gamma_multiply(0.6),
+            );
         }
-        if day == shown.selected {
-            cell.add_css_class("selected");
+        ui.painter().hline(cell.x_range(), cell.top(), line);
+        if index % 7 != 0 {
+            ui.painter().vline(cell.left(), cell.y_range(), line);
         }
-        let number = gtk::Label::new(Some(&day.day.to_string()));
-        number.add_css_class("calendar-number");
-        number.set_halign(gtk::Align::End);
+        let at = pos2(cell.right() - 13.0, cell.top() + 13.0);
+        let mut ink = if day.month == month.month {
+            look.ink()
+        } else {
+            look.faint()
+        };
         if day == shown.today {
-            number.add_css_class("today");
+            ui.painter()
+                .circle_filled(at, 11.0, look.color(look.palette.accent_default));
+            ink = look.color(look.palette.text_on_accent);
         }
-        cell.append(&number);
+        ui.painter()
+            .text(at, Align2::CENTER_CENTER, day.day, look.regular(12.0), ink);
+        if response.double_clicked() {
+            ask = Some(Ask::New(day, None));
+        } else if response.clicked() {
+            ask = Some(Ask::Select(day));
+        }
+
         let on_day: Vec<&Occurrence> = shown
             .occurrences
             .iter()
             .filter(|o| o.touches(day))
             .collect();
+        let fits = (((cell.height() - 27.0) / (row + 2.0)).floor().max(0.0)) as usize;
         // Keep a line for the count when they do not all fit.
-        let room = if on_day.len() > CHIPS + 1 {
-            CHIPS
+        let room = if on_day.len() > fits {
+            fits.saturating_sub(1)
         } else {
-            CHIPS + 1
+            fits
         };
-        for occurrence in on_day.iter().take(room) {
-            cell.append(&chip(occurrence, shown));
+        let place = |n: usize| {
+            Rect::from_min_size(
+                pos2(
+                    cell.left() + 3.0,
+                    cell.top() + 25.0 + (row + 2.0) * n as f32,
+                ),
+                vec2(cell.width() - 6.0, row),
+            )
+        };
+        for (n, occurrence) in on_day.iter().take(room).enumerate() {
+            let id = ui.scope_id().with(("chip", index, n));
+            let response = chip(ui, look, place(n), id, occurrence, shown.color(occurrence));
+            if response.clicked() {
+                ask = Some(Ask::Open(Box::new((*occurrence).clone())));
+            }
+            if shown.writable(occurrence) && (response.dragged() || response.drag_stopped()) {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    dragged = Some((
+                        (*occurrence).clone(),
+                        index,
+                        pointer,
+                        response.drag_stopped(),
+                    ));
+                }
+            }
         }
         if on_day.len() > room {
-            let more = gtk::Label::new(Some(&format!("+{} {}", on_day.len() - room, tr("more"))));
-            more.add_css_class("calendar-more");
-            more.set_xalign(0.0);
-            cell.append(&more);
-        }
-        let click = gtk::GestureClick::new();
-        let act = shown.act.clone();
-        click.connect_released(move |_, presses, _, _| {
-            if presses == 2 {
-                act(Ask::New(day, None));
-            } else {
-                act(Ask::Select(day));
+            let text = format!("+{} {}", on_day.len() - room, tr("more"));
+            let spot = place(room);
+            let response = ui.interact(spot, ui.scope_id().with(("more", index)), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &text));
+            ui.painter().text(
+                pos2(spot.left() + 7.0, spot.center().y),
+                Align2::LEFT_CENTER,
+                &text,
+                look.medium(11.0),
+                look.quiet(),
+            );
+            if response.clicked() {
+                ask = Some(Ask::ShowDay(day));
             }
-        });
-        cell.add_controller(click);
-        cell.update_property(&[gtk::accessible::Property::Label(
-            &nodalix_ui::dates::long_date(day.month, day.day, day.weekday()),
-        )]);
-        grid.attach(&cell, (index % 7) as i32, (index / 7) as i32 + 1, 1, 1);
+        }
     }
-    grid.upcast()
+    // An event being carried to another day.
+    if let Some((occurrence, from, pointer, dropped)) = dragged {
+        let to = (0..grid.len()).find(|&i| cell_at(i).contains(pointer));
+        if let Some(to) = to {
+            ui.painter().rect_stroke(
+                cell_at(to).shrink(1.0),
+                CornerRadius::same(6),
+                focus_ring(look),
+                ui::StrokeKind::Inside,
+            );
+            if dropped && to != from {
+                let days = grid[to].number() - grid[from].number();
+                ask = Some(Ask::Move(Box::new(occurrence), days * 1440));
+            }
+        }
+    }
+    ask
 }

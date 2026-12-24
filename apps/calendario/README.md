@@ -1,7 +1,7 @@
 # Calendar
 
-The calendar of Nodalix OS (`os.nodalix.Calendar`, "Calendario"), in Rust on GTK 4 with the
-[Nodalia Design Language](https://github.com/getnodalia/nodalia-design).
+The calendar of Nodalix OS (`os.nodalix.Calendar`, "Calendario"), in Rust with
+[Nodalia UI](https://github.com/getnodalia/nodalia-ui).
 
 It keeps no data of its own. Calendars and events live in **Evolution Data Server**, the same store
 the shell's date menu reads and Nodalix's iCloud bridge fills, so what you see in one you see in
@@ -15,22 +15,25 @@ the others.
   "Comida mañana a las 14:00", "Gym every monday" (Ctrl+Shift+N).
 - Events with title, place, notes, all day or times, repetition and an alarm (Evolution Data
   Server shows the notification). Editing a repeating event asks: this one, or all.
+- Events can be dragged: in the week and day views to another time or day (by quarters of an
+  hour), in the month view to another day.
 - Opens and imports `.ics` files (`text/calendar`).
 
-Not done yet: adding accounts (use Settings), invitations and guests, dragging events to move them,
-the icon of its own.
+Not done yet: adding accounts (use Settings), invitations and guests, dragging an event's edge to
+change how long it lasts, the icon of its own.
 
 ## Layout
 
 | Crate | What it is |
 | --- | --- |
 | `../crates/nodalix-pim` | iCalendar, recurrence, time zones and Evolution Data Server over D-Bus. Shared with Reminders. |
-| `crates/calendario-core` | The month grid and how events are placed in a day. |
-| `crates/calendario` | The GTK application. |
+| `../crates/nodalix-nui` | The window, theme, cards and dialogs shared by the Nodalia UI apps. |
+| `crates/calendario-core` | The month grid, how events are placed in a day, moving them and reading `.ics` files. |
+| `crates/calendario` | The application. |
 
 ```sh
 cd apps
-cargo test -p nodalix-pim -p calendario-core
+cargo test -p nodalix-pim -p calendario-core -p nodalix-calendar
 # Against a real Evolution Data Server; it writes calendars, so give it a throwaway HOME.
 HOME=$(mktemp -d) dbus-run-session -- cargo test -p nodalix-pim -- --ignored --test-threads=1
 cargo run -p nodalix-calendar

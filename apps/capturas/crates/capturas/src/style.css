@@ -1,7 +1,0 @@
-.shot-start { padding: 24px; }
-.shot-icon { color: var(--ndl-color-accent-default); }
-.shot-buttons { margin-top: 10px; margin-bottom: 4px; min-width: 260px; }
-.shot-status { color: var(--ndl-color-text-secondary); }
-.shot-status.error { color: var(--ndl-color-status-danger-fg); }
-.shot-done { padding: 16px; }
-.shot-picture { border-radius: 10px; background-color: var(--ndl-color-surface-panel); }
