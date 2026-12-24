@@ -329,6 +329,10 @@ impl XdgShellHandler for State {
         let Some(seat) = Seat::<State>::from_resource(&seat) else {
             return;
         };
+        // A menu of a program behind the lock must not take what is typed.
+        if self.lock.locked {
+            return;
+        }
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&kind) else {
             return;

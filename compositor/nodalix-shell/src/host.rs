@@ -152,7 +152,7 @@ fn key(keysym: Keysym) -> Option<Key> {
 }
 
 /// What a key press writes, if it writes anything.
-fn text(utf8: Option<String>, modifiers: Modifiers) -> Option<String> {
+pub fn text(utf8: Option<String>, modifiers: Modifiers) -> Option<String> {
     utf8.filter(|text| {
         !modifiers.ctrl && !modifiers.alt && !text.is_empty() && !text.chars().any(char::is_control)
     })

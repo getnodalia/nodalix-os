@@ -39,8 +39,8 @@ dbus-run-session -- ./target/release/nodalix-compositor --spawn ./target/release
 ```
 
 It needs Rust 1.95 or newer and the development files of Wayland, xkbcommon,
-EGL, GBM, libinput, libseat and udev (on Arch and CachyOS: `wayland`,
-`libxkbcommon`, `mesa`, `libinput`, `seatd` and `systemd-libs`).
+EGL, GBM, libinput, libseat, udev and PAM (on Arch and CachyOS: `wayland`,
+`libxkbcommon`, `mesa`, `libinput`, `seatd`, `systemd-libs` and `pam`).
 
 ## On the real screens
 
@@ -115,6 +115,18 @@ engine, which starts `nodalix-osd` with what was asked. It turns the sound with
 `wpctl`, the light through logind and the player over MPRIS, and shows a pill
 with the new level for a moment. Holding volume or light goes on stepping.
 
+## The lock screen
+
+Super+L (Alt+L in a window), or "Bloquear" among the ways to stop, locks the
+screen with `nodalix-lock`, which speaks ext-session-lock. While locked the
+engine draws and listens to nothing else; only changing console and the media
+keys still work. If the lock's program dies the screen stays locked and the
+engine starts another, up to three times, after which Super+L starts it again.
+The password is checked by PAM with the rules of `data/nodalix-lock.pam`, to be
+installed as `/etc/pam.d/nodalix-lock`, and with those of logging in where they
+are not. "Suspender" locks first. Closing the lid and being idle do not lock
+yet.
+
 ## Overview
 
 The Super key alone, or Super+W, shows the windows of the workspace side by side
@@ -187,7 +199,7 @@ A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, the keys of the keyboard's light, animations for closing, maximising and
 tiling, animated wallpapers, blur behind menus, the global menu, the
 events of the calendar, choosing a network or a Bluetooth device, the sound
-devices and the lock screen. The dock is on one screen only, does not shrink
+devices locking when idle or when the lid closes. The dock is on one screen only, does not shrink
 when it has many applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.

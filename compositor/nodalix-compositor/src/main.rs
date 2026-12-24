@@ -12,6 +12,7 @@ mod handlers;
 mod input;
 mod keyboard;
 mod launcher;
+mod lock;
 mod media;
 mod mosaic;
 mod overview;
@@ -107,6 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.popups.cleanup();
         state.retile();
         state.refresh_dock();
+        state.refresh_lock();
         state.refresh_workspaces();
         state.refresh_toplevels();
         state.draw_pending();

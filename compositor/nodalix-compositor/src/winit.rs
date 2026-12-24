@@ -134,6 +134,7 @@ impl State {
         });
         self.backend = Some(Backend::Nested(backend));
         drawn?;
+        self.lock_drawn();
         self.send_frames(output);
         if self.animations.moving() {
             self.queue_redraw();

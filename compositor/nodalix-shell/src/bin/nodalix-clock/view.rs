@@ -10,7 +10,7 @@ use egui::{
 };
 use nodalia_theme::{Palette, for_egui::color};
 
-use crate::model;
+use nodalix_shell::dates as model;
 
 /// A past notification.
 #[derive(Clone, Debug, PartialEq)]

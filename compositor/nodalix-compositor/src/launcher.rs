@@ -66,7 +66,9 @@ impl State {
 
     /// Gives the keyboard to a layer that asks to keep it, as the view does.
     pub fn focus_exclusive(&mut self, layer: &LayerSurface) {
-        if layer.cached_state().keyboard_interactivity != KeyboardInteractivity::Exclusive {
+        if self.lock.locked
+            || layer.cached_state().keyboard_interactivity != KeyboardInteractivity::Exclusive
+        {
             return;
         }
         let surface = layer.wl_surface().clone();

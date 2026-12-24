@@ -198,6 +198,7 @@ impl View {
 
         if self.stopping {
             let ways = [
+                (Power::Lock, "Bloquear"),
                 (Power::Suspend, "Suspender"),
                 (Power::Restart, "Reiniciar"),
                 (Power::Off, "Apagar"),
@@ -231,8 +232,8 @@ impl View {
                     color(ink),
                 );
                 if response.clicked() {
-                    // Suspending loses nothing.
-                    if armed || way == Power::Suspend {
+                    // Locking and suspending lose nothing.
+                    if armed || matches!(way, Power::Lock | Power::Suspend) {
                         outcome = act(Action::Power(way));
                     } else {
                         self.armed = Some(way);
@@ -537,6 +538,16 @@ mod tests {
     }
 
     #[test]
+    fn locking_takes_one_press() {
+        let mut screen = Screen::new();
+        screen.click(Spot::Power);
+        assert_eq!(
+            screen.click(Spot::Item(Power::Lock)),
+            Outcome::Act(Action::Power(Power::Lock))
+        );
+    }
+
+    #[test]
     fn stopping_the_computer_takes_two_presses() {
         let mut screen = Screen::new();
         assert!(
@@ -568,6 +579,7 @@ mod tests {
             [
                 Spot::Settings,
                 Spot::Power,
+                Spot::Item(Power::Lock),
                 Spot::Item(Power::Suspend),
                 Spot::Item(Power::Restart),
                 Spot::Item(Power::Off),

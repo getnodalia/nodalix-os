@@ -10,6 +10,7 @@ use std::{
     process::Command,
     sync::mpsc,
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use nodalia_theme::{Mode, Palette};
@@ -92,6 +93,13 @@ fn carry_out(action: &Action) {
         return;
     };
     match action {
+        Action::Power(Power::Lock) => nodalix_shell::open_view("nodalix-lock"),
+        // Locked first, so that it wakes up asking for the password.
+        Action::Power(Power::Suspend) => {
+            nodalix_shell::open_view("nodalix-lock");
+            thread::sleep(Duration::from_secs(1));
+            nodalix_shell::launch(&words);
+        }
         // These live on after this view has gone.
         Action::Settings | Action::Power(_) => nodalix_shell::launch(&words),
         _ => {
@@ -136,7 +144,7 @@ impl App for Quick {
                 self.status.take(&action);
                 let leaves = matches!(
                     action,
-                    Action::Settings | Action::Power(Power::Suspend | Power::LogOut)
+                    Action::Settings | Action::Power(Power::Lock | Power::Suspend | Power::LogOut)
                 );
                 if self.doer.send(action).is_err() {
                     tracing::warn!("nothing is doing what is asked");

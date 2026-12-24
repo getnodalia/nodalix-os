@@ -579,6 +579,7 @@ impl State {
         screen.pace.hold();
         tracing::trace!(screen = output.name(), queued, "drew");
         if queued {
+            self.lock_drawn();
             self.send_frames(&output);
             return;
         }

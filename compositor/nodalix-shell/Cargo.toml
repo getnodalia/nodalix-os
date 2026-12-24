@@ -15,6 +15,8 @@ glow = "0.17"
 glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
 # The Nodalia Design Language for Nodalia UI, at the commit the apps use.
 nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5", features = ["egui", "enterprise"] }
+# The lock asks the system whether a password is right.
+nonstick = "0.1.2"
 raw-window-handle = "0.6"
 # Application icons are mostly SVG.
 serde = "1"
@@ -27,6 +29,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # The notification service on D-Bus.
 zbus = "5"
+zeroize = "1"
 
 [lints]
 workspace = true

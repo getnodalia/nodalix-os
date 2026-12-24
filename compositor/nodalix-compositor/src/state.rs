@@ -23,6 +23,7 @@ use smithay::{
             backend::{ClientData, ClientId, DisconnectReason},
         },
     },
+    wayland::session_lock::SessionLockManagerState,
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         dmabuf::DmabufState,
@@ -47,6 +48,7 @@ use crate::{
     anim::Animations,
     binds::Modifier,
     dock, keyboard,
+    lock::Lock,
     mosaic::{Mosaic, Preview},
     overview::Overview,
     toplevels,
@@ -109,6 +111,7 @@ pub struct State {
     pub modifier: Modifier,
     /// Keys taken by a shortcut: their release must not reach the program either.
     pub swallowed: HashSet<Keycode>,
+    pub lock: Lock,
     pub loop_handle: LoopHandle<'static, State>,
     /// The media key held down and what repeats it.
     pub repeating: Option<(Keycode, RegistrationToken)>,
@@ -155,6 +158,8 @@ impl State {
         display: Display<State>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let dh = display.handle();
+        // Any program may ask to lock; only one at a time holds it.
+        let lock = Lock::new(SessionLockManagerState::new::<Self, _>(&dh, |_| true));
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
@@ -239,6 +244,7 @@ impl State {
             cursor: CursorImageStatus::default_named(),
             modifier: Modifier::Super,
             swallowed: HashSet::new(),
+            lock,
             loop_handle: event_loop.handle(),
             repeating: None,
             backend: None,

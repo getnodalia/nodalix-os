@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the clock's menu counts: the days of a month and how long ago something came.
+//! Days, months and how long ago something came, said in Spanish.
 
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime};
 

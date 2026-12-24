@@ -27,6 +27,7 @@ use crate::{
     dock,
     geometry::{self, Snap},
     grabs::Edges,
+    lock,
     overview::Press,
     state::Backend,
     windows::memory,
@@ -92,6 +93,9 @@ impl State {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        if self.lock.locked {
+            self.focus_lock();
+        }
         let code = event.key_code();
         let pressed = event.state() == KeyState::Pressed;
         let serial = SERIAL_COUNTER.next_serial();
@@ -106,7 +110,8 @@ impl State {
                 let sym = key.modified_sym();
                 // Super alone, pressed and let go, opens the overview.
                 if pressed {
-                    state.tap = (state.modifier == Modifier::Super
+                    state.tap = (!state.lock.locked
+                        && state.modifier == Modifier::Super
                         && matches!(sym, Keysym::Super_L | Keysym::Super_R))
                     .then_some(code);
                 } else if state.tap == Some(code) {
@@ -133,6 +138,9 @@ impl State {
                     key.raw_latin_sym_or_raw_current_sym()
                         .and_then(|sym| binds::action(state.modifier, mods, sym))
                 });
+                // Over the lock the other shortcuts are only keys of the password.
+                let action =
+                    action.filter(|&action| !state.lock.locked || lock::works_locked(action));
                 // In the overview nothing is typed into the programs.
                 let taken = action.is_some() || (state.overview_open() && !sym.is_modifier_key());
                 if !taken {
@@ -152,6 +160,9 @@ impl State {
     }
 
     pub fn run(&mut self, action: Action) {
+        if self.lock.locked && !lock::works_locked(action) {
+            return;
+        }
         if self.overview_open() {
             match action {
                 Action::Overview
@@ -160,6 +171,7 @@ impl State {
                 | Action::NextWorkspace
                 | Action::Console(_)
                 | Action::Media(_)
+                | Action::Lock
                 | Action::Quit => {}
                 // The window marked, not the one that was being written to.
                 Action::Close => return self.overview_press(Press::CloseWindow),
@@ -193,6 +205,7 @@ impl State {
                 }
             }
             (Action::Quit, _) => self.loop_signal.stop(),
+            (Action::Lock, _) => self.start_lock(),
             (Action::CycleWindows, _) => self.cycle(),
             (Action::PreviousWorkspace, _) => {
                 self.switch_workspace(self.workspaces.active().saturating_sub(1));
@@ -223,6 +236,9 @@ impl State {
         &self,
         at: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.lock.locked {
+            return self.lock_under(at);
+        }
         let output = self.space.output_under(at).next()?;
         let origin = self.space.output_geometry(output)?.loc;
         let local = at - origin.to_f64();
@@ -404,7 +420,8 @@ impl State {
             self.overview_up();
             return;
         }
-        if state == ButtonState::Pressed && !pointer.is_grabbed() {
+        // Over the lock there is nothing to drag or bring forward.
+        if state == ButtonState::Pressed && !pointer.is_grabbed() && !self.lock.locked {
             let at = pointer.current_location();
             let window = self
                 .space

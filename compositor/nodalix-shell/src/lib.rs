@@ -4,8 +4,9 @@
 
 pub mod apps;
 pub mod battery;
+pub mod dates;
 pub mod devices;
-mod gl;
+pub mod gl;
 pub mod host;
 pub mod icons;
 pub mod signs;

@@ -31,6 +31,7 @@ pub enum Action {
     MoveToPreviousWorkspace,
     MoveToNextWorkspace,
     Quit,
+    Lock,
     /// A key of sound, light or playback, by its word.
     Media(&'static str),
 }
@@ -105,6 +106,7 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
         Keysym::q | Keysym::Q => Some(Action::Close),
         Keysym::f | Keysym::F => Some(Action::Fullscreen),
         Keysym::t | Keysym::T => Some(Action::Mosaic),
+        Keysym::l | Keysym::L => Some(Action::Lock),
         Keysym::Return => Some(Action::Terminal),
         Keysym::space => Some(Action::Apps),
         Keysym::w | Keysym::W => Some(Action::Overview),

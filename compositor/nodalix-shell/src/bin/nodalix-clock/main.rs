@@ -2,7 +2,6 @@
 //! The clock's menu: the past notifications and the month. It opens over the windows from the
 //! date of the bar and leaves once it is done with.
 
-mod model;
 mod view;
 
 use std::{sync::mpsc, thread};

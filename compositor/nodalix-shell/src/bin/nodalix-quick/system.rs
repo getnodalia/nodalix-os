@@ -46,6 +46,7 @@ pub enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Power {
+    Lock,
     Suspend,
     Restart,
     Off,
@@ -162,6 +163,7 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
         .into(),
         Action::Profile(name) => vec!["powerprofilesctl".into(), "set".into(), name.clone()],
         Action::Settings => vec!["nodalix-settings".into()],
+        Action::Power(Power::Lock) => vec!["nodalix-lock".into()],
         Action::Power(Power::Suspend) => ["systemctl", "suspend"].map(String::from).into(),
         Action::Power(Power::Restart) => ["systemctl", "reboot"].map(String::from).into(),
         Action::Power(Power::Off) => ["systemctl", "poweroff"].map(String::from).into(),
@@ -287,6 +289,7 @@ mod tests {
             run(Action::Bluetooth(true)),
             Some("bluetoothctl power on".into())
         );
+        assert_eq!(run(Action::Power(Power::Lock)), Some("nodalix-lock".into()));
         assert_eq!(
             run(Action::Power(Power::Off)),
             Some("systemctl poweroff".into())

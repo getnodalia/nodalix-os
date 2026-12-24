@@ -277,6 +277,9 @@ impl State {
 
     /// Everything on a screen but the pointer, from the front to the back.
     pub fn screen_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
+        if self.lock.locked {
+            return self.lock_elements(renderer, output);
+        }
         let mut elements = self.layer_elements(renderer, output, Layer::Overlay);
         // The overview keeps the bar, and shows the windows its own way.
         if let Some(overview) = self.overview_elements(renderer, output) {
@@ -457,6 +460,11 @@ impl State {
     /// Tells the programs on a screen they may draw their next picture.
     pub fn send_frames(&self, output: &Output) {
         let time = self.started.elapsed();
+        if let Some(surface) = self.lock_surfaces_of(output) {
+            send_frames_surface_tree(&surface, output, time, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
         for window in self.space.elements() {
             window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
                 Some(output.clone())

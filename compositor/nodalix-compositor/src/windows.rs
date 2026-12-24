@@ -131,6 +131,10 @@ impl State {
     }
 
     pub fn focus(&mut self, window: Option<&Window>) {
+        // Behind the lock nothing takes the keyboard.
+        if self.lock.locked {
+            return;
+        }
         // Focusing a window on another workspace goes there first.
         if let Some(window) = window
             && let Some(index) = self.workspaces.index_of(|(parked, _)| parked == window)
