@@ -108,6 +108,13 @@ on its banner would have done, the cross takes it away and "Borrar" takes them
 all. `nodalix-notifications` keeps the last fifty while the session lasts;
 nothing is written to disk. One that its program marks as passing is not kept.
 
+## Media keys
+
+The keys of volume, microphone, screen light and playback are taken by the
+engine, which starts `nodalix-osd` with what was asked. It turns the sound with
+`wpctl`, the light through logind and the player over MPRIS, and shows a pill
+with the new level for a moment. Holding volume or light goes on stepping.
+
 ## Overview
 
 The Super key alone, or Super+W, shows the windows of the workspace side by side
@@ -177,7 +184,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, brightness and volume keys, animations for closing, maximising and
+suspend, the keys of the keyboard's light, animations for closing, maximising and
 tiling, animated wallpapers, blur behind menus, the global menu, the
 events of the calendar, choosing a network or a Bluetooth device, the sound
 devices and the lock screen. The dock is on one screen only, does not shrink
