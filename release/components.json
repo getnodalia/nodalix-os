@@ -54,7 +54,7 @@
     },
     {
       "id": "colloid-icons",
-      "name": "Nodalix Icons (Colloid apps + Adwaita controls)",
+      "name": "Nodalix Icons (own system icons + Colloid apps)",
       "package": "nodalix-colloid-icons",
       "version": "0.5.1",
       "required": true,
