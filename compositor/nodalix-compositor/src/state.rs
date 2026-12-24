@@ -33,9 +33,26 @@ use smithay::{
 };
 
 use crate::{
-    binds::Modifier, keyboard, toplevels, toplevels::Toplevels, workspace_protocol,
+    binds::Modifier, keyboard, toplevels, toplevels::Toplevels, tty::Session, workspace_protocol,
     workspace_protocol::WorkspaceList, workspaces::Parked, workspaces::Workspaces,
 };
+
+/// Where the engine draws and reads from.
+pub enum Backend {
+    /// A window inside another desktop.
+    Nested(Box<WinitGraphicsBackend<GlesRenderer>>),
+    /// The real screens, keyboard and mouse.
+    Session(Box<Session>),
+}
+
+impl Backend {
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
+        match self {
+            Backend::Nested(backend) => backend.renderer(),
+            Backend::Session(session) => &mut session.renderer,
+        }
+    }
+}
 
 pub struct State {
     pub started: Instant,
@@ -69,7 +86,7 @@ pub struct State {
     /// Keys taken by a shortcut: their release must not reach the program either.
     pub swallowed: HashSet<Keycode>,
 
-    pub backend: Option<WinitGraphicsBackend<GlesRenderer>>,
+    pub backend: Option<Backend>,
 }
 
 impl State {
@@ -103,9 +120,10 @@ impl State {
             variant: &layout.variant,
             ..XkbConfig::default()
         };
-        if seat.add_keyboard(xkb, 250, 30).is_err() {
+        let (delay, rate) = keyboard::repeat();
+        if seat.add_keyboard(xkb, delay, rate).is_err() {
             tracing::warn!(?layout, "unknown keyboard layout, using the default one");
-            seat.add_keyboard(XkbConfig::default(), 250, 30)?;
+            seat.add_keyboard(XkbConfig::default(), delay, rate)?;
         }
         seat.add_pointer();
 
@@ -163,9 +181,12 @@ impl State {
     }
 
     /// Draw again soon. Nothing is drawn while nothing changes.
-    pub fn queue_redraw(&self) {
-        if let Some(backend) = &self.backend {
-            backend.window().request_redraw();
+    pub fn queue_redraw(&mut self) {
+        match &mut self.backend {
+            Some(Backend::Nested(backend)) => backend.window().request_redraw(),
+            // Drawn once the events in hand have been dealt with.
+            Some(Backend::Session(session)) => session.queue_redraw(),
+            None => {}
         }
     }
 

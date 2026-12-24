@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where windows go. Plain arithmetic, kept apart from the compositor so it can be tested.
 
+use smithay::utils::{Logical, Point, Rectangle};
+
 /// A rectangle in logical pixels: the unit windows are placed in, whatever the screen's scale.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Area {
@@ -53,6 +55,30 @@ pub fn placement(usable: Area, width: i32, height: i32, count: usize) -> (i32, i
     let steps = (free_x / 2).min(free_y / 2) / CASCADE_STEP + 1;
     let step = i32::try_from(count).unwrap_or(0).rem_euclid(steps) * CASCADE_STEP;
     (usable.x + free_x / 2 + step, usable.y + free_y / 2 + step)
+}
+
+/// The point itself if a screen holds it, otherwise the nearest point one does.
+pub fn clamp(at: Point<f64, Logical>, screens: &[Rectangle<i32, Logical>]) -> Point<f64, Logical> {
+    let nearest = screens.iter().map(|screen| {
+        let area = screen.to_f64();
+        let inside =
+            |value: f64, from: f64, size: f64| value.clamp(from, from + (size - 1.0).max(0.0));
+        let to: Point<f64, Logical> = (
+            inside(at.x, area.loc.x, area.size.w),
+            inside(at.y, area.loc.y, area.size.h),
+        )
+            .into();
+        let away = (to.x - at.x).powi(2) + (to.y - at.y).powi(2);
+        // Within the last pixel counts as inside.
+        if area.contains(at) {
+            (0.0, at)
+        } else {
+            (away, to)
+        }
+    });
+    nearest
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(at, |(_, to)| to)
 }
 
 #[cfg(test)]
@@ -109,5 +135,25 @@ mod tests {
     #[test]
     fn a_window_larger_than_the_screen_starts_at_its_corner() {
         assert_eq!(placement(SCREEN, 4000, 3000, 3), (SCREEN.x, SCREEN.y));
+    }
+
+    #[test]
+    fn the_pointer_stays_on_the_screens() {
+        use smithay::utils::{Logical, Point, Rectangle};
+
+        let screens: [Rectangle<i32, Logical>; 2] = [
+            Rectangle::new((0, 0).into(), (100, 50).into()),
+            Rectangle::new((100, 0).into(), (200, 100).into()),
+        ];
+        let to = |x: f64, y: f64| {
+            let at: Point<f64, Logical> = super::clamp((x, y).into(), &screens);
+            (at.x, at.y)
+        };
+        assert_eq!(to(50.0, 20.0), (50.0, 20.0));
+        assert_eq!(to(-10.0, 20.0), (0.0, 20.0));
+        assert_eq!(to(150.0, 80.0), (150.0, 80.0));
+        assert_eq!(to(500.0, 500.0), (299.0, 99.0));
+        // Below the short screen, the nearest screen wins.
+        assert_eq!(to(20.0, 60.0), (20.0, 49.0));
     }
 }

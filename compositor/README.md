@@ -1,8 +1,8 @@
 # Nodalix compositor
 
 Nodalix's own window engine, written in Rust on top of Smithay. It is an early
-prototype: it runs inside a window of the desktop you already use, so it can be
-tried without logging out. It does not replace the current session and nothing
+prototype: it runs inside a window of the desktop you already use, or takes the
+screens from a text console. It does not replace the current session and nothing
 installs it.
 
 The design and the phases up to 0.8.0 are in the project's design document.
@@ -37,13 +37,34 @@ desktop. Give the engine its own session bus to avoid that:
 dbus-run-session -- ./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel
 ```
 
-It needs Rust 1.95 or newer and the development files of Wayland, xkbcommon and
-EGL (on Arch and CachyOS: `wayland`, `libxkbcommon` and `mesa`).
+It needs Rust 1.95 or newer and the development files of Wayland, xkbcommon,
+EGL, GBM, libinput, libseat and udev (on Arch and CachyOS: `wayland`,
+`libxkbcommon`, `mesa`, `libinput`, `seatd` and `systemd-libs`).
+
+## On the real screens
+
+This is new and has only run in a virtual machine. Change to a text console
+(Ctrl+Alt+F3), log in, and build as above. Then, the first times, give it an end
+with `timeout`, so a problem cannot leave the screens taken:
+
+```sh
+dbus-run-session -- timeout 120 ./target/release/nodalix-compositor --session
+```
+
+It starts the bar by itself. Super+Shift+E leaves, and Ctrl+Alt+F1 or F2 goes
+back to your desktop and leaves the engine running.
+
+Screens are laid out left to right and dense ones are enlarged. `NODALIX_SCALE`
+sets the size by hand (`1.25`), `NODALIX_DRM_DEVICE` chooses the graphics card
+(`/dev/dri/card1`) and `NODALIX_NO_CURSOR_PLANE=1` draws the pointer into the
+picture, for hardware that shows it wrongly. Only the screens wired to one
+graphics card are used.
 
 ## Keys
 
-Inside a window the shortcuts use **Alt**, because the outer desktop keeps the
-Super key for itself.
+On the real screens the shortcuts use **Super**. Inside a window they use
+**Alt**, because the outer desktop keeps the Super key for itself; the table
+shows that case.
 
 | Keys | Action |
 |------|--------|
@@ -64,14 +85,17 @@ Super key for itself.
 Windows (open, move, resize, tile, maximise, full screen, close), popups,
 keyboard with your layout, pointer, clipboard and primary selection, drag and
 drop, workspaces (as many as are in use plus an empty one), and the layer-shell
-protocol that the bar and the dock use.
+protocol that the bar and the dock use. On the real screens also several of
+them, plugging and unplugging, changing console and tap to click.
 
 ## What is missing
 
-Running as a real session (screen, input devices, several monitors, scaling,
-XWayland), the overview, animations, blur, the rest of the bar
-(menu and quick settings), the dock, notifications and the lock screen. Any program inside can read the list of open windows; that has to be
-limited to the shell before this becomes a session.
+X11 programs (XWayland), so some applications and many games do not open yet.
+A second graphics card, settings for the screens (place, size, refresh rate),
+suspend, brightness and volume keys, the overview, animations, blur, the rest of
+the bar (menu and quick settings), the dock, notifications and the lock screen.
+Any program inside can read the list of open windows; that has to be limited to
+the shell before this becomes a session.
 
 ## Check it
 

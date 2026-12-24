@@ -6,6 +6,8 @@ use smithay::input::keyboard::{Keysym, ModifiersState};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Close,
+    /// Another text console, by its number.
+    Console(i32),
     Terminal,
     Apps,
     Maximize,
@@ -36,6 +38,13 @@ impl Modifier {
             Modifier::Alt => mods.alt,
         }
     }
+}
+
+/// Ctrl+Alt+F1 to F12 change console, which the keyboard layout turns into keys of their own.
+pub fn console(keysym: Keysym) -> Option<Action> {
+    let first = Keysym::XF86_Switch_VT_1.raw();
+    let number = keysym.raw().checked_sub(first)?;
+    (number < 12).then(|| Action::Console(1 + i32::try_from(number).unwrap_or_default()))
 }
 
 /// The action of a key press, if it is a shortcut. `keysym` is the key without Shift
@@ -154,5 +163,15 @@ mod tests {
             action(Modifier::Super, &mods(false, false, false), Keysym::space),
             None
         );
+    }
+
+    #[test]
+    fn console_keys_are_numbered_from_one() {
+        assert_eq!(console(Keysym::XF86_Switch_VT_1), Some(Action::Console(1)));
+        assert_eq!(
+            console(Keysym::XF86_Switch_VT_12),
+            Some(Action::Console(12))
+        );
+        assert_eq!(console(Keysym::F1), None);
     }
 }

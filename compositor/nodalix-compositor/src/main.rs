@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Nodalix's window engine. For now it runs as a window inside another desktop, so it can
-//! be tried without leaving the session.
+//! Nodalix's window engine. It runs on the real screens or, so it can be tried without
+//! leaving the session, as a window inside another desktop.
 
 mod binds;
+mod cursor;
 mod geometry;
 mod grabs;
 mod handlers;
 mod input;
 mod keyboard;
 mod launcher;
+mod pace;
+mod render;
 mod state;
 mod toplevels;
+mod tty;
 mod windows;
 mod winit;
 mod workspace_protocol;
@@ -20,19 +24,35 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 pub use crate::state::State;
 
-const USAGE: &str = "nodalix-compositor [--spawn PROGRAM]...\n\
-  Opens Nodalix's window engine in a window of the current desktop.\n\
+const USAGE: &str = "nodalix-compositor [--nested | --session] [--spawn PROGRAM]...\n\
+  Nodalix's window engine. From a text console it takes the screens, the keyboard and the\n\
+  mouse; inside a desktop it opens in a window of it.\n\
+  --nested         open in a window of the current desktop\n\
+  --session        take the real screens\n\
   --spawn PROGRAM  start a program inside it (may be repeated)\n\n\
-  Shortcuts use Alt here (Super in a real session):\n\
-  Alt+Return terminal, Alt+Q close, Alt+Left/Right half, Alt+Up maximise,\n\
-  Alt+Down restore, Alt+F full screen, Alt+Tab next window, Alt+Shift+E leave.\n\
-  Alt+drag moves a window and Alt+right drag resizes it.";
+  Shortcuts use Super on the real screens and Alt in a window:\n\
+  Return terminal, Space applications, Q close, Left/Right half, Up maximise,\n\
+  Down restore, F full screen, Tab next window, Shift+E leave.\n\
+  Dragging with the key held moves a window, with the right button it resizes it.";
+
+/// The bar that goes with the engine, if it was built next to it.
+fn bar() -> Option<String> {
+    let path = std::env::current_exe()
+        .ok()?
+        .with_file_name("nodalix-panel");
+    path.is_file().then(|| path.to_str().map(String::from))?
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut spawn = Vec::new();
+    // Inside a desktop there is one of these to open a window on.
+    let mut nested =
+        std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
+            "--nested" => nested = true,
+            "--session" => nested = false,
             "--spawn" => spawn.push(arguments.next().ok_or("--spawn needs a program")?),
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -40,6 +60,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             other => return Err(format!("unknown argument {other}\n\n{USAGE}").into()),
         }
+    }
+    // On the real screens there would be nothing to see without the bar.
+    if !nested
+        && !spawn
+            .iter()
+            .any(|program| program.ends_with("nodalix-panel"))
+    {
+        spawn.splice(0..0, bar());
     }
 
     let filter =
@@ -49,7 +77,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
     let mut state = State::new(&mut event_loop, display)?;
-    winit::init(&mut event_loop, &mut state)?;
+    if nested {
+        winit::init(&mut event_loop, &mut state)?;
+    } else {
+        tty::init(&mut event_loop, &mut state)?;
+    }
 
     tracing::info!(socket = %state.socket_name.to_string_lossy(), "window engine ready");
     for program in &spawn {
@@ -61,6 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.popups.cleanup();
         state.refresh_workspaces();
         state.refresh_toplevels();
+        state.draw_pending();
         if let Err(error) = state.display_handle.flush_clients() {
             tracing::warn!(%error, "could not send events to the programs");
         }

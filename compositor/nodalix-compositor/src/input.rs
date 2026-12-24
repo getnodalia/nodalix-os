@@ -5,6 +5,7 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
         InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionEvent,
     },
     desktop::{WindowSurfaceType, layer_map_for_output},
     input::{
@@ -19,8 +20,9 @@ use smithay::{
 use crate::{
     State,
     binds::{self, Action},
-    geometry::Snap,
+    geometry::{self, Snap},
     grabs::Edges,
+    state::Backend,
     windows::memory,
 };
 
@@ -59,6 +61,19 @@ impl State {
                 let at = event.position_transformed(screen.size) + screen.loc.to_f64();
                 self.move_pointer(at, event.time());
             }
+            // A mouse on the real screens says how far it moved, not where it is.
+            InputEvent::PointerMotion { event } => {
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
+                let screens: Vec<_> = self
+                    .space
+                    .outputs()
+                    .filter_map(|o| self.space.output_geometry(o))
+                    .collect();
+                let to = pointer.current_location() + event.delta();
+                self.move_pointer(geometry::clamp(to, &screens), event.time());
+            }
             InputEvent::PointerButton { event } => {
                 self.button(event.button_code(), event.state(), event.time());
             }
@@ -88,9 +103,11 @@ impl State {
                         FilterResult::Forward
                     };
                 }
-                let action = key
-                    .raw_latin_sym_or_raw_current_sym()
-                    .and_then(|sym| binds::action(state.modifier, mods, sym));
+                // Ctrl+Alt+F1 and friends arrive as their own keys.
+                let action = binds::console(key.modified_sym()).or_else(|| {
+                    key.raw_latin_sym_or_raw_current_sym()
+                        .and_then(|sym| binds::action(state.modifier, mods, sym))
+                });
                 match action {
                     Some(action) => {
                         state.swallowed.insert(code);
@@ -121,6 +138,11 @@ impl State {
                 }
             }
             (Action::Apps, _) => self.toggle_launcher(),
+            (Action::Console(console), _) => {
+                if let Some(Backend::Session(session)) = &mut self.backend {
+                    session.change_console(console);
+                }
+            }
             (Action::Quit, _) => self.loop_signal.stop(),
             (Action::CycleWindows, _) => self.cycle(),
             (Action::PreviousWorkspace, _) => {
@@ -198,6 +220,8 @@ impl State {
             },
         );
         pointer.frame(self);
+        // On the real screens the pointer is part of the picture.
+        self.queue_redraw();
     }
 
     fn button(&mut self, button: u32, state: ButtonState, time: InputTime) {

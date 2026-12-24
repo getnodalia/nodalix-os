@@ -38,6 +38,28 @@ pub fn chosen() -> Layout {
         .unwrap_or_default()
 }
 
+/// One number of the desktop's keyboard settings, as `gsettings` prints it: `uint32 500`.
+fn parse_number(text: &str) -> Option<i32> {
+    text.split_whitespace().next_back()?.parse().ok()
+}
+
+fn number(key: &str) -> Option<i32> {
+    Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.peripherals.keyboard", key])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| parse_number(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// How long a key waits before repeating, in milliseconds, and how often it then does so,
+/// a second.
+pub fn repeat() -> (i32, i32) {
+    let delay = number("delay").filter(|ms| (100..=2000).contains(ms));
+    let interval = number("repeat-interval").filter(|ms| (10..=1000).contains(ms));
+    (delay.unwrap_or(500), 1000 / interval.unwrap_or(30))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,5 +92,12 @@ mod tests {
     fn nothing_usable_gives_nothing() {
         assert_eq!(parse_sources("@a(ss) []"), None);
         assert_eq!(parse_sources("[('xkb', '../x')]"), None);
+    }
+
+    #[test]
+    fn reads_a_number_with_its_type() {
+        assert_eq!(parse_number("uint32 500\n"), Some(500));
+        assert_eq!(parse_number("30"), Some(30));
+        assert_eq!(parse_number(""), None);
     }
 }

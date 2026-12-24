@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# The pointer pictures of the desktop's cursor theme.
+xcursor = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -16,7 +18,23 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 git = "https://github.com/Smithay/smithay"
 rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 default-features = false
-features = ["backend_winit", "desktop", "renderer_gl", "wayland_frontend"]
+features = [
+    "backend_drm",
+    "backend_gbm",
+    "backend_libinput",
+    "backend_session_libseat",
+    "backend_udev",
+    "backend_winit",
+    "desktop",
+    "renderer_gl",
+    "wayland_frontend",
+]
+
+# Which screens are plugged in. Without its monitor descriptions, which need one more library.
+[dependencies.smithay-drm-extras]
+git = "https://github.com/Smithay/smithay"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
+default-features = false
 
 [lints]
 workspace = true

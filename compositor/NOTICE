@@ -5,7 +5,7 @@ Licensed under the GNU General Public License, version 3 or later.
 Third-party code
 ----------------
 The window engine is built on Smithay (https://github.com/Smithay/smithay), used
-as a library. The way the protocol handlers and the nested backend are laid out
+as a library. The way the protocol handlers and the two backends are laid out
 follows Smithay's "smallvil" and "anvil" example compositors. Both are under the
 MIT licence:
 
