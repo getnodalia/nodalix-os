@@ -6,7 +6,7 @@ mod auth;
 mod model;
 mod view;
 
-use std::{error::Error, sync::mpsc, thread, time::Duration};
+use std::{error::Error, io::Write, sync::mpsc, thread, time::Duration};
 
 use chrono::{Local, Timelike};
 use nodalia_theme::Palette;
@@ -189,7 +189,11 @@ fn until_next_minute() -> Duration {
 fn main() -> Result<(), Box<dyn Error>> {
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // Its standard output only says that the screen is covered.
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 
     let (account, name) = auth::person().ok_or("could not tell who this is")?;
     let connection = Connection::connect_to_env()?;
@@ -277,6 +281,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 impl SessionLockHandler for Locker {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         tracing::info!("the screen is locked");
+        // Whoever started the lock may be waiting to hear it, as before sleeping.
+        let mut said = std::io::stdout();
+        let _ = writeln!(said, "locked").and_then(|()| said.flush());
     }
 
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {

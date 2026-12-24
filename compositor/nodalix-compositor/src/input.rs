@@ -61,6 +61,13 @@ enum Held {
 
 impl State {
     pub fn handle_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        // Plugging things in is not somebody being there.
+        if !matches!(
+            event,
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+        ) {
+            self.idle_notifier.notify_activity(&self.seat);
+        }
         match event {
             InputEvent::Keyboard { event } => self.key::<B>(&event),
             InputEvent::PointerMotionAbsolute { event } => {

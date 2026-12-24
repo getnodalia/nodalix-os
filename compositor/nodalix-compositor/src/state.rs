@@ -13,6 +13,7 @@ use smithay::{
     },
     desktop::{PopupManager, Space, Window},
     input::{Seat, SeatState, keyboard::XkbConfig, pointer::CursorImageStatus},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
@@ -42,6 +43,7 @@ use smithay::{
         viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
     },
+    wayland::{idle_inhibit::IdleInhibitManagerState, idle_notify::IdleNotifierState},
 };
 
 use crate::{
@@ -112,6 +114,9 @@ pub struct State {
     /// Keys taken by a shortcut: their release must not reach the program either.
     pub swallowed: HashSet<Keycode>,
     pub lock: Lock,
+    pub idle_notifier: IdleNotifierState<State>,
+    /// The surfaces that ask for the screen not to be taken as unused.
+    pub inhibiting: Vec<WlSurface>,
     pub loop_handle: LoopHandle<'static, State>,
     /// The media key held down and what repeats it.
     pub repeating: Option<(Keycode, RegistrationToken)>,
@@ -160,6 +165,8 @@ impl State {
         let dh = display.handle();
         // Any program may ask to lock; only one at a time holds it.
         let lock = Lock::new(SessionLockManagerState::new::<Self, _>(&dh, |_| true));
+        IdleInhibitManagerState::new::<Self>(&dh);
+        let dh_kept = dh.clone();
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
@@ -245,6 +252,8 @@ impl State {
             modifier: Modifier::Super,
             swallowed: HashSet::new(),
             lock,
+            idle_notifier: IdleNotifierState::new(&dh_kept, event_loop.handle()),
+            inhibiting: Vec::new(),
             loop_handle: event_loop.handle(),
             repeating: None,
             backend: None,

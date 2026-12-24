@@ -9,6 +9,7 @@ mod dock;
 mod geometry;
 mod grabs;
 mod handlers;
+mod idle;
 mod input;
 mod keyboard;
 mod launcher;
@@ -45,7 +46,12 @@ const USAGE: &str = "nodalix-compositor [--nested | --session] [--spawn PROGRAM]
   Dragging with the key held moves a window, with the right button it resizes it.";
 
 /// The parts of the shell that are always there.
-const SHELL: [&str; 3] = ["nodalix-panel", "nodalix-dock", "nodalix-notifications"];
+const SHELL: [&str; 4] = [
+    "nodalix-idle",
+    "nodalix-panel",
+    "nodalix-dock",
+    "nodalix-notifications",
+];
 
 /// A part of the shell, if it was built next to the engine.
 fn beside(name: &str) -> Option<String> {
@@ -109,6 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.retile();
         state.refresh_dock();
         state.refresh_lock();
+        state.refresh_idle();
         state.refresh_workspaces();
         state.refresh_toplevels();
         state.draw_pending();

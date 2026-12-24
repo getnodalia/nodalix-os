@@ -124,8 +124,14 @@ keys still work. If the lock's program dies the screen stays locked and the
 engine starts another, up to three times, after which Super+L starts it again.
 The password is checked by PAM with the rules of `data/nodalix-lock.pam`, to be
 installed as `/etc/pam.d/nodalix-lock`, and with those of logging in where they
-are not. "Suspender" locks first. Closing the lid and being idle do not lock
-yet.
+are not. "Suspender" locks first.
+
+`nodalix-idle`, which draws nothing, locks by itself: after the time of
+`org.gnome.desktop.session idle-delay` with nobody there (0 is never, and
+`org.gnome.desktop.screensaver lock-enabled` off is too), before the computer
+sleeps, closing the lid included, and on `loginctl lock-session`. A window on
+screen that asks not to be taken as unused, as a video or a game does, holds the
+first back. The screen is not turned off by itself yet.
 
 ## Overview
 
@@ -199,7 +205,7 @@ A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, the keys of the keyboard's light, animations for closing, maximising and
 tiling, animated wallpapers, blur behind menus, the global menu, the
 events of the calendar, choosing a network or a Bluetooth device, the sound
-devices, and locking when idle or when the lid closes. The dock is on one screen only, does not shrink
+devices, and turning the screen off when unused. The dock is on one screen only, does not shrink
 when it has many applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
