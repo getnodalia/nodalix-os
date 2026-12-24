@@ -1,0 +1,22 @@
+[package]
+name = "nodalix-compositor"
+description = "Nodalix's window engine: a Wayland compositor built on Smithay."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# The same commit niri builds against. Smithay's releases lag far behind its
+# main branch, so it is pinned by revision.
+[dependencies.smithay]
+git = "https://github.com/Smithay/smithay"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
+default-features = false
+features = ["backend_winit", "desktop", "renderer_gl", "wayland_frontend"]
+
+[lints]
+workspace = true

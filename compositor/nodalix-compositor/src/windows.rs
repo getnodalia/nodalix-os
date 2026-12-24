@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What can be done to a window: place it, focus it, snap it, make it full screen, close it.
+
+use std::cell::RefCell;
+
+use smithay::{
+    desktop::{Window, layer_map_for_output},
+    output::Output,
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel::State as Toplevel,
+        wayland_server::protocol::wl_surface::WlSurface,
+    },
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    wayland::{foreign_toplevel_list::ForeignToplevelHandle, seat::WaylandFocus},
+};
+
+use crate::{
+    State,
+    geometry::{self, Area, Snap},
+    grabs::Resize,
+};
+
+const TILED: [Toplevel; 4] = [
+    Toplevel::TiledLeft,
+    Toplevel::TiledRight,
+    Toplevel::TiledTop,
+    Toplevel::TiledBottom,
+];
+
+/// What the engine remembers about each window.
+#[derive(Default)]
+pub struct Memory {
+    pub snap: Option<Snap>,
+    pub fullscreen: bool,
+    /// Where the window was before it was snapped or made full screen.
+    pub floating: Option<Rectangle<i32, Logical>>,
+    pub resize: Option<Resize>,
+    pub listed: Option<ForeignToplevelHandle>,
+}
+
+pub fn memory<T>(window: &Window, use_it: impl FnOnce(&mut Memory) -> T) -> T {
+    window
+        .user_data()
+        .insert_if_missing(RefCell::<Memory>::default);
+    let cell = window
+        .user_data()
+        .get::<RefCell<Memory>>()
+        .expect("inserted above");
+    use_it(&mut cell.borrow_mut())
+}
+
+pub fn rectangle(area: Area) -> Rectangle<i32, Logical> {
+    Rectangle::new((area.x, area.y).into(), (area.width, area.height).into())
+}
+
+impl State {
+    pub fn window_for(&self, surface: &WlSurface) -> Option<Window> {
+        self.space
+            .elements()
+            .chain(self.pending.iter())
+            .find(|window| window.wl_surface().is_some_and(|own| *own == *surface))
+            .cloned()
+    }
+
+    /// The window the keyboard is writing to.
+    pub fn focused_window(&self) -> Option<Window> {
+        let surface = self.seat.get_keyboard()?.current_focus()?;
+        self.window_for(&surface)
+    }
+
+    /// The screen a window is mostly on.
+    pub fn output_of(&self, window: &Window) -> Option<Output> {
+        self.space
+            .outputs_for_element(window)
+            .into_iter()
+            .next()
+            .or_else(|| self.space.outputs().next().cloned())
+    }
+
+    /// The part of a screen that bars and docks leave free.
+    pub fn usable_area(&self, output: &Output) -> Area {
+        let origin = self
+            .space
+            .output_geometry(output)
+            .map_or_else(Point::default, |g| g.loc);
+        let free = layer_map_for_output(output).non_exclusive_zone();
+        Area {
+            x: origin.x + free.loc.x,
+            y: origin.y + free.loc.y,
+            width: free.size.w,
+            height: free.size.h,
+        }
+    }
+
+    /// Places a window that has just drawn for the first time, and gives it the keyboard.
+    pub fn show(&mut self, window: &Window) {
+        let Some(output) = self.space.outputs().next().cloned() else {
+            return;
+        };
+        let size = window.geometry().size;
+        let at = geometry::placement(self.usable_area(&output), size.w, size.h, self.opened);
+        self.opened += 1;
+        self.space.map_element(window.clone(), at, true);
+        // A window may ask to be maximised or full screen before it first draws.
+        let (snap, fullscreen) = memory(window, |m| (m.snap, m.fullscreen));
+        if fullscreen {
+            self.set_fullscreen(window, true);
+        } else if let Some(snap) = snap {
+            self.snap(window, snap);
+        }
+        self.focus(Some(window));
+    }
+
+    pub fn focus(&mut self, window: Option<&Window>) {
+        if let Some(window) = window {
+            self.space.raise_element(window, true);
+        } else {
+            for window in self.space.elements() {
+                window.set_activated(false);
+            }
+        }
+        for window in self.space.elements() {
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.send_pending_configure();
+            }
+        }
+        let surface = window.and_then(|w| w.wl_surface().map(std::borrow::Cow::into_owned));
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+        self.queue_redraw();
+    }
+
+    /// Gives the keyboard to the window on top, after another one has gone.
+    pub fn focus_topmost(&mut self) {
+        let top = self.space.elements().next_back().cloned();
+        self.focus(top.as_ref());
+    }
+
+    pub fn cycle(&mut self) {
+        // The window at the bottom comes to the top, so repeating visits them all.
+        let next = self.space.elements().next().cloned();
+        if let Some(next) = next {
+            self.focus(Some(&next));
+        }
+    }
+
+    pub fn close(&self, window: &Window) {
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.send_close();
+        }
+    }
+
+    fn remember_floating(&self, window: &Window) {
+        let now = self
+            .space
+            .element_location(window)
+            .map(|at| Rectangle::new(at, window.geometry().size));
+        memory(window, |m| {
+            if m.snap.is_none() && !m.fullscreen {
+                m.floating = now;
+            }
+        });
+    }
+
+    fn configure(
+        &mut self,
+        window: &Window,
+        to: Rectangle<i32, Logical>,
+        snap: Option<Snap>,
+        fullscreen: bool,
+    ) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        toplevel.with_pending_state(|state| {
+            state.size = Some(to.size);
+            for tiled in TILED {
+                state.states.unset(tiled);
+            }
+            state.states.unset(Toplevel::Maximized);
+            state.states.unset(Toplevel::Fullscreen);
+            match snap {
+                _ if fullscreen => {
+                    state.states.set(Toplevel::Fullscreen);
+                }
+                Some(Snap::Maximized) => {
+                    state.states.set(Toplevel::Maximized);
+                }
+                Some(_) => {
+                    for tiled in TILED {
+                        state.states.set(tiled);
+                    }
+                }
+                None => {}
+            }
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+        if self.space.element_location(window).is_some() {
+            self.space.map_element(window.clone(), to.loc, false);
+        }
+        self.queue_redraw();
+    }
+
+    pub fn snap(&mut self, window: &Window, snap: Snap) {
+        let Some(output) = self.output_of(window) else {
+            return;
+        };
+        self.remember_floating(window);
+        memory(window, |m| {
+            m.snap = Some(snap);
+            m.fullscreen = false;
+        });
+        let to = rectangle(geometry::snapped(self.usable_area(&output), snap));
+        self.configure(window, to, Some(snap), false);
+    }
+
+    pub fn set_fullscreen(&mut self, window: &Window, fullscreen: bool) {
+        let Some(output) = self.output_of(window) else {
+            return;
+        };
+        if fullscreen {
+            let Some(screen) = self.space.output_geometry(&output) else {
+                return;
+            };
+            self.remember_floating(window);
+            memory(window, |m| m.fullscreen = true);
+            self.configure(window, screen, None, true);
+            return;
+        }
+        if !memory(window, |m| std::mem::take(&mut m.fullscreen)) {
+            return;
+        }
+        match memory(window, |m| m.snap) {
+            Some(snap) => self.snap(window, snap),
+            None => self.restore(window),
+        }
+    }
+
+    /// Back to the size and place the window had before.
+    pub fn restore(&mut self, window: &Window) {
+        let floating = memory(window, |m| {
+            m.snap = None;
+            m.fullscreen = false;
+            m.floating.take()
+        });
+        let at = self.space.element_location(window).unwrap_or_default();
+        let to = floating.unwrap_or_else(|| Rectangle::new(at, window.geometry().size));
+        self.configure(window, to, None, false);
+    }
+
+    /// The full screen window on top of a screen, which hides the bar.
+    pub fn fullscreen_on(&self, output: &Output) -> Option<Window> {
+        self.space
+            .elements()
+            .rev()
+            .find(|window| self.output_of(window).as_ref() == Some(output))
+            .filter(|window| memory(window, |m| m.fullscreen))
+            .cloned()
+    }
+}

@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Keys and pointer: shortcuts first, then whatever is under them.
+
+use smithay::{
+    backend::input::{
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
+        InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+    },
+    desktop::{WindowSurfaceType, layer_map_for_output},
+    input::{
+        keyboard::FilterResult,
+        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
+    },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Point, SERIAL_COUNTER},
+    wayland::shell::wlr_layer::{KeyboardInteractivity, Layer},
+};
+
+use crate::{
+    State,
+    binds::{self, Action},
+    geometry::Snap,
+    grabs::Edges,
+    windows::memory,
+};
+
+const BUTTON_LEFT: u32 = 0x110;
+const BUTTON_RIGHT: u32 = 0x111;
+
+/// Terminals to try for the shortcut, Nodalix's first.
+const TERMINALS: [&str; 7] = [
+    "nodalix-terminal",
+    "foot",
+    "ptyxis",
+    "kgx",
+    "alacritty",
+    "kitty",
+    "weston-terminal",
+];
+
+fn installed(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
+impl State {
+    pub fn handle_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        match event {
+            InputEvent::Keyboard { event } => self.key::<B>(&event),
+            InputEvent::PointerMotionAbsolute { event } => {
+                let Some(screen) = self
+                    .space
+                    .outputs()
+                    .next()
+                    .and_then(|o| self.space.output_geometry(o))
+                else {
+                    return;
+                };
+                let at = event.position_transformed(screen.size) + screen.loc.to_f64();
+                self.move_pointer(at, event.time());
+            }
+            InputEvent::PointerButton { event } => {
+                self.button(event.button_code(), event.state(), event.time());
+            }
+            InputEvent::PointerAxis { event } => self.scroll::<B>(&event),
+            _ => {}
+        }
+    }
+
+    fn key<B: InputBackend>(&mut self, event: &B::KeyboardKeyEvent) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let code = event.key_code();
+        let pressed = event.state() == KeyState::Pressed;
+        let serial = SERIAL_COUNTER.next_serial();
+        let action = keyboard.input(
+            self,
+            code,
+            event.state(),
+            serial,
+            event.time(),
+            |state, mods, key| {
+                if !pressed {
+                    return if state.swallowed.remove(&code) {
+                        FilterResult::Intercept(None)
+                    } else {
+                        FilterResult::Forward
+                    };
+                }
+                let action = key
+                    .raw_latin_sym_or_raw_current_sym()
+                    .and_then(|sym| binds::action(state.modifier, mods, sym));
+                match action {
+                    Some(action) => {
+                        state.swallowed.insert(code);
+                        FilterResult::Intercept(Some(action))
+                    }
+                    None => FilterResult::Forward,
+                }
+            },
+        );
+        if let Some(Some(action)) = action {
+            self.run(action);
+        }
+    }
+
+    pub fn run(&mut self, action: Action) {
+        let focused = self.focused_window();
+        match (action, focused) {
+            (Action::Terminal, _) => {
+                let terminal = std::env::var("NODALIX_TERMINAL").ok().or_else(|| {
+                    TERMINALS
+                        .into_iter()
+                        .find(|name| installed(name))
+                        .map(String::from)
+                });
+                match terminal {
+                    Some(terminal) => self.spawn(&terminal),
+                    None => tracing::warn!("no terminal found; set NODALIX_TERMINAL"),
+                }
+            }
+            (Action::Apps, _) => tracing::info!("the app view is not built yet"),
+            (Action::Quit, _) => self.loop_signal.stop(),
+            (Action::CycleWindows, _) => self.cycle(),
+            (Action::Close, Some(window)) => self.close(&window),
+            (Action::Maximize, Some(window)) => self.snap(&window, Snap::Maximized),
+            (Action::SnapLeft, Some(window)) => self.snap(&window, Snap::Left),
+            (Action::SnapRight, Some(window)) => self.snap(&window, Snap::Right),
+            (Action::Restore, Some(window)) => self.restore(&window),
+            (Action::Fullscreen, Some(window)) => {
+                let on = memory(&window, |m| m.fullscreen);
+                self.set_fullscreen(&window, !on);
+            }
+            (_, None) => {}
+        }
+    }
+
+    /// The surface at a point and where its top left corner is, from the front to the back.
+    pub fn surface_under(
+        &self,
+        at: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let output = self.space.output_under(at).next()?;
+        let origin = self.space.output_geometry(output)?.loc;
+        let local = at - origin.to_f64();
+        let layers = layer_map_for_output(output);
+        let on_layer = |layer: Layer| {
+            let found = layers.layer_under(layer, local)?;
+            let place = layers.layer_geometry(found)?.loc;
+            found
+                .surface_under(local - place.to_f64(), WindowSurfaceType::ALL)
+                .map(|(surface, offset)| (surface, (offset + place + origin).to_f64()))
+        };
+        let on_window = || {
+            let (window, place) = self.space.element_under(at)?;
+            window
+                .surface_under(at - place.to_f64(), WindowSurfaceType::ALL)
+                .map(|(surface, offset)| (surface, (offset + place).to_f64()))
+        };
+        // A full screen window covers the bar.
+        if self.fullscreen_on(output).is_some() {
+            return on_layer(Layer::Overlay).or_else(on_window);
+        }
+        on_layer(Layer::Overlay)
+            .or_else(|| on_layer(Layer::Top))
+            .or_else(on_window)
+            .or_else(|| on_layer(Layer::Bottom))
+            .or_else(|| on_layer(Layer::Background))
+    }
+
+    fn move_pointer(&mut self, at: Point<f64, Logical>, time: InputTime) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let under = self.surface_under(at);
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location: at,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    fn button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+        if state == ButtonState::Pressed && !pointer.is_grabbed() {
+            let at = pointer.current_location();
+            let window = self
+                .space
+                .element_under(at)
+                .map(|(window, place)| (window.clone(), place));
+            let shortcut = self
+                .seat
+                .get_keyboard()
+                .is_some_and(|k| self.modifier.held(&k.modifier_state()));
+            if shortcut
+                && (button == BUTTON_LEFT || button == BUTTON_RIGHT)
+                && let Some((window, place)) = window
+            {
+                self.focus(Some(&window));
+                let start = GrabStartData {
+                    focus: None,
+                    button,
+                    location: at,
+                };
+                // The grab starts before the press is delivered, so the program never sees it.
+                if button == BUTTON_LEFT {
+                    self.drag_move(window, start);
+                } else {
+                    let edges = Edges::nearest(at - place.to_f64(), window.geometry().size);
+                    self.drag_resize(window, edges, start);
+                }
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button,
+                        state,
+                        serial,
+                        time,
+                    },
+                );
+                pointer.frame(self);
+                return;
+            }
+            self.focus_under(at);
+        }
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button,
+                state,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+        self.queue_redraw();
+    }
+
+    /// A click moves the keyboard to the window or bar under it.
+    fn focus_under(&mut self, at: Point<f64, Logical>) {
+        let Some((surface, _)) = self.surface_under(at) else {
+            self.focus(None);
+            return;
+        };
+        let layer = self.space.output_under(at).next().and_then(|output| {
+            layer_map_for_output(output)
+                .layer_for_surface(&surface, WindowSurfaceType::ALL)
+                .map(|layer| {
+                    (
+                        layer.cached_state().keyboard_interactivity,
+                        layer.wl_surface().clone(),
+                    )
+                })
+        });
+        match layer {
+            // A bar that takes no typing leaves the keyboard where it was.
+            Some((KeyboardInteractivity::None, _)) => {}
+            Some((_, surface)) => {
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    keyboard.set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+                }
+            }
+            None => {
+                let window = self
+                    .space
+                    .element_under(at)
+                    .map(|(window, _)| window.clone());
+                self.focus(window.as_ref());
+            }
+        }
+    }
+
+    fn scroll<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let mut frame = AxisFrame::new(event.time()).source(event.source());
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            let steps = event.amount_v120(axis);
+            let amount = event
+                .amount(axis)
+                .unwrap_or_else(|| steps.unwrap_or(0.0) * 15.0 / 120.0);
+            if amount != 0.0 {
+                frame = frame.value(axis, amount);
+                if let Some(steps) = steps {
+                    frame = frame.v120(axis, steps as i32);
+                }
+            } else if event.source() == AxisSource::Finger {
+                frame = frame.stop(axis);
+            }
+        }
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+}

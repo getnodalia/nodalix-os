@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Everything the engine keeps: the Wayland protocols it speaks and the windows it holds.
+
+use std::{collections::HashSet, ffi::OsString, process::Command, sync::Arc, time::Instant};
+
+use smithay::{
+    backend::{input::Keycode, renderer::gles::GlesRenderer, winit::WinitGraphicsBackend},
+    desktop::{PopupManager, Space, Window},
+    input::{Seat, SeatState, keyboard::XkbConfig, pointer::CursorImageStatus},
+    reexports::{
+        calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
+        wayland_server::{
+            Display, DisplayHandle,
+            backend::{ClientData, ClientId, DisconnectReason},
+        },
+    },
+    wayland::{
+        compositor::{CompositorClientState, CompositorState},
+        dmabuf::DmabufState,
+        foreign_toplevel_list::ForeignToplevelListState,
+        fractional_scale::FractionalScaleManagerState,
+        output::OutputManagerState,
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        shell::{
+            wlr_layer::WlrLayerShellState,
+            xdg::{XdgShellState, decoration::XdgDecorationState},
+        },
+        shm::ShmState,
+        socket::ListeningSocketSource,
+        viewporter::ViewporterState,
+        xdg_activation::XdgActivationState,
+    },
+};
+
+use crate::{binds::Modifier, keyboard};
+
+pub struct State {
+    pub started: Instant,
+    pub socket_name: OsString,
+    pub display_handle: DisplayHandle,
+    pub loop_signal: LoopSignal,
+
+    pub space: Space<Window>,
+    /// Windows that exist but have not drawn yet, so they have no size to be placed by.
+    pub pending: Vec<Window>,
+    pub popups: PopupManager,
+    pub opened: usize,
+
+    pub compositor_state: CompositorState,
+    pub xdg_shell_state: XdgShellState,
+    pub layer_shell_state: WlrLayerShellState,
+    pub shm_state: ShmState,
+    pub dmabuf_state: DmabufState,
+    pub seat_state: SeatState<State>,
+    pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
+    pub xdg_activation_state: XdgActivationState,
+    pub foreign_toplevel_state: ForeignToplevelListState,
+
+    pub seat: Seat<State>,
+    pub cursor: CursorImageStatus,
+    pub modifier: Modifier,
+    /// Keys taken by a shortcut: their release must not reach the program either.
+    pub swallowed: HashSet<Keycode>,
+
+    pub backend: Option<WinitGraphicsBackend<GlesRenderer>>,
+}
+
+impl State {
+    pub fn new(
+        event_loop: &mut EventLoop<'static, State>,
+        display: Display<State>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let dh = display.handle();
+
+        let compositor_state = CompositorState::new::<Self>(&dh);
+        let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        XdgDecorationState::new::<Self>(&dh);
+        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let shm_state = ShmState::new::<Self>(&dh, vec![]);
+        OutputManagerState::new_with_xdg_output::<Self>(&dh);
+        ViewporterState::new::<Self>(&dh);
+        FractionalScaleManagerState::new::<Self>(&dh);
+        let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
+        let foreign_toplevel_state = ForeignToplevelListState::new::<Self>(&dh);
+
+        let mut seat_state = SeatState::new();
+        let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
+        let layout = keyboard::chosen();
+        let xkb = XkbConfig {
+            layout: &layout.layout,
+            variant: &layout.variant,
+            ..XkbConfig::default()
+        };
+        if seat.add_keyboard(xkb, 250, 30).is_err() {
+            tracing::warn!(?layout, "unknown keyboard layout, using the default one");
+            seat.add_keyboard(XkbConfig::default(), 250, 30)?;
+        }
+        seat.add_pointer();
+
+        let socket = ListeningSocketSource::new_auto()?;
+        let socket_name = socket.socket_name().to_os_string();
+        let handle = event_loop.handle();
+        handle.insert_source(socket, |stream, (), state: &mut State| {
+            if let Err(error) = state
+                .display_handle
+                .insert_client(stream, Arc::new(ClientState::default()))
+            {
+                tracing::warn!(%error, "a program could not connect");
+            }
+        })?;
+        handle.insert_source(
+            Generic::new(display, Interest::READ, Mode::Level),
+            |_, display, state| {
+                // SAFETY: the display is owned by this source and never dropped from here.
+                let dispatched = unsafe { display.get_mut().dispatch_clients(state) };
+                if let Err(error) = dispatched {
+                    tracing::warn!(%error, "could not read from the programs");
+                }
+                Ok(PostAction::Continue)
+            },
+        )?;
+
+        Ok(Self {
+            started: Instant::now(),
+            socket_name,
+            display_handle: dh,
+            loop_signal: event_loop.get_signal(),
+            space: Space::default(),
+            pending: Vec::new(),
+            popups: PopupManager::default(),
+            opened: 0,
+            compositor_state,
+            xdg_shell_state,
+            layer_shell_state,
+            shm_state,
+            dmabuf_state: DmabufState::new(),
+            seat_state,
+            data_device_state,
+            primary_selection_state,
+            xdg_activation_state,
+            foreign_toplevel_state,
+            seat,
+            cursor: CursorImageStatus::default_named(),
+            modifier: Modifier::Super,
+            swallowed: HashSet::new(),
+            backend: None,
+        })
+    }
+
+    /// Draw again soon. Nothing is drawn while nothing changes.
+    pub fn queue_redraw(&self) {
+        if let Some(backend) = &self.backend {
+            backend.window().request_redraw();
+        }
+    }
+
+    /// Starts a program inside this session.
+    pub fn spawn(&self, program: &str) {
+        let child = Command::new(program)
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("XDG_CURRENT_DESKTOP", "Nodalix")
+            // No X11 support yet: X11 programs must not open on the desktop outside.
+            .env_remove("DISPLAY")
+            .spawn();
+        match child {
+            // Waiting on a thread keeps closed programs from lingering as zombies.
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(error) => tracing::warn!(program, %error, "could not start"),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor_state: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
