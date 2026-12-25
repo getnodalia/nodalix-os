@@ -16,15 +16,15 @@ use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::rc::Rc;
 
 use archivador_core::chooser::{Filter, Rule};
-use ndl::gtk::{self, gio, glib, prelude::*};
-use nodalia_gtk as ndl;
+use gio::prelude::*;
 
-use crate::picker::{self, Answer, Choice, Kind, Picker, Question};
+use crate::choose::{self, bytes, Answer, Choice, Kind, Question};
+use crate::service::{own_name, program, Stay};
 
-const APP_ID: &str = "os.nodalix.Archivador.Portal";
 const BUS_NAMES: [&str; 2] = [
     "org.freedesktop.impl.portal.desktop.nodalix",
     "org.gnome.Nautilus",
@@ -34,7 +34,7 @@ const CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
 const REQUEST: &str = "org.freedesktop.impl.portal.Request";
 
 /// How long the backend stays after its last dialog, for the next one to open at once.
-const LINGER_MS: u32 = 120_000;
+const LINGER: u32 = 120;
 
 const INTERFACES: &str = r#"<node>
   <interface name="org.freedesktop.impl.portal.FileChooser">
@@ -72,60 +72,31 @@ const INTERFACES: &str = r#"<node>
 </node>"#;
 
 /// Runs the backend until it has been idle for a while.
-pub fn run() -> glib::ExitCode {
-    // A portal backend must not ask the portal for anything while it starts: the portal waits
-    // for the backend, and both would sit until a timeout. GTK reads this when it starts, and
-    // the variable is put back so that what the chooser launches is not affected.
-    let before = std::env::var_os("GDK_DEBUG");
-    std::env::set_var("GDK_DEBUG", "no-portals");
-    let started = gtk::init();
-    match before {
-        Some(value) => std::env::set_var("GDK_DEBUG", value),
-        None => std::env::remove_var("GDK_DEBUG"),
-    }
-    if let Err(error) = started {
-        eprintln!("nodalix-archivador: no display for the file chooser: {error}");
-        return glib::ExitCode::FAILURE;
-    }
-
-    let app = gtk::Application::builder()
-        .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::IS_SERVICE)
-        .build();
-    app.set_inactivity_timeout(LINGER_MS);
-    app.connect_startup(|app| {
-        crate::set_up(app);
-        serve(app);
-    });
-    // A service is never activated to show a window of its own.
-    app.connect_activate(|_| {});
-    app.run_with_args::<&str>(&[])
-}
-
-fn serve(app: &gtk::Application) {
-    let Some(connection) = app.dbus_connection() else {
-        return;
+pub fn run() -> ExitCode {
+    let main = glib::MainLoop::new(None, false);
+    let stay = Stay::new(main.clone(), LINGER);
+    let connection = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        Ok(connection) => connection,
+        Err(error) => {
+            eprintln!("nodalix-archivador: {error}");
+            return ExitCode::FAILURE;
+        }
     };
     let Ok(node) = gio::DBusNodeInfo::for_xml(INTERFACES) else {
-        return;
+        return ExitCode::FAILURE;
     };
     let (Some(chooser), Some(request)) = (
         node.lookup_interface(CHOOSER),
         node.lookup_interface(REQUEST),
     ) else {
-        return;
+        return ExitCode::FAILURE;
     };
-    let weak = app.downgrade();
     let registered = connection
         .register_object(OBJECT_PATH, &chooser)
         .method_call(move |connection, _, _, _, method, params, invocation| {
-            let Some(app) = weak.upgrade() else {
-                invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", "Quitting");
-                return;
-            };
             match read(method, &params) {
                 Some((handle, question)) => {
-                    ask(&app, &connection, &request, handle, question, invocation);
+                    ask(&connection, &request, &handle, &question, invocation, &stay);
                 }
                 None => invocation.return_dbus_error(
                     "org.freedesktop.DBus.Error.InvalidArgs",
@@ -135,63 +106,87 @@ fn serve(app: &gtk::Application) {
         })
         .build();
     if let Err(error) = registered {
-        glib::g_warning!("archivador", "Can't offer {CHOOSER}: {error}");
-        return;
+        eprintln!("nodalix-archivador: can't offer {CHOOSER}: {error}");
+        return ExitCode::FAILURE;
     }
     for name in BUS_NAMES {
-        // Dropping the id does not give the name up.
-        let _owner = gio::bus_own_name_on_connection(
-            &connection,
-            name,
-            gio::BusNameOwnerFlags::NONE,
-            |_, _| {},
-            |_, name| glib::g_message!("archivador", "{name} is held by another program"),
-        );
+        own_name(name, gio::BusNameOwnerFlags::NONE);
     }
+    main.run();
+    ExitCode::SUCCESS
 }
 
-/// Shows the dialog for one call and answers it when the user is done, or when the program that
-/// asked takes the question back.
+/// Starts the dialog for one call, in a process of its own, and answers the call when the person
+/// is done, or when the program that asked takes the question back.
 fn ask(
-    app: &gtk::Application,
     connection: &gio::DBusConnection,
     request: &gio::DBusInterfaceInfo,
-    handle: String,
-    question: Question,
+    handle: &str,
+    question: &Question,
     invocation: gio::DBusMethodInvocation,
+    stay: &Stay,
 ) {
-    // Held until the answer is sent: a dialog the user is looking at keeps the backend running.
-    let hold = app.hold();
-    let filters = question.filters.clone();
-    let registration: Rc<RefCell<Option<gio::RegistrationId>>> = Rc::default();
-    let done = {
-        let connection = connection.clone();
-        let registration = registration.clone();
-        move |answer: Answer| {
-            if let Some(id) = registration.borrow_mut().take() {
-                let _ = connection.unregister_object(id);
-            }
-            invocation.return_value(Some(&reply(answer, &filters)));
-            drop(hold);
+    let program = program();
+    let child = serde_json::to_string(question)
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            gio::Subprocess::newv(
+                &[program.as_os_str(), OsStr::new("--choose")],
+                gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_PIPE,
+            )
+            .map(|child| (child, text))
+            .map_err(|e| e.to_string())
+        });
+    let (child, text) = match child {
+        Ok(started) => started,
+        Err(error) => {
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", &error);
+            return;
         }
     };
-    let picker = picker::present(app, question, done);
-
-    let picker: Rc<Picker> = picker;
-    let weak = Rc::downgrade(&picker);
-    let exported = connection
-        .register_object(&handle, request)
-        .method_call(move |_, _, _, _, _, _, invocation| {
-            invocation.return_value(None);
-            if let Some(picker) = weak.upgrade() {
-                picker.end();
+    stay.hold();
+    let ended: Rc<RefCell<bool>> = Rc::default();
+    let registration = connection
+        .register_object(handle, request)
+        .method_call({
+            let (child, ended) = (child.clone(), ended.clone());
+            move |_, _, _, _, _, _, invocation| {
+                invocation.return_value(None);
+                *ended.borrow_mut() = true;
+                child.force_exit();
             }
         })
         .build();
-    match exported {
-        Ok(id) => *registration.borrow_mut() = Some(id),
-        Err(error) => glib::g_message!("archivador", "Can't export {handle}: {error}"),
-    }
+    let registration = match registration {
+        Ok(id) => Some(id),
+        Err(error) => {
+            eprintln!("nodalix-archivador: can't export {handle}: {error}");
+            None
+        }
+    };
+    let filters = question.filters.clone();
+    let (connection, stay) = (connection.clone(), stay.clone());
+    child.communicate_utf8_async(Some(text), gio::Cancellable::NONE, move |result| {
+        let answer = if *ended.borrow() {
+            None
+        } else {
+            result
+                .ok()
+                .and_then(|(said, _)| answer_in(said.as_deref().unwrap_or_default()))
+        };
+        if let Some(id) = registration {
+            let _ = connection.unregister_object(id);
+        }
+        invocation.return_value(Some(&reply(answer, &filters)));
+        stay.release();
+    });
+}
+
+/// The answer in what the dialog wrote; anything else it printed is left aside.
+fn answer_in(said: &str) -> Option<Answer> {
+    said.lines()
+        .rev()
+        .find_map(|line| serde_json::from_str(line).ok())
 }
 
 /// The arguments of `OpenFile`, `SaveFile` and `SaveFiles`: where to put the request object, and
@@ -301,7 +296,8 @@ fn read(method: &str, params: &glib::Variant) -> Option<(String, Question)> {
         .as_ref()
         .and_then(|f| f.parent().map(PathBuf::from))
         .filter(|_| method == "SaveFile")
-        .or_else(|| path("current_folder"));
+        .or_else(|| path("current_folder"))
+        .map(|folder| bytes(&folder));
 
     Some((
         handle,
@@ -327,18 +323,18 @@ fn path_of(bytes: &[u8]) -> Option<PathBuf> {
 }
 
 /// `(response, results)`: 0 with what was chosen, 1 when the user said no, 2 when the question
-/// was taken back.
-fn reply(answer: Answer, filters: &[Filter]) -> glib::Variant {
+/// was taken back or the dialog ended without saying.
+fn reply(answer: Option<Answer>, filters: &[Filter]) -> glib::Variant {
     let results = glib::VariantDict::new(None);
     let response: u32 = match answer {
-        Answer::Chosen {
+        Some(Answer::Chosen {
             paths,
             choices,
             filter,
-        } => {
+        }) => {
             let uris: Vec<String> = paths
-                .iter()
-                .map(|p| gio::File::for_path(p).uri().to_string())
+                .into_iter()
+                .map(|p| gio::File::for_path(choose::path(p)).uri().to_string())
                 .collect();
             results.insert("uris", uris);
             results.insert("choices", choices);
@@ -356,8 +352,8 @@ fn reply(answer: Answer, filters: &[Filter]) -> glib::Variant {
             results.insert("writable", true);
             0
         }
-        Answer::Cancelled => 1,
-        Answer::Ended => 2,
+        Some(Answer::Cancelled) => 1,
+        None => 2,
     };
     glib::Variant::tuple_from_iter([response.to_variant(), results.end()])
 }
@@ -400,7 +396,7 @@ mod tests {
                 directory: false
             }
         ));
-        assert_eq!(question.folder, Some(PathBuf::from("/home/u/Pictures")));
+        assert_eq!(question.folder, Some(b"/home/u/Pictures".to_vec()));
         // A filter asked for that is not in the list joins it, and is the one in use.
         assert_eq!(question.filters.len(), 2);
         assert_eq!(question.current_filter, Some(0));
@@ -414,19 +410,18 @@ mod tests {
         options.insert("current_file", b"/tmp/x/report.odt\0".to_vec());
         let (_, question) = read("SaveFile", &call(options.end())).unwrap();
         assert!(matches!(question.kind, Kind::Save { ref name } if name == "report.odt"));
-        assert_eq!(question.folder, Some(PathBuf::from("/tmp/x")));
+        assert_eq!(question.folder, Some(b"/tmp/x".to_vec()));
     }
 
     #[test]
     fn a_reply_carries_file_uris() {
-        let reply = reply(
-            Answer::Chosen {
-                paths: vec![PathBuf::from("/tmp/a b#.txt")],
-                choices: vec![("encoding".into(), "utf8".into())],
-                filter: None,
-            },
-            &[],
-        );
+        let said = serde_json::to_string(&Answer::Chosen {
+            paths: vec![b"/tmp/a b#.txt".to_vec()],
+            choices: vec![("encoding".into(), "utf8".into())],
+            filter: None,
+        })
+        .unwrap();
+        let reply = reply(answer_in(&format!("noise\n{said}\n")), &[]);
         assert_eq!(reply.type_().as_str(), "(ua{sv})");
         assert_eq!(reply.child_value(0).get::<u32>(), Some(0));
         let results = glib::VariantDict::new(Some(&reply.child_value(1)));

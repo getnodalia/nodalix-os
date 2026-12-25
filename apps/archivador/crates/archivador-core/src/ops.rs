@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use crate::names::{unique_path, validate, NameError};
 
@@ -69,10 +70,62 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+/// How far a long operation is, and the way to stop it. Shared between the thread that works and
+/// the window that shows it.
+#[derive(Debug, Default)]
+pub struct Progress {
+    total: AtomicU64,
+    done: AtomicU64,
+    cancelled: AtomicBool,
+}
+
+impl Progress {
+    /// How much there is to do, in bytes; zero while that is not known.
+    pub fn expect(&self, bytes: u64) {
+        self.total.fetch_add(bytes, Relaxed);
+    }
+
+    pub fn advance(&self, bytes: u64) {
+        self.done.fetch_add(bytes, Relaxed);
+    }
+
+    /// The part that is done, from 0 to 1, when it can be told.
+    pub fn fraction(&self) -> Option<f64> {
+        let total = self.total.load(Relaxed);
+        (total > 0).then(|| (self.done.load(Relaxed) as f64 / total as f64).min(1.0))
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Relaxed)
+    }
+
+    /// An error once the operation was cancelled, to stop with `?`.
+    pub fn check(&self) -> io::Result<()> {
+        if self.is_cancelled() {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// How much of a file is copied between two looks at the progress and at the cancel button.
+const CHUNK: u64 = 4 * 1024 * 1024;
+
 /// Copies a file, a folder with everything in it, or a link (as a link) to `target`, which must
 /// not exist. A folder cannot be copied into itself. Inside a folder, sockets, pipes and devices
 /// are left out: they are not data, and `copy` would refuse them and stop the whole copy.
 pub fn copy(source: &Path, target: &Path) -> io::Result<()> {
+    copy_with(source, target, &Progress::default())
+}
+
+/// [`copy`], telling `progress` how far it is. A copy that fails or is cancelled leaves nothing
+/// half done behind.
+pub fn copy_with(source: &Path, target: &Path, progress: &Progress) -> io::Result<()> {
     if target.starts_with(source) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -85,7 +138,18 @@ pub fn copy(source: &Path, target: &Path) -> io::Result<()> {
             "a socket, pipe or device cannot be copied",
         ));
     }
-    copy_tree(source, target)
+    // Only what this copy made may be removed when it fails.
+    if target.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "there is already a file with that name",
+        ));
+    }
+    copy_tree(source, target, progress).inspect_err(|error| {
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            discard(target);
+        }
+    })
 }
 
 fn is_copyable(meta: &fs::Metadata) -> bool {
@@ -93,7 +157,8 @@ fn is_copyable(meta: &fs::Metadata) -> bool {
     kind.is_file() || kind.is_dir() || kind.is_symlink()
 }
 
-fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
+fn copy_tree(source: &Path, target: &Path, progress: &Progress) -> io::Result<()> {
+    progress.check()?;
     let meta = source.symlink_metadata()?;
     if meta.file_type().is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(source)?, target)
@@ -103,27 +168,88 @@ fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
             let child = child?;
             // A special file is not data; leave it out rather than fail the whole folder.
             if child.metadata().is_ok_and(|m| is_copyable(&m)) || child.path().is_symlink() {
-                copy_tree(&child.path(), &target.join(child.file_name()))?;
+                copy_tree(&child.path(), &target.join(child.file_name()), progress)?;
             }
         }
         // Last: a folder that cannot be written to could not take its own files before.
         fs::set_permissions(target, meta.permissions())
     } else {
-        fs::copy(source, target).map(|_| ())
+        copy_file(source, target, &meta, progress)
+    }
+}
+
+/// Copies a file's bytes, permissions and modification time, a piece at a time.
+fn copy_file(
+    source: &Path,
+    target: &Path,
+    meta: &fs::Metadata,
+    progress: &Progress,
+) -> io::Result<()> {
+    let from = fs::File::open(source)?;
+    let mut to = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    loop {
+        progress.check()?;
+        // The kernel copies it without bringing it here, where the filesystem can.
+        let copied = io::copy(&mut io::Read::take(&from, CHUNK), &mut to)?;
+        if copied == 0 {
+            break;
+        }
+        progress.advance(copied);
+    }
+    // A filesystem without times or permissions (a memory stick) still has the file.
+    if let Ok(modified) = meta.modified() {
+        let _ = to.set_modified(modified);
+    }
+    let _ = to.set_permissions(meta.permissions());
+    Ok(())
+}
+
+/// Removes what a failed copy left, including folders that were already made read-only.
+fn discard(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = path.symlink_metadata() else {
+        return;
+    };
+    if meta.is_dir() {
+        let mut mode = meta.permissions();
+        mode.set_mode(mode.mode() | 0o700);
+        let _ = fs::set_permissions(path, mode);
+        for child in fs::read_dir(path).into_iter().flatten().flatten() {
+            discard(&child.path());
+        }
+        let _ = fs::remove_dir(path);
+    } else {
+        let _ = fs::remove_file(path);
     }
 }
 
 /// Moves `source` to `target`, which must not exist. Across drives it copies, then deletes.
 pub fn move_to(source: &Path, target: &Path) -> io::Result<()> {
+    move_with(source, target, &Progress::default())
+}
+
+/// [`move_to`], telling `progress` how far it is.
+pub fn move_with(source: &Path, target: &Path, progress: &Progress) -> io::Result<()> {
+    progress.check()?;
     if target.starts_with(source) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a folder cannot be moved into itself",
         ));
     }
+    // A rename replaces what is there without asking.
+    if target.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "there is already a file with that name",
+        ));
+    }
     match fs::rename(source, target) {
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-            copy(source, target)?;
+            copy_with(source, target, progress)?;
             delete(source)
         }
         other => other,
@@ -171,6 +297,47 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_copy_reports_its_progress_and_keeps_the_time() {
+        let dir = temp("progress");
+        fs::write(dir.join("a"), vec![7u8; 10_000]).unwrap();
+        let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(dir.join("a"))
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        let progress = Progress::default();
+        assert_eq!(progress.fraction(), None);
+        progress.expect(20_000);
+        copy_with(&dir.join("a"), &dir.join("b"), &progress).unwrap();
+        assert_eq!(progress.fraction(), Some(0.5));
+        assert_eq!(
+            fs::metadata(dir.join("b")).unwrap().modified().unwrap(),
+            when
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_or_failed_copy_leaves_nothing_behind() {
+        let dir = temp("cancel");
+        fs::create_dir_all(dir.join("src/inner")).unwrap();
+        fs::write(dir.join("src/inner/a"), "A").unwrap();
+        let progress = Progress::default();
+        progress.cancel();
+        let error = copy_with(&dir.join("src"), &dir.join("out"), &progress).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(!dir.join("out").exists());
+        // What was there before is never touched.
+        fs::write(dir.join("kept"), "mine").unwrap();
+        assert!(copy(&dir.join("src/inner/a"), &dir.join("kept")).is_err());
+        assert!(move_to(&dir.join("src/inner/a"), &dir.join("kept")).is_err());
+        assert_eq!(fs::read_to_string(dir.join("kept")).unwrap(), "mine");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

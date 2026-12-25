@@ -10,7 +10,7 @@ interfaz.
 |---|---|---|
 | Ajustes | Capa NDL + islas (barra lateral y contenido) | `gnome/control-center/` (`ndl/`, `cc-nodalix-theme.c`, `apply.py`) |
 | Tienda | Capa NDL | repo `tienda`, `src/ndl/` y `src/bz-ndl-theme.c` |
-| Archivador | App propia sobre `nodalia-gtk` | [`apps/archivador/`](../apps/archivador/README.md) |
+| Archivador | App propia sobre Nodalia UI | [`apps/archivador/`](../apps/archivador/README.md) |
 | Monitor del sistema | Pendiente de definir qué app es | — |
 
 ## Cómo funciona

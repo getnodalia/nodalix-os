@@ -4,46 +4,47 @@ use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 /// Orders names the way people read them: case does not matter and runs of digits compare as
-/// numbers, so `file2` comes before `file10`.
-pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+/// numbers, so `file2` comes before `file10`. It allocates nothing: a big folder calls it
+/// hundreds of thousands of times.
+pub fn natural_cmp(mut a: &str, mut b: &str) -> Ordering {
     loop {
-        match (a.peek().copied(), b.peek().copied()) {
+        match (a.chars().next(), b.chars().next()) {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let (nx, ny) = (take_number(&mut a), take_number(&mut b));
+                let ((nx, rest_a), (ny, rest_b)) = (split_number(a), split_number(b));
+                let (vx, vy) = (nx.trim_start_matches('0'), ny.trim_start_matches('0'));
                 // Compare by value, then by how many zeros were written.
-                let order = nx
-                    .trim_start_matches('0')
+                let order = vx
                     .len()
-                    .cmp(&ny.trim_start_matches('0').len())
-                    .then_with(|| nx.trim_start_matches('0').cmp(ny.trim_start_matches('0')))
+                    .cmp(&vy.len())
+                    .then_with(|| vx.cmp(vy))
                     .then_with(|| nx.len().cmp(&ny.len()));
                 if order != Ordering::Equal {
                     return order;
                 }
+                (a, b) = (rest_a, rest_b);
             }
             (Some(x), Some(y)) => {
-                let order = x.to_lowercase().cmp(y.to_lowercase());
-                if order != Ordering::Equal {
-                    return order;
+                if x != y {
+                    let order = x.to_lowercase().cmp(y.to_lowercase());
+                    if order != Ordering::Equal {
+                        return order;
+                    }
                 }
-                a.next();
-                b.next();
+                (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]);
             }
         }
     }
 }
 
-fn take_number(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
-    let mut digits = String::new();
-    while let Some(c) = chars.peek().copied().filter(char::is_ascii_digit) {
-        digits.push(c);
-        chars.next();
-    }
-    digits
+/// The run of digits `text` starts with, and what follows it.
+fn split_number(text: &str) -> (&str, &str) {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    text.split_at(end)
 }
 
 /// Why a name cannot be given to a file.

@@ -1,53 +1,26 @@
-//! The icons of files and folders: full-colour, from the system's icon theme.
-//!
-//! The Nodalia design language's own icon theme draws only symbolic icons, and GTK prefers a
-//! theme's `folder-symbolic` over the inherited theme's coloured `folder`, so a file shown through
-//! the window's theme turns into a flat glyph, like the sidebar's. Files and folders are looked up
-//! here instead, in a theme of their own: the one the system has chosen.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The icons of files and folders, in colour: Nodalia's own folders and pages, or the picture a
+//! file or folder carries as its own.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use archivador_core::entry::Entry;
-use ndl::gtk::{self, gio, glib, prelude::*};
-use nodalia_gtk as ndl;
+use egui::{Context, TextureHandle, TextureOptions};
+use gio::prelude::*;
+use glib::UserDirectory;
 
-use crate::fileicons;
 use crate::folders::{self, Kind};
+use crate::{fileicons, pictures, system, thumbs};
 
-const SCHEMA: &str = "org.gnome.desktop.interface";
-const KEY: &str = "icon-theme";
-
-thread_local! {
-    static THEME: gtk::IconTheme = system_theme();
-}
-
-/// An icon theme that follows the system's choice, not the window's.
-fn system_theme() -> gtk::IconTheme {
-    let theme = gtk::IconTheme::new();
-    let settings = gio::SettingsSchemaSource::default()
-        .and_then(|source| source.lookup(SCHEMA, true))
-        .map(|schema| gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None));
-    let name = |settings: &Option<gio::Settings>| {
-        settings
-            .as_ref()
-            .map(|s| s.string(KEY).to_string())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Adwaita".to_owned())
-    };
-    theme.set_theme_name(Some(&name(&settings)));
-    if let Some(settings) = settings {
-        let theme = theme.clone();
-        settings.connect_changed(Some(KEY), move |settings, key| {
-            theme.set_theme_name(Some(settings.string(key).as_str()));
-        });
-        // Lives as long as the process.
-        std::mem::forget(settings);
-    }
-    theme
-}
+const CUSTOM_ICON: &str = "metadata::custom-icon";
+/// The colour the user gave a folder, by the name in [`folders::Color::id`]; empty when none.
+pub const FOLDER_COLOR: &str = "metadata::nodalix-folder-color";
 
 /// Which kind of folder this is: one of the user's own, which carry a picture of what they
 /// hold, the Applications folder, or any other.
-fn folder_kind(path: &std::path::Path) -> Kind {
-    use glib::UserDirectory as Dir;
+pub fn folder_kind(path: &Path) -> Kind {
+    use UserDirectory as Dir;
     const SPECIAL: [(Dir, Kind); 8] = [
         (Dir::Documents, Kind::Documents),
         (Dir::Downloads, Kind::Downloads),
@@ -58,7 +31,7 @@ fn folder_kind(path: &std::path::Path) -> Kind {
         (Dir::PublicShare, Kind::Public),
         (Dir::Desktop, Kind::Desktop),
     ];
-    let home = glib::home_dir();
+    let home = system::home();
     if path.parent() == Some(home.as_path())
         && path
             .file_name()
@@ -75,48 +48,38 @@ fn folder_kind(path: &std::path::Path) -> Kind {
         .map_or(Kind::Plain, |(_, kind)| *kind)
 }
 
-const CUSTOM_ICON: &str = "metadata::custom-icon";
-/// The colour the user gave a folder, by the name in [`folders::Color::id`]; empty when none.
-pub const FOLDER_COLOR: &str = "metadata::nodalix-folder-color";
-
 /// What the file carries as its own, kept in its metadata: a picture, as GNOME's file managers
 /// keep it in `metadata::custom-icon` (and Nodalix's Applications folder does for each app), and
 /// for a folder the colour it was given.
+#[derive(Debug, Clone, Default)]
 struct Own {
-    icon: Option<gio::Icon>,
+    icon: Option<PathBuf>,
     color: Option<folders::Color>,
 }
 
-fn own(entry: &Entry) -> Own {
+fn own(path: &Path) -> Own {
     // Asking about a file in the cloud reaches the server when the mount has not got it yet, and
-    // this runs on the main thread for every row that comes into view.
-    if crate::is_remote(&entry.path) {
-        return Own {
-            icon: None,
-            color: None,
-        };
+    // this runs while drawing.
+    if system::is_remote(path) {
+        return Own::default();
     }
     let attributes = format!("{CUSTOM_ICON},{FOLDER_COLOR}");
-    let Ok(info) = gio::File::for_path(&entry.path).query_info(
+    let Ok(info) = gio::File::for_path(path).query_info(
         &attributes,
         gio::FileQueryInfoFlags::NONE,
         gio::Cancellable::NONE,
     ) else {
-        return Own {
-            icon: None,
-            color: None,
-        };
+        return Own::default();
     };
     let icon = info.attribute_string(CUSTOM_ICON).and_then(|value| {
         let file = if value.starts_with('/') {
-            gio::File::for_path(value.as_str())
+            Some(PathBuf::from(value.as_str()))
         } else if value.starts_with("file:") {
-            gio::File::for_uri(&value)
+            gio::File::for_uri(&value).path()
         } else {
-            return None;
+            None
         };
-        file.query_exists(gio::Cancellable::NONE)
-            .then(|| gio::FileIcon::new(&file).upcast())
+        file.filter(|f| f.is_file())
     });
     let color = info
         .attribute_string(FOLDER_COLOR)
@@ -125,10 +88,9 @@ fn own(entry: &Entry) -> Own {
 }
 
 /// Whether a folder has anything in it that would be shown, so its icon can have papers in it.
-/// Places on the network and in the cloud are not looked into: listing one could take a while
-/// and the icon is drawn on the main thread.
-fn holds_something(path: &std::path::Path) -> bool {
-    if crate::is_remote(path) {
+/// Places on the network and in the cloud are not looked into.
+fn holds_something(path: &Path) -> bool {
+    if system::is_remote(path) {
         return false;
     }
     let Ok(children) = std::fs::read_dir(path) else {
@@ -140,59 +102,67 @@ fn holds_something(path: &std::path::Path) -> bool {
         .any(|child| !child.file_name().to_string_lossy().starts_with('.'))
 }
 
-/// The icon to draw for this file or folder.
-pub fn icon_for(entry: &Entry) -> gio::Icon {
-    let own = own(entry);
+/// The drawing or picture of this file or folder, and whether it is a picture of its own.
+fn resolve(entry: &Entry) -> (PathBuf, bool) {
+    let own = own(&entry.path);
     if entry.is_dir {
         let kind = folder_kind(&entry.path);
         // The Applications folder carries a picture made from the theme's blue folder; a folder
         // the user gave a picture of their own keeps it. The rest are Nodalia's, in the colour
         // they were given.
-        let picture = if kind == Kind::Applications {
-            None
-        } else {
-            own.icon
-        };
-        return picture.unwrap_or_else(|| {
-            folders::icon(
-                kind,
-                own.color.unwrap_or(folders::Color::Teal),
-                holds_something(&entry.path),
-            )
-        });
+        if let Some(picture) = own.icon.filter(|_| kind != Kind::Applications) {
+            return (picture, true);
+        }
+        let color = own.color.unwrap_or(folders::Color::Teal);
+        return (
+            folders::icon(kind, color, holds_something(&entry.path)),
+            false,
+        );
     }
     if let Some(icon) = own.icon {
-        return icon;
+        return (icon, true);
     }
-    let (content_type, _) = gio::content_type_guess(Some(&entry.name), None::<&[u8]>);
-    fileicons::icon(&entry.name, &content_type)
+    let content_type = thumbs::content_type(&entry.name);
+    (fileicons::icon(&entry.name, &content_type), false)
 }
 
-/// The colour this folder was given, if any.
-pub fn own_color(entry: &Entry) -> Option<folders::Color> {
-    own(entry).color
+/// The icons drawn so far, and what each file showed last, so that looking it up again is free.
+#[derive(Default)]
+pub struct Icons {
+    textures: HashMap<(PathBuf, u32), Option<TextureHandle>>,
+    files: HashMap<PathBuf, (PathBuf, bool)>,
 }
 
-/// Shows the file's own icon, in colour, at the size the image asks for.
-pub fn show(image: &gtk::Image, entry: &Entry) {
-    show_icon(image, &icon_for(entry));
-}
+impl Icons {
+    /// Forgets what each file carries: after a folder is read again, or a folder is customised.
+    pub fn forget(&mut self) {
+        self.files.clear();
+    }
 
-/// Shows this icon, in colour, at the size the image asks for.
-pub fn show_icon(image: &gtk::Image, icon: &gio::Icon) {
-    let size = match image.pixel_size() {
-        n if n > 0 => n,
-        _ => 48,
-    };
-    let scale = image.scale_factor().max(1);
-    let icon = THEME.with(|theme| {
-        theme.lookup_by_gicon(
-            icon,
-            size,
-            scale,
-            image.direction(),
-            gtk::IconLookupFlags::empty(),
-        )
-    });
-    image.set_paintable(Some(&icon));
+    /// The colour a folder was given, if any.
+    pub fn color(path: &Path) -> Option<folders::Color> {
+        own(path).color
+    }
+
+    /// The texture of the file at `path` drawn `pixels` wide, rasterised once.
+    pub fn file(&mut self, ctx: &Context, path: &Path, pixels: u32) -> Option<&TextureHandle> {
+        self.textures
+            .entry((path.to_path_buf(), pixels))
+            .or_insert_with(|| {
+                let picture = pictures::load(path, i32::try_from(pixels).ok()?)?;
+                let name = format!("icon:{}:{pixels}", path.display());
+                Some(ctx.load_texture(name, picture.color_image(), TextureOptions::LINEAR))
+            })
+            .as_ref()
+    }
+
+    /// The icon of this entry, `pixels` wide.
+    pub fn entry(&mut self, ctx: &Context, entry: &Entry, pixels: u32) -> Option<&TextureHandle> {
+        let (path, _) = self
+            .files
+            .entry(entry.path.clone())
+            .or_insert_with(|| resolve(entry))
+            .clone();
+        self.file(ctx, &path, pixels)
+    }
 }

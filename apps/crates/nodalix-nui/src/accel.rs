@@ -36,8 +36,33 @@ pub fn label(text: &str, spanish: bool) -> String {
     if shortcut.modifiers.shift {
         parts.push(if spanish { "Mayús" } else { "Shift" }.to_string());
     }
-    parts.push(shortcut.logical_key.name().to_string());
+    parts.push(key_name(shortcut.logical_key, spanish).to_string());
     parts.join("+")
+}
+
+/// The name printed on the key: a Spanish keyboard says "Supr", not "Delete".
+fn key_name(key: Key, spanish: bool) -> &'static str {
+    match key {
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Questionmark => "?",
+        Key::Plus => "+",
+        Key::Minus => "-",
+        Key::Slash => "/",
+        Key::Delete if spanish => "Supr",
+        Key::Space if spanish => "Espacio",
+        Key::Enter if spanish => "Intro",
+        Key::Backspace if spanish => "Retroceso",
+        Key::Home if spanish => "Inicio",
+        Key::End if spanish => "Fin",
+        Key::PageUp if spanish => "Re Pág",
+        Key::PageDown if spanish => "Av Pág",
+        other => other.name(),
+    }
 }
 
 /// Whether the keys of `text` were just pressed. They are taken: nothing else sees them.
@@ -71,6 +96,11 @@ mod tests {
         assert_eq!(label("<Control><Shift>n", false), "Ctrl+Shift+N");
         assert_eq!(label("<Control>z", true), "Ctrl+Z");
         assert_eq!(label("F5", true), "F5");
+        assert_eq!(label("Delete", true), "Supr");
+        assert_eq!(label("<Alt>Return", true), "Alt+Intro");
+        assert_eq!(label("<Alt>Left", false), "Alt+←");
+        assert_eq!(label("<Control>Comma", true), "Ctrl+,");
+        assert_eq!(label("<Control>Questionmark", true), "Ctrl+?");
         assert!(parse("<Super>x").is_none());
         assert!(parse("<Control>nothing").is_none());
     }
