@@ -213,8 +213,9 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, the keys of the keyboard's light, animated wallpapers, blur behind
 menus, the global menu, the events of the calendar, and turning the screen off
-when unused. The dock is on one screen only, does not shrink when it has many
-applications, and cannot be reordered.
+when unused, and the window that asks for your password when a program needs
+permission (polkit). The dock is on one screen only, does not shrink when it has
+many applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
 
