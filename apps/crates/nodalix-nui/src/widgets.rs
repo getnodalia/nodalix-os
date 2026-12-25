@@ -8,10 +8,12 @@ use nodalia_theme::icons;
 
 use crate::theme::{focus_ring, row_fill, Look};
 
-/// Paints the NDL icon `name` in `rect`.
+/// Paints the NDL icon `name` in `rect`: its suite drawing in `ink`, with the node in the accent.
+/// In any other colour (a warning, a chosen row) it is all that colour.
 pub fn icon(ui: &Ui, rect: Rect, name: &str, ink: Color32) {
     if let Some(found) = icons::get(name) {
-        icons::paint(ui.painter(), rect, found, icons::Style::regular(ink));
+        let accent = ui.visuals().selection.stroke.color;
+        icons::suite::paint_tool(ui.painter(), rect, found, ink, accent);
     }
 }
 

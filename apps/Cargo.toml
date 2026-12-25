@@ -54,7 +54,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 # Drives a window in tests, without a display. From the same commit as the patch below.
 egui_kittest = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
 # The Nodalia Design Language for Nodalia UI. This is the newest commit of its egui 0.37 line.
-nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5", features = ["egui", "enterprise"] }
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "1c522c3b3e2ba539c4cb0862f4303141004a6c69", features = ["egui", "enterprise"] }
 gio = "0.22"
 glib = "0.22"
 pango = "0.22"
