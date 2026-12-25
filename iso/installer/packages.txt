@@ -80,6 +80,7 @@ nodalix-release
 nodalix-colloid-icons
 nodalix-cursor-theme
 nodalix-fluent-emoji
+nodalix-fonts
 nodalix-wallpapers
 
 flatpak

@@ -49,9 +49,9 @@ cargo run -p nodalix-maps        # needs libsoup 3
 cargo run -p nodalix-store-app   # needs NXPM on the session bus
 ```
 
-Nodalix uses the system font (Adwaita Sans) and ships no other: `crates/nodalix-nui/src/theme.rs`
-loads it, and follows the system's text size. Every colour comes from an NDL token; apps never name
-one.
+The system font is Nodalia Arco (`packaging/nodalix-fonts`), with Adwaita Sans behind it and Adwaita
+Mono for code: `crates/nodalix-nui/src/theme.rs` loads it, and follows the system's text size. Every
+colour comes from an NDL token; apps never name one.
 
 Strings are English in the source with a Spanish table in each app's `i18n.rs`; a test fails for a
 string without a translation.

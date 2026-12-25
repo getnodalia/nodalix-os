@@ -1,0 +1,72 @@
+pkgname=nodalix-fonts
+pkgver=1.2.0
+pkgrel=1
+_fonts_commit=a1dfea878bae8ed98d43e7171fac5ad5cf41c6b0
+options=("!strip")
+pkgdesc="Nodalia Arco and Nodalia Arco Técnica, the typefaces of Nodalix"
+arch=('any')
+url="https://github.com/getnodalia/foundation/tree/nodalia/fonts"
+license=('OFL-1.1')
+depends=('fontconfig')
+# One pinned commit of the fonts branch, file by file: its archive also carries every CJK font.
+_raw="https://raw.githubusercontent.com/getnodalia/foundation/$_fonts_commit/fonts"
+source=(
+  "$_raw/nodalia-arco/NodaliaArco-Light.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-LightItalic.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-Regular.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-Italic.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-Medium.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-MediumItalic.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-SemiBold.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-SemiBoldItalic.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-Bold.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-BoldItalic.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-ExtraBold.ttf"
+  "$_raw/nodalia-arco/NodaliaArco-ExtraBoldItalic.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-Light.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-LightItalic.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-Regular.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-Italic.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-Medium.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-MediumItalic.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-SemiBold.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-SemiBoldItalic.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-Bold.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-BoldItalic.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-ExtraBold.ttf"
+  "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-ExtraBoldItalic.ttf"
+  "$_raw/nodalia-arco/OFL.txt"
+)
+sha256sums=(
+  '4fae7815d3b9db50d9e8ab74c8c65dcb758d99b6ede35705c2e70691067075c2'
+  '02bbc8ad1fc0fa51057adc07966623dc428e789c8ebfa5cc6e907ee5e6e06922'
+  '5ca89ee4f3cbf8b458a6debbd27971490454bd8e8e78d21511388d50f3fe3516'
+  '70e2d256860a8c2e9de768f71fa815c628120f5de6bc45c047854bdda681d403'
+  '40406dd7c795ffbbe26971270d738730d0290d67b4455815b04aaaa478f56ee9'
+  'e3e76f2b6cdcec141ff5ea9905e50c652f306ba95fc0baa116bba619e516852d'
+  '51617ac3315179fe572ece555f39ee35e0abf68b830166f39012c17510683075'
+  'bec64eaa86e971291fd0fad35c792fa5d94aea871c60b4f6be92748244cb5a45'
+  '07ddf8f521924ca46c9de0b1fe4246d6ba76ab517e596cc4c5e04eea43d44e5b'
+  'ed3a77075522763b3ae2dc667e8bb7a52fa214b6b213cf7e0871f598c0123b26'
+  '96435790dba79db15079539d6c49876ad5eca47927a09bd9cfa155aa1182647b'
+  'cd2af33fadc4cba76ee4c195e4f309b00b998786abc4d9fd7261e6de8daf9f2a'
+  '24004d803ab1dae73cdcbecd919696986b1b64592d3ea8dfa1258f436888e148'
+  '5211206aae9dd9032b1fa85670f2cb02bc99b0ce676a986983d7094b0f065437'
+  'ff8bd30bad66726903215590b5a6f660207c93e99a16fc8f9076b751e71ea205'
+  'a6be76c0c04c3c5aa340083d58df9856743110f60d27c29a4ef0c5a67a93c642'
+  'fb5cc0952ee9499126823db64f133bbd3ca66117d85750054fc6401ee18feb3e'
+  '8b9e6f53745f5398e411a4eb4436ea6c87c53c85d6c9d59c8e80252a81b1f027'
+  '4acb84d71a6c53d2711cb4ea2fe87c2d1fce4352f90b204fcb265431a9671bbb'
+  '9f0139ae28ce4db6ba489c0fb63b89d4015b4254ed0708684d9cb6428886c62b'
+  'ae97f53bbb6d4d61accb176445925d244f8fc741c480723d79c17c6f38806f37'
+  '8b99f761a5001eb75061bdb113b3c012129d77ef436bce6f765a871bfb2686fd'
+  '2a9cf701ca9df24ff912afb6fea258f5a2d32a4cc2038267d89a3c9805fd041c'
+  'a10baeeb0b7f1dcac97703fdd8751545aac4097bcabf7445dd783a258ddf22ea'
+  'd37eb93ebcfbd342736c8cc93a4f7807db311450d8826372fc8697d1cc40cac9'
+)
+
+package() {
+  install -d "$pkgdir/usr/share/fonts/nodalia"
+  install -m644 "$srcdir"/NodaliaArco*.ttf "$pkgdir/usr/share/fonts/nodalia/"
+  install -Dm644 "$srcdir/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}
