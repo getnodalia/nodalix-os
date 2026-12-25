@@ -213,7 +213,7 @@ fn faces() -> [Face; 5] {
         Face {
             name: "mono",
             family: FontFamily::Monospace,
-            arco: None,
+            arco: Some("NodaliaArcoMono-Regular.ttf"),
             adwaita: "AdwaitaMono-Regular.ttf",
             pattern: "Adwaita Mono,monospace",
             weight: None,
@@ -241,9 +241,9 @@ impl Face {
     }
 }
 
-/// Nodalia Arco and Adwaita Mono, as the rest of Nodalix uses, with Nodalia UI's own fonts behind
+/// Nodalia Arco and Arco Mono, as the rest of Nodalix uses, with Nodalia UI's own fonts behind
 /// them for symbols and emoji. Nothing is shipped with the apps: a system without Arco reads in
-/// Adwaita Sans, and one without either still reads.
+/// Adwaita Sans and Mono, and one without either still reads.
 fn fonts(arco: &Path) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let behind = |family: &FontFamily| fonts.families.get(family).cloned().unwrap_or_default();
@@ -302,6 +302,9 @@ mod tests {
     fn arco_leads_every_text_face_where_it_is_installed() {
         let dir = std::env::temp_dir().join(format!("nodalix-arco-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a folder");
+        assert!(faces().iter().any(|face| {
+            face.family == FontFamily::Monospace && face.arco == Some("NodaliaArcoMono-Regular.ttf")
+        }));
         for file in faces().iter().filter_map(|f| f.arco) {
             std::fs::write(dir.join(file), file).expect("a face");
         }

@@ -26,7 +26,7 @@ cursor-theme='Nodalix'
 cursor-size=30
 font-name='Nodalia Arco 11'
 document-font-name='Nodalia Arco 11'
-monospace-font-name='Adwaita Mono 11'
+monospace-font-name='Nodalia Arco Mono 11'
 [org.gnome.desktop.search-providers]
 disabled=['org.gnome.Epiphany.desktop']
 [org.gnome.desktop.background]

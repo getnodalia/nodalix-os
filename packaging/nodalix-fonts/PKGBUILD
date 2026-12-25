@@ -1,9 +1,9 @@
 pkgname=nodalix-fonts
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
-_fonts_commit=a1dfea878bae8ed98d43e7171fac5ad5cf41c6b0
+_fonts_commit=86178b3f626d9aab53ecb59787de39f18ae60f99
 options=("!strip")
-pkgdesc="Nodalia Arco and Nodalia Arco Técnica, the typefaces of Nodalix"
+pkgdesc="Nodalia Arco, Arco Técnica and Arco Mono, the typefaces of Nodalix"
 arch=('any')
 url="https://github.com/getnodalia/foundation/tree/nodalia/fonts"
 license=('OFL-1.1')
@@ -35,6 +35,18 @@ source=(
   "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-BoldItalic.ttf"
   "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-ExtraBold.ttf"
   "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-ExtraBoldItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Light.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-LightItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Regular.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Italic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Medium.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-MediumItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-SemiBold.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-SemiBoldItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Bold.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-BoldItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-ExtraBold.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-ExtraBoldItalic.ttf"
   "$_raw/nodalia-arco/OFL.txt"
 )
 sha256sums=(
@@ -62,6 +74,18 @@ sha256sums=(
   '8b99f761a5001eb75061bdb113b3c012129d77ef436bce6f765a871bfb2686fd'
   '2a9cf701ca9df24ff912afb6fea258f5a2d32a4cc2038267d89a3c9805fd041c'
   'a10baeeb0b7f1dcac97703fdd8751545aac4097bcabf7445dd783a258ddf22ea'
+  'a66d74b4dbd2b7ace5066ac4393600afd527ecb94128da141eb72e73895f7460'
+  '36b665a89a4bceeb3a5b55c8132889a51c1595223c7293e103bf7279bb848b96'
+  'c98ae4648863418429e0eb6c905f328b48575ee1cc7c4f1a3686da741666b03c'
+  '7abb3a67fce3785a0fe56f28305d9511b50c6417a699e1befab74c73f49642c4'
+  '1e79ea8be1ffeb36996629105e2531de3c68d6bab38898d29dc6136389d048b6'
+  'fb21d9cb823551878dc995a2469d5913c385e9ff6c4a021921a0e57d5d53bfaa'
+  'eca5fd97e19e07b923f21db360e67617a0f1664d788720342091d975e5423ac8'
+  'a4a32f913267d5e6f2b5b9b3e34cf3f7132ba60762569080fb3a31cb51d017be'
+  'df0f9958b329f82a2fd5555fa22f9788630d3b42820e063d2917659283266f8e'
+  '2c396280622a4c3573d0f77d58cc18f98a529dba0817b9cd6b6ae0d606826dd3'
+  'feb1f6c19fceaaf234a7bae4c003b83c3e9bacb6d734bb916e844c646b229c21'
+  'aba548e0d072dec3d60e5e26bc660f6913ad0b6b5a52d9af14096fb11e6019f4'
   'd37eb93ebcfbd342736c8cc93a4f7807db311450d8826372fc8697d1cc40cac9'
 )
 

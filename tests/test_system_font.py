@@ -18,7 +18,7 @@ def recipe_array(name):
 
 
 class SystemFontTests(unittest.TestCase):
-    def test_every_style_of_both_families_comes_from_one_pinned_commit(self):
+    def test_every_style_of_all_three_families_comes_from_one_pinned_commit(self):
         sources = recipe_array("source")
         sums = recipe_array("sha256sums")
         self.assertEqual(len(sources), len(sums))
@@ -28,8 +28,10 @@ class SystemFontTests(unittest.TestCase):
         self.assertEqual(len(commits), 1)
         self.assertRegex(commits.pop(), r"^[0-9a-f]{40}$")
         names = {url.rsplit("/", 1)[1] for url in sources}
+        self.assertEqual(len(names), 37)
+        self.assertEqual(len(sources), len(names))
         self.assertIn("OFL.txt", names)
-        for family in ("NodaliaArco", "NodaliaArcoTecnica"):
+        for family in ("NodaliaArco", "NodaliaArcoTecnica", "NodaliaArcoMono"):
             for style in STYLES:
                 italic = "Italic" if style == "Regular" else f"{style}Italic"
                 self.assertIn(f"{family}-{style}.ttf", names)
@@ -41,7 +43,7 @@ class SystemFontTests(unittest.TestCase):
         interface = session["org.gnome.desktop.interface"]
         self.assertEqual(interface["font-name"], "'Nodalia Arco 11'")
         self.assertEqual(interface["document-font-name"], "'Nodalia Arco 11'")
-        self.assertEqual(interface["monospace-font-name"], "'Adwaita Mono 11'")
+        self.assertEqual(interface["monospace-font-name"], "'Nodalia Arco Mono 11'")
         gnome = (ROOT / "packaging/nodalix-gnome/PKGBUILD").read_text()
         self.assertIn('"nodalix-fonts"', gnome)
         self.assertIn("nodalix-fonts", (ROOT / "iso/installer/packages.txt").read_text().split())

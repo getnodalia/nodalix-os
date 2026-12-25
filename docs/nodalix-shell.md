@@ -250,8 +250,8 @@ Nodalix para no depender de ajustes manuales en cada instalación:
 El perfil excluye identificadores de monitores, huellas de LocalSend, rutas
 personales, aplicaciones favoritas y fondos animados, que pertenecen a cada
 usuario o a sus propios paquetes. La tipografía es Nodalia Arco
-(`nodalix-fonts`), fijada en `90-nodalix.gschema.override`, y Adwaita Mono para
-el código; quien haya elegido otra conserva la suya.
+(`nodalix-fonts`), fijada en `90-nodalix.gschema.override`, y Arco Mono para
+el código. Quien haya elegido otra conserva la suya.
 
 ## Definición de listo para uso diario
 
