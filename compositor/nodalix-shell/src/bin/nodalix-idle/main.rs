@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Locks the screen by itself: when nobody has been there for a while, before the computer
-//! sleeps and when logind asks for the session to be locked. It draws nothing.
+//! Looks after an unattended computer: when nobody has been there for a while the screens go
+//! dark and lock, and it locks before the computer sleeps and when logind asks for the session
+//! to be locked. It draws nothing.
 
 mod model;
 
@@ -20,7 +21,7 @@ use nodalix_shell::{
         client::{
             Connection, Dispatch, QueueHandle, delegate_noop,
             globals::{GlobalListContents, registry_queue_init},
-            protocol::{wl_registry, wl_seat},
+            protocol::{wl_output, wl_registry, wl_seat},
         },
     },
     watch,
@@ -28,6 +29,10 @@ use nodalix_shell::{
 use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
+};
+use wayland_protocols_wlr::output_power_management::v1::client::{
+    zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+    zwlr_output_power_v1::{Mode, ZwlrOutputPowerV1},
 };
 use zbus::zvariant::{OwnedFd, OwnedObjectPath};
 
@@ -122,13 +127,19 @@ fn setting(schema: &str, key: &str) -> Option<String> {
 }
 
 fn delay() -> Option<Duration> {
-    model::delay(
-        setting("org.gnome.desktop.session", "idle-delay").as_deref(),
-        setting("org.gnome.desktop.screensaver", "lock-enabled").as_deref(),
-    )
+    model::delay(setting("org.gnome.desktop.session", "idle-delay").as_deref())
+}
+
+fn locks() -> bool {
+    model::locks(setting("org.gnome.desktop.screensaver", "lock-enabled").as_deref())
 }
 
 struct Watcher {
+    /// The screens, to turn them off and on; kept while they are dark.
+    power: Option<ZwlrOutputPowerManagerV1>,
+    registry: wl_registry::WlRegistry,
+    outputs: Vec<(u32, u32)>,
+    dark: Vec<ZwlrOutputPowerV1>,
     notifier: ExtIdleNotifierV1,
     seat: wl_seat::WlSeat,
     queue: QueueHandle<Watcher>,
@@ -136,6 +147,26 @@ struct Watcher {
 }
 
 impl Watcher {
+    fn darken(&mut self) {
+        let Some(manager) = &self.power else {
+            return;
+        };
+        for &(name, version) in &self.outputs {
+            let output: wl_output::WlOutput =
+                self.registry.bind(name, version.min(4), &self.queue, ());
+            let switch = manager.get_output_power(&output, &self.queue, ());
+            switch.set_mode(Mode::Off);
+            self.dark.push(switch);
+        }
+    }
+
+    fn light(&mut self) {
+        for switch in self.dark.drain(..) {
+            switch.set_mode(Mode::On);
+            switch.destroy();
+        }
+    }
+
     /// Asks again to be told, with what the settings now say.
     fn listen(&mut self) {
         if let Some(old) = self.notification.take() {
@@ -151,33 +182,56 @@ impl Watcher {
 
 impl Dispatch<ExtIdleNotificationV1, ()> for Watcher {
     fn event(
-        _: &mut Self,
+        watcher: &mut Self,
         _: &ExtIdleNotificationV1,
         event: ext_idle_notification_v1::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, ext_idle_notification_v1::Event::Idled) {
-            thread::spawn(lock);
+        match event {
+            ext_idle_notification_v1::Event::Idled => {
+                // Locked first, so that it comes back asking for the password.
+                if locks() {
+                    lock();
+                }
+                watcher.darken();
+            }
+            ext_idle_notification_v1::Event::Resumed => watcher.light(),
+            _ => {}
         }
     }
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Watcher {
     fn event(
-        _: &mut Self,
+        watcher: &mut Self,
         _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
+        event: wl_registry::Event,
         _: &GlobalListContents,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        // Screens come and go.
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == "wl_output" => watcher.outputs.push((name, version)),
+            wl_registry::Event::GlobalRemove { name } => {
+                watcher.outputs.retain(|(known, _)| *known != name);
+            }
+            _ => {}
+        }
     }
 }
 
 delegate_noop!(Watcher: ignore wl_seat::WlSeat);
 delegate_noop!(Watcher: ExtIdleNotifierV1);
+delegate_noop!(Watcher: ignore wl_output::WlOutput);
+delegate_noop!(Watcher: ZwlrOutputPowerManagerV1);
+delegate_noop!(Watcher: ignore ZwlrOutputPowerV1);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let filter =
@@ -198,7 +252,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let connection = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init::<Watcher>(&connection)?;
     let handle = queue.handle();
+    let outputs = globals.contents().with_list(|list| {
+        list.iter()
+            .filter(|global| global.interface == "wl_output")
+            .map(|global| (global.name, global.version))
+            .collect()
+    });
     let mut watcher = Watcher {
+        power: globals.bind(&handle, 1..=1, ()).ok(),
+        registry: globals.registry().clone(),
+        outputs,
+        dark: Vec::new(),
         notifier: globals.bind(&handle, 1..=1, ())?,
         seat: globals.bind(&handle, 1..=1, ())?,
         queue: handle,

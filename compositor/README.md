@@ -143,12 +143,14 @@ The password is checked by PAM with the rules of `data/nodalix-lock.pam`, to be
 installed as `/etc/pam.d/nodalix-lock`, and with those of logging in where they
 are not. "Suspender" locks first.
 
-`nodalix-idle`, which draws nothing, locks by itself: after the time of
-`org.gnome.desktop.session idle-delay` with nobody there (0 is never, and
-`org.gnome.desktop.screensaver lock-enabled` off is too), before the computer
-sleeps, closing the lid included, and on `loginctl lock-session`. A window on
-screen that asks not to be taken as unused, as a video or a game does, holds the
-first back. The screen is not turned off by itself yet.
+`nodalix-idle`, which draws nothing, looks after an unattended computer. After
+the time of `org.gnome.desktop.session idle-delay` with nobody there (0 is
+never) the screens go dark, and lock unless
+`org.gnome.desktop.screensaver lock-enabled` is off; any key or movement lights
+them again. It also locks before the computer sleeps, closing the lid included,
+and on `loginctl lock-session`. A window on screen that asks not to be taken as
+unused, as a video or a game does, keeps the screens lit. Screens are only
+turned off where the engine is the session.
 
 ## Overview
 
@@ -222,8 +224,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, the keys of the keyboard's light, animated wallpapers, blur behind
-menus, the global menu, the events of the calendar, and turning the screen off
-when unused. The dock is on one screen only, does not shrink when it has
+menus, the global menu and the events of the calendar. The dock is on one screen only, does not shrink when it has
 many applications, and cannot be reordered.
 
 ## What only the shell may do

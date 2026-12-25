@@ -19,6 +19,7 @@ mod media;
 mod mosaic;
 mod overview;
 mod pace;
+mod power;
 mod render;
 mod state;
 mod tiling;

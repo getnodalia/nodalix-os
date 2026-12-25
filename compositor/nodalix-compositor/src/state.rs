@@ -60,7 +60,7 @@ use crate::{
     lock::Lock,
     mosaic::{Mosaic, Preview},
     overview::Overview,
-    toplevels,
+    power, toplevels,
     toplevels::Toplevels,
     trust,
     tty::Session,
@@ -201,6 +201,7 @@ impl State {
 
         toplevels::announce_global(&dh);
         workspace_protocol::announce_global(&dh);
+        power::announce_global(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");

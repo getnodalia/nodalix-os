@@ -75,6 +75,29 @@ struct Screen {
     /// None while the only screen there was is unplugged: its place is kept for the next one.
     picture: Option<Picture>,
     pace: Pace,
+    /// Turned off because nobody is there.
+    off: bool,
+}
+
+impl Screen {
+    fn switch(&mut self, on: bool) {
+        let Some(picture) = &self.picture else {
+            return;
+        };
+        if on == !self.off {
+            return;
+        }
+        if on {
+            picture.reset_buffers();
+            // Whatever was being waited for never came while it was dark.
+            self.pace = Pace::default();
+            self.pace.want();
+        } else if let Err(error) = picture.with_compositor(|compositor| compositor.clear()) {
+            tracing::warn!(%error, "could not turn a screen off");
+            return;
+        }
+        self.off = !on;
+    }
 }
 
 pub struct Session {
@@ -292,6 +315,35 @@ impl State {
         }
     }
 
+    /// Whether a screen is lit; nothing where it cannot be switched.
+    pub fn screen_is_on(&mut self, output: &Output) -> Option<bool> {
+        let screen = self
+            .session()?
+            .screens
+            .iter()
+            .find(|screen| screen.output == *output)?;
+        screen.picture.as_ref().map(|_| !screen.off)
+    }
+
+    pub fn switch_screen(&mut self, output: &Output, on: bool) {
+        if let Some(session) = self.session() {
+            for screen in &mut session.screens {
+                if screen.output == *output {
+                    screen.switch(on);
+                }
+            }
+        }
+    }
+
+    /// Somebody is there: nothing stays dark.
+    pub fn wake_screens(&mut self) {
+        if let Some(session) = self.session() {
+            for screen in &mut session.screens {
+                screen.switch(true);
+            }
+        }
+    }
+
     fn resume_screens(&mut self) {
         if let Some(session) = self.session() {
             if let Err(error) = session.manager.lock().activate(false) {
@@ -299,6 +351,7 @@ impl State {
             }
             session.active = true;
             for screen in &mut session.screens {
+                screen.off = false;
                 screen.pace = Pace::default();
                 if let Some(picture) = &screen.picture {
                     picture.reset_buffers();
@@ -434,6 +487,7 @@ impl State {
             global,
             picture,
             pace: Pace::default(),
+            off: false,
         });
     }
 
@@ -545,6 +599,9 @@ impl State {
             ..
         } = session;
         let screen = &mut screens[index];
+        if screen.off {
+            return;
+        }
         let Some(picture) = screen.picture.as_mut() else {
             return;
         };

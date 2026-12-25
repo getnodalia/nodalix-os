@@ -67,6 +67,7 @@ impl State {
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
         ) {
             self.idle_notifier.notify_activity(&self.seat);
+            self.wake_screens();
         }
         match event {
             InputEvent::Keyboard { event } => self.key::<B>(&event),
