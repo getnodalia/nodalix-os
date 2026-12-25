@@ -651,15 +651,40 @@ impl Buffer {
         if needle.is_empty() {
             return Vec::new();
         }
-        let hay: Vec<char> = self.rope.chars().map(fold).collect();
+        // Knuth-Morris-Pratt over the rope. A prefix table replaces a copy of the
+        // full document. Offsets stay in original scalar values, even across chunks.
+        let mut prefix = vec![0; needle.len()];
+        let mut matched = 0;
+        for i in 1..needle.len() {
+            while matched > 0 && needle[matched] != needle[i] {
+                matched = prefix[matched - 1];
+            }
+            if needle[matched] == needle[i] {
+                matched += 1;
+            }
+            prefix[i] = matched;
+        }
+        let boundary =
+            |at| at == 0 || at == self.len() || self.step(self.step(at, false), true) == at;
         let mut found = Vec::new();
-        let mut at = 0;
-        while at + needle.len() <= hay.len() {
-            if hay[at] == needle[0] && hay[at..at + needle.len()] == needle[..] {
-                found.push(at..at + needle.len());
-                at += needle.len();
-            } else {
-                at += 1;
+        matched = 0;
+        for (i, c) in self.rope.chars().map(fold).enumerate() {
+            while matched > 0 && needle[matched] != c {
+                matched = prefix[matched - 1];
+            }
+            if needle[matched] == c {
+                matched += 1;
+            }
+            if matched == needle.len() {
+                let end = i + 1;
+                let start = end - matched;
+                // A failed boundary check may still have an overlapping successor.
+                if boundary(start) && boundary(end) {
+                    found.push(start..end);
+                    matched = 0;
+                } else {
+                    matched = prefix[matched - 1];
+                }
             }
         }
         found
@@ -848,6 +873,34 @@ mod tests {
         buffer.select(18, 18);
         buffer.backspace(true);
         assert_eq!(buffer.line(0), "  let total = a+b");
+    }
+
+    #[test]
+    fn replacing_never_tears_apart_a_grapheme() {
+        let input = "a\u{301} a 🇪🇸👍🏽👩‍💻か\u{3099}👩";
+        let mut b = Buffer::new(input);
+        for part in ["\u{301}", "🇪", "👍", "🏽", "💻", "か"] {
+            assert!(b.find(part, true).is_empty());
+        }
+        assert_eq!(b.replace_all("👩", true, "X"), 1);
+        assert!(b.text().ends_with("👩‍💻か\u{3099}X"));
+        b.undo();
+        assert_eq!(b.text(), input);
+        assert_eq!(b.replace_all("a", true, "z"), 1);
+        assert_eq!(b.replace_all("👍🏽", true, "🫪"), 1);
+        assert_eq!(b.text(), "a\u{301} z 🇪🇸🫪👩‍💻か\u{3099}👩");
+    }
+
+    #[test]
+    fn search_handles_repeated_prefixes_and_chunk_boundaries() {
+        let mut b = Buffer::new(&format!("{}B😀😀", "a".repeat(9000)));
+        assert_eq!(b.find("aaaab", false), vec![8996..9001]);
+        assert_eq!(b.find("aaa", true).len(), 3000);
+        assert!(b.find("", false).is_empty());
+        assert_eq!(b.replace_all("😀", true, "!"), 2);
+        b.undo();
+        assert!(b.text().ends_with("B😀😀"));
+        assert_eq!(Buffer::new("aaaaa").find("aa", true), vec![0..2, 2..4]);
     }
 
     #[test]
