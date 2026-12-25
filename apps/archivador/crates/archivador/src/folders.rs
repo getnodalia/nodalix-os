@@ -9,9 +9,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use ndl::gtk::{gio, glib, prelude::*};
-use nodalia_gtk as ndl;
-
 /// Bump when a drawing changes, so a copy cached by an older version is not reused.
 const VERSION: u32 = 9;
 
@@ -215,13 +212,13 @@ fn cache_dir() -> PathBuf {
 }
 
 thread_local! {
-    static ICONS: RefCell<HashMap<(Kind, Color, bool), gio::Icon>> = RefCell::new(HashMap::new());
+    static ICONS: RefCell<HashMap<(Kind, Color, bool), PathBuf>> = RefCell::new(HashMap::new());
 }
 
 /// The icon of a folder of this kind in this colour, with papers in it when it is `full`. The
 /// drawings are written under the user's cache the first time they are needed, since an icon is
-/// looked up from a file.
-pub fn icon(kind: Kind, color: Color, full: bool) -> gio::Icon {
+/// drawn from a file.
+pub fn icon(kind: Kind, color: Color, full: bool) -> PathBuf {
     ICONS.with(|icons| {
         icons
             .borrow_mut()
@@ -237,7 +234,7 @@ pub fn icon(kind: Kind, color: Color, full: bool) -> gio::Icon {
                     let _ = std::fs::create_dir_all(cache_dir());
                     let _ = std::fs::write(&file, drawing(kind, color, full));
                 }
-                gio::FileIcon::new(&gio::File::for_path(file)).upcast()
+                file
             })
             .clone()
     })

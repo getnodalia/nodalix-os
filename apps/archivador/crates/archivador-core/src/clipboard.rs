@@ -35,26 +35,60 @@ impl Clipboard {
 
     /// Puts the files in `dir`. A copy keeps both; a cut moves, and moving a file into the folder
     /// it is already in changes nothing. A name that is taken becomes `name (2)`. Returns where
-    /// each pasted file ended up; it stops at the first error.
+    /// each pasted file ended up, or the first thing that went wrong.
     pub fn paste(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
-        let mut pasted = Vec::new();
+        let mut outcome = self.paste_with(dir, &ops::Progress::default());
+        match outcome.failed.take() {
+            Some((_, error)) => Err(error),
+            None => Ok(outcome.pasted.into_iter().map(|(_, to)| to).collect()),
+        }
+    }
+
+    /// [`Clipboard::paste`], telling `progress` how far it is. It stops at the first error or at
+    /// a cancel, and says what had been done by then, so that it can be taken back.
+    pub fn paste_with(&self, dir: &Path, progress: &ops::Progress) -> Outcome {
+        let mut outcome = Outcome::default();
+        // A cut on the same drive is a rename, with nothing to measure.
+        if self.mode == Mode::Copy {
+            for source in &self.paths {
+                progress.expect(ops::tree_size(source).0);
+            }
+        }
         for source in &self.paths {
+            if progress.is_cancelled() {
+                break;
+            }
             let Some(name) = source.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
             if self.mode == Mode::Cut && source.parent() == Some(dir) {
-                pasted.push(source.clone());
+                outcome.pasted.push((source.clone(), source.clone()));
                 continue;
             }
             let target = unique_path(dir, name);
-            match self.mode {
-                Mode::Copy => ops::copy(source, &target)?,
-                Mode::Cut => ops::move_to(source, &target)?,
+            let done = match self.mode {
+                Mode::Copy => ops::copy_with(source, &target, progress),
+                Mode::Cut => ops::move_with(source, &target, progress),
+            };
+            match done {
+                Ok(()) => outcome.pasted.push((source.clone(), target)),
+                Err(_) if progress.is_cancelled() => break,
+                Err(error) => {
+                    outcome.failed = Some((source.clone(), error));
+                    break;
+                }
             }
-            pasted.push(target);
         }
-        Ok(pasted)
+        outcome
     }
+}
+
+/// How a paste went.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// Where each file was and where it is now.
+    pub pasted: Vec<(PathBuf, PathBuf)>,
+    pub failed: Option<(PathBuf, io::Error)>,
 }
 
 #[cfg(test)]

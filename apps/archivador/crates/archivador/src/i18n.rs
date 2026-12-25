@@ -1,6 +1,30 @@
 //! Archivador's Spanish strings.
 
 const ES: &[(&str, &str)] = &[
+    (
+        "Not mounted. Click to mount",
+        "Sin montar. Pulsa para montarlo",
+    ),
+    ("Can't mount {}", "No se puede montar {}"),
+    ("Copying {}…", "Copiando {}…"),
+    ("Moving {}…", "Moviendo {}…"),
+    ("Moving {} to the trash…", "Moviendo {} a la papelera…"),
+    ("Deleting {}…", "Borrando {}…"),
+    ("Extracting {}…", "Extrayendo {}…"),
+    ("Compressing into “{}”…", "Comprimiendo en «{}»…"),
+    ("Restoring…", "Restaurando…"),
+    ("Emptying the trash…", "Vaciando la papelera…"),
+    ("Undoing…", "Deshaciendo…"),
+    ("Redoing…", "Rehaciendo…"),
+    ("Undo", "Deshacer"),
+    ("Redo", "Rehacer"),
+    ("Compress…", "Comprimir…"),
+    ("Compress", "Comprimir"),
+    ("Extract here", "Extraer aquí"),
+    ("Archive", "Archivo comprimido"),
+    ("In subfolders", "En subcarpetas"),
+    ("Searching…", "Buscando…"),
+    ("The first {}", "Los primeros {}"),
     ("Files", "Archivos"),
     ("Home", "Carpeta personal"),
     ("Desktop", "Escritorio"),
@@ -40,6 +64,7 @@ const ES: &[(&str, &str)] = &[
     ("Removed from Favorites", "Quitada de Favoritos"),
     ("Network", "Red"),
     ("Connect to a server…", "Conectar con un servidor…"),
+    ("Add server…", "Añadir servidor…"),
     ("Connect to a server", "Conectar con un servidor"),
     (
         "Type the address, like smb://server/share, sftp://host or ftp://host.",
@@ -189,6 +214,14 @@ const ES: &[(&str, &str)] = &[
     ("Untitled document", "Documento sin título"),
     ("Duplicate", "Duplicar"),
     ("copy", "copia"),
+    ("Main menu", "Menú principal"),
+    ("Open With", "Abrir con"),
+    ("Password needed", "Hace falta una contraseña"),
+    ("Connect anonymously", "Conectar de forma anónima"),
+    ("User", "Usuario"),
+    ("Domain", "Dominio"),
+    ("Password", "Contraseña"),
+    ("Remember password", "Recordar la contraseña"),
     ("Open in Terminal", "Abrir en la terminal"),
     ("Can't open the terminal", "No se puede abrir la terminal"),
     ("Open With…", "Abrir con…"),
@@ -229,7 +262,7 @@ const ES: &[(&str, &str)] = &[
 ];
 
 /// The keyboard shortcuts by section, as the list shows them (`main.rs` sets them).
-pub const SECTIONS: &[nodalix_ui::Section] = &[
+pub const SECTIONS: &[nodalix_base::Section] = &[
     (
         "Navigation",
         &[
@@ -237,25 +270,27 @@ pub const SECTIONS: &[nodalix_ui::Section] = &[
             ("Forward", "<Alt>Right"),
             ("Parent folder", "<Alt>Up"),
             ("Home", "<Alt>Home"),
-            ("Type a location", "<Ctrl>l"),
-            ("Search", "<Ctrl>f"),
+            ("Type a location", "<Control>L"),
+            ("Search", "<Control>F"),
             ("Refresh", "F5"),
         ],
     ),
     (
         "Files",
         &[
-            ("Open", "<Ctrl>o"),
-            ("Preview", "space"),
-            ("More information", "<Alt>Return"),
-            ("New folder", "<Ctrl><Shift>n"),
+            ("Open", "<Control>O"),
+            ("Preview", "Space"),
+            ("More information", "<Alt>Enter"),
+            ("New folder", "<Control><Shift>N"),
             ("Rename", "F2"),
-            ("Duplicate", "<Ctrl>d"),
-            ("Copy", "<Ctrl>c"),
-            ("Cut", "<Ctrl>x"),
-            ("Paste", "<Ctrl>v"),
-            ("Copy location", "<Ctrl><Shift>c"),
-            ("Select all", "<Ctrl>a"),
+            ("Duplicate", "<Control>D"),
+            ("Copy", "<Control>C"),
+            ("Cut", "<Control>X"),
+            ("Paste", "<Control>V"),
+            ("Undo", "<Control>Z"),
+            ("Redo", "<Control><Shift>Z"),
+            ("Copy location", "<Control><Shift>C"),
+            ("Select all", "<Control>A"),
             ("Move to the trash", "Delete"),
             ("Delete permanently", "<Shift>Delete"),
         ],
@@ -263,35 +298,35 @@ pub const SECTIONS: &[nodalix_ui::Section] = &[
     (
         "View",
         &[
-            ("List", "<Ctrl>1"),
-            ("Grid", "<Ctrl>2"),
-            ("Columns", "<Ctrl>3"),
-            ("Show hidden files", "<Ctrl>h"),
+            ("List", "<Control>1"),
+            ("Grid", "<Control>2"),
+            ("Columns", "<Control>3"),
+            ("Show hidden files", "<Control>H"),
             ("Split view", "F3"),
         ],
     ),
     (
         "Tabs and window",
         &[
-            ("New tab", "<Ctrl>t"),
-            ("Open in new tab", "<Ctrl>Return"),
-            ("Next tab", "<Ctrl>Tab"),
-            ("Previous tab", "<Ctrl><Shift>Tab"),
-            ("Close tab", "<Ctrl>w"),
-            ("Preferences", "<Ctrl>comma"),
-            ("Keyboard shortcuts", "<Ctrl>question"),
+            ("New tab", "<Control>T"),
+            ("Open in new tab", "<Control>Enter"),
+            ("Next tab", "<Control>Tab"),
+            ("Previous tab", "<Control><Shift>Tab"),
+            ("Close tab", "<Control>W"),
+            ("Preferences", "<Control>Comma"),
+            ("Keyboard shortcuts", "<Control>Questionmark"),
         ],
     ),
 ];
 
 /// The text in the user's language.
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
 
 /// `Moved 3 items to the trash` and the like: the count and its noun in the user's language.
 pub fn items(n: usize) -> String {
-    match (nodalix_ui::spanish(), n) {
+    match (nodalix_base::spanish(), n) {
         (true, 1) => "1 elemento".into(),
         (true, n) => format!("{n} elementos"),
         (false, 1) => "1 item".into(),
@@ -301,7 +336,7 @@ pub fn items(n: usize) -> String {
 
 /// `3 items selected`: in Spanish the participle agrees with one or several.
 pub fn chosen(n: usize) -> String {
-    if nodalix_ui::spanish() && n == 1 {
+    if nodalix_base::spanish() && n == 1 {
         "1 elemento seleccionado".into()
     } else {
         fmt("{} selected", &items(n))
@@ -310,7 +345,7 @@ pub fn chosen(n: usize) -> String {
 
 /// `3 items found`, with the same agreement.
 pub fn found(n: usize) -> String {
-    if nodalix_ui::spanish() && n == 1 {
+    if nodalix_base::spanish() && n == 1 {
         "1 elemento encontrado".into()
     } else {
         fmt("{} found", &items(n))
@@ -328,7 +363,7 @@ mod tests {
 
     #[test]
     fn every_shortcut_is_translated() {
-        let missing = nodalix_ui::lacking(nodalix_ui::texts(SECTIONS), ES);
+        let missing = nodalix_base::lacking(nodalix_base::texts(SECTIONS), ES);
         assert!(missing.is_empty(), "{missing:?}");
     }
 
