@@ -35,6 +35,10 @@ with Escape. It lists what is installed, with the icons of your icon theme. The
 engine looks for it next to its own program; `NODALIX_LAUNCHER` points elsewhere.
 Build the whole workspace (`cargo build --release`) so both are there.
 
+It also answers sums ("129,90*3+10"), with the calculator app's own arithmetic:
+Return copies the result. Whatever is typed can be searched on the web, with
+Return when no application is called that, or with Ctrl+Return.
+
 Apps that only run once per session (most Nodalix apps) reopen on the outer
 desktop. Give the engine its own session bus to avoid that:
 

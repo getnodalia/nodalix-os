@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Nodalix's application view. It opens over the windows, launches one thing and leaves.
+//! Nodalix's application view. It opens over the windows, launches one thing and leaves. It
+//! also answers sums and offers to search the web.
 
 mod grid;
 
@@ -7,7 +8,9 @@ use std::path::PathBuf;
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
+    address,
     apps::{self, Entry},
+    clipboard,
     host::{self, App, Surface},
     icons, theme,
     toolkit::{
@@ -32,9 +35,10 @@ impl Launcher {
             .into_iter()
             .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
             .unwrap_or_default();
+        let grid = Grid::new(language.starts_with("es"), web_offered());
         Self {
             list: apps::scan(&data_dirs, &language),
-            grid: Grid::default(),
+            grid,
             themes: icons::themes(theme::setting("icon-theme"), &data_dirs),
             data_dirs,
         }
@@ -57,7 +61,50 @@ impl App for Launcher {
                 }
                 false
             }
+            Outcome::Copy(text) => {
+                copy(text);
+                false
+            }
+            Outcome::Search(words) => {
+                search(&words);
+                false
+            }
         }
+    }
+}
+
+/// The person may have turned the web search off.
+fn web_offered() -> bool {
+    std::process::Command::new("gsettings")
+        .args(["get", "os.nodalix.shell", "web-search"])
+        .output()
+        .map_or(true, |output| !output.stdout.starts_with(b"false"))
+}
+
+/// Another program of its own holds the words, as this one is about to close.
+fn copy(text: String) {
+    match std::env::current_exe() {
+        Ok(own) => nodalix_shell::launch(&[
+            own.to_string_lossy().into_owned(),
+            "--copy".to_owned(),
+            text,
+        ]),
+        Err(error) => tracing::warn!(%error, "could not copy"),
+    }
+}
+
+/// Searches with the default browser: with its own engine through Nodalix's helper, where it
+/// is installed.
+fn search(words: &str) {
+    const HELPER: &str = "/usr/lib/nodalix/web-search-provider";
+    if std::path::Path::new(HELPER).is_file() {
+        nodalix_shell::launch(&[HELPER.to_owned(), "--search".to_owned(), words.to_owned()]);
+    } else {
+        let query = address::encoded(words.as_bytes(), "");
+        nodalix_shell::launch(&[
+            "xdg-open".to_owned(),
+            format!("https://duckduckgo.com/?q={query}"),
+        ]);
     }
 }
 
@@ -65,6 +112,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, text] = arguments.as_slice()
+        && flag == "--copy"
+    {
+        return clipboard::hold(clipboard::TEXT, text.clone().into_bytes());
+    }
 
     let surface = Surface {
         // The engine knows the view by this name: there is only ever one.

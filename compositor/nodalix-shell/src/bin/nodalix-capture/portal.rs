@@ -2,13 +2,12 @@
 //! The screenshot portal (`org.freedesktop.impl.portal.Screenshot`): how other programs, the
 //! Screenshot app among them, ask for a picture without seeing the screens themselves.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{collections::HashMap, path::PathBuf, process::Command};
 
-use nodalix_shell::shot::{self, Picture};
+use nodalix_shell::{
+    address,
+    shot::{self, Picture},
+};
 use zbus::{
     blocking::connection,
     interface,
@@ -48,19 +47,6 @@ pub fn joined(pictures: &[Picture]) -> Picture {
         height,
         rgba,
     }
-}
-
-/// A file's address, with what addresses cannot hold written as numbers.
-pub fn address(file: &Path) -> String {
-    let mut address = String::from("file://");
-    for &byte in file.as_os_str().as_encoded_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
-            address.push(char::from(byte));
-        } else {
-            address.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    address
 }
 
 /// Where a picture waits for whoever asked for it to take it.
@@ -112,7 +98,12 @@ impl Screenshot {
             == Some(true);
         let mut answer = HashMap::new();
         let response = match take(interactive) {
-            Ok(Some(file)) => match Value::from(address(&file)).try_to_owned() {
+            Ok(Some(file)) => match Value::from(format!(
+                "file://{}",
+                address::encoded(file.as_os_str().as_encoded_bytes(), "/")
+            ))
+            .try_to_owned()
+            {
                 Ok(uri) => {
                     answer.insert("uri".to_owned(), uri);
                     DONE
@@ -168,13 +159,5 @@ mod tests {
         assert_eq!((both.width, both.height), (2, 2));
         assert_eq!(both.rgba, [1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0]);
         assert_eq!(joined(&[]).rgba, Vec::<u8>::new());
-    }
-
-    #[test]
-    fn an_address_writes_spaces_and_accents_as_numbers() {
-        assert_eq!(
-            address(Path::new("/home/a b/é.png")),
-            "file:///home/a%20b/%C3%A9.png"
-        );
     }
 }

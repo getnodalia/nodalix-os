@@ -9,26 +9,82 @@ use egui::{
 };
 use nodalia_theme::{Palette, for_egui::color};
 
+use calculadora_core::{Angle, evaluate, format_number};
 use nodalix_shell::apps::{self, Entry};
 
 const CELL: egui::Vec2 = vec2(128.0, 120.0);
 const ICON: f32 = 64.0;
 
 /// What the person decided on this frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Stay,
     Close,
     /// The position of the application in the list.
     Launch(usize),
+    /// The result of the sum that was typed, to the clipboard.
+    Copy(String),
+    /// Look on the web for what was typed.
+    Search(String),
 }
 
 /// Draws an application's icon to the given side, in pixels.
 pub type Draw<'a> = dyn FnMut(&Entry, u32) -> Option<Vec<u8>> + 'a;
 
+/// What a typed sum comes to, or nothing if what was typed is not one: a number alone, a word
+/// or half a sum are not.
+pub fn answer(query: &str, comma: bool) -> Option<String> {
+    let asks = query.contains(['+', '-', '*', '×', 'x', '/', '÷', '^', '%', '!', '√', '(']);
+    if !asks || !query.contains(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let value = evaluate(query, Angle::Degrees, 0.0).ok()?;
+    Some(format_number(value, comma))
+}
+
+/// A row across the view, for what is not an application.
+fn row(ui: &mut Ui, palette: &Palette, area: Rect, marked: bool, words: &str, hint: &str) -> bool {
+    let response = ui.interact(area, ui.scope_id().with(hint), Sense::click());
+    let fill = if marked {
+        palette.control_bg_pressed
+    } else if response.hovered() {
+        palette.control_bg_hover
+    } else {
+        palette.control_bg
+    };
+    ui.painter().rect_filled(area, 10.0, color(fill));
+    // What is too long ends in dots, short of the hint.
+    let mut job = LayoutJob::simple_singleline(
+        words.to_owned(),
+        FontId::proportional(14.0),
+        color(palette.text_primary),
+    );
+    job.wrap.max_width = area.width() - 112.0;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let text = ui.painter().layout_job(job);
+    ui.painter().galley(
+        pos2(area.left() + 14.0, area.center().y - text.size().y / 2.0),
+        text,
+        Color32::PLACEHOLDER,
+    );
+    ui.painter().text(
+        pos2(area.right() - 14.0, area.center().y),
+        Align2::RIGHT_CENTER,
+        hint,
+        FontId::proportional(12.0),
+        color(palette.text_secondary),
+    );
+    response.clicked()
+}
+
 #[derive(Default)]
 pub struct Grid {
     pub query: String,
+    /// Numbers are written with a comma, as in Spanish.
+    pub comma: bool,
+    /// Searching the web is offered.
+    pub web: bool,
     selected: usize,
     icons: HashMap<usize, Option<TextureHandle>>,
 }
@@ -51,6 +107,14 @@ fn arrows(ui: &Ui, columns: usize) -> isize {
 }
 
 impl Grid {
+    pub fn new(comma: bool, web: bool) -> Self {
+        Self {
+            comma,
+            web,
+            ..Self::default()
+        }
+    }
+
     fn icon(
         &mut self,
         ui: &Ui,
@@ -92,8 +156,9 @@ impl Grid {
         let columns = (room / CELL.x).floor() as usize;
         // Keys are read before the search field, which would otherwise keep them.
         let step = arrows(ui, columns);
-        let (enter, escape) = ui.input_mut(|input| {
+        let (to_web, enter, escape) = ui.input_mut(|input| {
             (
+                input.consume_key(Modifiers::CTRL, Key::Enter),
                 input.consume_key(Modifiers::NONE, Key::Enter),
                 input.consume_key(Modifiers::NONE, Key::Escape),
             )
@@ -120,12 +185,38 @@ impl Grid {
         }
 
         let width = columns as f32 * CELL.x;
+        let mut outcome = Outcome::Stay;
+        // What was typed may be a sum, and may be looked for on the web.
+        let typed = self.query.trim().to_owned();
+        let result = answer(&typed, self.comma);
+        let mut top = search.bottom() + 12.0;
+        let mut under = |height: f32| {
+            let area = Rect::from_center_size(
+                pos2(whole.center().x, top + height / 2.0),
+                vec2(search.width(), height),
+            );
+            top += height + 8.0;
+            area
+        };
+        if let Some(result) = &result {
+            let words = format!("= {result}");
+            if row(ui, palette, under(40.0), true, &words, "Intro copia") {
+                outcome = Outcome::Copy(result.clone());
+            }
+        }
+        if self.web && !typed.is_empty() {
+            let words = format!("Buscar «{typed}» en la web");
+            let next = found.is_empty() && result.is_none();
+            let hint = if next { "Intro" } else { "Ctrl+Intro" };
+            if row(ui, palette, under(36.0), next, &words, hint) {
+                outcome = Outcome::Search(typed.clone());
+            }
+        }
         let area = Rect::from_min_max(
-            pos2(whole.center().x - width / 2.0, search.bottom() + 24.0),
+            pos2(whole.center().x - width / 2.0, top + 12.0),
             pos2(whole.center().x + width / 2.0, whole.bottom() - 16.0),
         );
-        let mut outcome = Outcome::Stay;
-        if found.is_empty() {
+        if found.is_empty() && result.is_none() {
             ui.painter().text(
                 pos2(area.center().x, area.top() + 48.0),
                 Align2::CENTER_CENTER,
@@ -206,8 +297,19 @@ impl Grid {
         if outcome != Outcome::Stay {
             return outcome;
         }
-        if enter && let Some(&position) = found.get(self.selected) {
-            return Outcome::Launch(position);
+        if to_web && self.web && !typed.is_empty() {
+            return Outcome::Search(typed);
+        }
+        if enter {
+            if let Some(result) = result {
+                return Outcome::Copy(result);
+            }
+            if let Some(&position) = found.get(self.selected) {
+                return Outcome::Launch(position);
+            }
+            if self.web && !typed.is_empty() {
+                return Outcome::Search(typed);
+            }
         }
         if escape {
             if self.query.is_empty() {
@@ -300,6 +402,50 @@ mod tests {
         }
         screen.press(Key::ArrowLeft);
         assert_eq!(screen.press(Key::Enter), Outcome::Launch(1));
+    }
+
+    #[test]
+    fn a_sum_is_answered_and_enter_copies_it() {
+        let mut screen = Screen::new();
+        screen.grid.comma = true;
+        screen.frame(vec![Event::Text("2,5*4+1".into())]);
+        assert_eq!(screen.press(Key::Enter), Outcome::Copy("11".into()));
+    }
+
+    #[test]
+    fn only_sums_are_answered() {
+        assert_eq!(answer("10/4", true).as_deref(), Some("2,5"));
+        assert_eq!(answer("10/4", false).as_deref(), Some("2.5"));
+        assert_eq!(answer("√16", true).as_deref(), Some("4"));
+        for not_a_sum in ["2027", "7-zip", "terminal", "", "1/0", "3+"] {
+            assert_eq!(answer(not_a_sum, true), None, "{not_a_sum}");
+        }
+    }
+
+    #[test]
+    fn what_no_application_is_called_is_looked_for_on_the_web() {
+        let mut screen = Screen::new();
+        screen.grid.web = true;
+        screen.frame(vec![Event::Text(" vuelos a Lisboa ".into())]);
+        assert_eq!(
+            screen.press(Key::Enter),
+            Outcome::Search("vuelos a Lisboa".into())
+        );
+    }
+
+    #[test]
+    fn control_and_enter_search_the_web_past_an_application() {
+        let mut screen = Screen::new();
+        screen.grid.web = true;
+        screen.frame(vec![Event::Text("notas".into())]);
+        let outcome = screen.frame(vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        }]);
+        assert_eq!(outcome, Outcome::Search("notas".into()));
     }
 
     #[test]

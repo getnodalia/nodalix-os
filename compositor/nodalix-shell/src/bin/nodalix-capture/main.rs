@@ -5,7 +5,6 @@
 //! `--choose` asks what to share of the screen.
 
 mod choose;
-mod clipboard;
 mod portal;
 mod save;
 mod select;
@@ -15,6 +14,7 @@ use std::{cell::RefCell, collections::HashMap, error::Error, path::Path, rc::Rc}
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, vec2};
 use nodalia_theme::{Palette, for_egui::color};
 use nodalix_shell::{
+    clipboard,
     host::{self, App, Screen as View, Surface},
     launch,
     shot::{self, Picture, Screen},
@@ -332,5 +332,5 @@ fn hold(spanish: bool, file: &Path) -> Result<(), Box<dyn Error>> {
     if let Err(error) = tell(spanish, file) {
         tracing::warn!(%error, "the picture is kept, but it could not be told");
     }
-    clipboard::hold(bytes)
+    clipboard::hold(clipboard::PICTURE, bytes)
 }

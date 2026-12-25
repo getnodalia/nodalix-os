@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Holds a picture in the clipboard until something else is copied. Wayland keeps nothing by
+//! Holds something in the clipboard until something else is copied. Wayland keeps nothing by
 //! itself: whoever put it there hands it over at each paste.
 
 use std::{error::Error, io::Write, sync::Arc};
 
-use nodalix_shell::toolkit::reexports::client::{
+use smithay_client_toolkit::reexports::client::{
     Connection, Dispatch, Proxy, QueueHandle, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_registry, wl_seat},
@@ -16,15 +16,19 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_source_v1::{self, ExtDataControlSourceV1},
 };
 
-const PICTURE: &str = "image/png";
+/// The names a picture goes by.
+pub const PICTURE: &[&str] = &["image/png"];
+/// And plain words.
+pub const TEXT: &[&str] = &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 
 struct Holder {
     bytes: Arc<Vec<u8>>,
     replaced: bool,
 }
 
-/// Puts the PNG in the clipboard and stays until it is taken out by another copy.
-pub fn hold(bytes: Vec<u8>) -> Result<(), Box<dyn Error>> {
+/// Puts the bytes in the clipboard, under the names of what they are, and stays until another
+/// copy takes their place.
+pub fn hold(names: &[&str], bytes: Vec<u8>) -> Result<(), Box<dyn Error>> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Holder>(&connection)?;
     let handle = queue.handle();
@@ -32,7 +36,9 @@ pub fn hold(bytes: Vec<u8>) -> Result<(), Box<dyn Error>> {
     let seat: wl_seat::WlSeat = globals.bind(&handle, 1..=1, ())?;
     let device = manager.get_data_device(&seat, &handle, ());
     let source = manager.create_data_source(&handle, ());
-    source.offer(PICTURE.to_owned());
+    for name in names {
+        source.offer((*name).to_owned());
+    }
     device.set_selection(Some(&source));
     let mut holder = Holder {
         bytes: Arc::new(bytes),

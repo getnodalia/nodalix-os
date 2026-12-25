@@ -2,9 +2,11 @@
 //! What every part of Nodalix's shell shares: a layer-shell surface painted by Nodalia UI,
 //! and the look.
 
+pub mod address;
 pub mod apps;
 pub mod battery;
 pub mod bluetooth;
+pub mod clipboard;
 pub mod dates;
 pub mod devices;
 pub mod gl;
