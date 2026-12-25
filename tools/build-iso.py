@@ -220,6 +220,9 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
             "noto-fonts",
             "noto-fonts-cjk",
             "noto-fonts-emoji",
+            "ttf-liberation",
+            "ttf-carlito",
+            "ttf-caladea",
             "firefox",
             "gcc",
         }

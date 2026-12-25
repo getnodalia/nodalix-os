@@ -43,9 +43,35 @@ def retire_legacy_update_override(root):
         path.unlink()
     else:shutil.move(str(path),str(target))
 
+def enable_printer_discovery(root,runner=subprocess.run):
+    """Turn on mDNS once, so network printers appear by themselves. Never turned back on."""
+    state=root/'var/lib/nodalix-updater/migrations/printer-discovery'
+    marker=state/'completed.json'
+    if marker.exists() or not (root/'usr/lib/systemd/system/avahi-daemon.service').is_file():return False
+    state.mkdir(parents=True,exist_ok=True,mode=0o700)
+    path=root/'etc/nsswitch.conf'
+    if path.is_file() and not path.is_symlink():
+        lines=path.read_text().splitlines(keepends=True)
+        for index,line in enumerate(lines):
+            words=line.split()
+            if not words or words[0]!='hosts:' or any(word.startswith('mdns') for word in words):continue
+            # Before the resolvers that would otherwise answer "not found" for .local.
+            at=next((position for position,word in enumerate(words) if word in ('resolve','dns')),len(words))
+            words[at:at]=['mdns_minimal','[NOTFOUND=return]']
+            lines[index]=' '.join(words)+'\n'
+            if not (state/'nsswitch.conf').exists():shutil.copy2(path,state/'nsswitch.conf')
+            temporary=path.with_name('.nsswitch.conf.nodalix')
+            shutil.copy2(path,temporary);temporary.write_text(''.join(lines))
+            os.replace(temporary,path)
+    command=['systemctl'] if root==Path('/') else ['systemctl','--root',str(root)]
+    runner([*command,'enable','avahi-daemon.service'],check=True)
+    marker.write_text('{"enabled": true}\n')
+    return True
+
 def migrate(root=Path('/'), runner=subprocess.run):
     retire_legacy_update_override(root)
     retire_legacy_keyboard_remap(root,runner)
+    enable_printer_discovery(root,runner)
     state=root/'var/lib/nodalix-updater/migrations/gnome-0.3.0'
     state.mkdir(parents=True,exist_ok=True,mode=0o700);state.chmod(0o700)
     saved=state/'files';saved.mkdir(exist_ok=True,mode=0o700)
