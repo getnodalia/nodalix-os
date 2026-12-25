@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Screenshots. With nothing more, the screens freeze and the person marks what to keep;
 //! `--screen` keeps them whole and `--window NAME` one window. What is kept is saved, put in
-//! the clipboard and told of.
+//! the clipboard and told of. `--portal` answers other programs that ask for a picture and
+//! `--choose` asks what to share of the screen.
 
+mod choose;
 mod clipboard;
+mod portal;
 mod save;
 mod select;
 
@@ -270,6 +273,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         && flag == "--hold"
     {
         return hold(spanish, Path::new(file));
+    }
+    match arguments.as_slice() {
+        [flag] if flag == "--portal" => return Ok(portal::serve()?),
+        [flag] if flag == "--choose" => {
+            let lines = std::io::read_to_string(std::io::stdin())?;
+            if let Some(line) = choose::ask(spanish, &lines)? {
+                println!("{line}");
+            }
+            return Ok(());
+        }
+        // For the portal: what is marked goes to its file and nowhere else.
+        [flag, file] if flag == "--pick" => {
+            if let Some(picture) = ask(spanish)?.first() {
+                std::fs::write(file, save::encode(picture)?)?;
+            }
+            return Ok(());
+        }
+        _ => {}
     }
     let pictures = match arguments.first().map(String::as_str) {
         None => ask(spanish)?,

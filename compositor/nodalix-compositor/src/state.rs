@@ -208,7 +208,7 @@ impl State {
         );
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let foreign_toplevel_state =
-            ForeignToplevelListState::new_with_filter::<Self>(&dh, trust::of_the_shell);
+            ForeignToplevelListState::new_with_filter::<Self>(&dh, trust::may_capture);
 
         let capture = capture::Capture::new(&dh);
         toplevels::announce_global(&dh);

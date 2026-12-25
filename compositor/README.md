@@ -171,6 +171,15 @@ clipboard until something else is copied.
 The pictures come from the engine through `ext-image-copy-capture`, offered only
 to the shell and to `xdg-desktop-portal-wlr`.
 
+Other programs ask through the desktop portals. `nodalix-capture --portal` answers
+the screenshot portal, and screens and windows are shared by
+`xdg-desktop-portal-wlr`, which asks what to share with `nodalix-capture --choose`.
+The files that tie this together are in `data/portal/`: `nodalix.portal` goes to
+`/usr/share/xdg-desktop-portal/portals/`, `nodalix-portals.conf` to
+`/usr/share/xdg-desktop-portal/`, the `.service` file to
+`/usr/share/dbus-1/services/` and `xdg-desktop-portal-wlr.conf` to
+`/etc/xdg/xdg-desktop-portal-wlr/Nodalix`.
+
 ## Switching windows
 
 Alt+Tab (and Super+Tab) shows every window of every workspace small and named,
