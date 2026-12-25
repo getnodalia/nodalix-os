@@ -9,8 +9,8 @@ pub fn width(c: char, column: usize) -> usize {
     if c == '\t' {
         TAB - column % TAB
     } else {
-        // What has no width of its own is still given a column, so it can be reached.
-        c.width().unwrap_or(1).max(1)
+        // A combining mark still has a character offset, but no cell of its own.
+        c.width().unwrap_or(1)
     }
 }
 
@@ -28,35 +28,109 @@ pub struct Row {
     pub end: usize,
 }
 
-/// The rows of a line in `cols` columns, broken after a space when there is one; one row when
-/// lines are not wrapped.
+// Common East Asian punctuation. This is a soft preference, so even an
+// unbroken string of closing marks will make progress on a narrow display.
+fn may_break(left: char, right: char) -> bool {
+    !"「『（【《〈［〔｛".contains(left)
+        && !"」』）】》〉］〕｝、。，．！？：；・ー々…ぁぃぅぇぉっゃゅょァィゥェォッャュョ"
+            .contains(right)
+}
+
+/// Wrap at spaces first, then at the last suitable boundary. Checkpoints
+/// copy the character iterator, not the unwrapped contents of a long line.
 pub fn rows(line: &str, cols: Option<usize>) -> Vec<Row> {
+    let Some(cols) = cols else {
+        return vec![Row {
+            start: 0,
+            end: line.chars().count(),
+        }];
+    };
+    let limit = cols.max(TAB);
     let mut rows = Vec::new();
-    let (mut start, mut column, mut after_space) = (0, 0, None);
-    let mut count = 0;
-    let chars: Vec<char> = line.chars().collect();
-    let mut at = 0;
-    while at < chars.len() {
-        let c = chars[at];
-        let w = width(c, column);
-        if cols.is_some_and(|cols| column + w > cols.max(TAB)) && at > start {
-            let end = after_space.filter(|end| *end > start).unwrap_or(at);
-            rows.push(Row { start, end });
-            start = end;
-            at = end;
-            column = 0;
-            after_space = None;
-            continue;
+    let mut it = line.chars().peekable();
+    let mut start = 0;
+    loop {
+        let (mut column, mut at) = (0, start);
+        let (mut space, mut boundary) = (None, None);
+        loop {
+            let Some(&c) = it.peek() else {
+                rows.push(Row { start, end: at });
+                return rows;
+            };
+            let w = width(c, column);
+            if column + w > limit && at > start {
+                let (end, next) = space.or(boundary).unwrap_or((at, it));
+                rows.push(Row { start, end });
+                start = end;
+                it = next;
+                break;
+            }
+            column += w;
+            it.next();
+            at += 1;
+            // Keep dakuten, accent marks and variation selectors on the base.
+            while it.next_if(|&ch| width(ch, column) == 0).is_some() {
+                at += 1;
+            }
+            if it.peek().is_some_and(|&next| may_break(c, next)) {
+                boundary = Some((at, it.clone()));
+                if c == ' ' || c == '\t' {
+                    space = boundary.clone();
+                }
+            }
         }
-        column += w;
-        at += 1;
-        if c == ' ' || c == '\t' {
-            after_space = Some(at);
-        }
-        count = at;
     }
-    rows.push(Row { start, end: count });
-    rows
+}
+
+#[cfg(test)]
+mod wrapping_tests {
+    use super::*;
+
+    fn split(line: &str, cols: usize) -> Vec<String> {
+        let mut chars = line.chars();
+        rows(line, Some(cols))
+            .iter()
+            .map(|r| chars.by_ref().take(r.end - r.start).collect())
+            .collect()
+    }
+
+    #[test]
+    fn east_asian_punctuation_prefers_the_word() {
+        assert_eq!(split("中文。日本", 4), ["中", "文。", "日本"]);
+        assert_eq!(split("文「日本」", 4), ["文", "「日", "本」"]);
+        assert_eq!(split("ファイル、保存", 4), ["ファ", "イ", "ル、", "保存"]);
+        assert_eq!(split("。。。", 1), ["。。", "。"]);
+    }
+
+    #[test]
+    fn offsets_stay_in_characters_and_marks_do_not_consume_cells() {
+        assert_eq!(split("あか\u{3099}き", 4), ["あか\u{3099}", "き"]);
+        assert_eq!(split("文件\u{e0100}名", 4), ["文件\u{e0100}", "名"]);
+        assert_eq!(column("a\u{301}漢", 3), 3);
+        assert_eq!(column("か\u{3099}\t日", 4), 6);
+        assert_eq!(rows("か\u{3099}く", None), [Row { start: 0, end: 3 }]);
+    }
+
+    #[test]
+    fn no_text_lost_or_duplicated_when_wrapping() {
+        for s in [
+            "",
+            "漢字漢字 abc\t中文。",
+            "。\u{301}か\u{3099}き」",
+            " \t「「「文，。ー」",
+        ] {
+            for n in 1..16 {
+                let mut end = 0;
+                for row in rows(s, Some(n)) {
+                    assert_eq!(row.start, end);
+                    assert!(row.end > row.start || s.is_empty());
+                    end = row.end;
+                }
+                assert_eq!(end, s.chars().count());
+                assert_eq!(split(s, n).concat(), s);
+            }
+        }
+    }
 }
 
 /// How many rows and columns each line takes, kept up to date as the text changes.
@@ -174,18 +248,22 @@ impl Layout {
         let row = rows[index.min(rows.len() - 1)];
         let mut column = 0;
         let mut offset = row.start;
+        let mut last_base = row.start;
         for c in text.chars().skip(row.start).take(row.end - row.start) {
             let w = width(c, column);
             // The nearer side of the character.
             if column + w.div_ceil(2) > col {
                 break;
             }
+            if w > 0 {
+                last_base = offset;
+            }
             column += w;
             offset += 1;
         }
         // The end of a wrapped row is the start of the next: stay on this one.
         if offset == row.end && offset > row.start && index + 1 < rows.len() {
-            offset -= 1;
+            offset = last_base;
         }
         buffer.line_start(line) + offset
     }
