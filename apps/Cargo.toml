@@ -12,6 +12,7 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 ropey = "1.6"
+serde_json = "1"
 # The terminal emulation of Alacritty, without its window: grid, escape sequences and PTY.
 alacritty_terminal = "0.26"
 unicode-width = "0.2"
@@ -19,10 +20,10 @@ unicode-width = "0.2"
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 # Fixed to an exact commit. When NDL changes, bump it here, for every app at once.
-nodalia-gtk = { git = "https://github.com/getnodalia/nodalia-design", rev = "376ca8c42c1269e109f9f84665a9ac81d90068a1" }
 archivador-core = { path = "archivador/crates/archivador-core" }
-# The window a file chooser belongs to is named by its Wayland handle.
-gdk4-wayland = "0.11"
+# Nodalia UI's winit, for what only the window system can do: files dragged out and on the
+# clipboard, and a file chooser kept over the window that asked.
+winit = { version = "0.30", default-features = false }
 monitor-core = { path = "monitor/crates/monitor-core" }
 terminal-core = { path = "terminal/crates/terminal-core" }
 vista-core = { path = "vista/crates/vista-core" }
@@ -33,7 +34,6 @@ editor-core = { path = "editor/crates/editor-core" }
 pangocairo = "0.22"
 poppler-rs = { version = "0.26", features = ["v0_82"] }
 lopdf = { version = "0.48", default-features = false }
-nodalix-ui = { path = "crates/nodalix-ui" }
 nodalix-base = { path = "crates/nodalix-base" }
 nodalix-code = { path = "crates/nodalix-code" }
 nodalix-icons = { path = "crates/nodalix-icons" }
@@ -52,7 +52,7 @@ eframe = { version = "0.37", default-features = false, features = ["accesskit", 
 egui_system_font_provider = "0.37"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # Drives a window in tests, without a display. From the same commit as the patch below.
-egui_kittest = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+egui_kittest = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
 # The Nodalia Design Language for Nodalia UI. This is the newest commit of its egui 0.37 line.
 nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5", features = ["egui", "enterprise"] }
 gio = "0.22"
@@ -68,13 +68,13 @@ soup3 = "0.9"
 
 # Nodalia UI 0.4.0. Every egui-family crate and winit come from the same commit of one release.
 [patch.crates-io]
-ecolor = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-eframe = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-egui-winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-egui_glow = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-egui_system_font_provider = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-emath = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-epaint = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-epaint_default_fonts = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
-winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "7977e172083c01a21dbc197ca9d4ef01fef43efb" }
+ecolor = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+eframe = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui-winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui_glow = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui_system_font_provider = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+emath = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+epaint = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+epaint_default_fonts = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }

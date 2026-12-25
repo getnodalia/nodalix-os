@@ -2,6 +2,7 @@
 //!
 //! The window (`archivador`) only draws this and forwards what the user does.
 
+pub mod archive;
 pub mod bookmarks;
 pub mod chooser;
 pub mod clipboard;
@@ -15,7 +16,9 @@ pub mod names;
 pub mod ops;
 pub mod places;
 pub mod recent;
+pub mod search;
 pub mod servers;
 pub mod settings;
 pub mod tabs;
 pub mod trash;
+pub mod undo;

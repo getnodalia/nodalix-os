@@ -1,200 +1,152 @@
-//! Archivador, the Nodalix file manager.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Archivador, the Nodalix file manager. One process, one window: the desktop's two requests
+//! (choose a file, show a folder) come to services without a window, which start these.
 
-mod browser;
-mod columns;
-mod customize;
-mod dialogs;
+mod actions;
+mod app;
+mod choose;
 mod external;
 mod fileicons;
 mod folders;
+mod giothread;
 mod i18n;
 mod icons;
-mod items;
-mod object;
-mod open_with;
-mod picker;
+mod locale;
+mod ops;
+mod pane;
+mod pictures;
+mod platform;
 mod portal;
-mod properties;
-mod share;
-mod sheet;
-mod shortcuts;
+mod selection;
+mod service;
+mod sheets;
+mod sidebar;
+mod system;
 mod thumbnailers;
 mod thumbs;
-mod transfer;
-mod window;
+mod views;
 
+use std::io::Read;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
-use ndl::gtk::{self, gio, glib, prelude::*};
-use nodalia_gtk as ndl;
+use archivador_core::launch::{self, Target};
+use nodalix_nui::{Spec, Start};
 
-use crate::window::Window;
+use crate::app::{Archivador, Launch};
 
-const APP_ID: &str = "os.nodalix.Archivador";
-const STYLE: &str = include_str!("style.css");
+pub const APP_ID: &str = "os.nodalix.Archivador";
 
-/// Keyboard shortcuts, by action.
-const ACCELS: &[(&str, &[&str])] = &[
-    ("win.back", &["<Alt>Left", "BackSpace"]),
-    ("win.forward", &["<Alt>Right"]),
-    ("win.up", &["<Alt>Up"]),
-    ("win.home", &["<Alt>Home"]),
-    ("win.refresh", &["F5", "<Ctrl>r"]),
-    ("win.new-folder", &["<Ctrl><Shift>n"]),
-    ("win.copy", &["<Ctrl>c"]),
-    ("win.cut", &["<Ctrl>x"]),
-    ("win.copy-path", &["<Ctrl><Shift>c"]),
-    ("win.paste", &["<Ctrl>v"]),
-    ("win.select-all", &["<Ctrl>a"]),
-    ("win.rename", &["F2"]),
-    ("win.duplicate", &["<Ctrl>d"]),
-    ("win.trash", &["Delete"]),
-    ("win.delete", &["<Shift>Delete"]),
-    ("win.open", &["<Ctrl>o"]),
-    ("win.open-in-tab", &["<Ctrl>Return"]),
-    ("tabs.new", &["<Ctrl>t"]),
-    ("tabs.next", &["<Ctrl>Tab", "<Ctrl>Page_Down"]),
-    ("tabs.previous", &["<Ctrl><Shift>Tab", "<Ctrl>Page_Up"]),
-    ("tabs.split", &["F3"]),
-    ("win.properties", &["<Alt>Return"]),
-    ("win.search", &["<Ctrl>f"]),
-    ("win.location", &["<Ctrl>l"]),
-    ("win.show-hidden", &["<Ctrl>h"]),
-    ("win.view::list", &["<Ctrl>1"]),
-    ("win.view::grid", &["<Ctrl>2"]),
-    ("win.view::columns", &["<Ctrl>3"]),
-    ("win.close", &["<Ctrl>w"]),
-    ("win.preferences", &["<Ctrl>comma"]),
-    ("win.shortcuts", &["<Ctrl>question"]),
-];
-
-/// What every window of this binary needs: the look, the drag threshold and the shortcuts.
-pub fn set_up(app: &gtk::Application) {
-    nodalix_ui::init(STYLE);
-    // A drag should start as soon as the pointer means it, not after a long pull.
-    if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_dnd_drag_threshold(4);
-    }
-    for (action, keys) in ACCELS {
-        app.set_accels_for_action(action, keys);
-    }
-}
-
-fn main() -> glib::ExitCode {
-    // The file chooser the desktop asks for, started by D-Bus: see `portal`.
-    if std::env::args_os().nth(1).is_some_and(|a| a == "--portal") {
-        return portal::run();
-    }
-    let app = gtk::Application::builder()
-        .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::HANDLES_COMMAND_LINE)
-        .build();
-    // Started by D-Bus for a call, or left without windows, Archivador waits a little before it
-    // quits, so the next "show in folder" does not have to start it again.
-    app.set_inactivity_timeout(10_000);
-    app.connect_startup(|app| {
-        set_up(app);
-        external::serve(app);
-    });
-    app.connect_activate(|app| {
-        if let Some(window) = app.active_window() {
-            window.present();
+/// One window, showing what `launch` says.
+fn window(launch: &Launch) -> ExitCode {
+    let argument = match serde_json::to_string(launch) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("nodalix-archivador: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let choosing = launch.choose.is_some();
+    let spec = Spec {
+        app_id: if choosing {
+            "os.nodalix.Archivador.Portal"
         } else {
-            Window::new(app, home()).present();
-        }
-    });
-    // `nodalix-archivador /some/folder`, `--select file`, `--new-window`, `--quit`: the
-    // command line Nautilus took.
-    app.connect_command_line(external::command_line);
-    // Opened through D-Bus activation of the app itself (a launcher with files): folders open,
-    // a file opens its folder with the file selected.
-    app.connect_open(|app, files, _| {
-        for file in files {
-            let Some(path) = file.path() else { continue };
-            if path.is_dir() {
-                Window::new(app, path).present();
-            } else if let Some(parent) = path.parent() {
-                let window = Window::new(app, parent.to_path_buf());
-                window.select_after_load(vec![path]);
-                window.present();
-            }
-        }
-    });
-    app.run()
+            APP_ID
+        },
+        title: if i18n::tr("Files") == "Files" {
+            "Files"
+        } else {
+            "Archivos"
+        },
+        size: if choosing {
+            [960.0, 640.0]
+        } else {
+            [1100.0, 720.0]
+        },
+        min_size: [560.0, 400.0],
+    };
+    let start = Start {
+        apart: true,
+        ..Start::default()
+    };
+    nodalix_nui::run_with(spec, start, vec![argument], Archivador::new)
 }
 
-pub fn home() -> PathBuf {
-    glib::home_dir()
-}
-
-/// Whether `path` is on another machine (the cloud, a network share, SSH, GVfs): looking at a
-/// file there takes as long as the network does. The mount table is read again after a few
-/// seconds, so a drive that was just connected is noticed and the list is not read for every file.
-pub fn is_remote(path: &std::path::Path) -> bool {
-    use std::cell::RefCell;
-    use std::time::{Duration, Instant};
-    thread_local! {
-        static MOUNTS: RefCell<Option<(Instant, Vec<PathBuf>)>> = const { RefCell::new(None) };
+/// The windows of a command line: the first is this process, the rest get their own.
+fn command_line(arguments: &[String]) -> ExitCode {
+    let command = launch::parse(arguments);
+    for option in &command.unknown {
+        eprintln!("nodalix-archivador: {option} is not known, left alone");
     }
-    let mounts = MOUNTS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        match &*cache {
-            Some((read, mounts)) if read.elapsed() < Duration::from_secs(5) => mounts.clone(),
-            _ => {
-                let mounts = std::fs::read_to_string("/proc/self/mountinfo")
-                    .map(|info| archivador_core::cloud::remote_mounts(&info))
-                    .unwrap_or_default();
-                *cache = Some((Instant::now(), mounts.clone()));
-                mounts
+    if command.quit {
+        external::quit();
+        return ExitCode::SUCCESS;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let targets: Vec<Target> = command
+        .locations
+        .iter()
+        .filter_map(|l| launch::target(l, &cwd))
+        .collect();
+    let selected: Vec<PathBuf> = command
+        .select
+        .iter()
+        .filter_map(|s| launch::target(s, &cwd))
+        .filter_map(|t| match t {
+            Target::Path(path) => Some(path),
+            _ => None,
+        })
+        .collect();
+    let mut windows = external::locations(targets, selected).into_iter();
+    let first = windows.next().unwrap_or_default();
+    for other in windows {
+        if let Some(arguments) = service::window_arguments(&other) {
+            if let Some((program, rest)) = arguments.split_first() {
+                if let Err(error) = system::spawn(std::process::Command::new(program).args(rest)) {
+                    eprintln!("nodalix-archivador: {error}");
+                }
             }
         }
-    });
-    archivador_core::cloud::is_remote(
-        &mounts,
-        &home(),
-        &glib::user_runtime_dir().join("gvfs"),
-        path,
-    )
+    }
+    window(&first)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One test for what needs GTK: it can only be started from one thread.
-    #[test]
-    fn shortcuts_parse_and_leave_text_boxes_their_keys() {
-        // Without a display (CI) there is nothing to parse with.
-        if gtk::init().is_err() {
-            return;
-        }
-        for (action, keys) in ACCELS {
-            for key in *keys {
-                assert!(
-                    gtk::accelerator_parse(*key).is_some(),
-                    "{key} for {action} does not parse"
-                );
+fn main() -> ExitCode {
+    // First of all: it is not safe once there are threads.
+    locale::use_the_persons();
+    let arguments: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    match arguments.first().map(String::as_str) {
+        // The file chooser the desktop asks for, started by D-Bus: see `portal`.
+        Some("--portal") => portal::run(),
+        // "Show in folder", started by D-Bus: see `external`.
+        Some("--gapplication-service") => external::run(),
+        // One of the chooser's dialogs, with its question on the standard input.
+        Some("--choose") => {
+            let mut text = String::new();
+            let question = std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|e| e.to_string())
+                .and_then(|_| serde_json::from_str(&text).map_err(|e| e.to_string()));
+            match question {
+                Ok(question) => window(&Launch {
+                    choose: Some(question),
+                    ..Launch::default()
+                }),
+                Err(error) => {
+                    eprintln!("nodalix-archivador: {error}");
+                    ExitCode::FAILURE
+                }
             }
         }
-
-        // Delete in the path bar, the search or a name must edit the text, not trash files.
-        let window = gtk::Window::new();
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let entry = gtk::Entry::new();
-        let button = gtk::Button::new();
-        column.append(&entry);
-        column.append(&button);
-        window.set_child(Some(&column));
-        let actions = gio::SimpleActionGroup::new();
-        actions.add_action(&gio::SimpleAction::new("trash", None));
-        window.insert_action_group("win", Some(&actions));
-        window::keep_keys_for_text(&window, move || Some(actions.clone()));
-        window.present();
-        let trash = || gtk::prelude::WidgetExt::activate_action(&window, "win.trash", None);
-        entry.grab_focus();
-        assert!(trash().is_err(), "a text box must keep its keys");
-        button.grab_focus();
-        assert!(trash().is_ok(), "the files get their shortcuts back");
-        window.destroy();
+        Some("--launch") => {
+            let launch = arguments
+                .get(1)
+                .and_then(|text| serde_json::from_str(text).ok());
+            window(&launch.unwrap_or_default())
+        }
+        _ => command_line(&arguments),
     }
 }
