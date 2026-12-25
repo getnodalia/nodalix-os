@@ -431,7 +431,7 @@ impl State {
     }
 
     /// The surfaces of a window that is really at `from`, drawn at `to`.
-    fn placed(
+    pub fn placed(
         &self,
         renderer: &mut GlesRenderer,
         output: &Output,
@@ -511,6 +511,15 @@ impl State {
                 continue;
             }
             let at = between(*real, *target, amount);
+            // Its name, on a chip over its lower edge.
+            elements.extend(self.chip(
+                renderer,
+                output,
+                &self.title_of(window),
+                (at.loc.x + at.size.w / 2.0, at.loc.y + at.size.h - 10.0).into(),
+                (at.size.w - 16.0).min(320.0),
+                amount,
+            ));
             elements.extend(
                 self.placed(renderer, output, window, *real, at, 1.0)
                     .into_iter()
@@ -600,7 +609,7 @@ impl State {
     }
 
     /// The windows of a workspace and where each is, from the bottom to the top.
-    fn windows_of(&self, index: usize) -> Vec<(Window, Point<i32, Logical>)> {
+    pub fn windows_of(&self, index: usize) -> Vec<(Window, Point<i32, Logical>)> {
         if index != self.workspaces.active() {
             return self.workspaces.get(index).to_vec();
         }

@@ -3,7 +3,7 @@
 
 use smithay::input::keyboard::{Keysym, ModifiersState};
 
-use crate::overview::Press;
+use crate::{overview::Press, switcher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -25,7 +25,13 @@ pub enum Action {
     Mosaic,
     /// The window in use out of the mosaic, or back in.
     Loose,
-    CycleWindows,
+    /// Alt+Tab or Super+Tab: `held` keeps the switcher up until let go.
+    SwitchWindows {
+        forward: bool,
+        held: Modifier,
+    },
+    /// A key pressed while the switcher is up.
+    InSwitcher(switcher::Press),
     PreviousWorkspace,
     NextWorkspace,
     MoveToPreviousWorkspace,
@@ -90,6 +96,13 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
     if mods.alt && keysym == Keysym::F4 {
         return Some(Action::Close);
     }
+    // Alt+Tab switches windows wherever the other shortcuts are.
+    if mods.alt && !mods.ctrl && !mods.logo && keysym == Keysym::Tab {
+        return Some(Action::SwitchWindows {
+            forward: !mods.shift,
+            held: Modifier::Alt,
+        });
+    }
     if !modifier.held(mods) || mods.ctrl {
         return None;
     }
@@ -99,6 +112,10 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
             Keysym::space => Some(Action::Loose),
             Keysym::Page_Up => Some(Action::MoveToPreviousWorkspace),
             Keysym::Page_Down => Some(Action::MoveToNextWorkspace),
+            Keysym::Tab => Some(Action::SwitchWindows {
+                forward: false,
+                held: modifier,
+            }),
             _ => None,
         };
     }
@@ -114,7 +131,10 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
         Keysym::Down => Some(Action::Restore),
         Keysym::Left => Some(Action::SnapLeft),
         Keysym::Right => Some(Action::SnapRight),
-        Keysym::Tab => Some(Action::CycleWindows),
+        Keysym::Tab => Some(Action::SwitchWindows {
+            forward: true,
+            held: modifier,
+        }),
         Keysym::Page_Up => Some(Action::PreviousWorkspace),
         Keysym::Page_Down => Some(Action::NextWorkspace),
         _ => None,
@@ -132,6 +152,28 @@ mod tests {
             shift,
             ..ModifiersState::default()
         }
+    }
+
+    #[test]
+    fn alt_tab_switches_windows_and_so_does_the_modifier() {
+        let forward = |forward, held| Some(Action::SwitchWindows { forward, held });
+        // On the real screens, where the shortcuts are on Super, Alt+Tab works too.
+        assert_eq!(
+            action(Modifier::Super, &mods(false, true, false), Keysym::Tab),
+            forward(true, Modifier::Alt)
+        );
+        assert_eq!(
+            action(Modifier::Super, &mods(false, true, true), Keysym::Tab),
+            forward(false, Modifier::Alt)
+        );
+        assert_eq!(
+            action(Modifier::Super, &mods(true, false, false), Keysym::Tab),
+            forward(true, Modifier::Super)
+        );
+        assert_eq!(
+            action(Modifier::Super, &mods(true, false, true), Keysym::Tab),
+            forward(false, Modifier::Super)
+        );
     }
 
     #[test]

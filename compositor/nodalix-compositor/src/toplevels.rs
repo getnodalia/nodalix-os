@@ -68,6 +68,18 @@ pub fn announce_global(display: &DisplayHandle) {
     display.create_global::<State, ZwlrForeignToplevelManagerV1, _>(VERSION, Global);
 }
 
+impl State {
+    /// The name of a window: its title, or the program's if it has none.
+    pub fn title_of(&self, window: &Window) -> String {
+        let details = details(window);
+        if details.title.is_empty() {
+            details.app_id
+        } else {
+            details.title
+        }
+    }
+}
+
 fn details(window: &Window) -> Details {
     let Some(toplevel) = window.toplevel() else {
         return Details::default();

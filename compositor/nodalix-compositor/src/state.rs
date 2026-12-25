@@ -55,13 +55,13 @@ use smithay::{
 use crate::{
     anim::Animations,
     binds::Modifier,
-    dock,
+    dock, draw,
     ghost::Ghost,
     keyboard,
     lock::Lock,
     mosaic::{Mosaic, Preview},
     overview::Overview,
-    power, toplevels,
+    power, switcher, toplevels,
     toplevels::Toplevels,
     trust,
     tty::Session,
@@ -152,6 +152,9 @@ pub struct State {
     pub docks: HashMap<Output, dock::Docked>,
     /// Names of the rectangles drawn, kept so that only what changes is drawn again.
     pub paint: RefCell<Vec<Id>>,
+    pub switcher: switcher::Switcher,
+    /// The names and the round cards drawn, and the font for them.
+    pub pictures: draw::Pictures,
 }
 
 impl State {
@@ -283,6 +286,8 @@ impl State {
             preview: None,
             docks: HashMap::new(),
             paint: RefCell::default(),
+            switcher: switcher::Switcher::default(),
+            pictures: draw::Pictures::default(),
         })
     }
 

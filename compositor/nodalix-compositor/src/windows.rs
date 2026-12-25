@@ -98,6 +98,16 @@ impl State {
         self.space.output_under(at).next().cloned()
     }
 
+    /// Where a window is, or where it will be back on its workspace.
+    pub fn place_of(&self, window: &Window) -> Point<i32, Logical> {
+        self.space.element_location(window).unwrap_or_else(|| {
+            (0..self.workspaces.count())
+                .flat_map(|index| self.workspaces.get(index))
+                .find(|(parked, _)| parked == window)
+                .map_or_else(Point::default, |(_, at)| *at)
+        })
+    }
+
     /// The part of a screen that bars and docks leave free.
     pub fn usable_area(&self, output: &Output) -> Area {
         let origin = self
@@ -160,6 +170,7 @@ impl State {
         }
         if let Some(window) = window {
             self.close_cards();
+            self.used(window);
             self.space.raise_element(window, true);
         } else {
             for window in self.space.elements() {
@@ -182,14 +193,6 @@ impl State {
     pub fn focus_topmost(&mut self) {
         let top = self.space.elements().next_back().cloned();
         self.focus(top.as_ref());
-    }
-
-    pub fn cycle(&mut self) {
-        // The window at the bottom comes to the top, so repeating visits them all.
-        let next = self.space.elements().next().cloned();
-        if let Some(next) = next {
-            self.focus(Some(&next));
-        }
     }
 
     pub fn close(&self, window: &Window) {

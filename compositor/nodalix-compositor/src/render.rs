@@ -12,7 +12,7 @@ use smithay::{
     backend::renderer::{
         element::{
             AsRenderElements, Id, Kind,
-            memory::MemoryRenderBufferRenderElement,
+            memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
             solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             texture::TextureRenderElement,
@@ -65,6 +65,12 @@ pub mod paint {
     /// The first of as many as there are workspaces.
     pub const SPACES: usize = 10;
 }
+
+/// How tall the letters of a name are.
+const NAME_HEIGHT: f64 = 13.0;
+/// The height of a chip with a name, and the room at its ends.
+const CHIP: f64 = 26.0;
+const CHIP_SIDE: f64 = 12.0;
 
 /// When an application view first had something to show.
 struct Appeared(Option<Instant>);
@@ -120,6 +126,116 @@ impl State {
             color,
             Kind::Unspecified,
         ))
+    }
+
+    /// A round card over `area`, which is in the space of all the screens.
+    pub fn card_picture(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        area: Area,
+        radius: f64,
+        color: Rgba,
+        alpha: f64,
+    ) -> Option<Frame> {
+        let scale = output.current_scale().fractional_scale();
+        let pixels = |length: f64| (length * scale).round() as i32;
+        let size = (pixels(area.size.w), pixels(area.size.h));
+        let (buffer, size) = self.pictures.card(size, pixels(radius), color)?;
+        self.picture(renderer, output, area.loc, &buffer, size, alpha)
+    }
+
+    /// `text` on a dark chip as wide as it needs, up to `room`, with the middle of its lower
+    /// edge at `at`. Front first.
+    pub fn chip(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        text: &str,
+        at: Point<f64, Logical>,
+        room: f64,
+        alpha: f64,
+    ) -> Vec<Frame> {
+        let scale = output.current_scale().fractional_scale();
+        let pixels = |length: f64| (length * scale).round() as i32;
+        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let Some((_, size)) = self.pictures.name(
+            text,
+            pixels(NAME_HEIGHT),
+            pixels(room - CHIP_SIDE * 2.0),
+            palette.text_primary,
+        ) else {
+            return Vec::new();
+        };
+        let width = f64::from(size.0) / scale + CHIP_SIDE * 2.0;
+        let area = Area::new(
+            (at.x - width / 2.0, at.y - CHIP).into(),
+            (width, CHIP).into(),
+        );
+        let mut back = palette.surface_panel;
+        back.a = 235;
+        [
+            self.name_picture(renderer, output, text, area, palette.text_primary, alpha),
+            self.card_picture(renderer, output, area, CHIP / 2.0, back, alpha),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// `text` on one line, centred in `area`.
+    pub fn name_picture(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        text: &str,
+        area: Area,
+        color: Rgba,
+        alpha: f64,
+    ) -> Option<Frame> {
+        let scale = output.current_scale().fractional_scale();
+        let pixels = |length: f64| (length * scale).round() as i32;
+        let (buffer, size) =
+            self.pictures
+                .name(text, pixels(NAME_HEIGHT), pixels(area.size.w), color)?;
+        let at = Point::from((
+            area.loc.x + (area.size.w - f64::from(size.0) / scale) / 2.0,
+            area.loc.y + (area.size.h - f64::from(size.1) / scale) / 2.0,
+        ));
+        self.picture(renderer, output, at, &buffer, size, alpha)
+    }
+
+    /// A picture the engine drew, pixel for pixel, with its corner at `at`.
+    fn picture(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        at: Point<f64, Logical>,
+        buffer: &MemoryRenderBuffer,
+        size: (i32, i32),
+        alpha: f64,
+    ) -> Option<Frame> {
+        let scale = output.current_scale().fractional_scale();
+        let origin = self
+            .space
+            .output_geometry(output)
+            .map_or_else(Point::default, |g| g.loc)
+            .to_f64();
+        let corner: Point<i32, _> = (at - origin).to_physical_precise_round(scale);
+        let shown = |length: i32| (f64::from(length) / scale).round() as i32;
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            corner.to_f64(),
+            buffer,
+            Some(alpha as f32),
+            Some(Rectangle::from_size(
+                (f64::from(size.0), f64::from(size.1)).into(),
+            )),
+            Some((shown(size.0), shown(size.1)).into()),
+            Kind::Unspecified,
+        )
+        .ok()
+        .map(Frame::Picture)
     }
 
     /// The pointer a program draws for itself, at `at` on the screen.
@@ -306,6 +422,7 @@ impl State {
             return self.lock_elements(renderer, output);
         }
         let mut elements = self.layer_elements(renderer, output, Layer::Overlay);
+        elements.extend(self.switcher_elements(renderer, output));
         // The overview keeps the bar, and shows the windows its own way.
         if let Some(overview) = self.overview_elements(renderer, output) {
             elements.extend(self.layer_elements(renderer, output, Layer::Top));

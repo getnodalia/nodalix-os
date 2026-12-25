@@ -154,6 +154,12 @@ and on `loginctl lock-session`. A window on screen that asks not to be taken as
 unused, as a video or a game does, keeps the screens lit. Screens are only
 turned off where the engine is the session.
 
+## Switching windows
+
+Alt+Tab (and Super+Tab) shows every window of every workspace small and named,
+the last used first; a quick tap goes straight to the previous one. The arrows
+and the pointer also move the mark.
+
 ## Overview
 
 The Super key alone, or Super+W, shows the windows of the workspace side by side
@@ -206,7 +212,7 @@ shows that case.
 | Alt+Shift+Space | The window in use out of the mosaic, or back in |
 | Alt+Up, Alt+Down | Maximise, restore |
 | Alt+F | Full screen |
-| Alt+Tab | Next window |
+| Alt+Tab, Alt+Shift+Tab | The window switcher: let go of Alt to choose, Esc to cancel, Q closes the marked one |
 | Alt+Page Up, Alt+Page Down | Previous, next workspace |
 | Alt+Shift+Page Up, Alt+Shift+Page Down | Take the window there |
 | Alt+Q or Alt+F4 | Close the window |

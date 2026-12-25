@@ -30,6 +30,7 @@ use crate::{
     lock,
     overview::Press,
     state::Backend,
+    switcher,
     windows::memory,
 };
 
@@ -146,11 +147,20 @@ impl State {
                     key.raw_latin_sym_or_raw_current_sym()
                         .and_then(|sym| binds::action(state.modifier, mods, sym))
                 });
+                // While the switcher is up, the keys are its own.
+                let action = if state.switcher_open() && !sym.is_modifier_key() {
+                    key.raw_latin_sym_or_raw_current_sym()
+                        .and_then(|sym| switcher::Press::of(sym, mods.shift))
+                        .map(Action::InSwitcher)
+                } else {
+                    action
+                };
                 // Over the lock the other shortcuts are only keys of the password.
                 let action =
                     action.filter(|&action| !state.lock.locked || lock::works_locked(action));
                 // In the overview nothing is typed into the programs.
-                let taken = action.is_some() || (state.overview_open() && !sym.is_modifier_key());
+                let taken = action.is_some()
+                    || ((state.overview_open() || state.switcher_open()) && !sym.is_modifier_key());
                 if !taken {
                     return FilterResult::Forward;
                 }
@@ -158,6 +168,10 @@ impl State {
                 FilterResult::Intercept(action.or_else(|| Press::of(sym).map(Action::InOverview)))
             },
         );
+        // Letting go of the key that brought the switcher up chooses.
+        if let Some(mods) = self.seat.get_keyboard().map(|k| k.modifier_state()) {
+            self.switcher_held(&mods);
+        }
         if let Some(Some(Action::Media(word))) = action {
             self.media_pressed(code, word);
         } else if let Some(Some(action)) = action {
@@ -214,7 +228,8 @@ impl State {
             }
             (Action::Quit, _) => self.loop_signal.stop(),
             (Action::Lock, _) => self.start_lock(),
-            (Action::CycleWindows, _) => self.cycle(),
+            (Action::SwitchWindows { forward, held }, _) => self.switch_windows(forward, held),
+            (Action::InSwitcher(press), _) => self.switcher_press(press),
             (Action::PreviousWorkspace, _) => {
                 self.switch_workspace(self.workspaces.active().saturating_sub(1));
             }
@@ -372,6 +387,11 @@ impl State {
 
     /// Marks what the mouse is over in the overview.
     fn hover(&mut self) {
+        if self.switcher_open()
+            && let Some(pointer) = self.seat.get_pointer()
+        {
+            self.switcher_hover(pointer.current_location());
+        }
         if self.overview_open()
             && let Some(pointer) = self.seat.get_pointer()
         {
@@ -415,6 +435,11 @@ impl State {
         if state == ButtonState::Pressed {
             self.tap = None;
             let at = pointer.current_location();
+            if self.switcher_open() {
+                self.taken_button = Some(button);
+                self.switcher_click(at);
+                return;
+            }
             if self.overview_open() && self.surface_under(at).is_none() {
                 self.taken_button = Some(button);
                 self.overview_down(at);

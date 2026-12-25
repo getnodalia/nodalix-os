@@ -15,6 +15,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 xcursor = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ab_glyph = "0.2"
 
 # The same commit niri builds against. Smithay's releases lag far behind its
 # main branch, so it is pinned by revision.
