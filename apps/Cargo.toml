@@ -15,6 +15,7 @@ ropey = "1.6"
 serde_json = "1"
 # The terminal emulation of Alacritty, without its window: grid, escape sequences and PTY.
 alacritty_terminal = "0.26"
+unicode-segmentation = "1.14"
 unicode-width = "0.2"
 # Sublime Text grammars and themes, with a pure Rust regex engine.
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }

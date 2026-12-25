@@ -1020,6 +1020,7 @@ dependencies = [
  "ropey",
  "syntect",
  "two-face",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

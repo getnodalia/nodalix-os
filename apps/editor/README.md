@@ -14,6 +14,9 @@ The text editor of Nodalix OS (`os.nodalix.Editor`, "Editor de texto"), in Rust 
   and backspace, tabs that insert spaces (except in Makefiles). Lines wrap by default. Zoom with
   Ctrl +, Ctrl −, Ctrl 0. The status line shows line and column, encoding and line ending, and the
   language.
+- Cursor movement, single-step deletion and soft wraps follow extended grapheme clusters.
+  The editor uses the same tab stops for mouse hits and painting, retaining scalar offsets
+  for search and selections and byte offsets for syntax highlighting.
 - **Find and replace** (Ctrl+F, Ctrl+H): matches are highlighted and counted as you type, Enter or
   Ctrl+G goes to the next, case sensitive on request, replace one or all. Ctrl+L goes to a line.
 - **Command palette** (Ctrl+Shift+P) with everything the editor does.

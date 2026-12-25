@@ -1,6 +1,7 @@
 //! How lines become rows on the screen, in the columns of a fixed-width font.
 
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::buffer::{Buffer, Changed, TAB};
 
@@ -14,11 +15,74 @@ pub fn width(c: char, column: usize) -> usize {
     }
 }
 
-/// The column the character at `offset` starts at.
+/// A tab has a variable advance. Emoji sequences share a single cell span.
+pub fn cluster_width(unit: &str, col: usize) -> usize {
+    if unit.len() == 1 {
+        width(unit.as_bytes()[0] as char, col)
+    } else {
+        unit.width()
+    }
+}
+
+// Offsets inside a cluster map to its leading edge.
 pub fn column(line: &str, offset: usize) -> usize {
-    line.chars()
-        .take(offset)
-        .fold(0, |col, c| col + width(c, col))
+    let (mut at, mut col) = (0, 0);
+    for unit in line.graphemes(true) {
+        at += unit.chars().count();
+        if at > offset {
+            break;
+        }
+        col += cluster_width(unit, col);
+    }
+    col
+}
+
+fn row_text(line: &str, row: Row) -> (usize, &str) {
+    let mut iter = line.char_indices();
+    let start = iter.nth(row.start).map_or(line.len(), |(i, _)| i);
+    let tail = &line[start..];
+    let end = tail
+        .char_indices()
+        .nth(row.end - row.start)
+        .map_or(tail.len(), |(i, _)| i);
+    (start, &tail[..end])
+}
+
+/// One indivisible unit of a painted row. Syntax ranges use line-relative
+/// bytes, while selections and the renderer index Unicode scalar values.
+pub struct Unit<'a> {
+    pub byte: usize,
+    pub source: &'a str,
+    pub width: usize,
+}
+
+impl Unit<'_> {
+    pub fn append_to(&self, out: &mut String) {
+        if self.source == "\t" {
+            out.extend(std::iter::repeat_n(' ', self.width));
+        } else {
+            out.extend(
+                self.source
+                    .chars()
+                    .map(|c| if c.is_control() { '\u{fffd}' } else { c }),
+            );
+        }
+    }
+}
+
+/// Both hit testing and syntax highlighting must expand tabs identically.
+pub fn units(line: &str, row: Row) -> impl Iterator<Item = Unit<'_>> {
+    let (base, part) = row_text(line, row);
+    let mut col = 0;
+    part.grapheme_indices(true).map(move |(offset, source)| {
+        let width = cluster_width(source, col);
+        col += width;
+        Unit {
+            byte: base + offset,
+            source,
+            width,
+        }
+    })
 }
 
 /// A row of a line: the characters it holds, from `start` to `end`.
@@ -47,7 +111,7 @@ pub fn rows(line: &str, cols: Option<usize>) -> Vec<Row> {
     };
     let limit = cols.max(TAB);
     let mut rows = Vec::new();
-    let mut it = line.chars().peekable();
+    let mut it = line.graphemes(true).peekable();
     let mut start = 0;
     loop {
         let (mut column, mut at) = (0, start);
@@ -57,7 +121,7 @@ pub fn rows(line: &str, cols: Option<usize>) -> Vec<Row> {
                 rows.push(Row { start, end: at });
                 return rows;
             };
-            let w = width(c, column);
+            let w = cluster_width(c, column);
             if column + w > limit && at > start {
                 let (end, next) = space.or(boundary).unwrap_or((at, it));
                 rows.push(Row { start, end });
@@ -67,14 +131,15 @@ pub fn rows(line: &str, cols: Option<usize>) -> Vec<Row> {
             }
             column += w;
             it.next();
-            at += 1;
-            // Keep dakuten, accent marks and variation selectors on the base.
-            while it.next_if(|&ch| width(ch, column) == 0).is_some() {
-                at += 1;
-            }
-            if it.peek().is_some_and(|&next| may_break(c, next)) {
+            at += c.chars().count();
+            if it.peek().is_some_and(|next| {
+                may_break(
+                    c.chars().next().unwrap_or(' '),
+                    next.chars().next().unwrap_or(' '),
+                )
+            }) {
                 boundary = Some((at, it.clone()));
-                if c == ' ' || c == '\t' {
+                if c == " " || c == "\t" {
                     space = boundary.clone();
                 }
             }
@@ -232,11 +297,7 @@ impl Layout {
             .position(|r| offset < r.end)
             .unwrap_or(rows.len() - 1);
         let row = rows[index];
-        let col = text
-            .chars()
-            .skip(row.start)
-            .take(offset.saturating_sub(row.start))
-            .fold(0, |col, c| col + width(c, col));
+        let col = column(row_text(&text, row).1, offset.saturating_sub(row.start));
         (self.first_row(line) + index, col)
     }
 
@@ -249,8 +310,8 @@ impl Layout {
         let mut column = 0;
         let mut offset = row.start;
         let mut last_base = row.start;
-        for c in text.chars().skip(row.start).take(row.end - row.start) {
-            let w = width(c, column);
+        for c in row_text(&text, row).1.graphemes(true) {
+            let w = cluster_width(c, column);
             // The nearer side of the character.
             if column + w.div_ceil(2) > col {
                 break;
@@ -259,7 +320,7 @@ impl Layout {
                 last_base = offset;
             }
             column += w;
-            offset += 1;
+            offset += c.chars().count();
         }
         // The end of a wrapped row is the start of the next: stay on this one.
         if offset == row.end && offset > row.start && index + 1 < rows.len() {
@@ -295,6 +356,22 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::buffer::Kind;
+
+    #[test]
+    fn emoji_clicks_wrap_and_columns_agree() {
+        let text = "a👩‍💻b🇪🇸";
+        assert_eq!(texts(text, 4), ["a👩‍💻b", "🇪🇸"]);
+        let b = Buffer::new(text);
+        let mut layout = Layout::default();
+        layout.update(&b, Some(4), None);
+        for (pos, row, col) in [(0, 0, 0), (1, 0, 1), (4, 0, 3), (5, 1, 0), (7, 1, 2)] {
+            assert_eq!(layout.place(&b, pos), (row, col));
+            assert_eq!(layout.at(&b, row, col), pos);
+        }
+        assert_eq!(layout.at(&b, 0, 2), 4);
+        assert_eq!(column("a👩‍💻\t", 5), 4);
+        assert_eq!(column(text, 2), 1);
+    }
 
     fn texts(line: &str, cols: usize) -> Vec<String> {
         rows(line, Some(cols))

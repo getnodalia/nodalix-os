@@ -55,22 +55,33 @@ struct Drawn {
 fn drawn(line: &str, row: layout::Row) -> Drawn {
     let mut text = String::new();
     let mut places = Vec::with_capacity(row.end - row.start + 1);
-    let (mut column, mut count) = (0, 0);
-    for c in line.chars().skip(row.start).take(row.end - row.start) {
-        places.push(count);
-        let width = layout::width(c, column);
-        if c == '\t' {
-            text.extend(std::iter::repeat_n(' ', width));
-            count += width;
-        } else {
-            // Other control characters would move the text about.
-            text.push(if c.is_control() { '\u{fffd}' } else { c });
-            count += 1;
-        }
-        column += width;
+    let mut count = 0;
+    for unit in layout::units(line, row) {
+        // Interior scalars share the first hit target. min_by_key returns
+        // its earliest index, even for an emoji joined with ZWJ.
+        let len = unit.source.chars().count();
+        places.extend(std::iter::repeat_n(count, len));
+        unit.append_to(&mut text);
+        count += if unit.source == "\t" { unit.width } else { len };
     }
     places.push(count);
     Drawn { text, places }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn paint_and_mouse_share_cluster_starts_and_tab_stops() {
+        let row = layout::Row { start: 1, end: 8 };
+        let line = "中a👩‍💻\te\u{301}x";
+        let d = drawn(line, row);
+        assert_eq!(d.text, "a👩‍💻 e\u{301}");
+        assert_eq!(d.places, [0, 1, 1, 1, 4, 5, 5, 7]);
+        let bytes: Vec<_> = layout::units(line, row).map(|u| u.byte).collect();
+        assert_eq!(bytes, [3, 4, 15, 16]);
+    }
 }
 
 /// The colours of a row, from those of its line, as runs of the drawn text.
@@ -86,15 +97,10 @@ fn job(
     let push = |job: &mut ui::text::LayoutJob, text: &str, color| {
         job.append(text, 0.0, ui::TextFormat::simple(font.clone(), color));
     };
-    let mut column = 0;
     let mut run = String::new();
     let mut color = ink;
-    for (index, (byte, c)) in line
-        .char_indices()
-        .skip(row.start)
-        .take(row.end - row.start)
-        .enumerate()
-    {
+    for (index, unit) in layout::units(line, row).enumerate() {
+        let byte = unit.byte;
         let next = spans
             .iter()
             .find(|(range, _)| range.contains(&byte))
@@ -104,13 +110,7 @@ fn job(
             run.clear();
         }
         color = next;
-        let width = layout::width(c, column);
-        if c == '\t' {
-            run.extend(std::iter::repeat_n(' ', width));
-        } else {
-            run.push(if c.is_control() { '\u{fffd}' } else { c });
-        }
-        column += width;
+        unit.append_to(&mut run);
     }
     push(&mut job, &run, color);
     job

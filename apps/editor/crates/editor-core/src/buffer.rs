@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use ropey::Rope;
+use unicode_segmentation::GraphemeCursor;
 
 /// Columns from one tab stop to the next.
 pub const TAB: usize = 4;
@@ -358,14 +359,19 @@ impl Buffer {
             self.word_left(head)
         } else {
             let start = self.line_start(self.line_of(head));
-            let before = self.rope.slice(start..head).to_string();
-            if !before.is_empty() && before.chars().all(|c| c == ' ') {
-                head - ((before.len() - 1) % TAB + 1)
+            let before = self.rope.slice(start..head);
+            if before.len_chars() > 0 && before.chars().all(|c| c == ' ') {
+                head - ((before.len_chars() - 1) % TAB + 1)
             } else {
-                head.saturating_sub(1)
+                self.step(head, false)
             }
         };
-        self.erase(from..head);
+        let end = if head > 0 {
+            self.cluster(head - 1).end
+        } else {
+            head
+        };
+        self.erase(from..end);
     }
 
     /// The Delete key.
@@ -378,9 +384,14 @@ impl Buffer {
         let to = if word {
             self.word_right(head)
         } else {
-            (head + 1).min(self.len())
+            self.step(head, true)
         };
-        self.erase(head..to);
+        let start = if head < self.len() {
+            self.cluster(head).start
+        } else {
+            head
+        };
+        self.erase(start..to);
     }
 
     /// A new line that starts indented like the one it leaves.
@@ -481,29 +492,67 @@ impl Buffer {
         self.rope.char(at)
     }
 
-    pub fn word_left(&self, mut pos: usize) -> usize {
-        while pos > 0 && class(self.char(pos - 1)) == Class::Space {
-            pos -= 1;
+    // Rope offsets are scalar values, GraphemeCursor uses bytes. Usually
+    // everything we need is in a single rope chunk. At a chunk seam give
+    // the cursor the whole logical line (including its line ending).
+    fn step(&self, pos: usize, right: bool) -> usize {
+        if (right && pos == self.len()) || (!right && pos == 0) {
+            return pos;
         }
-        if pos > 0 {
-            let kind = class(self.char(pos - 1));
-            while pos > 0 && class(self.char(pos - 1)) == kind {
-                pos -= 1;
+        let inside = if right { pos } else { pos - 1 };
+        let byte = self.rope.char_to_byte(pos);
+        let (chunk, base, _, _) = self.rope.chunk_at_char(inside);
+        let advance = |cursor: &mut GraphemeCursor, text: &str, start| {
+            if right {
+                cursor.next_boundary(text, start)
+            } else {
+                cursor.prev_boundary(text, start)
             }
+        };
+        let mut cursor = GraphemeCursor::new(byte, self.rope.len_bytes(), true);
+        if let Ok(Some(to)) = advance(&mut cursor, chunk, base) {
+            return self.rope.byte_to_char(to);
+        }
+        let line = self.line_of(inside);
+        let start = self.line_start(line);
+        let slice = self.rope.line(line);
+        let text = slice.to_string();
+        let mut cursor = GraphemeCursor::new(slice.char_to_byte(pos - start), text.len(), true);
+        let to = advance(&mut cursor, &text, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(if right { text.len() } else { 0 });
+        start + slice.byte_to_char(to)
+    }
+
+    fn cluster(&self, at: usize) -> Range<usize> {
+        let end = self.step(at, true);
+        self.step(end, false)..end
+    }
+
+    pub fn word_left(&self, mut pos: usize) -> usize {
+        let mut run = Class::Space;
+        while pos > 0 {
+            let prev = self.step(pos, false);
+            let kind = class(self.char(prev));
+            if run != Class::Space && kind != run {
+                break;
+            }
+            run = kind;
+            pos = prev;
         }
         pos
     }
 
     pub fn word_right(&self, mut pos: usize) -> usize {
-        let end = self.len();
-        while pos < end && class(self.char(pos)) == Class::Space {
-            pos += 1;
-        }
-        if pos < end {
+        let mut run = Class::Space;
+        while pos < self.len() {
             let kind = class(self.char(pos));
-            while pos < end && class(self.char(pos)) == kind {
-                pos += 1;
+            if run != Class::Space && kind != run {
+                break;
             }
+            run = kind;
+            pos = self.step(pos, true);
         }
         pos
     }
@@ -512,8 +561,8 @@ impl Buffer {
     pub fn target(&self, movement: Move) -> usize {
         let head = self.selection.head;
         match movement {
-            Move::Left => head.saturating_sub(1),
-            Move::Right => (head + 1).min(self.len()),
+            Move::Left => self.step(head, false),
+            Move::Right => self.step(head, true),
             Move::WordLeft => self.word_left(head),
             Move::WordRight => self.word_right(head),
             Move::LineStart => {
@@ -560,15 +609,18 @@ impl Buffer {
         if start == end {
             return start..start;
         }
-        let pos = pos.clamp(start, end - 1);
-        let kind = class(self.char(pos));
-        let mut from = pos;
-        while from > start && class(self.char(from - 1)) == kind {
-            from -= 1;
+        let cluster = self.cluster(pos.clamp(start, end - 1));
+        let (mut from, mut to) = (cluster.start, cluster.end);
+        let kind = class(self.char(from));
+        while from > start {
+            let prev = self.step(from, false);
+            if class(self.char(prev)) != kind {
+                break;
+            }
+            from = prev;
         }
-        let mut to = pos + 1;
         while to < end && class(self.char(to)) == kind {
-            to += 1;
+            to = self.step(to, true);
         }
         from..to
     }
@@ -680,6 +732,50 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_and_erasure_keep_graphemes_whole() {
+        for unit in [
+            "a\u{301}",
+            "か\u{3099}",
+            "ש\u{5b8}",
+            "👩‍💻",
+            "🇪🇸",
+            "👍🏽",
+            "\r\n",
+            "한",
+        ] {
+            let text = format!("x{unit}y");
+            let mut b = Buffer::new(&text);
+            b.select(1, 1);
+            b.go(Move::Right, false);
+            assert_eq!(b.selection().head, 1 + unit.chars().count());
+            assert_eq!(b.target(Move::Left), 1);
+            b.backspace(false);
+            assert_eq!(b.text(), "xy");
+            b.undo();
+            assert_eq!(b.text(), text);
+            b.redo();
+            assert_eq!(b.text(), "xy");
+            b.undo();
+            b.select(2, 2);
+            b.delete(false);
+            assert_eq!(b.text(), "xy");
+        }
+    }
+
+    #[test]
+    fn words_and_long_rope_seams() {
+        let b = Buffer::new("an\u{303}o de");
+        assert_eq!(b.word_at(2), 0..4);
+        assert_eq!(b.word_right(0), 4);
+        assert_eq!(b.word_left(5), 0);
+        let mut b = Buffer::new(&format!("x{}y", "\u{301}".repeat(1500)));
+        assert_eq!(b.target(Move::Right), 1501);
+        b.select(1501, 1501);
+        b.backspace(false);
+        assert_eq!(b.text(), "y");
+    }
 
     fn typed(buffer: &mut Buffer, text: &str) {
         for c in text.chars() {
