@@ -199,6 +199,15 @@ fn saved(bus: &Connection) -> zbus::Result<Vec<(OwnedObjectPath, String)>> {
         .collect())
 }
 
+/// The strength of the network in use, out of 100.
+pub fn strength(bus: &Connection) -> zbus::Result<Option<u8>> {
+    let Some(card) = card(bus)? else {
+        return Ok(None);
+    };
+    let used: OwnedObjectPath = property(bus, &card, WIRELESS, "ActiveAccessPoint")?;
+    Ok(property(bus, &used, ACCESS_POINT, "Strength").ok())
+}
+
 /// The networks in reach. Also asks the card to look again for the next time.
 pub fn list() -> zbus::Result<Vec<Network>> {
     let bus = Connection::system()?;

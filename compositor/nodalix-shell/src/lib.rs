@@ -12,6 +12,7 @@ pub mod host;
 pub mod icons;
 pub mod secret;
 pub mod signs;
+pub mod status;
 pub mod theme;
 pub mod watch;
 pub mod wifi;

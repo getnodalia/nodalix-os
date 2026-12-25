@@ -64,6 +64,7 @@ impl Notifications {
                 if !notice.passing {
                     let at = chrono::Utc::now().timestamp();
                     lock(&self.history).add(&notice, at);
+                    self.service.changed();
                 }
                 if quiet() && !notice.critical {
                     self.service.closed(notice.id, model::EXPIRED);

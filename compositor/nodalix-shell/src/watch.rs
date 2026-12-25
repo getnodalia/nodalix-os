@@ -22,6 +22,15 @@ impl Drop for Watch {
 
 /// Starts `program` and says something on the channel for each line it writes.
 pub fn lines(program: &str, arguments: &[&str]) -> Option<(Watch, Channel<()>)> {
+    matching(program, arguments, |_| true)
+}
+
+/// As `lines`, but only the lines that `keep` picks are told of.
+pub fn matching(
+    program: &str,
+    arguments: &[&str],
+    keep: fn(&str) -> bool,
+) -> Option<(Watch, Channel<()>)> {
     let start = |mut command: Command| {
         command
             .stdin(Stdio::null())
@@ -43,7 +52,8 @@ pub fn lines(program: &str, arguments: &[&str]) -> Option<(Watch, Channel<()>)> 
     let (sender, channel) = channel();
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines() {
-            if line.is_err() || sender.send(()).is_err() {
+            let Ok(line) = line else { break };
+            if keep(&line) && sender.send(()).is_err() {
                 break;
             }
         }

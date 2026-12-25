@@ -218,6 +218,20 @@ impl Service {
         self.signal("NotificationClosed", &(id, reason));
     }
 
+    /// Tells the shell that the list of past notifications has one more.
+    pub fn changed(&self) {
+        let told = self.0.emit_signal(
+            None::<&str>,
+            OWN_PATH,
+            "os.nodalix.Notifications",
+            "Changed",
+            &(),
+        );
+        if let Err(error) = told {
+            tracing::warn!(%error, "the bar is not told");
+        }
+    }
+
     pub fn invoked(&self, id: u32, action: &str) {
         self.signal("ActionInvoked", &(id, action));
     }

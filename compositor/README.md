@@ -23,7 +23,11 @@ cargo build --release
 
 The bar shows the "Aplicaciones" button, the workspaces, the open windows, which
 you can click to bring forward, the date and time (which opens the clock's menu)
-and the button of quick settings.
+and the button of quick settings. That button shows how the computer stands: the
+network (the Wi-Fi's strength, a cable or none), Bluetooth when something is
+connected, the sound or that it is silenced, "do not disturb", and the battery
+with its number. A dot beside the time says that a notification has come since
+the clock's menu was last opened. A sign with nothing to tell is left out.
 
 The application view (`nodalix-launcher`) opens with that button or with the
 keys below. Type to search, move with the arrows, open with Return and leave
@@ -94,7 +98,7 @@ already shows notifications it needs its own session bus.
 
 ## Quick settings
 
-The speaker button at the right of the bar, which also shows the battery, opens
+The button at the right of the bar, the one with the speaker, opens
 `nodalix-quick`: volume (PipeWire, `wpctl`), the screen's light (logind), Wi-Fi
 (NetworkManager), Bluetooth, dark mode, "do not disturb", the power profile,
 the settings app, and suspend, restart, power off and log out. What a machine

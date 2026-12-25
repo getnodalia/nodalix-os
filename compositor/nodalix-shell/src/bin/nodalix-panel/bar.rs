@@ -3,6 +3,10 @@
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use nodalia_theme::{Palette, for_egui::color};
+use nodalix_shell::{
+    signs,
+    status::{Link, Status},
+};
 
 /// The height of the bar, in logical pixels.
 pub const HEIGHT: u32 = 32;
@@ -13,7 +17,9 @@ const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
 const ACTIVE_MARK: f32 = 24.0;
 const APPS_WIDTH: f32 = 100.0;
-const STATUS_WIDTH: f32 = 96.0;
+/// The room of each sign at the right end, and of the battery's number.
+const SIGN: f32 = 26.0;
+const PERCENT: f32 = 40.0;
 
 /// One open window, as the bar shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,15 +108,28 @@ fn button_width(room: f32, count: usize) -> f32 {
     ((room - GAP * (count - 1.0)) / count).clamp(0.0, WINDOW_WIDTH)
 }
 
+/// What the bar has to show.
+pub struct Contents<'a> {
+    /// For each workspace in order, whether it is the one on screen.
+    pub workspaces: &'a [bool],
+    pub windows: &'a [Entry],
+    pub time: &'a str,
+    pub status: &'a Status,
+    pub battery: Option<(u8, bool)>,
+    /// A notification has come that has not been looked at.
+    pub unread: bool,
+}
+
 /// Draws the bar and returns what the person clicked, if anything.
-pub fn draw(
-    ui: &mut Ui,
-    palette: &Palette,
-    workspaces: &[bool],
-    windows: &[Entry],
-    time: &str,
-    battery: Option<(u8, bool)>,
-) -> Option<Click> {
+pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<Click> {
+    let &Contents {
+        workspaces,
+        windows,
+        time,
+        status,
+        battery,
+        unread,
+    } = contents;
     let whole = ui.max_rect();
     let painter = ui.painter().clone();
     // Lets the blurred wallpaper through, which the engine draws behind the bar.
@@ -133,11 +152,20 @@ pub fn draw(
     if date_pressed.hovered() {
         painter.rect_filled(date, 6.0, color(palette.control_bg_hover));
     }
+    let clock_right = clock_left + clock.size().x;
     painter.galley(
         pos2(clock_left, whole.center().y - clock.size().y / 2.0),
         clock,
         color(palette.text_primary),
     );
+    // Something has come that has not been looked at.
+    if unread {
+        painter.circle_filled(
+            pos2(clock_right + 7.0, whole.center().y),
+            3.0,
+            color(palette.accent_default),
+        );
+    }
 
     let apps = apps_button(ui, palette, font.clone());
     let after = whole.left() + 8.0 + APPS_WIDTH + 12.0;
@@ -181,20 +209,47 @@ pub fn draw(
     if date_pressed.clicked() {
         clicked = Some(Click::Clock);
     }
-    if status(ui, palette, battery) {
+    if tray(ui, palette, status, battery) {
         clicked = Some(Click::Quick);
     }
     clicked
 }
 
-/// The button of quick settings: the sound's sign and, on a laptop, the battery.
-fn status(ui: &Ui, palette: &Palette, battery: Option<(u8, bool)>) -> bool {
+/// What has a sign at the right end, from left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sign {
+    Quiet,
+    Network(Link),
+    Bluetooth,
+    Sound(bool),
+    Battery(u8, bool),
+}
+
+fn signs(status: &Status, battery: Option<(u8, bool)>) -> Vec<Sign> {
+    let network = (status.link != Link::Unknown).then_some(Sign::Network(status.link));
+    [
+        status.quiet.then_some(Sign::Quiet),
+        network,
+        status.bluetooth.then_some(Sign::Bluetooth),
+        // The speaker is always there: it is what the button was before anything was known.
+        Some(Sign::Sound(
+            status
+                .volume
+                .is_some_and(|(level, muted)| muted || level == 0),
+        )),
+        battery.map(|(percent, charging)| Sign::Battery(percent, charging)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The button of quick settings, which shows how the computer stands.
+fn tray(ui: &Ui, palette: &Palette, status: &Status, battery: Option<(u8, bool)>) -> bool {
     let whole = ui.max_rect();
-    let width = if battery.is_some() {
-        STATUS_WIDTH
-    } else {
-        40.0
-    };
+    let shown = signs(status, battery);
+    let number = if battery.is_some() { PERCENT } else { 0.0 };
+    let width = SIGN * shown.len() as f32 + number + 14.0;
     let area = Rect::from_min_size(
         pos2(whole.right() - 8.0 - width, whole.top() + 4.0),
         vec2(width, 24.0),
@@ -204,35 +259,29 @@ fn status(ui: &Ui, palette: &Palette, battery: Option<(u8, bool)>) -> bool {
         ui.painter()
             .rect_filled(area, 6.0, color(palette.control_bg_hover));
     }
-    let ink = color(palette.text_primary);
-    let centre = pos2(area.left() + 20.0, area.center().y);
-    let at = |x: f32, y: f32| centre + vec2(x, y);
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            at(-7.0, -2.5),
-            at(-3.5, -2.5),
-            at(0.5, -6.0),
-            at(0.5, 6.0),
-            at(-3.5, 2.5),
-            at(-7.0, 2.5),
-        ],
-        ink,
-        Stroke::NONE,
-    ));
-    let line = Stroke::new(1.5, ink);
-    ui.painter()
-        .line_segment([at(3.5, -2.5), at(3.5, 2.5)], line);
-    ui.painter()
-        .line_segment([at(6.5, -5.0), at(6.5, 5.0)], line);
-    if let Some((percent, charging)) = battery {
-        let says = format!("{}{percent} %", if charging { "+ " } else { "" });
-        ui.painter().text(
-            pos2(area.right() - 8.0, area.center().y),
-            Align2::RIGHT_CENTER,
-            says,
-            FontId::proportional(13.0),
-            ink,
+    for (place, sign) in shown.iter().enumerate() {
+        let at = Rect::from_min_size(
+            pos2(area.left() + 7.0 + SIGN * place as f32, area.top()),
+            vec2(SIGN, area.height()),
         );
+        match *sign {
+            Sign::Quiet => signs::moon(ui, palette, at),
+            Sign::Network(Link::Wifi(strength)) => signs::wifi(ui, palette, at, strength),
+            Sign::Network(Link::Wired) => signs::wired(ui, palette, at),
+            Sign::Network(_) => signs::offline(ui, palette, at),
+            Sign::Bluetooth => signs::bluetooth(ui, palette, at),
+            Sign::Sound(silent) => signs::speaker(ui, palette, at, silent),
+            Sign::Battery(percent, charging) => {
+                signs::battery(ui, palette, at, percent, charging);
+                ui.painter().text(
+                    pos2(area.right() - 8.0, area.center().y),
+                    Align2::RIGHT_CENTER,
+                    format!("{percent} %"),
+                    FontId::proportional(13.0),
+                    color(palette.text_primary),
+                );
+            }
+        }
     }
     response.clicked()
 }
@@ -268,10 +317,14 @@ mod tests {
             clicked = draw(
                 ui,
                 &palette,
-                &[true, false],
-                &windows,
-                "jue 24 dic  07:05",
-                Some((80, false)),
+                &Contents {
+                    workspaces: &[true, false],
+                    windows: &windows,
+                    time: "jue 24 dic  07:05",
+                    status: &Status::default(),
+                    battery: Some((80, false)),
+                    unread: true,
+                },
             );
         });
         // Nothing uploads the textures here.
@@ -300,6 +353,29 @@ mod tests {
     #[test]
     fn a_click_on_the_status_opens_quick_settings() {
         assert_eq!(click(pos2(1280.0 - 30.0, 16.0)), Some(Click::Quick));
+    }
+
+    #[test]
+    fn a_sign_is_shown_only_for_what_there_is_to_tell() {
+        let quiet = Status::default();
+        assert_eq!(signs(&quiet, None), [Sign::Sound(false)]);
+        let all = Status {
+            link: Link::Wifi(70),
+            volume: Some((30, true)),
+            bluetooth: true,
+            quiet: true,
+            newest: 0,
+        };
+        assert_eq!(
+            signs(&all, Some((50, true))),
+            [
+                Sign::Quiet,
+                Sign::Network(Link::Wifi(70)),
+                Sign::Bluetooth,
+                Sign::Sound(true),
+                Sign::Battery(50, true),
+            ]
+        );
     }
 
     #[test]
