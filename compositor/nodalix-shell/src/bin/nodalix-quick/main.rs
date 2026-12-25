@@ -2,6 +2,7 @@
 //! Nodalix's quick settings: sound, light, networks, Bluetooth, battery, power. It opens over
 //! the windows like the application view, does what is asked and leaves.
 
+mod sound;
 mod system;
 mod view;
 
@@ -22,7 +23,7 @@ use nodalix_shell::{
         reexports::{
             calloop::{
                 LoopHandle,
-                channel::{Channel, Event, channel},
+                channel::{Channel, Event, Sender, channel},
             },
             client::protocol::wl_seat,
         },
@@ -31,7 +32,7 @@ use nodalix_shell::{
 };
 
 use crate::{
-    system::{Action, Power, Status},
+    system::{Action, List, News, Power, Status, bluetooth, wifi},
     view::{Outcome, View},
 };
 
@@ -41,7 +42,7 @@ struct Quick {
     status: Status,
     view: View,
     doer: mpsc::Sender<Action>,
-    read: Option<Channel<Status>>,
+    read: Option<Channel<News>>,
 }
 
 /// What a program says, if it is there and ends well.
@@ -51,14 +52,22 @@ fn answer(program: &str, arguments: &[&str]) -> Option<String> {
     output.status.success().then_some(text)
 }
 
+fn volume() -> Option<(f32, bool)> {
+    answer("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).and_then(|text| system::volume(&text))
+}
+
+/// Whether there is Wi-Fi, and the connection in use.
+fn network() -> (bool, Option<(String, bool)>) {
+    answer("nmcli", &["-t", "-f", "TYPE,STATE,CONNECTION", "device"])
+        .map(|text| system::network(&text))
+        .unwrap_or_default()
+}
+
 /// Asks the machine how it stands. Each answer may take a moment.
 fn read() -> Status {
-    let (has_wifi, network) = answer("nmcli", &["-t", "-f", "TYPE,STATE,CONNECTION", "device"])
-        .map(|text| system::network(&text))
-        .unwrap_or_default();
+    let (has_wifi, network) = network();
     Status {
-        volume: answer("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
-            .and_then(|text| system::volume(&text)),
+        volume: volume(),
         brightness: system::backlight(Path::new("/sys/class/backlight")),
         wifi: has_wifi
             .then(|| answer("nmcli", &["radio", "wifi"]))
@@ -78,6 +87,7 @@ fn read() -> Status {
         .is_some_and(|text| text.trim() == "false"),
         session: std::env::var_os("NODALIX_SESSION").is_some()
             && std::env::var_os("XDG_SESSION_ID").is_some(),
+        ..Status::default()
     }
 }
 
@@ -114,18 +124,91 @@ fn carry_out(action: &Action) {
     }
 }
 
+fn networks() -> Vec<wifi::Network> {
+    wifi::list().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the networks are not listed");
+        Vec::new()
+    })
+}
+
+fn paired() -> Vec<bluetooth::Device> {
+    bluetooth::list().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the devices are not listed");
+        Vec::new()
+    })
+}
+
+fn sound() -> News {
+    let listed = answer("wpctl", &["status"]).unwrap_or_default();
+    News::Sound(sound::devices(&listed), volume())
+}
+
+/// Does one of the things that take their time, telling what it finds.
+fn take_time(action: &Action, told: &Sender<News>) {
+    // Nobody is left to tell if the view has already closed.
+    let tell = |news| {
+        let _ = told.send(news);
+    };
+    match action {
+        Action::Look(List::Sound) => tell(sound()),
+        Action::Look(List::Networks) => {
+            tell(News::Networks(networks()));
+            // The card was asked to look again; this is what it saw.
+            thread::sleep(Duration::from_secs(4));
+            tell(News::Networks(networks()));
+        }
+        Action::Look(List::Devices) => tell(News::Paired(paired())),
+        Action::Join(name, password) => {
+            let password = password.as_ref().map(|secret| secret.0.as_str());
+            let joined = wifi::join(name, password).unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not join the network");
+                false
+            });
+            tell(News::Joined {
+                refused: (!joined).then(|| name.clone()),
+                network: network().1,
+                found: networks(),
+            });
+        }
+        Action::Connect(path, on) => {
+            if let Err(error) = bluetooth::connect(path, *on) {
+                tracing::warn!(%error, "the device did not answer");
+            }
+            tell(News::Paired(paired()));
+        }
+        _ => {}
+    }
+}
+
 /// Does what is asked away from the drawing. A dragged slider asks far more often than
 /// programs can be run, so only the latest of each kind that is waiting counts.
-fn doer() -> (mpsc::Sender<Action>, JoinHandle<()>) {
+fn doer(told: Sender<News>) -> (mpsc::Sender<Action>, JoinHandle<()>) {
     let (sender, asked) = mpsc::channel::<Action>();
     let working = thread::spawn(move || {
+        let mut slow = Vec::new();
         while let Ok(first) = asked.recv() {
             let mut waiting = vec![first];
             while let Ok(next) = asked.try_recv() {
                 system::queue(&mut waiting, next);
             }
-            for action in &waiting {
-                carry_out(action);
+            for action in waiting {
+                match action {
+                    Action::Look(_) | Action::Join(..) | Action::Connect(..) => {
+                        let told = told.clone();
+                        slow.push(thread::spawn(move || take_time(&action, &told)));
+                    }
+                    Action::Output(_) | Action::Input(_) => {
+                        carry_out(&action);
+                        let _ = told.send(sound());
+                    }
+                    _ => carry_out(&action),
+                }
+            }
+        }
+        // What was started is seen through, so that nothing is left half done.
+        for started in slow {
+            if started.join().is_err() {
+                tracing::warn!("something asked was not done");
             }
         }
     });
@@ -160,8 +243,8 @@ impl App for Quick {
             return;
         };
         let added = handle.insert_source(read, |event, (), host: &mut Host| {
-            if let Event::Msg(status) = event {
-                host.app.status = status;
+            if let Event::Msg(news) = event {
+                host.app.status.hear(news);
                 host.redraw();
             }
         });
@@ -176,12 +259,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    let (told, status) = channel();
+    let (told, news) = channel();
+    let first = told.clone();
     thread::spawn(move || {
         // Nobody is left to tell if the view has already closed.
-        let _ = told.send(read());
+        let _ = first.send(News::Status(Box::new(read())));
     });
-    let (doer, working) = doer();
+    let (doer, working) = doer(told);
     let app = Quick {
         // What is quick to know is there from the first frame.
         status: Status {
@@ -191,7 +275,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         view: View::default(),
         doer,
-        read: Some(status),
+        read: Some(news),
     };
     let surface = Surface {
         // The engine knows the card by this name: there is only ever one.

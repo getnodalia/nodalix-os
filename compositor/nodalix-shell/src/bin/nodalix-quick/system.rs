@@ -7,8 +7,13 @@ use std::path::Path;
 
 pub use nodalix_shell::{
     battery::battery,
+    bluetooth,
     devices::{backlight, volume},
+    secret::Secret,
+    wifi,
 };
+
+use crate::sound::Devices;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -28,6 +33,39 @@ pub struct Status {
     pub quiet: bool,
     /// Leaving only makes sense when the engine is the session.
     pub session: bool,
+    /// Where the sound can go and come from.
+    pub sound: Devices,
+    /// The networks in reach and the paired devices, once they have been looked for.
+    pub networks: Option<Vec<wifi::Network>>,
+    pub paired: Option<Vec<bluetooth::Device>>,
+    /// The network or device being connected to, and the network that would not have us.
+    pub busy: Option<String>,
+    pub failed: Option<String>,
+}
+
+/// What is found out while the card is open.
+#[derive(Debug)]
+pub enum News {
+    /// How the whole machine stands.
+    Status(Box<Status>),
+    /// Where the sound can go, and how loud it is where it goes now.
+    Sound(Devices, Option<(f32, bool)>),
+    Networks(Vec<wifi::Network>),
+    /// A network has let us in or not, and what is used now.
+    Joined {
+        refused: Option<String>,
+        network: Option<(String, bool)>,
+        found: Vec<wifi::Network>,
+    },
+    Paired(Vec<bluetooth::Device>),
+}
+
+/// The lists that are only looked for when opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    Sound,
+    Networks,
+    Devices,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +78,13 @@ pub enum Action {
     Dark(bool),
     Quiet(bool),
     Profile(String),
+    Look(List),
+    Output(u32),
+    Input(u32),
+    /// A network, with its password when one has been written.
+    Join(String, Option<Secret>),
+    /// A device, to connect or to let go.
+    Connect(String, bool),
     Settings,
     Power(Power),
 }
@@ -54,6 +99,31 @@ pub enum Power {
 }
 
 impl Status {
+    pub fn hear(&mut self, news: News) {
+        match news {
+            News::Status(status) => *self = *status,
+            News::Sound(sound, volume) => {
+                self.sound = sound;
+                self.volume = volume.or(self.volume);
+            }
+            News::Networks(found) => self.networks = Some(found),
+            News::Joined {
+                refused,
+                network,
+                found,
+            } => {
+                self.busy = None;
+                self.failed = refused;
+                self.network = network;
+                self.networks = Some(found);
+            }
+            News::Paired(devices) => {
+                self.busy = None;
+                self.paired = Some(devices);
+            }
+        }
+    }
+
     /// Shows what has been asked for without waiting to be told of it.
     pub fn take(&mut self, action: &Action) {
         match action {
@@ -75,8 +145,21 @@ impl Status {
             Action::Dark(on) => self.dark = *on,
             Action::Quiet(on) => self.quiet = *on,
             Action::Profile(name) => self.profile = Some(name.clone()),
-            Action::Settings | Action::Power(_) => {}
+            Action::Output(id) => choose(&mut self.sound.outputs, *id),
+            Action::Input(id) => choose(&mut self.sound.inputs, *id),
+            Action::Join(name, _) => {
+                self.busy = Some(name.clone());
+                self.failed = None;
+            }
+            Action::Connect(path, _) => self.busy = Some(path.clone()),
+            Action::Look(_) | Action::Settings | Action::Power(_) => {}
         }
+    }
+}
+
+fn choose(devices: &mut [crate::sound::Device], id: u32) {
+    for device in devices {
+        device.current = device.id == id;
     }
 }
 
@@ -162,6 +245,9 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
         .map(String::from)
         .into(),
         Action::Profile(name) => vec!["powerprofilesctl".into(), "set".into(), name.clone()],
+        Action::Output(id) | Action::Input(id) => {
+            vec!["wpctl".into(), "set-default".into(), id.to_string()]
+        }
         Action::Settings => vec!["nodalix-settings".into()],
         Action::Power(Power::Lock) => vec!["nodalix-lock".into()],
         Action::Power(Power::Suspend) => ["systemctl", "suspend"].map(String::from).into(),
@@ -172,7 +258,10 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
             "terminate-session".into(),
             session?.to_owned(),
         ],
-        Action::Brightness(..) => return None,
+        // Asked over the bus or of the machine, not by running one program.
+        Action::Brightness(..) | Action::Look(_) | Action::Join(..) | Action::Connect(..) => {
+            return None;
+        }
     };
     Some(words)
 }
@@ -242,6 +331,34 @@ mod tests {
         queue(&mut waiting, Action::Mute(true));
         queue(&mut waiting, Action::Volume(0.3));
         assert_eq!(waiting, [Action::Volume(0.3), Action::Mute(true)]);
+    }
+
+    #[test]
+    fn what_is_found_out_ends_the_waiting() {
+        let mut status = Status {
+            volume: Some((0.5, false)),
+            ..Status::default()
+        };
+        status.take(&Action::Join("Casa".into(), None));
+        assert_eq!(status.busy.as_deref(), Some("Casa"));
+        status.hear(News::Joined {
+            refused: Some("Casa".into()),
+            network: None,
+            found: Vec::new(),
+        });
+        assert_eq!(
+            (status.busy.clone(), status.failed.clone()),
+            (None, Some("Casa".into()))
+        );
+        // Trying again forgets that it failed.
+        status.take(&Action::Join("Casa".into(), None));
+        assert_eq!(status.failed, None);
+        status.take(&Action::Connect("/a".into(), true));
+        status.hear(News::Paired(Vec::new()));
+        assert_eq!(status.busy, None);
+        // A new output may come without saying its volume.
+        status.hear(News::Sound(Devices::default(), None));
+        assert_eq!(status.volume, Some((0.5, false)));
     }
 
     #[test]

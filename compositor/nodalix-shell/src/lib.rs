@@ -4,14 +4,17 @@
 
 pub mod apps;
 pub mod battery;
+pub mod bluetooth;
 pub mod dates;
 pub mod devices;
 pub mod gl;
 pub mod host;
 pub mod icons;
+pub mod secret;
 pub mod signs;
 pub mod theme;
 pub mod watch;
+pub mod wifi;
 pub mod windows;
 
 pub use smithay_client_toolkit as toolkit;

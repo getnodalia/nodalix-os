@@ -3,7 +3,6 @@
 //! them over everything until the password is right, also if this program fails.
 
 mod auth;
-mod model;
 mod view;
 
 use std::{error::Error, io::Write, sync::mpsc, thread, time::Duration};
@@ -13,7 +12,9 @@ use nodalia_theme::Palette;
 use nodalix_shell::{
     dates,
     gl::Gl,
-    host, theme,
+    host,
+    secret::Entry,
+    theme,
     toolkit::{
         compositor::{CompositorHandler, CompositorState, FrameCallbackData},
         delegate_registry,
@@ -43,8 +44,6 @@ use nodalix_shell::{
     },
 };
 use zeroize::Zeroizing;
-
-use crate::model::Entry;
 
 /// One screen's surface.
 struct Screen {

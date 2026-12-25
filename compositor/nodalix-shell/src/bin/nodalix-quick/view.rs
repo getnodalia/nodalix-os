@@ -2,14 +2,20 @@
 //! What quick settings looks like: a card under the right end of the bar.
 
 use egui::{
-    Align2, CursorIcon, FontId, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind, Ui,
-    pos2, vec2,
+    Align2, CursorIcon, Event, FontId, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind,
+    Ui, pos2, vec2,
 };
 use nodalia_theme::{Palette, for_egui::color};
 
-use nodalix_shell::signs::{speaker, sun};
+use nodalix_shell::{
+    secret::Entry,
+    signs::{speaker, sun},
+};
 
-use crate::system::{Action, Power, Status, next_profile};
+use crate::{
+    sound::Device,
+    system::{Action, List, Power, Secret, Status, next_profile, wifi},
+};
 
 const WIDTH: f32 = 360.0;
 const MARGIN: f32 = 8.0;
@@ -17,8 +23,16 @@ const PAD: f32 = 16.0;
 const ROW: f32 = 36.0;
 const GAP: f32 = 8.0;
 const TILE: f32 = 52.0;
+/// The arrow at the end of a switch that has a list behind it.
+const ARROW: f32 = 40.0;
+const LINE: f32 = 34.0;
+/// The most networks listed; the rest are in Settings.
+const MOST: usize = 6;
 /// The lowest the screen's light goes, so that it is never left black.
 const DARKEST: f32 = 0.05;
+
+/// What choosing one of a list asks for.
+type Choose = fn(u32) -> Action;
 
 /// The things that can be pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +48,13 @@ pub enum Spot {
     Settings,
     Power,
     Item(Power),
+    /// The arrows that open the lists.
+    Sound,
+    Networks,
+    Devices,
+    /// A line of the open list, and the one that leads to Settings.
+    Row(usize),
+    Elsewhere,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +70,12 @@ pub struct View {
     stopping: bool,
     /// Which of them has had its first press.
     armed: Option<Power>,
+    /// The list that is open.
+    open: Option<List>,
+    /// The network whose password is being written.
+    writing: Option<(String, Entry)>,
+    /// The network that last would not have us, so as to ask again only once.
+    refused: Option<String>,
     /// Where each thing was on the last frame.
     pub spots: Vec<(Spot, Rect)>,
 }
@@ -146,10 +173,334 @@ impl View {
         response.clicked()
     }
 
+    /// What is typed goes into the password that is being written, if one is.
+    fn typing(&mut self, ui: &Ui) -> Option<Action> {
+        let (name, entry) = self.writing.as_mut()?;
+        let mut sent = false;
+        let mut left = false;
+        ui.input_mut(|input| {
+            input.events.retain(|event| match event {
+                Event::Text(text) | Event::Paste(text) => {
+                    entry.write(text);
+                    false
+                }
+                Event::Key {
+                    key: key @ (Key::Backspace | Key::Enter | Key::Escape),
+                    pressed: true,
+                    ..
+                } => {
+                    match key {
+                        Key::Backspace => entry.erase(),
+                        Key::Enter => sent = true,
+                        _ => left = true,
+                    }
+                    false
+                }
+                _ => true,
+            });
+        });
+        let action = sent
+            .then(|| entry.submit())
+            .flatten()
+            .map(|password| Action::Join(name.clone(), Some(Secret(password))));
+        if left || action.is_some() {
+            self.writing = None;
+        }
+        ui.ctx().request_repaint();
+        action
+    }
+
+    /// A network that would not have us gets its password asked for once more.
+    fn ask_again(&mut self, status: &Status) {
+        if status.failed == self.refused {
+            return;
+        }
+        self.refused.clone_from(&status.failed);
+        let asks = |name: &String| {
+            status
+                .networks
+                .iter()
+                .flatten()
+                .any(|network| network.name == *name && network.lock == wifi::Lock::Password)
+        };
+        if let Some(name) = status.failed.clone().filter(asks) {
+            self.writing = Some((name, Entry::default()));
+        }
+    }
+
+    /// Opens a list, or folds it away if it is the one open.
+    fn turn(&mut self, ui: &Ui, list: List) -> Option<Action> {
+        self.writing = None;
+        ui.ctx().request_repaint();
+        if self.open == Some(list) {
+            self.open = None;
+            return None;
+        }
+        self.open = Some(list);
+        Some(Action::Look(list))
+    }
+
+    /// The arrow at the right end of a switch, pressed to see its list.
+    fn arrow(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        spot: Spot,
+        tile: Rect,
+        on: bool,
+        list: List,
+    ) -> bool {
+        let area = Rect::from_min_max(pos2(tile.right() - ARROW, tile.top()), tile.max);
+        let response = self.spot(ui, spot, area, Sense::click());
+        if response.hovered() {
+            ui.painter()
+                .circle_filled(area.center(), 14.0, color(palette.control_bg_hover));
+        }
+        let ink = if on && !response.hovered() {
+            palette.text_on_accent
+        } else {
+            palette.text_primary
+        };
+        chevron(ui, area.center(), self.open == Some(list), ink);
+        response.clicked()
+    }
+
+    /// One line of a list: what it is, and something said of it at the other end.
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        spot: Spot,
+        area: Rect,
+        name: &str,
+        said: &str,
+        chosen: bool,
+    ) -> bool {
+        let response = self.spot(ui, spot, area, Sense::click());
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(area, 10.0, color(palette.control_bg_hover));
+        }
+        if chosen {
+            ui.painter().circle_filled(
+                area.left_center() + vec2(12.0, 0.0),
+                3.5,
+                color(palette.accent_default),
+            );
+        }
+        let at = area.left_center() + vec2(24.0, 0.0);
+        let room = Rect::from_min_max(area.min, pos2(area.right() - 110.0, area.bottom()));
+        let painter = ui.painter();
+        painter.with_clip_rect(room).text(
+            at,
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(14.0),
+            color(palette.text_primary),
+        );
+        painter.text(
+            area.right_center() - vec2(10.0, 0.0),
+            Align2::RIGHT_CENTER,
+            said,
+            FontId::proportional(12.0),
+            color(palette.text_secondary),
+        );
+        response.clicked()
+    }
+
+    fn sounds(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        top: &mut f32,
+        left: f32,
+        width: f32,
+        status: &Status,
+    ) -> Option<Action> {
+        let mut action = None;
+        let mut row = 0;
+        let lists: [(&str, &[Device], Choose); 2] = [
+            ("Salida", &status.sound.outputs, Action::Output),
+            ("Entrada", &status.sound.inputs, Action::Input),
+        ];
+        for (title, devices, choose) in lists {
+            if devices.is_empty() {
+                continue;
+            }
+            note(ui, palette, pos2(left + 10.0, *top), title);
+            *top += 22.0;
+            for device in devices {
+                let area = Rect::from_min_size(pos2(left, *top), vec2(width, LINE));
+                if self.line(
+                    ui,
+                    palette,
+                    Spot::Row(row),
+                    area,
+                    &device.name,
+                    "",
+                    device.current,
+                ) && !device.current
+                {
+                    action = Some(choose(device.id));
+                }
+                row += 1;
+                *top += LINE;
+            }
+        }
+        *top += GAP;
+        action
+    }
+
+    fn networks(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        top: &mut f32,
+        left: f32,
+        width: f32,
+        status: &Status,
+    ) -> Option<Action> {
+        let mut action = None;
+        match &status.networks {
+            None => said_alone(ui, palette, top, left, "Buscando…"),
+            Some(found) if found.is_empty() => {
+                said_alone(ui, palette, top, left, "No hay redes a la vista");
+            }
+            Some(_) => {}
+        }
+        for (row, network) in status.networks.iter().flatten().take(MOST).enumerate() {
+            let area = Rect::from_min_size(pos2(left, *top), vec2(width, LINE));
+            let busy = status.busy.as_ref() == Some(&network.name);
+            let failed = status.failed.as_ref() == Some(&network.name);
+            let says = if busy {
+                "Conectando…"
+            } else if failed {
+                "No se ha podido"
+            } else if network.connected {
+                "Conectada"
+            } else if network.lock == wifi::Lock::Open {
+                "Abierta"
+            } else {
+                ""
+            };
+            let pressed = self.line(
+                ui,
+                palette,
+                Spot::Row(row),
+                area,
+                &network.name,
+                says,
+                network.connected,
+            );
+            if says.is_empty() {
+                bars(
+                    ui,
+                    palette,
+                    area.right_center() - vec2(28.0, 0.0),
+                    network.strength,
+                );
+            }
+            *top += LINE;
+            if pressed && !network.connected && !busy {
+                match network.lock {
+                    wifi::Lock::More => action = Some(Action::Settings),
+                    wifi::Lock::Password if failed || !network.known => {
+                        self.writing = Some((network.name.clone(), Entry::default()));
+                        ui.ctx().request_repaint();
+                    }
+                    _ => action = Some(Action::Join(network.name.clone(), None)),
+                }
+            }
+            if let Some((name, entry)) = &self.writing
+                && *name == network.name
+            {
+                field(
+                    ui,
+                    palette,
+                    Rect::from_min_size(pos2(left, *top), vec2(width, LINE)),
+                    entry,
+                );
+                *top += LINE + GAP;
+            }
+        }
+        let area = Rect::from_min_size(pos2(left, *top), vec2(width, LINE));
+        if self.line(
+            ui,
+            palette,
+            Spot::Elsewhere,
+            area,
+            "Ajustes de red…",
+            "",
+            false,
+        ) {
+            action = Some(Action::Settings);
+        }
+        *top += LINE + GAP;
+        action
+    }
+
+    fn devices(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        top: &mut f32,
+        left: f32,
+        width: f32,
+        status: &Status,
+    ) -> Option<Action> {
+        let mut action = None;
+        match &status.paired {
+            None => said_alone(ui, palette, top, left, "Buscando…"),
+            Some(found) if found.is_empty() => {
+                said_alone(ui, palette, top, left, "No hay dispositivos emparejados");
+            }
+            Some(_) => {}
+        }
+        for (row, device) in status.paired.iter().flatten().enumerate() {
+            let area = Rect::from_min_size(pos2(left, *top), vec2(width, LINE));
+            let busy = status.busy.as_ref() == Some(&device.path);
+            let says = match (busy, device.connected) {
+                (true, _) => "Un momento…",
+                (false, true) => "Conectado",
+                (false, false) => "",
+            };
+            if self.line(
+                ui,
+                palette,
+                Spot::Row(row),
+                area,
+                &device.name,
+                says,
+                device.connected,
+            ) && !busy
+            {
+                action = Some(Action::Connect(device.path.clone(), !device.connected));
+            }
+            *top += LINE;
+        }
+        let area = Rect::from_min_size(pos2(left, *top), vec2(width, LINE));
+        if self.line(
+            ui,
+            palette,
+            Spot::Elsewhere,
+            area,
+            "Ajustes de Bluetooth…",
+            "",
+            false,
+        ) {
+            action = Some(Action::Settings);
+        }
+        *top += LINE + GAP;
+        action
+    }
+
     pub fn show(&mut self, ui: &mut Ui, palette: &Palette, status: &Status) -> Outcome {
         self.spots.clear();
         let whole = ui.max_rect();
         let outside = ui.interact(whole, ui.scope_id().with("outside"), Sense::click());
+        let typed = self.typing(ui);
+        self.ask_again(status);
         if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             return Outcome::Close;
         }
@@ -158,7 +509,7 @@ impl View {
         let mut top = whole.top() + MARGIN + PAD;
         // Drawn once its height is known.
         let background = ui.painter().add(egui::Shape::Noop);
-        let mut outcome = Outcome::Stay;
+        let mut outcome = typed.map_or(Outcome::Stay, Outcome::Act);
         let act = |action| Outcome::Act(action);
 
         let circle = |from_right: f32| {
@@ -252,7 +603,8 @@ impl View {
             )
         };
         if let Some((level, muted)) = status.volume {
-            let (button, bar) = row(top);
+            let (button, mut bar) = row(top);
+            bar.max.x -= ROW + GAP;
             if self.round(ui, palette, Spot::Mute, button, muted) {
                 outcome = act(Action::Mute(!muted));
             }
@@ -264,7 +616,20 @@ impl View {
             {
                 outcome = act(Action::Volume(level));
             }
+            let arrow = circle_at(left + width - ROW, top);
+            let open = self.open == Some(List::Sound);
+            if self.round(ui, palette, Spot::Sound, arrow, open)
+                && let Some(action) = self.turn(ui, List::Sound)
+            {
+                outcome = act(action);
+            }
+            chevron(ui, arrow.center(), open, palette.text_primary);
             top += ROW + GAP;
+            if self.open == Some(List::Sound)
+                && let Some(action) = self.sounds(ui, palette, &mut top, left, width, status)
+            {
+                outcome = act(action);
+            }
         }
         if let Some((device, light, most)) = &status.brightness {
             let (mark, bar) = row(top);
@@ -298,26 +663,37 @@ impl View {
                 _ if on => "Sin conexión",
                 _ => "Desactivado",
             };
-            if self.tile(ui, palette, Spot::Wifi, next(), on, "Wi-Fi", name) {
+            let area = next();
+            if self.tile(ui, palette, Spot::Wifi, area, on, "Wi-Fi", name) {
                 outcome = act(Action::Wifi(!on));
+            }
+            if on
+                && self.arrow(ui, palette, Spot::Networks, area, on, List::Networks)
+                && let Some(action) = self.turn(ui, List::Networks)
+            {
+                outcome = act(action);
             }
         }
         let said = |on| if on { "Activado" } else { "Desactivado" };
-        if let Some(on) = status.bluetooth
-            && {
-                let area = next();
-                self.tile(
-                    ui,
-                    palette,
-                    Spot::Bluetooth,
-                    area,
-                    on,
-                    "Bluetooth",
-                    said(on),
-                )
+        if let Some(on) = status.bluetooth {
+            let area = next();
+            if self.tile(
+                ui,
+                palette,
+                Spot::Bluetooth,
+                area,
+                on,
+                "Bluetooth",
+                said(on),
+            ) {
+                outcome = act(Action::Bluetooth(!on));
             }
-        {
-            outcome = act(Action::Bluetooth(!on));
+            if on
+                && self.arrow(ui, palette, Spot::Devices, area, on, List::Devices)
+                && let Some(action) = self.turn(ui, List::Devices)
+            {
+                outcome = act(action);
+            }
         }
         let dark = status.dark;
         if self.tile(
@@ -355,7 +731,16 @@ impl View {
             }
         }
         let rows = (placed as f32 / 2.0).ceil();
-        top += rows * (TILE + GAP) - GAP + PAD;
+        top += rows * (TILE + GAP);
+        let listed = match self.open {
+            Some(List::Networks) => self.networks(ui, palette, &mut top, left, width, status),
+            Some(List::Devices) => self.devices(ui, palette, &mut top, left, width, status),
+            _ => None,
+        };
+        if let Some(action) = listed {
+            outcome = act(action);
+        }
+        top += PAD - GAP;
 
         let card = Rect::from_min_max(
             pos2(left - PAD, whole.top() + MARGIN),
@@ -376,6 +761,84 @@ impl View {
             return Outcome::Close;
         }
         outcome
+    }
+}
+
+fn circle_at(x: f32, y: f32) -> Rect {
+    Rect::from_min_size(pos2(x, y), vec2(ROW, ROW))
+}
+
+/// Points right when folded and down when open.
+fn chevron(ui: &Ui, centre: egui::Pos2, open: bool, ink: nodalia_theme::Rgba) {
+    let points = if open {
+        [vec2(-4.5, -2.0), vec2(0.0, 2.5), vec2(4.5, -2.0)]
+    } else {
+        [vec2(-2.0, -4.5), vec2(2.5, 0.0), vec2(-2.0, 4.5)]
+    };
+    ui.painter().add(egui::Shape::line(
+        points.map(|point| centre + point).to_vec(),
+        Stroke::new(2.0, color(ink)),
+    ));
+}
+
+fn note(ui: &Ui, palette: &Palette, at: egui::Pos2, text: &str) {
+    ui.painter().text(
+        at + vec2(0.0, 11.0),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(12.0),
+        color(palette.text_secondary),
+    );
+}
+
+fn said_alone(ui: &Ui, palette: &Palette, top: &mut f32, left: f32, text: &str) {
+    note(ui, palette, pos2(left + 10.0, *top), text);
+    *top += 24.0;
+}
+
+/// How near a network is, in three steps.
+fn bars(ui: &Ui, palette: &Palette, centre: egui::Pos2, strength: u8) {
+    for step in 0..3_u8 {
+        let height = 5.0 + 4.0 * f32::from(step);
+        let base = centre + vec2(f32::from(step) * 6.0, 6.0);
+        let ink = if strength > step * 33 {
+            palette.text_secondary
+        } else {
+            palette.control_track
+        };
+        ui.painter().rect_filled(
+            Rect::from_min_max(base - vec2(0.0, height), base + vec2(4.0, 0.0)),
+            1.0,
+            color(ink),
+        );
+    }
+}
+
+/// The box the password is written in: a dot for each character, never the character.
+fn field(ui: &Ui, palette: &Palette, area: Rect, entry: &Entry) {
+    ui.painter().rect(
+        area,
+        10.0,
+        color(palette.control_bg),
+        Stroke::new(1.5, color(palette.accent_default)),
+        StrokeKind::Inside,
+    );
+    let at = area.left_center() + vec2(14.0, 0.0);
+    if entry.length() == 0 {
+        ui.painter().text(
+            at,
+            Align2::LEFT_CENTER,
+            "Contraseña, y pulsa Intro",
+            FontId::proportional(13.0),
+            color(palette.text_secondary),
+        );
+    }
+    for dot in 0..entry.length().min(32) {
+        ui.painter().circle_filled(
+            at + vec2(4.0 + dot as f32 * 9.0, 0.0),
+            3.0,
+            color(palette.text_primary),
+        );
     }
 }
 
@@ -411,7 +874,8 @@ fn power_mark(ui: &Ui, palette: &Palette, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Event, PointerButton, Pos2, RawInput};
+    use crate::{sound::Devices, system::bluetooth};
+    use egui::{PointerButton, Pos2, RawInput};
     use nodalia_theme::{Accent, Mode};
 
     struct Screen {
@@ -587,6 +1051,155 @@ mod tests {
                 Spot::Quiet,
             ]
         );
+    }
+
+    fn network(name: &str, lock: wifi::Lock, connected: bool, known: bool) -> wifi::Network {
+        wifi::Network {
+            name: name.into(),
+            strength: 60,
+            lock,
+            connected,
+            known,
+        }
+    }
+
+    fn typed(text: &str) -> Event {
+        Event::Text(text.into())
+    }
+
+    fn key(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn with_networks() -> Screen {
+        let mut screen = Screen::new();
+        assert_eq!(
+            screen.click(Spot::Networks),
+            Outcome::Act(Action::Look(List::Networks))
+        );
+        screen.status.networks = Some(vec![
+            network("Casa", wifi::Lock::Password, true, true),
+            network("Vecino", wifi::Lock::Password, false, false),
+            network("Bar", wifi::Lock::Open, false, false),
+            network("Trabajo", wifi::Lock::More, false, false),
+        ]);
+        screen.frame(Vec::new());
+        screen
+    }
+
+    #[test]
+    fn a_network_that_needs_nothing_is_joined_at_once() {
+        let mut screen = with_networks();
+        assert_eq!(
+            screen.click(Spot::Row(2)),
+            Outcome::Act(Action::Join("Bar".into(), None))
+        );
+        // The one in use has nothing to do, and a company one is Settings' work.
+        assert_eq!(screen.click(Spot::Row(0)), Outcome::Stay);
+        assert_eq!(screen.click(Spot::Row(3)), Outcome::Act(Action::Settings));
+    }
+
+    #[test]
+    fn a_new_network_with_a_password_asks_for_it() {
+        let mut screen = with_networks();
+        assert_eq!(screen.click(Spot::Row(1)), Outcome::Stay);
+        assert_eq!(screen.frame(vec![typed("clavex")]), Outcome::Stay);
+        assert_eq!(screen.frame(vec![key(Key::Backspace)]), Outcome::Stay);
+        assert_eq!(
+            screen.frame(vec![key(Key::Enter)]),
+            Outcome::Act(Action::Join(
+                "Vecino".into(),
+                Some(Secret("clave".to_owned().into()))
+            ))
+        );
+        // Escape puts the field away before it closes the card.
+        screen.click(Spot::Row(1));
+        assert_eq!(screen.frame(vec![key(Key::Escape)]), Outcome::Stay);
+        assert_eq!(screen.frame(vec![key(Key::Escape)]), Outcome::Close);
+    }
+
+    #[test]
+    fn a_network_that_would_not_have_us_asks_again() {
+        let mut screen = with_networks();
+        screen.status.failed = Some("Casa".into());
+        screen.status.networks = Some(vec![network("Casa", wifi::Lock::Password, false, true)]);
+        screen.frame(Vec::new());
+        screen.frame(vec![typed("otra")]);
+        assert_eq!(
+            screen.frame(vec![key(Key::Enter)]),
+            Outcome::Act(Action::Join(
+                "Casa".into(),
+                Some(Secret("otra".to_owned().into()))
+            ))
+        );
+    }
+
+    #[test]
+    fn a_password_is_never_shown_by_what_carries_it() {
+        let action = Action::Join("Casa".into(), Some(Secret("oculta".to_owned().into())));
+        assert!(!format!("{action:?}").contains("oculta"));
+    }
+
+    #[test]
+    fn a_paired_device_is_connected_or_let_go() {
+        let mut screen = Screen::new();
+        screen.status.bluetooth = Some(true);
+        screen.frame(Vec::new());
+        assert_eq!(
+            screen.click(Spot::Devices),
+            Outcome::Act(Action::Look(List::Devices))
+        );
+        let device = |name: &str, connected| bluetooth::Device {
+            path: format!("/{name}"),
+            name: name.into(),
+            connected,
+        };
+        screen.status.paired = Some(vec![device("raton", true), device("cascos", false)]);
+        screen.frame(Vec::new());
+        assert_eq!(
+            screen.click(Spot::Row(0)),
+            Outcome::Act(Action::Connect("/raton".into(), false))
+        );
+        assert_eq!(
+            screen.click(Spot::Row(1)),
+            Outcome::Act(Action::Connect("/cascos".into(), true))
+        );
+        assert_eq!(
+            screen.click(Spot::Elsewhere),
+            Outcome::Act(Action::Settings)
+        );
+    }
+
+    #[test]
+    fn the_sound_goes_where_it_is_told() {
+        let mut screen = Screen::new();
+        assert_eq!(
+            screen.click(Spot::Sound),
+            Outcome::Act(Action::Look(List::Sound))
+        );
+        let device = |id, current| Device {
+            id,
+            name: format!("{id}"),
+            current,
+        };
+        screen.status.sound = Devices {
+            outputs: vec![device(1, true), device(2, false)],
+            inputs: vec![device(3, true), device(4, false)],
+        };
+        screen.frame(Vec::new());
+        assert_eq!(screen.click(Spot::Row(1)), Outcome::Act(Action::Output(2)));
+        // The one already in use has nothing to change.
+        assert_eq!(screen.click(Spot::Row(2)), Outcome::Stay);
+        assert_eq!(screen.click(Spot::Row(3)), Outcome::Act(Action::Input(4)));
+        // A second press on the arrow folds the list away.
+        assert_eq!(screen.click(Spot::Sound), Outcome::Stay);
+        assert!(!screen.view.spots.iter().any(|(s, _)| *s == Spot::Row(0)));
     }
 
     #[test]

@@ -100,6 +100,13 @@ does not have is not shown. Restarting and powering off take a second press,
 also inside a window, where they act on the real computer. Logging out is only
 offered when the engine is the session.
 
+The arrows open the lists. Next to the volume, where the sound goes and comes
+from. On Wi-Fi, the networks in reach: one that needs nothing is joined with a
+press, a new one asks for its password, which goes straight to NetworkManager
+and nowhere else, and company networks are left to the settings app. On
+Bluetooth, the paired devices, pressed to connect or let go; pairing a new one
+is done in the settings app.
+
 ## The clock's menu
 
 The date in the middle of the bar opens `nodalix-clock`: the past notifications
@@ -204,10 +211,10 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, the keys of the keyboard's light, animated wallpapers, blur behind menus, the global menu, the
-events of the calendar, choosing a network or a Bluetooth device, the sound
-devices, and turning the screen off when unused. The dock is on one screen only, does not shrink
-when it has many applications, and cannot be reordered.
+suspend, the keys of the keyboard's light, animated wallpapers, blur behind
+menus, the global menu, the events of the calendar, and turning the screen off
+when unused. The dock is on one screen only, does not shrink when it has many
+applications, and cannot be reordered.
 Any program inside can read the list of open windows; that has to be limited to
 the shell before this becomes a session.
 
