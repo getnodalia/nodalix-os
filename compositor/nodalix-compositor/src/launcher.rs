@@ -4,6 +4,7 @@
 
 use smithay::{
     desktop::{LayerSurface, layer_map_for_output},
+    output::Output,
     utils::SERIAL_COUNTER,
     wayland::shell::wlr_layer::KeyboardInteractivity,
 };
@@ -81,10 +82,13 @@ impl State {
 
     /// Whether the view is open and holds the keyboard's attention.
     pub fn launcher_open(&self) -> bool {
-        self.space.outputs().any(|output| {
-            layer_map_for_output(output)
-                .layers()
-                .any(|layer| layer.namespace() == NAMESPACE)
-        })
+        self.space.outputs().any(|output| self.launcher_on(output))
+    }
+
+    /// Whether the view is open on this screen.
+    pub fn launcher_on(&self, output: &Output) -> bool {
+        layer_map_for_output(output)
+            .layers()
+            .any(|layer| layer.namespace() == NAMESPACE)
     }
 }

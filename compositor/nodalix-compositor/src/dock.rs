@@ -15,6 +15,8 @@ use smithay::{
 use crate::{anim, state::State};
 
 pub const NAMESPACE: &str = "dock";
+/// The bar's, which like the dock has a surface on every screen.
+pub const BAR: &str = "panel";
 /// The round of its corners, as the shell draws them.
 pub const RADIUS: i32 = 18;
 
@@ -46,6 +48,15 @@ pub struct Hiding {
     /// When it last turned round, and how far gone it was then.
     since: Option<Instant>,
     from: f64,
+}
+
+/// The dock of one screen: each gives way, and is called back, on its own.
+#[derive(Default)]
+pub struct Docked {
+    hiding: Hiding,
+    revealed: bool,
+    /// The window in use lies where the dock is.
+    covered: bool,
 }
 
 impl Hiding {
@@ -135,7 +146,10 @@ impl State {
     /// How far down from its place the dock is drawn, in logical pixels, and whether it is
     /// altogether gone.
     pub fn dock_drop(&self, output: &Output) -> (i32, bool) {
-        let gone = self.dock.gone(Instant::now());
+        let gone = self
+            .docks
+            .get(output)
+            .map_or(0.0, |dock| dock.hiding.gone(Instant::now()));
         let (Some((body, _)), Some(screen)) =
             (self.dock_places(output), self.space.output_geometry(output))
         else {
@@ -145,17 +159,34 @@ impl State {
         ((distance * gone).round() as i32, gone >= 1.0)
     }
 
-    /// Looks whether the dock has to get out of the way or come back.
+    /// Whether a screen's dock is out of the way, or on its way there.
+    pub fn dock_hidden(&self, output: &Output) -> bool {
+        self.docks
+            .get(output)
+            .is_some_and(|dock| dock.hiding.hidden())
+    }
+
+    /// Whether the window in use lies where a screen's dock is.
+    pub fn dock_covered(&self, output: &Output) -> bool {
+        self.docks.get(output).is_some_and(|dock| dock.covered)
+    }
+
+    /// Looks whether a dock has to get out of the way or come back.
     pub fn refresh_dock(&mut self) {
-        let found = self.space.outputs().find_map(|output| {
-            let places = self.dock_places(output)?;
-            Some((output.clone(), places))
-        });
-        let Some((output, (body, answering))) = found else {
-            self.dock_revealed = false;
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        for output in outputs {
+            self.refresh_dock_of(&output);
+        }
+    }
+
+    fn refresh_dock_of(&mut self, output: &Output) {
+        let Some((body, answering)) = self.dock_places(output) else {
+            if let Some(dock) = self.docks.get_mut(output) {
+                dock.revealed = false;
+            }
             return;
         };
-        let Some(screen) = self.space.output_geometry(&output) else {
+        let Some(screen) = self.space.output_geometry(output) else {
             return;
         };
         // The window in use is the one on top of this screen.
@@ -163,32 +194,37 @@ impl State {
             .space
             .elements()
             .rev()
-            .find(|window| self.output_of(window).as_ref() == Some(&output))
+            .find(|window| self.output_of(window).as_ref() == Some(output))
             .and_then(|window| {
                 let at = self.space.element_location(window)? - screen.loc;
                 Some(Rectangle::new(at, window.geometry().size))
             })
             .is_some_and(|window| window.overlaps(body));
-        if covered != self.dock_covered {
-            self.dock_covered = covered;
-            self.queue_redraw();
-        }
         let pointer = self
             .seat
             .get_pointer()
             .map(|pointer| pointer.current_location() - screen.loc.to_f64());
         let here = Rectangle::from_size(screen.size);
-        self.dock_revealed = pointer.is_some_and(|at| {
-            here.to_f64().contains(at) && revealed(self.dock_revealed, at, here, answering)
-        });
         // The application view takes the whole screen; the overview keeps the dock at hand.
-        let hidden =
-            self.launcher_open() || (covered && !self.dock_revealed && !self.overview_open());
-        if hidden == self.dock.hidden() {
+        let viewed = self.launcher_on(output);
+        let overview = self.overview_open();
+
+        let dock = self.docks.entry(output.clone()).or_default();
+        let was_covered = std::mem::replace(&mut dock.covered, covered);
+        dock.revealed = pointer.is_some_and(|at| {
+            here.to_f64().contains(at) && revealed(dock.revealed, at, here, answering)
+        });
+        let hidden = viewed || (covered && !dock.revealed && !overview);
+        if was_covered != covered {
+            self.queue_redraw();
+        }
+        if hidden == self.dock_hidden(output) {
             return;
         }
         let since = self.animations.begin(motion::PANEL);
-        self.dock.turn(hidden, since);
+        if let Some(dock) = self.docks.get_mut(output) {
+            dock.hiding.turn(hidden, since);
+        }
         self.queue_redraw();
         self.refresh_pointer();
     }

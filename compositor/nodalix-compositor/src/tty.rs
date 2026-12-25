@@ -49,7 +49,7 @@ use crate::{
     State,
     binds::Modifier,
     cursor::Cursors,
-    geometry,
+    dock, geometry,
     pace::Pace,
     render::{BACKGROUND, Frame},
     state::Backend,
@@ -514,11 +514,17 @@ impl State {
             .collect();
         for layer in layers {
             layer_map_for_output(&screen.output).unmap_layer(&layer);
+            // Each screen has its own bar and dock: those of this one leave with it.
+            if [dock::BAR, dock::NAMESPACE].contains(&layer.namespace()) {
+                layer.layer_surface().send_close();
+                continue;
+            }
             if let Err(error) = layer_map_for_output(&to).map_layer(&layer) {
                 tracing::warn!(?error, "could not move a bar");
             }
         }
         self.space.unmap_output(&screen.output);
+        self.docks.remove(&screen.output);
         self.display_handle.remove_global::<State>(screen.global);
     }
 

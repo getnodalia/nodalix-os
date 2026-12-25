@@ -488,6 +488,8 @@ impl WlrLayerShellHandler for State {
         let output = output
             .as_ref()
             .and_then(Output::from_resource)
+            // What names no screen opens where the pointer is.
+            .or_else(|| self.pointer_output())
             .or_else(|| self.space.outputs().next().cloned());
         let Some(output) = output else { return };
         // Asking for a view while it is open closes it, and one view puts the other away.

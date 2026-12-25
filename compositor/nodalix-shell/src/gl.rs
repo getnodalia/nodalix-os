@@ -87,6 +87,8 @@ impl Gl {
         size: [u32; 2],
         mut frame: egui::FullOutput,
     ) -> Result<(), Box<dyn Error>> {
+        // A part on several screens has a context for each.
+        self.context.make_current(&self.surface)?;
         let primitives = ctx.tessellate(frame.shapes, frame.pixels_per_point);
         // SAFETY: the context is current on this thread, the only one that draws.
         unsafe {
@@ -106,6 +108,16 @@ impl Gl {
 
 impl Drop for Gl {
     fn drop(&mut self) {
+        // What the painter frees belongs to this context, not to the last one drawn with.
+        if let Err(error) = self.context.make_current(&self.surface) {
+            tracing::warn!(%error, "could not clean up after drawing");
+            return;
+        }
         self.painter.destroy();
+        // Left current, EGL would hold on to the surface and the context after they are
+        // dropped, with the window under them gone.
+        if let Err(error) = self.context.make_not_current_in_place() {
+            tracing::warn!(%error, "could not let go of the drawing");
+        }
     }
 }

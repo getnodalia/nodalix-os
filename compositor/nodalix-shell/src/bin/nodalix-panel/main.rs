@@ -104,5 +104,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exclusive_zone: bar::HEIGHT as i32,
         keyboard: KeyboardInteractivity::None,
     };
-    host::run(surface, Panel::bind)
+    host::run_everywhere(surface, Panel::bind)
 }

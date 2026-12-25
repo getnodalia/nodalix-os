@@ -7,12 +7,12 @@ mod model;
 mod pins;
 mod view;
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
     apps::{self, Entry},
-    host::{self, App, Shape, Surface},
+    host::{self, App, Screen, Shape, Surface},
     icons, theme,
     toolkit::{
         reexports::{
@@ -41,7 +41,10 @@ struct Dock {
     themes: Vec<String>,
     pins: Vec<String>,
     windows: Windows,
-    view: View,
+    /// What is kept for the dock of each screen: its open menu and its pictures.
+    views: HashMap<Screen, View>,
+    /// The screen whose dock is being drawn or measured.
+    screen: Screen,
     /// Kept so that it is stopped with the dock.
     watching: Option<Watch>,
 }
@@ -59,7 +62,8 @@ impl Dock {
             data_dirs,
             pins: pins::read(),
             windows: Windows::bind(globals, queue),
-            view: View::default(),
+            views: HashMap::new(),
+            screen: 0,
             watching: None,
         }
     }
@@ -84,6 +88,14 @@ impl HasWindows for Dock {
 impl App for Dock {
     const LASTS: bool = true;
 
+    fn turn_to(&mut self, screen: Screen) {
+        self.screen = screen;
+    }
+
+    fn forget(&mut self, screen: Screen) {
+        self.views.remove(&screen);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
         let items = self.items();
         let (apps, data_dirs, themes) = (&self.apps, &self.data_dirs, &self.themes);
@@ -97,8 +109,11 @@ impl App for Dock {
             let file = icons::find(name, data_dirs, themes)?;
             icons::render(&file, side)
         };
-        let was_open = self.view.menu_open();
-        match self.view.show(ui, palette, &items, &mut draw) {
+        let view = self.views.entry(self.screen).or_default();
+        let was_open = view.menu_open();
+        let clicked = view.show(ui, palette, &items, &mut draw);
+        let open = view.menu_open();
+        match clicked {
             Some(Click::Item(index)) => {
                 let Some(item) = items.get(index) else {
                     return true;
@@ -129,7 +144,7 @@ impl App for Dock {
             None => {}
         }
         // The area that answers grows with the menu, which takes another frame to be told.
-        if was_open != self.view.menu_open() {
+        if was_open != open {
             ui.ctx().request_repaint();
         }
         true
@@ -144,8 +159,9 @@ impl App for Dock {
             body: [left, pill.top() as i32, width, pill.height() as i32],
             // The room over the pill, where the menu is.
             extra: self
-                .view
-                .menu_open()
+                .views
+                .get(&self.screen)
+                .is_some_and(View::menu_open)
                 .then_some([left, 0, width, pill.top() as i32]),
         })
     }
@@ -184,5 +200,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exclusive_zone: 0,
         keyboard: KeyboardInteractivity::None,
     };
-    host::run(surface, Dock::new)
+    host::run_everywhere(surface, Dock::new)
 }

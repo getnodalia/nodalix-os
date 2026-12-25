@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Runs one part of the shell: a layer-shell surface, its input and its frames. It draws only
-//! when something has changed, so an idle shell uses no processor.
+//! Runs one part of the shell: its layer-shell surfaces, their input and their frames. It draws
+//! only when something has changed, so an idle shell uses no processor.
 
 use std::{
     error::Error,
@@ -50,10 +50,20 @@ use crate::{
     watch::{self, Watch},
 };
 
+/// Which of a part's surfaces is meant. A part that is on every screen has one for each.
+pub type Screen = u32;
+
 /// One part of the shell.
 pub trait App: Sized + 'static {
     /// Whether it stays on long enough to have to change with the desktop's light or dark.
     const LASTS: bool = false;
+
+    /// Says which surface is about to be drawn, measured or typed into, for a part that keeps
+    /// something for each screen.
+    fn turn_to(&mut self, _screen: Screen) {}
+
+    /// A surface has gone, and what was kept for it can go.
+    fn forget(&mut self, _screen: Screen) {}
 
     /// Takes a key press, with what it writes, before egui sees it: for a password, which
     /// egui would keep copies of. `true` keeps it from egui.
@@ -106,6 +116,28 @@ pub struct Surface {
     pub keyboard: KeyboardInteractivity,
 }
 
+/// One surface of a part, with all it takes to draw it.
+struct View {
+    screen: Screen,
+    /// The screen it was asked for, or nothing to let the compositor choose.
+    output: Option<wl_output::WlOutput>,
+    // Declared before the surface, so that it goes first.
+    gl: Option<Gl>,
+    layer: LayerSurface,
+    /// What the compositor was last told of the part's shape.
+    shape: Option<Shape>,
+    ui: egui::Context,
+    events: Vec<Event>,
+    size: [u32; 2],
+    scale: u32,
+    /// Something has changed since the last frame.
+    dirty: bool,
+    /// The compositor has a frame of ours it has not shown yet.
+    waiting: bool,
+    /// When the interface asked to be drawn again, for its animations.
+    repaint_at: Option<Instant>,
+}
+
 pub struct Host<A: App> {
     pub app: A,
     registry: RegistryState,
@@ -116,27 +148,22 @@ pub struct Host<A: App> {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     loop_handle: LoopHandle<'static, Host<A>>,
 
-    // Declared before the surface, so that it goes first.
-    gl: Option<Gl>,
-    layer: LayerSurface,
+    // Declared before the connection, so that they go first.
+    views: Vec<View>,
     connection: Connection,
     compositor: CompositorState,
-    /// What the compositor was last told of the part's shape.
-    shape: Option<Shape>,
+    shell: LayerShell,
 
-    ui: egui::Context,
+    surface: Surface,
+    /// Whether every screen gets a surface of its own.
+    everywhere: bool,
     palette: Palette,
-    events: Vec<Event>,
+    font: Option<Vec<u8>>,
     modifiers: Modifiers,
     started: Instant,
-    size: [u32; 2],
-    scale: u32,
-    /// Something has changed since the last frame.
-    dirty: bool,
-    /// The compositor has a frame of ours it has not shown yet.
-    waiting: bool,
-    /// When the interface asked to be drawn again, for its animations.
-    repaint_at: Option<Instant>,
+    /// The surface the keyboard is writing to.
+    focus: Option<Screen>,
+    next_screen: Screen,
     done: bool,
 }
 
@@ -165,47 +192,20 @@ pub fn text(utf8: Option<String>, modifiers: Modifiers) -> Option<String> {
     })
 }
 
-impl<A: App> Host<A> {
-    /// Asks for a new frame.
-    pub fn redraw(&mut self) {
-        self.dirty = true;
-    }
-
+impl View {
     fn pixels(&self) -> [u32; 2] {
         [self.size[0] * self.scale, self.size[1] * self.scale]
     }
 
-    fn pressed(&mut self, event: KeyEvent) {
-        let pressed = key(event.keysym);
-        let mut written = text(event.utf8, self.modifiers);
-        if self
-            .app
-            .typed(pressed, written.as_deref().unwrap_or_default())
-        {
-            // Not left lying about once whoever wanted it has it.
-            written.zeroize();
-            self.dirty = true;
-            return;
-        }
-        if let Some(key) = pressed {
-            self.events.push(Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: self.modifiers,
-            });
-        }
-        if let Some(text) = written {
-            self.events.push(Event::Text(text));
-        }
-        self.dirty = true;
+    /// Whether there is a frame to draw and the compositor will take it.
+    fn ready(&self) -> bool {
+        self.dirty && !self.waiting && !self.size.contains(&0)
     }
 
     /// Tells the compositor when the part's size or the place it answers to has changed. It
     /// goes with the next frame.
-    fn reshape(&mut self) {
-        let Some(shape) = self.app.shape() else {
+    fn reshape(&mut self, shape: Option<Shape>, compositor: &CompositorState) {
+        let Some(shape) = shape else {
             return;
         };
         if self.shape == Some(shape) {
@@ -214,7 +214,7 @@ impl<A: App> Host<A> {
         if self.shape.is_none_or(|told| told.size != shape.size) {
             self.layer.set_size(shape.size.0, shape.size.1);
         }
-        match Region::new(&self.compositor) {
+        match Region::new(compositor) {
             Ok(region) => {
                 for [left, top, width, height] in
                     [Some(shape.body), shape.extra].into_iter().flatten()
@@ -229,50 +229,159 @@ impl<A: App> Host<A> {
         }
         self.shape = Some(shape);
     }
+}
+
+impl<A: App> Host<A> {
+    /// Asks for a new frame.
+    pub fn redraw(&mut self) {
+        for view in &mut self.views {
+            view.dirty = true;
+        }
+    }
+
+    /// Puts another surface of the part up, on `output` or wherever the compositor likes.
+    fn add_view(&mut self, queue: &QueueHandle<Self>, output: Option<&wl_output::WlOutput>) {
+        let screen = self.next_screen;
+        self.next_screen += 1;
+        let wayland_surface = self.compositor.create_surface(queue);
+        let layer = self.shell.create_layer_surface(
+            queue,
+            wayland_surface,
+            self.surface.layer,
+            Some(self.surface.namespace),
+            output,
+        );
+        layer.set_anchor(self.surface.anchor);
+        self.app.turn_to(screen);
+        let [width, height] = self
+            .app
+            .shape()
+            .map_or([self.surface.width, self.surface.height], |shape| {
+                [shape.size.0, shape.size.1]
+            });
+        layer.set_size(width, height);
+        layer.set_margin(0, 0, self.surface.margin_bottom, 0);
+        layer.set_exclusive_zone(self.surface.exclusive_zone);
+        layer.set_keyboard_interactivity(self.surface.keyboard);
+        layer.commit();
+
+        let ui = egui::Context::default();
+        self.palette = theme::install(&ui, theme::mode(), self.font.clone());
+        self.views.push(View {
+            screen,
+            output: output.cloned(),
+            gl: None,
+            layer,
+            shape: None,
+            ui,
+            events: Vec::new(),
+            size: [0, 0],
+            scale: 1,
+            dirty: true,
+            waiting: false,
+            repaint_at: None,
+        });
+    }
+
+    fn remove_view(&mut self, index: usize) {
+        let view = self.views.remove(index);
+        self.app.forget(view.screen);
+    }
+
+    fn view_of(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.views
+            .iter()
+            .position(|view| view.layer.wl_surface() == surface)
+    }
+
+    fn pressed(&mut self, event: KeyEvent) {
+        let focus = self.focus;
+        let index = self
+            .views
+            .iter()
+            .position(|view| Some(view.screen) == focus)
+            .unwrap_or(0);
+        let Some(view) = self.views.get_mut(index) else {
+            return;
+        };
+        let pressed = key(event.keysym);
+        let mut written = text(event.utf8, self.modifiers);
+        self.app.turn_to(view.screen);
+        if self
+            .app
+            .typed(pressed, written.as_deref().unwrap_or_default())
+        {
+            // Not left lying about once whoever wanted it has it.
+            written.zeroize();
+            view.dirty = true;
+            return;
+        }
+        if let Some(key) = pressed {
+            view.events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: self.modifiers,
+            });
+        }
+        if let Some(text) = written {
+            view.events.push(Event::Text(text));
+        }
+        view.dirty = true;
+    }
 
     fn draw(&mut self, queue: &QueueHandle<Self>) {
-        if self.size.contains(&0) || self.waiting || !self.dirty {
+        for index in 0..self.views.len() {
+            self.draw_view(index, queue);
+        }
+    }
+
+    fn draw_view(&mut self, index: usize, queue: &QueueHandle<Self>) {
+        let Some(view) = self.views.get_mut(index) else {
+            return;
+        };
+        if !view.ready() || view.gl.is_none() {
             return;
         }
-        let size = self.pixels();
-        if self.gl.is_none() {
-            return;
-        }
-        self.dirty = false;
+        let size = view.pixels();
+        view.dirty = false;
 
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                vec2(self.size[0] as f32, self.size[1] as f32),
+                vec2(view.size[0] as f32, view.size[1] as f32),
             )),
             time: Some(self.started.elapsed().as_secs_f64()),
-            events: std::mem::take(&mut self.events),
+            events: std::mem::take(&mut view.events),
             ..RawInput::default()
         };
         input
             .viewports
             .entry(ViewportId::ROOT)
             .or_default()
-            .native_pixels_per_point = Some(self.scale as f32);
+            .native_pixels_per_point = Some(view.scale as f32);
 
         let mut open = true;
-        let frame = self.ui.run_ui(input, |ui| {
-            open = self.app.ui(ui, &self.palette, self.seat.as_ref());
+        self.app.turn_to(view.screen);
+        let (app, palette, seat) = (&mut self.app, &self.palette, self.seat.as_ref());
+        let frame = view.ui.run_ui(input, |ui| {
+            open = app.ui(ui, palette, seat);
         });
-        self.repaint_at = frame
+        view.repaint_at = frame
             .viewport_output
             .get(&ViewportId::ROOT)
-            .and_then(|view| Instant::now().checked_add(view.repaint_delay));
+            .and_then(|port| Instant::now().checked_add(port.repaint_delay));
         self.done |= !open;
-        self.reshape();
+        view.reshape(self.app.shape(), &self.compositor);
 
-        let surface = self.layer.wl_surface();
+        let surface = view.layer.wl_surface();
         surface.frame(queue, FrameCallbackData(surface.clone()));
-        self.waiting = true;
-        let Some(gl) = self.gl.as_mut() else {
+        view.waiting = true;
+        let Some(gl) = view.gl.as_mut() else {
             return;
         };
-        if let Err(error) = gl.paint(&self.ui, size, frame) {
+        if let Err(error) = gl.paint(&view.ui, size, frame) {
             tracing::error!(%error, "could not draw");
             self.done = true;
         }
@@ -285,7 +394,10 @@ fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> 
     let (watching, changes) = watch::lines("gsettings", &arguments)?;
     let added = handle.insert_source(changes, |event, (), host: &mut Host<A>| {
         if let channel::Event::Msg(()) = event {
-            host.palette = theme::install(&host.ui, theme::mode(), None);
+            let mode = theme::mode();
+            for view in &host.views {
+                host.palette = theme::install(&view.ui, mode, None);
+            }
             host.redraw();
         }
     });
@@ -301,39 +413,38 @@ pub fn run<A: App>(
     surface: Surface,
     make: impl FnOnce(&GlobalList, &QueueHandle<Host<A>>) -> A,
 ) -> Result<(), Box<dyn Error>> {
+    serve(surface, false, make)
+}
+
+/// The same for a part that is on every screen, as the bar is, and follows them as they come
+/// and go.
+pub fn run_everywhere<A: App>(
+    surface: Surface,
+    make: impl FnOnce(&GlobalList, &QueueHandle<Host<A>>) -> A,
+) -> Result<(), Box<dyn Error>> {
+    serve(surface, true, make)
+}
+
+fn serve<A: App>(
+    surface: Surface,
+    everywhere: bool,
+    make: impl FnOnce(&GlobalList, &QueueHandle<Host<A>>) -> A,
+) -> Result<(), Box<dyn Error>> {
     let connection = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init::<Host<A>>(&connection)?;
     let handle = queue.handle();
 
     let compositor = CompositorState::bind(&globals, &handle)?;
     let shell = LayerShell::bind(&globals, &handle)?;
-    let wayland_surface = compositor.create_surface(&handle);
-    let layer = shell.create_layer_surface(
-        &handle,
-        wayland_surface,
-        surface.layer,
-        Some(surface.namespace),
-        None,
-    );
-    layer.set_anchor(surface.anchor);
     let mut app = make(&globals, &handle);
-    let shape = app.shape();
-    let [width, height] = shape.map_or([surface.width, surface.height], |shape| {
-        [shape.size.0, shape.size.1]
-    });
-    layer.set_size(width, height);
-    layer.set_margin(0, 0, surface.margin_bottom, 0);
-    layer.set_exclusive_zone(surface.exclusive_zone);
-    layer.set_keyboard_interactivity(surface.keyboard);
-    layer.commit();
-
-    let ui = egui::Context::default();
-    let palette = theme::install(&ui, theme::mode(), theme::font());
     let mut event_loop: EventLoop<'static, Host<A>> = EventLoop::try_new()?;
     app.watch(&event_loop.handle());
     let _theme = A::LASTS
         .then(|| follow_theme(&event_loop.handle()))
         .flatten();
+    let font = theme::font();
+    // Read here for a part that has no screen yet; each surface takes it again.
+    let palette = theme::install(&egui::Context::default(), theme::mode(), None);
     let mut host = Host {
         app,
         registry: RegistryState::new(&globals),
@@ -343,23 +454,24 @@ pub fn run<A: App>(
         pointer: None,
         keyboard: None,
         loop_handle: event_loop.handle(),
-        gl: None,
-        layer,
+        views: Vec::new(),
         connection: connection.clone(),
         compositor,
-        shape: None,
-        ui,
+        shell,
+        surface,
+        everywhere,
         palette,
-        events: Vec::new(),
+        font,
         modifiers: Modifiers::NONE,
         started: Instant::now(),
-        size: [0, 0],
-        scale: 1,
-        dirty: true,
-        waiting: false,
-        repaint_at: None,
+        focus: None,
+        next_screen: 0,
         done: false,
     };
+    // On every screen, the surfaces come up as the screens are announced.
+    if !everywhere {
+        host.add_view(&handle, None);
+    }
     WaylandSource::new(connection, queue).insert(event_loop.handle())?;
 
     while !host.done {
@@ -367,17 +479,27 @@ pub fn run<A: App>(
             .app
             .next_change()
             .and_then(|wait| Instant::now().checked_add(wait));
-        let deadline = [change, host.repaint_at].into_iter().flatten().min();
-        let ready = host.dirty && !host.waiting && !host.size.contains(&0);
-        let wait = if ready {
+        let deadline = host
+            .views
+            .iter()
+            .filter_map(|view| view.repaint_at)
+            .chain(change)
+            .min();
+        let wait = if host.views.iter().any(View::ready) {
             Some(Duration::ZERO)
         } else {
             deadline.map(|at| at.saturating_duration_since(Instant::now()))
         };
         event_loop.dispatch(wait, &mut host)?;
-        if deadline.is_some_and(|at| at <= Instant::now()) {
-            host.repaint_at = None;
-            host.dirty = true;
+        let now = Instant::now();
+        if change.is_some_and(|at| at <= now) {
+            host.redraw();
+        }
+        for view in &mut host.views {
+            if view.repaint_at.is_some_and(|at| at <= now) {
+                view.repaint_at = None;
+                view.dirty = true;
+            }
         }
         host.draw(&handle);
     }
@@ -392,12 +514,15 @@ impl<A: App> CompositorHandler for Host<A> {
         surface: &wl_surface::WlSurface,
         factor: i32,
     ) {
-        self.scale = u32::try_from(factor).unwrap_or(1).max(1);
+        let Some(view) = self.view_of(surface).map(|index| &mut self.views[index]) else {
+            return;
+        };
+        view.scale = u32::try_from(factor).unwrap_or(1).max(1);
         surface.set_buffer_scale(factor.max(1));
-        if let Some(gl) = &self.gl {
-            gl.resize(self.pixels());
+        if let Some(gl) = &view.gl {
+            gl.resize(view.pixels());
         }
-        self.dirty = true;
+        view.dirty = true;
     }
 
     fn transform_changed(
@@ -409,8 +534,16 @@ impl<A: App> CompositorHandler for Host<A> {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
-        self.waiting = false;
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if let Some(index) = self.view_of(surface) {
+            self.views[index].waiting = false;
+        }
     }
 
     fn surface_enter(
@@ -433,8 +566,11 @@ impl<A: App> CompositorHandler for Host<A> {
 }
 
 impl<A: App> LayerShellHandler for Host<A> {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.done = true;
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if let Some(index) = self.view_of(layer.wl_surface()) {
+            self.remove_view(index);
+        }
+        self.done |= !self.everywhere;
     }
 
     fn configure(
@@ -445,14 +581,18 @@ impl<A: App> LayerShellHandler for Host<A> {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        self.size = [configure.new_size.0, configure.new_size.1];
-        self.dirty = true;
-        if let Some(gl) = &self.gl {
-            gl.resize(self.pixels());
+        let Some(index) = self.view_of(layer.wl_surface()) else {
+            return;
+        };
+        let view = &mut self.views[index];
+        view.size = [configure.new_size.0, configure.new_size.1];
+        view.dirty = true;
+        if let Some(gl) = &view.gl {
+            gl.resize(view.pixels());
             return;
         }
-        match Gl::new(&self.connection, layer.wl_surface(), self.pixels()) {
-            Ok(gl) => self.gl = Some(gl),
+        match Gl::new(&self.connection, layer.wl_surface(), view.pixels()) {
+            Ok(gl) => view.gl = Some(gl),
             Err(error) => {
                 tracing::error!(%error, "could not start drawing");
                 self.done = true;
@@ -519,13 +659,17 @@ impl<A: App> KeyboardHandler for Host<A> {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
-        self.events.push(Event::WindowFocused(true));
-        self.dirty = true;
+        if let Some(index) = self.view_of(surface) {
+            let view = &mut self.views[index];
+            self.focus = Some(view.screen);
+            view.events.push(Event::WindowFocused(true));
+            view.dirty = true;
+        }
     }
 
     fn leave(
@@ -533,11 +677,13 @@ impl<A: App> KeyboardHandler for Host<A> {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        self.events.push(Event::WindowFocused(false));
-        self.dirty = true;
+        if let Some(index) = self.view_of(surface) {
+            self.views[index].events.push(Event::WindowFocused(false));
+            self.views[index].dirty = true;
+        }
     }
 
     fn press_key(
@@ -589,7 +735,9 @@ impl<A: App> KeyboardHandler for Host<A> {
             mac_cmd: false,
             command: held.ctrl,
         };
-        self.events.push(Event::ModifiersChanged(self.modifiers));
+        for view in &mut self.views {
+            view.events.push(Event::ModifiersChanged(self.modifiers));
+        }
     }
 }
 
@@ -602,9 +750,10 @@ impl<A: App> PointerHandler for Host<A> {
         events: &[PointerEvent],
     ) {
         for event in events {
-            if &event.surface != self.layer.wl_surface() {
+            let Some(index) = self.view_of(&event.surface) else {
                 continue;
-            }
+            };
+            let view = &mut self.views[index];
             let at = pos2(event.position.0 as f32, event.position.1 as f32);
             let pressed_button = |code| match code {
                 BTN_LEFT => Some(PointerButton::Primary),
@@ -620,26 +769,26 @@ impl<A: App> PointerHandler for Host<A> {
             };
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                    self.events.push(Event::PointerMoved(at));
+                    view.events.push(Event::PointerMoved(at));
                 }
-                PointerEventKind::Leave { .. } => self.events.push(Event::PointerGone),
+                PointerEventKind::Leave { .. } => view.events.push(Event::PointerGone),
                 PointerEventKind::Press { button: code, .. } => {
                     let Some(pressed) = pressed_button(code) else {
                         continue;
                     };
-                    self.events.push(button(pressed, true));
+                    view.events.push(button(pressed, true));
                 }
                 PointerEventKind::Release { button: code, .. } => {
                     let Some(released) = pressed_button(code) else {
                         continue;
                     };
-                    self.events.push(button(released, false));
+                    view.events.push(button(released, false));
                 }
                 PointerEventKind::Axis {
                     horizontal,
                     vertical,
                     ..
-                } => self.events.push(Event::MouseWheel {
+                } => view.events.push(Event::MouseWheel {
                     unit: MouseWheelUnit::Point,
                     delta: vec2(-horizontal.absolute as f32, -vertical.absolute as f32),
                     modifiers: self.modifiers,
@@ -647,7 +796,7 @@ impl<A: App> PointerHandler for Host<A> {
                     source: MouseWheelSource::Unknown,
                 }),
             }
-            self.dirty = true;
+            view.dirty = true;
         }
     }
 }
@@ -657,11 +806,38 @@ impl<A: App> OutputHandler for Host<A> {
         &mut self.outputs
     }
 
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(
+        &mut self,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        if self.everywhere
+            && !self
+                .views
+                .iter()
+                .any(|view| view.output.as_ref() == Some(&output))
+        {
+            self.add_view(queue, Some(&output));
+        }
+    }
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        while let Some(index) = self
+            .views
+            .iter()
+            .position(|view| view.output.as_ref() == Some(&output))
+        {
+            self.remove_view(index);
+        }
+    }
 }
 
 impl<A: App> ProvidesRegistryState for Host<A> {

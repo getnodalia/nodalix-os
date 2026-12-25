@@ -92,6 +92,12 @@ impl State {
             .or_else(|| self.space.outputs().next().cloned())
     }
 
+    /// The screen the pointer is on.
+    pub fn pointer_output(&self) -> Option<Output> {
+        let at = self.seat.get_pointer()?.current_location();
+        self.space.output_under(at).next().cloned()
+    }
+
     /// The part of a screen that bars and docks leave free.
     pub fn usable_area(&self, output: &Output) -> Area {
         let origin = self

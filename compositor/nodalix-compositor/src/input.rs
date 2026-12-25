@@ -252,7 +252,7 @@ impl State {
         let local = at - origin.to_f64();
         // Asked first: it looks at the layers itself, and they cannot be held twice.
         let covered = self.fullscreen_on(output).is_some();
-        let dock_away = self.dock.hidden();
+        let dock_away = self.dock_hidden(output);
         let layers = layer_map_for_output(output);
         let on_layer = |layer: Layer| {
             let found = layers

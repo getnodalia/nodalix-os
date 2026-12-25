@@ -436,7 +436,7 @@ impl State {
         let map = layer_map_for_output(output);
         let behind: Vec<Rectangle<i32, Logical>> = map
             .layers_on(Layer::Top)
-            .filter(|layer| layer.namespace() == "panel")
+            .filter(|layer| layer.namespace() == dock::BAR)
             .filter_map(|layer| map.layer_geometry(layer))
             .collect();
         drop(map);
@@ -446,7 +446,8 @@ impl State {
             .collect();
         // The dock is a pill that floats: its blur has its round corners and leaves with it.
         // Called over a window it lets the window through instead, without a blur.
-        if let (Some((mut body, _)), false, false) = (places, dock_gone, self.dock_covered) {
+        let covered = self.dock_covered(output);
+        if let (Some((mut body, _)), false, false) = (places, dock_gone, covered) {
             body.loc.y += dock_drop;
             behind.extend(self.rounded_wallpaper(renderer, output, body));
         }

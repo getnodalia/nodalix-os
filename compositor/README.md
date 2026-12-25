@@ -78,7 +78,9 @@ the application view. A click starts an application or brings it forward, and
 walks its windows when it is already in front; the middle button opens another
 window; the right button offers to pin or unpin it. The engine slides it away
 while the window in use needs its place; push the pointer against the bottom
-edge to call it back. On the real screens it starts with the engine; inside a
+edge to call it back. Every screen has its own bar and dock, each gives way on
+its own, and the application view and the cards open on the screen the pointer
+is on. On the real screens it starts with the engine; inside a
 window add `--spawn ./target/release/nodalix-dock`.
 
 ## Notifications
@@ -224,8 +226,8 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, the keys of the keyboard's light, animated wallpapers, blur behind
-menus, the global menu and the events of the calendar. The dock is on one screen only, does not shrink when it has
-many applications, and cannot be reordered.
+menus, the global menu and the events of the calendar. The dock does not shrink when it has many applications and cannot
+be reordered.
 
 ## What only the shell may do
 

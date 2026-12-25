@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     process::Command,
     sync::{Arc, OnceLock},
@@ -18,6 +18,7 @@ use smithay::{
     },
     desktop::{PopupManager, Space, Window},
     input::{Seat, SeatState, keyboard::XkbConfig, pointer::CursorImageStatus},
+    output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     reexports::{
         calloop::{
@@ -147,11 +148,8 @@ pub struct State {
     pub carried: Option<Window>,
     /// Where it would go if let go.
     pub preview: Option<Preview>,
-    /// How far the dock is out of the way, and whether the pointer has called it back.
-    pub dock: dock::Hiding,
-    pub dock_revealed: bool,
-    /// The window in use lies where the dock is.
-    pub dock_covered: bool,
+    /// For each screen, how far its dock is out of the way.
+    pub docks: HashMap<Output, dock::Docked>,
     /// Names of the rectangles drawn, kept so that only what changes is drawn again.
     pub paint: RefCell<Vec<Id>>,
 }
@@ -283,9 +281,7 @@ impl State {
             mosaic: Mosaic::new(),
             carried: None,
             preview: None,
-            dock: dock::Hiding::default(),
-            dock_revealed: false,
-            dock_covered: false,
+            docks: HashMap::new(),
             paint: RefCell::default(),
         })
     }
