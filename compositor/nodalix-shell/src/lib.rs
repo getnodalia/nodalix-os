@@ -11,6 +11,7 @@ pub mod gl;
 pub mod host;
 pub mod icons;
 pub mod secret;
+pub mod shot;
 pub mod signs;
 pub mod status;
 pub mod theme;

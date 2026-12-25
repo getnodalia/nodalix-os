@@ -1487,6 +1487,7 @@ dependencies = [
  "glutin",
  "nodalia-theme",
  "nonstick",
+ "png",
  "raw-window-handle",
  "resvg",
  "serde",

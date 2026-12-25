@@ -19,6 +19,7 @@ glutin = { version = "0.32", default-features = false, features = ["egl", "wayla
 nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c5d6fa758d99dd209a10d31271021f1053bb43d5", features = ["egui", "enterprise"] }
 # The lock asks the system whether a password is right.
 nonstick = "0.1.2"
+png = "0.18"
 raw-window-handle = "0.6"
 # Application icons are mostly SVG.
 serde = "1"

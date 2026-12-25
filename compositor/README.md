@@ -158,6 +158,19 @@ and on `loginctl lock-session`. A window on screen that asks not to be taken as
 unused, as a video or a game does, keeps the screens lit. Screens are only
 turned off where the engine is the session.
 
+## Screenshots
+
+Print (or Super+Shift+4, or Super+Shift+S) freezes the screens: drag to keep an
+area, click to keep the whole screen under the pointer, Esc to leave. Shift+Print
+(or Super+Shift+3) keeps every screen whole, and Alt+Print the window in use, with
+its see-through corners. `nodalix-capture` saves the picture in the Screenshots
+folder of your pictures under the name the Screenshot app uses, puts it in the
+clipboard and shows a banner that opens it. A small process of its own holds the
+clipboard until something else is copied.
+
+The pictures come from the engine through `ext-image-copy-capture`, offered only
+to the shell and to `xdg-desktop-portal-wlr`.
+
 ## Switching windows
 
 Alt+Tab (and Super+Tab) shows every window of every workspace small and named,
@@ -217,6 +230,9 @@ shows that case.
 | Alt+Up, Alt+Down | Maximise, restore |
 | Alt+F | Full screen |
 | Alt+Tab, Alt+Shift+Tab | The window switcher: let go of Alt to choose, Esc to cancel, Q closes the marked one |
+| Print, Alt+Shift+4 or Alt+Shift+S | Screenshot of what you mark |
+| Shift+Print or Alt+Shift+3 | Screenshot of the screens |
+| Alt+Print | Screenshot of the window in use |
 | Alt+Page Up, Alt+Page Down | Previous, next workspace |
 | Alt+Shift+Page Up, Alt+Shift+Page Down | Take the window there |
 | Alt+Q or Alt+F4 | Close the window |
@@ -241,7 +257,8 @@ be reordered.
 
 ## What only the shell may do
 
-Drawing over everything, seeing the list of open windows and of workspaces, and
+Drawing over everything, seeing the list of open windows and of workspaces,
+taking pictures of the screens, reading the clipboard with no window and
 locking the session are offered only to Nodalix's own programs: the engine looks
 at which file each program that connects is running. Anything else is not told
 that those exist. To use another bar or launcher, start the engine with

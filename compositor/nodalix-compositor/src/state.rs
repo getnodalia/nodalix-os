@@ -39,7 +39,10 @@ use smithay::{
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         relative_pointer::RelativePointerManagerState,
-        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        selection::{
+            data_device::DataDeviceState, ext_data_control::DataControlState,
+            primary_selection::PrimarySelectionState,
+        },
         shell::{
             wlr_layer::WlrLayerShellState,
             xdg::{XdgShellState, decoration::XdgDecorationState},
@@ -55,7 +58,7 @@ use smithay::{
 use crate::{
     anim::Animations,
     binds::Modifier,
-    dock, draw,
+    capture, dock, draw,
     ghost::Ghost,
     keyboard,
     lock::Lock,
@@ -113,8 +116,10 @@ pub struct State {
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    pub data_control_state: DataControlState,
     pub xdg_activation_state: XdgActivationState,
     pub foreign_toplevel_state: ForeignToplevelListState,
+    pub capture: capture::Capture,
     pub toplevels: Toplevels,
 
     pub seat: Seat<State>,
@@ -196,10 +201,16 @@ impl State {
         FractionalScaleManagerState::new::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let data_control_state = DataControlState::new::<Self, _>(
+            &dh,
+            Some(&primary_selection_state),
+            trust::of_the_shell,
+        );
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let foreign_toplevel_state =
             ForeignToplevelListState::new_with_filter::<Self>(&dh, trust::of_the_shell);
 
+        let capture = capture::Capture::new(&dh);
         toplevels::announce_global(&dh);
         workspace_protocol::announce_global(&dh);
         power::announce_global(&dh);
@@ -260,8 +271,10 @@ impl State {
             seat_state,
             data_device_state,
             primary_selection_state,
+            data_control_state,
             xdg_activation_state,
             foreign_toplevel_state,
+            capture,
             toplevels: Toplevels::default(),
             seat,
             cursor: CursorImageStatus::default_named(),
@@ -340,6 +353,8 @@ pub struct ClientState {
     pub compositor_state: CompositorClientState,
     /// Whether it is one of the shell's programs.
     pub shell: OnceLock<bool>,
+    /// Whether it is the service that shares screens.
+    pub portal: OnceLock<bool>,
 }
 
 impl ClientData for ClientState {

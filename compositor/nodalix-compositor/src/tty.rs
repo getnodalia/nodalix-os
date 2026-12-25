@@ -8,11 +8,11 @@ use std::{path::PathBuf, time::Duration};
 use smithay::{
     backend::{
         allocator::{
-            Fourcc,
+            Format, Fourcc, Modifier as DrmModifier,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
             compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -20,16 +20,11 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{
-            ImportDma,
-            element::{Kind, memory::MemoryRenderBufferRenderElement},
-            gles::GlesRenderer,
-        },
+        renderer::{ImportDma, gles::GlesRenderer},
         session::{Event as SessionEvent, Session as _, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
     desktop::layer_map_for_output,
-    input::pointer::CursorImageStatus,
     output::{Mode, Output, PhysicalProperties, Scale},
     reexports::{
         calloop::{
@@ -98,6 +93,18 @@ impl Screen {
         }
         self.off = !on;
     }
+}
+
+/// Formats with the layouts each may have, as programs are told them.
+fn by_format(formats: impl IntoIterator<Item = Format>) -> Vec<(Fourcc, Vec<DrmModifier>)> {
+    let mut known: Vec<(Fourcc, Vec<DrmModifier>)> = Vec::new();
+    for format in formats {
+        match known.iter_mut().find(|(code, _)| *code == format.code) {
+            Some((_, layouts)) => layouts.push(format.modifier),
+            None => known.push((format.code, vec![format.modifier])),
+        }
+    }
+    known
 }
 
 pub struct Session {
@@ -213,6 +220,15 @@ pub fn init(
     );
     tracing::info!(card = %path.display(), "drawing on the real screens");
 
+    // Screens can be shared through pictures kept on the card.
+    let card = node
+        .node_with_type(NodeType::Render)
+        .and_then(Result::ok)
+        .map(|node| {
+            let formats = renderer.egl_context().dmabuf_render_formats().clone();
+            (node, by_format(formats))
+        });
+    state.capture.card = card;
     let formats = renderer.dmabuf_formats();
     state
         .dmabuf_state
@@ -641,6 +657,7 @@ impl State {
         };
         screen.pace.hold();
         tracing::trace!(screen = output.name(), queued, "drew");
+        self.serve_captures(renderer, &output, queued);
         if queued {
             self.lock_drawn();
             self.send_frames(&output);
@@ -658,43 +675,6 @@ impl State {
             tracing::warn!(%error, "could not wait for the next picture");
             screen.pace.release();
         }
-    }
-
-    fn pointer_elements(
-        &self,
-        renderer: &mut GlesRenderer,
-        cursors: &mut Cursors,
-        output: &Output,
-    ) -> Vec<Frame> {
-        let (Some(pointer), Some(area)) =
-            (self.seat.get_pointer(), self.space.output_geometry(output))
-        else {
-            return Vec::new();
-        };
-        let at = pointer.current_location();
-        if !area.to_f64().contains(at) {
-            return Vec::new();
-        }
-        let at = at - area.loc.to_f64();
-        let scale = output.current_scale().fractional_scale();
-        let CursorImageStatus::Named(icon) = &self.cursor else {
-            return self.program_cursor(renderer, at, scale);
-        };
-        let picture = cursors.picture(*icon, scale.ceil() as u32);
-        MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            (at - picture.hotspot).to_physical(scale),
-            &picture.buffer,
-            None,
-            None,
-            None,
-            Kind::Cursor,
-        )
-        .map_err(|error| tracing::warn!(%error, "could not draw the pointer"))
-        .ok()
-        .map(Frame::Picture)
-        .into_iter()
-        .collect()
     }
 
     fn frame_shown(&mut self, crtc: crtc::Handle) {

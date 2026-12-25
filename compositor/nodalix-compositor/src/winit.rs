@@ -127,11 +127,15 @@ impl State {
                 damage.render_output(renderer, &mut framebuffer, age, &elements, BACKGROUND)?;
             Ok::<_, Box<dyn std::error::Error>>(result.damage.cloned())
         })();
+        let changed = matches!(&region, Ok(Some(_)));
         let drawn = region.and_then(|region| {
             let whole = [Rectangle::from_size(backend.window_size())];
             backend.submit(Some(region.as_deref().unwrap_or(&whole)))?;
             Ok(())
         });
+        if drawn.is_ok() {
+            self.serve_captures(backend.renderer(), output, changed);
+        }
         self.backend = Some(Backend::Nested(backend));
         drawn?;
         self.lock_drawn();

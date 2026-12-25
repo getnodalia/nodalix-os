@@ -4,6 +4,7 @@
 
 mod anim;
 mod binds;
+mod capture;
 mod cursor;
 mod dock;
 mod draw;

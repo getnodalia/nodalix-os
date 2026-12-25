@@ -65,6 +65,9 @@ pub trait App: Sized + 'static {
     /// A surface has gone, and what was kept for it can go.
     fn forget(&mut self, _screen: Screen) {}
 
+    /// Says which screen a new surface was put on, by the screen's name.
+    fn placed(&mut self, _screen: Screen, _name: &str) {}
+
     /// Takes a key press, with what it writes, before egui sees it: for a password, which
     /// egui would keep copies of. `true` keeps it from egui.
     fn typed(&mut self, _key: Option<Key>, _text: &str) -> bool {
@@ -253,6 +256,9 @@ impl<A: App> Host<A> {
         );
         layer.set_anchor(self.surface.anchor);
         self.app.turn_to(screen);
+        if let Some(name) = output.and_then(|output| self.outputs.info(output)?.name) {
+            self.app.placed(screen, &name);
+        }
         let [width, height] = self
             .app
             .shape()

@@ -31,6 +31,7 @@ use smithay::{
 use crate::{
     State, anim,
     anim::{Animations, Look},
+    cursor::Cursors,
     dock, launcher,
     overview::Area,
     wallpaper,
@@ -414,6 +415,44 @@ impl State {
                 .user_data()
                 .insert_if_missing(|| RefCell::new(Appeared(self.animations.begin(motion::STATE))));
         }
+    }
+
+    /// The pointer, if it is on a screen.
+    pub fn pointer_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        cursors: &mut Cursors,
+        output: &Output,
+    ) -> Vec<Frame> {
+        let (Some(pointer), Some(area)) =
+            (self.seat.get_pointer(), self.space.output_geometry(output))
+        else {
+            return Vec::new();
+        };
+        let at = pointer.current_location();
+        if !area.to_f64().contains(at) {
+            return Vec::new();
+        }
+        let at = at - area.loc.to_f64();
+        let scale = output.current_scale().fractional_scale();
+        let CursorImageStatus::Named(icon) = &self.cursor else {
+            return self.program_cursor(renderer, at, scale);
+        };
+        let picture = cursors.picture(*icon, scale.ceil() as u32);
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            (at - picture.hotspot).to_physical(scale),
+            &picture.buffer,
+            None,
+            None,
+            None,
+            Kind::Cursor,
+        )
+        .map_err(|error| tracing::warn!(%error, "could not draw the pointer"))
+        .ok()
+        .map(Frame::Picture)
+        .into_iter()
+        .collect()
     }
 
     /// Everything on a screen but the pointer, from the front to the back.

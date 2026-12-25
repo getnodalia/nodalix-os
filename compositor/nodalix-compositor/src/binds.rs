@@ -40,6 +40,39 @@ pub enum Action {
     Lock,
     /// A key of sound, light or playback, by its word.
     Media(&'static str),
+    /// A picture of the screen.
+    Capture(Shot),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shot {
+    /// The person marks what to keep.
+    Marked,
+    Screens,
+    /// The window in use.
+    Window,
+}
+
+/// The screenshot keys, as on the desktop so far, and the ones known from macOS and Windows.
+fn shot(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Option<Shot> {
+    // With Alt held the keyboard layout calls the Print key by its older name.
+    if matches!(keysym, Keysym::Print | Keysym::Sys_Req) {
+        return Some(if mods.alt {
+            Shot::Window
+        } else if mods.shift {
+            Shot::Screens
+        } else {
+            Shot::Marked
+        });
+    }
+    if !modifier.held(mods) || !mods.shift || mods.ctrl {
+        return None;
+    }
+    match keysym {
+        Keysym::_3 => Some(Shot::Screens),
+        Keysym::_4 | Keysym::s | Keysym::S => Some(Shot::Marked),
+        _ => None,
+    }
 }
 
 /// The key that the shortcuts are built on. Inside a window of another desktop the host
@@ -102,6 +135,9 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
             forward: !mods.shift,
             held: Modifier::Alt,
         });
+    }
+    if let Some(shot) = shot(modifier, mods, keysym) {
+        return Some(Action::Capture(shot));
     }
     if !modifier.held(mods) || mods.ctrl {
         return None;
@@ -174,6 +210,28 @@ mod tests {
             action(Modifier::Super, &mods(true, false, true), Keysym::Tab),
             forward(false, Modifier::Super)
         );
+    }
+
+    #[test]
+    fn the_screenshot_keys() {
+        let taken = |logo, alt, shift, key| action(Modifier::Super, &mods(logo, alt, shift), key);
+        let shot = |shot| Some(Action::Capture(shot));
+        assert_eq!(
+            taken(false, false, false, Keysym::Print),
+            shot(Shot::Marked)
+        );
+        assert_eq!(
+            taken(false, false, true, Keysym::Print),
+            shot(Shot::Screens)
+        );
+        assert_eq!(
+            taken(false, true, false, Keysym::Sys_Req),
+            shot(Shot::Window)
+        );
+        assert_eq!(taken(true, false, true, Keysym::_3), shot(Shot::Screens));
+        assert_eq!(taken(true, false, true, Keysym::_4), shot(Shot::Marked));
+        assert_eq!(taken(true, false, true, Keysym::s), shot(Shot::Marked));
+        assert_eq!(taken(true, false, false, Keysym::s), None);
     }
 
     #[test]

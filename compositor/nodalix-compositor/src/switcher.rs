@@ -169,7 +169,7 @@ impl State {
     }
 
     /// Every window there is, on any workspace, those on top first.
-    fn all_windows(&self) -> Vec<Window> {
+    pub fn all_windows(&self) -> Vec<Window> {
         (0..self.workspaces.count())
             .flat_map(|index| self.windows_of(index).into_iter().rev())
             .map(|(window, _)| window)

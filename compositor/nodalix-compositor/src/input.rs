@@ -193,6 +193,7 @@ impl State {
                 | Action::NextWorkspace
                 | Action::Console(_)
                 | Action::Media(_)
+                | Action::Capture(_)
                 | Action::Lock
                 | Action::Quit => {}
                 // The window marked, not the one that was being written to.
@@ -228,6 +229,7 @@ impl State {
             }
             (Action::Quit, _) => self.loop_signal.stop(),
             (Action::Lock, _) => self.start_lock(),
+            (Action::Capture(shot), window) => self.capture_screen(shot, window),
             (Action::SwitchWindows { forward, held }, _) => self.switch_windows(forward, held),
             (Action::InSwitcher(press), _) => self.switcher_press(press),
             (Action::PreviousWorkspace, _) => {
