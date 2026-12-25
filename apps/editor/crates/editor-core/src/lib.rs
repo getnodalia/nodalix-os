@@ -8,9 +8,10 @@ pub mod layout;
 pub mod tabs;
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 /// Files bigger than this are not opened for editing: a text editor is not a hex editor, and the
@@ -77,10 +78,25 @@ pub fn load(path: &Path) -> Result<Loaded, LoadError> {
     if meta.len() > MAX_SIZE {
         return Err(LoadError::TooBig(meta.len()));
     }
-    let bytes = fs::read(path)?;
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(LoadError::Io(io::Error::other("not a regular file")));
+    }
+    let bytes = read_bounded(file, MAX_SIZE)?;
     let mut loaded = decode(&bytes)?;
     loaded.modified = meta.modified().ok();
     Ok(loaded)
+}
+
+// A file can grow after the metadata check, or report zero bytes on a virtual filesystem.
+fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>, LoadError> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(LoadError::TooBig(bytes.len() as u64));
+    }
+    Ok(bytes)
 }
 
 /// The text of `bytes`, if it is UTF-8 (with or without a byte-order mark).
@@ -139,48 +155,76 @@ pub fn changed_on_disk(path: &Path, read_at: Option<SystemTime>) -> bool {
 }
 
 /// Writes `bytes` to `path` through a temporary file in the same folder, then renames it over, so
-/// a crash or a full disk leaves the old file whole. The permissions of the old file are kept.
+/// a crash or a full disk leaves the old file whole. Read, write and execute permissions are kept, without privilege bits.
 /// Returns the modification time of what was written.
 pub fn save(path: &Path, bytes: &[u8]) -> io::Result<Option<SystemTime>> {
     // Through a link: write where it points, so the link stays a link.
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let (target, existing) = match fs::symlink_metadata(path) {
+        Ok(_) => {
+            // A dangling link, a loop or an inaccessible target is an error. Replacing
+            // the link itself would silently disconnect it from the intended document.
+            let real = fs::canonicalize(path)?;
+            let meta = fs::metadata(&real)?;
+            if !meta.is_file() {
+                return Err(io::Error::other("not a regular file"));
+            }
+            (real, Some(meta.permissions().mode() & 0o777))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (path.to_path_buf(), None),
+        Err(e) => return Err(e),
+    };
     let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let name = target
-        .file_name()
-        .ok_or_else(|| io::Error::other("no file name"))?;
-    let temp = dir.join(format!(
-        ".{}.nodalix-editor-{}.tmp",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    // A file that is there keeps its permissions. The temporary file is created with them (never
-    // wider, so a private file is not readable by others for a moment) and given them exactly
-    // afterwards, since the umask may have taken some away. A new file gets what the umask says.
-    let existing = fs::metadata(&target)
-        .ok()
-        .map(|m| m.permissions().mode() & 0o7777);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    if let Some(mode) = existing {
+        options.mode(mode);
+    }
+    let (temp, mut file) = temporary(dir, &options, &NEXT_SAVE, &target)?;
     let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        if let Some(mode) = existing {
-            options.mode(mode & 0o777);
-        }
-        let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
         if let Some(mode) = existing {
-            fs::set_permissions(&temp, fs::Permissions::from_mode(mode))?;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
         }
-        fs::rename(&temp, &target)
+        file.sync_all()?;
+        let modified = file.metadata().and_then(|m| m.modified()).ok();
+        fs::rename(&temp, &target)?;
+        Ok(modified)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    result?;
-    Ok(fs::metadata(&target).and_then(|m| m.modified()).ok())
+    result
+}
+
+static NEXT_SAVE: AtomicU64 = AtomicU64::new(0);
+
+// Only return a path after exclusive creation. A collision never gives us
+// ownership of the other writer's file, even for cleanup.
+fn temporary(
+    dir: &Path,
+    options: &fs::OpenOptions,
+    counter: &AtomicU64,
+    target: &Path,
+) -> io::Result<(std::path::PathBuf, fs::File)> {
+    for _ in 0..64 {
+        let id = counter.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".nodalix-editor-{}-{id}.tmp", std::process::id()));
+        if temp.file_name() == target.file_name() {
+            continue;
+        }
+        match options.open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free temporary file",
+    ))
 }
 
 #[cfg(test)]
@@ -306,5 +350,51 @@ mod tests {
         assert!(matches!(load(&dir), Err(LoadError::Io(_))));
         assert!(matches!(load(&dir.join("nope")), Err(LoadError::Io(_))));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn growth_is_bounded_even_when_the_initial_length_is_wrong() {
+        assert_eq!(read_bounded(&b"abc"[..], 3).unwrap(), b"abc");
+        let mut reader = &b"abcdefghij"[..];
+        assert!(matches!(
+            read_bounded(&mut reader, 3),
+            Err(LoadError::TooBig(4))
+        ));
+        assert_eq!(reader, b"efghij");
+    }
+
+    #[test]
+    fn collisions_leave_the_other_writer_alone() {
+        let dir = temp("collision");
+        let name = |id| dir.join(format!(".nodalix-editor-{}-{id}.tmp", std::process::id()));
+        fs::write(name(0), b"other writer").unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let (chosen, _) = temporary(&dir, &options, &AtomicU64::new(0), &name(1)).unwrap();
+        assert_eq!(chosen, name(2));
+        assert_eq!(fs::read(name(0)).unwrap(), b"other writer");
+        assert!(!name(1).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn broken_links_are_never_replaced() {
+        let dir = temp("dangling");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        assert!(save(&link, b"text").is_err());
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("missing"));
+        assert!(!dir.join("missing").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_file_name_does_not_make_the_temporary_name_too_long() {
+        let dir = temp("long");
+        let file = dir.join("a".repeat(248));
+        save(&file, b"one").unwrap();
+        save(&file, b"two").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"two");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

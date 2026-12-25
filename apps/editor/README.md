@@ -18,8 +18,9 @@ The text editor of Nodalix OS (`os.nodalix.Editor`, "Editor de texto"), in Rust 
   Ctrl+G goes to the next, case sensitive on request, replace one or all. Ctrl+L goes to a line.
 - **Command palette** (Ctrl+Shift+P) with everything the editor does.
 - **Saving cannot damage a file.** The text is written to a temporary file in the same folder, then
-  renamed over the original, so a crash or a full disk leaves the old file whole. Permissions are
-  kept and a symbolic link stays a link. The line endings (LF or CRLF) and the byte-order mark the
+  renamed over the original, so a crash or a full disk leaves the old file whole. Read, write and execute permissions
+  are kept. A symbolic link stays a link, and saving through a broken link fails.
+  Concurrent saves use separate temporary files. The line endings (LF or CRLF) and the byte-order mark the
   file had are written back as they were.
 - **It does not overwrite another program's work.** If the file changed on disk since it was read,
   saving asks: cancel, save under another name, or overwrite.
