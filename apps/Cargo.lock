@@ -1007,7 +1007,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1026,7 +1026,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1060,7 +1060,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1079,7 +1079,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1098,7 +1098,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -1123,7 +1123,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1136,7 +1136,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "egui",
  "kittest",
@@ -1148,7 +1148,7 @@ dependencies = [
 [[package]]
 name = "egui_system_font_provider"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "epaint",
  "fontique",
@@ -1168,7 +1168,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
 ]
@@ -1217,7 +1217,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1243,7 +1243,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 
 [[package]]
 name = "equivalent"
@@ -1339,16 +1339,6 @@ name = "fearless_simd"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
-
-[[package]]
-name = "field-offset"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
-dependencies = [
- "memoffset",
- "rustc_version",
-]
 
 [[package]]
 name = "filtra"
@@ -1599,62 +1589,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gdk4"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e77c579bac9eff8b84c0625d5f533da6d69988c063062fe92c2e955ede8f28eb"
-dependencies = [
- "cairo-rs",
- "gdk-pixbuf",
- "gdk4-sys",
- "gio",
- "glib",
- "libc",
- "pango",
-]
-
-[[package]]
-name = "gdk4-sys"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eff6238a30c1f198fb3c8d3d445fa7faf211d11d9075af0772e6e0ca32ae001"
-dependencies = [
- "cairo-sys-rs",
- "gdk-pixbuf-sys",
- "gio-sys",
- "glib-sys",
- "gobject-sys",
- "libc",
- "pango-sys",
- "pkg-config",
- "system-deps 9.0.1",
-]
-
-[[package]]
-name = "gdk4-wayland"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99cc5266dc4e8745a4c4683b26a0c54977a452809d572c940e39c6844663c0ec"
-dependencies = [
- "gdk4",
- "gdk4-wayland-sys",
- "gio",
- "glib",
- "libc",
-]
-
-[[package]]
-name = "gdk4-wayland-sys"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb55bc5225519d34fdf1412db3755af88d1388a1c2a053d92e6751db13d96e68"
-dependencies = [
- "glib-sys",
- "libc",
- "system-deps 9.0.1",
-]
-
-[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1878,58 +1812,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "graphene-rs"
-version = "0.22.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb856b9c558971c3f13ab692358926da710b046932a4e087aedcc35b040d7dff"
-dependencies = [
- "glib",
- "graphene-sys",
-]
-
-[[package]]
-name = "graphene-sys"
-version = "0.22.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97842c7543828f98aa5583aa54fcda28aa84fa2b0f8c556142177f7bbb638057"
-dependencies = [
- "glib-sys",
- "libc",
- "system-deps 9.0.1",
-]
-
-[[package]]
-name = "gsk4"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eee23d7425c5281ec5a2f40f7b69384aac66c15861d990d248e9d9c9368be464"
-dependencies = [
- "cairo-rs",
- "gdk4",
- "glib",
- "graphene-rs",
- "gsk4-sys",
- "libc",
- "pango",
-]
-
-[[package]]
-name = "gsk4-sys"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27900c92e47df410bbe43b51818104051e3409da43fb88547a41c0bafddfd39c"
-dependencies = [
- "cairo-sys-rs",
- "gdk4-sys",
- "glib-sys",
- "gobject-sys",
- "graphene-sys",
- "libc",
- "pango-sys",
- "system-deps 9.0.1",
-]
-
-[[package]]
 name = "gstreamer"
 version = "0.25.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2049,58 +1931,6 @@ dependencies = [
  "gstreamer-base-sys",
  "gstreamer-sys",
  "libc",
- "system-deps 9.0.1",
-]
-
-[[package]]
-name = "gtk4"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0f8226c94dd0b65ba2e8fcd8ff402d380e890f6e5a6488e652a0158e827b9bf"
-dependencies = [
- "cairo-rs",
- "field-offset",
- "futures-channel",
- "gdk-pixbuf",
- "gdk4",
- "gio",
- "glib",
- "graphene-rs",
- "gsk4",
- "gtk4-macros",
- "gtk4-sys",
- "libc",
- "pango",
-]
-
-[[package]]
-name = "gtk4-macros"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb906c98f0b4cc9002594e337e83f40492aa6dca22c97242f13be5b046c5f338"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "gtk4-sys"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd14af0137f269bdecee73404157d2a852f9651af7d68bd1023d3b8b914a14c3"
-dependencies = [
- "cairo-sys-rs",
- "gdk-pixbuf-sys",
- "gdk4-sys",
- "gio-sys",
- "glib-sys",
- "gobject-sys",
- "graphene-sys",
- "gsk4-sys",
- "libc",
- "pango-sys",
  "system-deps 9.0.1",
 ]
 
@@ -2667,15 +2497,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nodalia-gtk"
-version = "0.1.0-alpha.1"
-source = "git+https://github.com/getnodalia/nodalia-design?rev=376ca8c42c1269e109f9f84665a9ac81d90068a1#376ca8c42c1269e109f9f84665a9ac81d90068a1"
-dependencies = [
- "gtk4",
- "pango",
-]
-
-[[package]]
 name = "nodalia-theme"
 version = "0.1.0-alpha.1"
 source = "git+https://github.com/getnodalia/nodalia-design?rev=c5d6fa758d99dd209a10d31271021f1053bb43d5#c5d6fa758d99dd209a10d31271021f1053bb43d5"
@@ -2688,9 +2509,19 @@ name = "nodalix-archivador"
 version = "0.7.0"
 dependencies = [
  "archivador-core",
- "gdk4-wayland",
- "nodalia-gtk",
- "nodalix-ui",
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "gdk-pixbuf",
+ "gio",
+ "glib",
+ "libc",
+ "nodalia-theme",
+ "nodalix-base",
+ "nodalix-nui",
+ "serde",
+ "serde_json",
+ "winit",
 ]
 
 [[package]]
@@ -2899,15 +2730,6 @@ dependencies = [
  "nodalix-base",
  "nodalix-nui",
  "terminal-core",
-]
-
-[[package]]
-name = "nodalix-ui"
-version = "0.7.0"
-dependencies = [
- "nodalia-gtk",
- "nodalix-base",
- "pangocairo",
 ]
 
 [[package]]
@@ -5373,7 +5195,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "android-activity",

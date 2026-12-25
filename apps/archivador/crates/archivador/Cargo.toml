@@ -1,9 +1,9 @@
 [package]
 name = "nodalix-archivador"
-description = "Archivador, the Nodalix file manager, built with the Nodalia Design Language."
+description = "Archivador, the Nodalix file manager, on Nodalia UI."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.95"
 license.workspace = true
 
 [[bin]]
@@ -12,6 +12,18 @@ path = "src/main.rs"
 
 [dependencies]
 archivador-core.workspace = true
-gdk4-wayland.workspace = true
-nodalia-gtk.workspace = true
-nodalix-ui.workspace = true
+eframe.workspace = true
+egui.workspace = true
+gdk-pixbuf.workspace = true
+gio.workspace = true
+glib = { workspace = true, features = ["v2_76"] }
+libc = "0.2"
+nodalia-theme.workspace = true
+nodalix-base.workspace = true
+nodalix-nui.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true

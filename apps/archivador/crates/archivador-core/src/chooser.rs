@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::names::{self, NameError};
 
 /// One way of saying which files a filter lets through.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rule {
     /// A shell pattern on the name: `*.png`, `*.[jJ][pP][gG]`.
     Glob(String),
@@ -19,7 +19,7 @@ pub enum Rule {
 }
 
 /// A named set of rules: a file that any of them lets through is shown.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Filter {
     pub name: String,
     pub rules: Vec<Rule>,

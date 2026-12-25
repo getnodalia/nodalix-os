@@ -2,9 +2,8 @@
 
 Apps written for Nodalix OS in Rust with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design), so that every core app
-looks and behaves the same. They are moving from GTK 4 (`nodalia-gtk`, no libadwaita) to
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite. All of
-them are on it except Archivador, and the new Store was written on it.
+looks and behaves the same. All of them are built with
+[Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite.
 
 | App | Directory | Replaces |
 | --- | --- | --- |
@@ -23,17 +22,16 @@ them are on it except Archivador, and the new Store was written on it.
 | Maps | `mapas/` | GNOME Maps |
 | Store | `tienda/` | the Bazaar-based Store |
 
-`crates/nodalix-ui` is what Archivador, the GTK app, uses and `crates/nodalix-nui` what the Nodalia
-UI apps share (window, theme, dialogs, portals, printing); `crates/nodalix-base` is the part both
-use, with no interface in it (settings, translations, dates). `crates/nodalix-pim` (calendars and tasks in Evolution
+`crates/nodalix-nui` is what the apps share (window, theme, dialogs, portals, printing);
+`crates/nodalix-base` is the part with no interface in it (settings, translations, dates). `crates/nodalix-pim` (calendars and tasks in Evolution
 Data Server) and `crates/nodalix-online` (online services) are shared by the apps that need them. One Cargo workspace (this directory) holds them all, so
-there is one lock file and one revision of each Nodalia library: `nodalia-gtk`, `nodalia-theme` and
+there is one lock file and one revision of each Nodalia library: `nodalia-theme` and
 Nodalia UI are pinned to exact commits in `Cargo.toml`, and bumping one moves every app that uses
 it together.
 
 ```sh
 cd apps
-cargo test --workspace            # needs GTK 4.20 or newer, and Rust 1.95
+cargo test --workspace            # needs Rust 1.95 or newer
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p nodalix-monitor
 cargo run -p nodalix-settings
@@ -51,9 +49,9 @@ cargo run -p nodalix-maps        # needs libsoup 3
 cargo run -p nodalix-store-app   # needs NXPM on the session bus
 ```
 
-Nodalix uses the system font (Adwaita Sans) and ships no other. `crates/nodalix-ui/src/base.css`
-points NDL's font variables at it and converts NDL's px sizes to pt, which GTK scales with the
-system's text size. Every colour comes from an NDL token; apps never name one.
+Nodalix uses the system font (Adwaita Sans) and ships no other: `crates/nodalix-nui/src/theme.rs`
+loads it, and follows the system's text size. Every colour comes from an NDL token; apps never name
+one.
 
 Strings are English in the source with a Spanish table in each app's `i18n.rs`; a test fails for a
 string without a translation.

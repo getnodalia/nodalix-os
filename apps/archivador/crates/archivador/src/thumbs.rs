@@ -1,22 +1,29 @@
-//! Thumbnails, made off the main thread and remembered while the app runs: images are decoded
-//! here, everything else (videos, PDFs…) comes from the system's thumbnailers.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Thumbnails, made on worker threads and remembered while the app runs: images are decoded here,
+//! everything else (videos, PDFs…) comes from the system's thumbnailers.
+//!
+//! A file asks for its thumbnail every frame it is on screen. What nobody asked for in the last
+//! frames is not made at all, so a fast scroll leaves nothing behind.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
 use archivador_core::entry::Entry;
-use ndl::gtk::gdk_pixbuf::Pixbuf;
-use ndl::gtk::{gdk, gio, glib};
-use nodalia_gtk as ndl;
+use egui::{Context, TextureHandle, TextureOptions};
 
+use crate::pictures::{self, Picture};
 use crate::thumbnailers;
 
 /// Past this size a file is not worth decoding just to draw a thumbnail.
 const LARGEST: u64 = 40_000_000;
 /// How many thumbnails are kept; the oldest go first.
 const KEPT: usize = 400;
+/// How many are made at once: enough to use the machine, few enough that it stays quick.
+const WORKERS: usize = 4;
+/// A thumbnail nobody asked for in this many frames is not made.
+const STALE: u64 = 3;
 
 const EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "tif", "tiff",
@@ -24,16 +31,12 @@ const EXTENSIONS: &[&str] = &[
 
 type Key = (PathBuf, u64, i32);
 
-thread_local! {
-    static CACHE: RefCell<(Vec<Key>, HashMap<Key, gdk::Texture>)> = RefCell::default();
-}
-
 fn decodable(entry: &Entry) -> bool {
     entry.size <= LARGEST && EXTENSIONS.contains(&entry.extension().as_str())
 }
 
-fn content_type(entry: &Entry) -> String {
-    gio::content_type_guess(Some(&entry.name), None::<&[u8]>)
+pub fn content_type(name: &str) -> String {
+    gio::content_type_guess(Some(name), None::<&[u8]>)
         .0
         .to_string()
 }
@@ -42,7 +45,7 @@ fn content_type(entry: &Entry) -> String {
 pub fn wanted(entry: &Entry) -> bool {
     !entry.is_dir
         && entry.size > 0
-        && (decodable(entry) || thumbnailers::handles(&content_type(entry)))
+        && (decodable(entry) || thumbnailers::handles(&content_type(&entry.name)))
 }
 
 fn key(entry: &Entry, size: i32) -> Key {
@@ -53,51 +56,147 @@ fn key(entry: &Entry, size: i32) -> Key {
     (entry.path.clone(), modified, size)
 }
 
-/// The thumbnail if it is already made.
-pub fn cached(entry: &Entry, size: i32) -> Option<gdk::Texture> {
-    CACHE.with(|c| c.borrow().1.get(&key(entry, size)).cloned())
+struct Request {
+    key: Key,
+    decode: bool,
 }
 
-/// Makes the thumbnail, `size` pixels at most on a side, and hands it to `ready`. Nothing is
-/// called back when the file cannot be decoded.
-pub fn load(entry: &Entry, size: i32, ready: impl FnOnce(gdk::Texture) + 'static) {
-    if let Some(texture) = cached(entry, size) {
-        ready(texture);
-        return;
+#[derive(Default)]
+struct Queue {
+    /// The last asked for on top: after a scroll, what is on screen comes first.
+    waiting: Vec<Request>,
+    /// The frame each waiting file was last asked for in.
+    asked: HashMap<Key, u64>,
+    frame: u64,
+    closed: bool,
+}
+
+type Shared = Arc<(Mutex<Queue>, Condvar)>;
+
+pub struct Thumbs {
+    queue: Shared,
+    done: mpsc::Receiver<(Key, Option<Picture>)>,
+    ready: HashMap<Key, TextureHandle>,
+    order: VecDeque<Key>,
+    /// Files no thumbnail could be made of, so they are not tried at every frame.
+    failed: HashSet<Key>,
+}
+
+impl Thumbs {
+    pub fn new(ctx: &Context) -> Self {
+        let queue: Shared = Arc::default();
+        let (send, done) = mpsc::channel();
+        for _ in 0..WORKERS {
+            let (queue, send, ctx) = (queue.clone(), send.clone(), ctx.clone());
+            std::thread::spawn(move || work(&queue, &send, &ctx));
+        }
+        Self {
+            queue,
+            done,
+            ready: HashMap::new(),
+            order: VecDeque::new(),
+            failed: HashSet::new(),
+        }
     }
-    let key = key(entry, size);
-    let path = entry.path.clone();
-    let decode = decodable(entry);
-    let content_type = content_type(entry);
-    let mtime = key.1;
-    glib::spawn_future_local(async move {
-        // The decoder runs on a worker; only bytes cross back, since pixbufs stay where they
-        // were made.
-        let png = gio::spawn_blocking(move || {
-            if !decode {
-                return thumbnailers::thumbnail(&path, &content_type, mtime, size);
+
+    /// Call once a frame, before anything asks: takes what the workers finished.
+    pub fn receive(&mut self, ctx: &Context) {
+        if let Ok(mut queue) = self.queue.0.lock() {
+            queue.frame = ctx.cumulative_frame_nr();
+        }
+        while let Ok((key, picture)) = self.done.try_recv() {
+            let Some(picture) = picture else {
+                self.failed.insert(key);
+                continue;
+            };
+            let name = format!("thumb:{}:{}", key.0.display(), key.2);
+            let texture = ctx.load_texture(name, picture.color_image(), TextureOptions::LINEAR);
+            if self.ready.insert(key.clone(), texture).is_none() {
+                self.order.push_back(key);
             }
-            let pixbuf = Pixbuf::from_file_at_scale(&path, size, size, true).ok()?;
-            let pixbuf = pixbuf.apply_embedded_orientation().unwrap_or(pixbuf);
-            pixbuf.save_to_bufferv("png", &[]).ok()
-        })
-        .await
-        .ok()
-        .flatten();
-        let Some(png) = png else { return };
-        let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)) else {
-            return;
+            if self.order.len() > KEPT {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.ready.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    /// The thumbnail of `entry`, `size` pixels at most on a side, if it is made. Otherwise it is
+    /// asked for, and the window is redrawn when it arrives.
+    pub fn get(&mut self, entry: &Entry, size: i32) -> Option<&TextureHandle> {
+        if !wanted(entry) {
+            return None;
+        }
+        let key = key(entry, size);
+        if self.ready.contains_key(&key) {
+            return self.ready.get(&key);
+        }
+        if self.failed.contains(&key) {
+            return None;
+        }
+        let Ok(mut queue) = self.queue.0.lock() else {
+            return None;
         };
-        CACHE.with(|c| {
-            let (order, map) = &mut *c.borrow_mut();
-            if map.insert(key.clone(), texture.clone()).is_none() {
-                order.push(key);
+        let frame = queue.frame;
+        if queue.asked.insert(key.clone(), frame).is_none() {
+            queue.waiting.push(Request {
+                key,
+                decode: decodable(entry),
+            });
+            self.queue.1.notify_one();
+        }
+        None
+    }
+}
+
+impl Drop for Thumbs {
+    fn drop(&mut self) {
+        if let Ok(mut queue) = self.queue.0.lock() {
+            queue.closed = true;
+        }
+        self.queue.1.notify_all();
+    }
+}
+
+fn next(queue: &Shared) -> Option<Request> {
+    let (lock, woken) = &**queue;
+    let mut state = lock.lock().ok()?;
+    loop {
+        if state.closed {
+            return None;
+        }
+        while let Some(request) = state.waiting.pop() {
+            let fresh = state
+                .asked
+                .get(&request.key)
+                .is_some_and(|&at| state.frame <= at + STALE);
+            if fresh {
+                return Some(request);
             }
-            if order.len() > KEPT {
-                let oldest = order.remove(0);
-                map.remove(&oldest);
-            }
-        });
-        ready(texture);
-    });
+            state.asked.remove(&request.key);
+        }
+        state = woken.wait(state).ok()?;
+    }
+}
+
+fn work(queue: &Shared, send: &mpsc::Sender<(Key, Option<Picture>)>, ctx: &Context) {
+    while let Some(Request { key, decode }) = next(queue) {
+        let (path, mtime, size) = (&key.0, key.1, key.2);
+        let picture = if decode {
+            pictures::load(path, size)
+        } else {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let content_type = content_type(&name.unwrap_or_default());
+            thumbnailers::thumbnail(path, &content_type, mtime, size)
+        };
+        if send.send((key.clone(), picture)).is_err() {
+            return;
+        }
+        // Only now, so that the file is not queued again while it is on its way.
+        if let Ok(mut state) = queue.0.lock() {
+            state.asked.remove(&key);
+        }
+        ctx.request_repaint();
+    }
 }
