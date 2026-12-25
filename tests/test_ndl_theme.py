@@ -47,8 +47,8 @@ class NdlThemeTests(unittest.TestCase):
 
     def test_overrides_keep_the_system_font_and_use_only_gtk_properties(self):
         css = re.sub(r'/\*.*?\*/', '', (NDL / 'nodalix-overrides.css').read_text(), flags=re.S)
-        self.assertIn('--ndl-font-family-ui: "Adwaita Sans"', css)
-        self.assertIn('--ndl-font-family-display: "Adwaita Sans"', css)
+        self.assertIn('--ndl-font-family-ui: "Nodalia Arco", "Adwaita Sans"', css)
+        self.assertIn('--ndl-font-family-display: "Nodalia Arco", "Adwaita Sans"', css)
         self.assertNotIn('Inter', css)
         # GTK CSS has no `overflow`: it is a widget property set in the blueprint.
         self.assertNotRegex(css, r'(?m)^\s*overflow\s*:')

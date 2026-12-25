@@ -77,6 +77,14 @@
       "restart": "none"
     },
     {
+      "id": "fonts",
+      "name": "Nodalia Arco",
+      "package": "nodalix-fonts",
+      "version": "1.2.0",
+      "required": true,
+      "restart": "none"
+    },
+    {
       "id": "wallpapers",
       "name": "Nodalix wallpaper collection",
       "package": "nodalix-wallpapers",

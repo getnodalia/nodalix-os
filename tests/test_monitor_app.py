@@ -54,8 +54,8 @@ class MonitorAppTests(unittest.TestCase):
 
     def test_the_shared_stylesheet_uses_the_system_font(self):
         css = (APPS / "crates/nodalix-ui/src/base.css").read_text()
-        self.assertIn('--ndl-font-family-ui: "Adwaita Sans"', css)
-        self.assertIn('--ndl-font-family-display: "Adwaita Sans"', css)
+        self.assertIn('--ndl-font-family-ui: "Nodalia Arco", "Adwaita Sans"', css)
+        self.assertIn('--ndl-font-family-display: "Nodalia Arco", "Adwaita Sans"', css)
 
     def test_desktop_entry(self):
         entry = configparser.ConfigParser(interpolation=None)

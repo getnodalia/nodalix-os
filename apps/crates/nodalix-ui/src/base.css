@@ -1,11 +1,11 @@
 /* Nodalix OS on top of NDL. Loaded after NDL's sheets, before an app's own.
  *
- * Typography: Nodalix uses the system font (Adwaita Sans) and ships neither Inter nor Sora, so
- * NDL's font variables point at it. GTK does not scale px sizes with the system's text size,
+ * Typography: Nodalia Arco, the system font (`nodalix-fonts`), with Adwaita Sans behind it, so
+ * NDL's font variables point at both. GTK does not scale px sizes with the system's text size,
  * only pt and em, so NDL's px sizes become pt at the same look (1 px = 0.75 pt at 96 dpi). */
 :root {
-  --ndl-font-family-ui: "Adwaita Sans", Cantarell, sans-serif;
-  --ndl-font-family-display: "Adwaita Sans", Cantarell, sans-serif;
+  --ndl-font-family-ui: "Nodalia Arco", "Adwaita Sans", Cantarell, sans-serif;
+  --ndl-font-family-display: "Nodalia Arco", "Adwaita Sans", Cantarell, sans-serif;
   --ndl-font-size-caption: 9pt;
   --ndl-font-size-small: 10pt;
   --ndl-font-size-body: 10.5pt;
