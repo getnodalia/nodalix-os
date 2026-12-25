@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# The polkit agent waits on its window without holding up the bus.
+async-io = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Nodalia UI keeps egui's crate names; the patch in the workspace hands these Nodalia's.
 egui = "0.37"

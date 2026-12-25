@@ -1462,6 +1462,7 @@ dependencies = [
 name = "nodalix-shell"
 version = "0.8.0"
 dependencies = [
+ "async-io",
  "chrono",
  "egui",
  "egui_glow",

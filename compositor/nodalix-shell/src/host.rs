@@ -6,6 +6,7 @@ use std::{
     error::Error,
     time::{Duration, Instant},
 };
+use zeroize::Zeroize;
 
 use egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect,
@@ -53,6 +54,12 @@ use crate::{
 pub trait App: Sized + 'static {
     /// Whether it stays on long enough to have to change with the desktop's light or dark.
     const LASTS: bool = false;
+
+    /// Takes a key press, with what it writes, before egui sees it: for a password, which
+    /// egui would keep copies of. `true` keeps it from egui.
+    fn typed(&mut self, _key: Option<Key>, _text: &str) -> bool {
+        false
+    }
 
     /// Draws one frame. `false` closes the program.
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool;
@@ -169,7 +176,18 @@ impl<A: App> Host<A> {
     }
 
     fn pressed(&mut self, event: KeyEvent) {
-        if let Some(key) = key(event.keysym) {
+        let pressed = key(event.keysym);
+        let mut written = text(event.utf8, self.modifiers);
+        if self
+            .app
+            .typed(pressed, written.as_deref().unwrap_or_default())
+        {
+            // Not left lying about once whoever wanted it has it.
+            written.zeroize();
+            self.dirty = true;
+            return;
+        }
+        if let Some(key) = pressed {
             self.events.push(Event::Key {
                 key,
                 physical_key: None,
@@ -178,7 +196,7 @@ impl<A: App> Host<A> {
                 modifiers: self.modifiers,
             });
         }
-        if let Some(text) = text(event.utf8, self.modifiers) {
+        if let Some(text) = written {
             self.events.push(Event::Text(text));
         }
         self.dirty = true;

@@ -47,11 +47,12 @@ const USAGE: &str = "nodalix-compositor [--nested | --session] [--spawn PROGRAM]
   Dragging with the key held moves a window, with the right button it resizes it.";
 
 /// The parts of the shell that are always there.
-const SHELL: [&str; 4] = [
+const SHELL: [&str; 5] = [
     "nodalix-idle",
     "nodalix-panel",
     "nodalix-dock",
     "nodalix-notifications",
+    "nodalix-polkit",
 ];
 
 /// A part of the shell, if it was built next to the engine.
