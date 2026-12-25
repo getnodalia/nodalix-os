@@ -80,7 +80,7 @@
       "id": "fonts",
       "name": "Nodalia Arco",
       "package": "nodalix-fonts",
-      "version": "1.2.10",
+      "version": "1.2.20",
       "required": true,
       "restart": "none"
     },
