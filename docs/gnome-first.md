@@ -43,7 +43,7 @@ El tema predeterminado `Nodalix-Icons` se construye desde el repositorio
 `nodalix-icon-theme`: incluye solo iconos de aplicaciones de Colloid y Nodalix,
 y hereda de Adwaita los símbolos de GNOME Shell, Wi-Fi, Bluetooth, controles
 y paneles de Ajustes. La herencia no copia ni congela los iconos de Adwaita.
-El cursor propio de Nodalix se empaqueta aparte como `nodalix-cursor-theme` y se elige
+El cursor Capitaine se empaqueta aparte como `nodalix-cursor-theme` y se elige
 con `cursor-theme=Nodalix`. Ambos paquetes usan el mismo commit del repositorio.
 `Nodalix-Adwaita-Symbols` y `nodalix-shell-symbols` quedan disponibles como
 compatibilidad para instalaciones antiguas; el tema nuevo no hereda Colloid
