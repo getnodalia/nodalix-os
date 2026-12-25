@@ -207,6 +207,7 @@ const ES: &[(&str, &str)] = &[
     ("Lock screen picture", "Imagen de la pantalla de bloqueo"),
     ("Same as desktop", "Como el escritorio"),
     ("Icons", "Iconos"),
+    ("App icons", "Iconos de las apps"),
     ("Cursor", "Cursor"),
     ("Desktop", "Escritorio"),
     ("Text", "Texto"),

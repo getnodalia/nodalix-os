@@ -43,7 +43,8 @@ if packaged_theme.is_file() or user_theme.is_file():
     if current == NAME:
         subprocess.run(['gsettings', 'set', 'org.gnome.desktop.interface', 'icon-theme', 'Nodalix-Icons'], check=True)
         raise SystemExit(0)
-    if current == 'Nodalix-Icons':
+    # Its other drawings of the system's apps (Nodalix-Icons-Flat) inherit all the rest.
+    if current == 'Nodalix-Icons' or current.startswith('Nodalix-Icons-'):
         raise SystemExit(0)
 theme = Path(os.environ.get('XDG_DATA_HOME', str(Path.home()/'.local/share'))) / 'icons' / NAME
 index = theme/'index.theme'
