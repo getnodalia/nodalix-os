@@ -114,8 +114,8 @@ dims the desktop and asks for your password. The password is checked by polkit's
 own helper, which is the only thing that can grant anything; it never passes
 through the part that waits for requests, and the keys are taken before the
 toolkit that draws the window can keep copies of them. A wrong password can be
-tried three times. Any program may still draw a window that looks like it, which
-has to be closed off before this becomes a session, along with the window list.
+tried three times. Only the shell can draw over
+everything, so no other program can put up a window that passes for it.
 
 ## The clock's menu
 
@@ -225,8 +225,14 @@ suspend, the keys of the keyboard's light, animated wallpapers, blur behind
 menus, the global menu, the events of the calendar, and turning the screen off
 when unused. The dock is on one screen only, does not shrink when it has
 many applications, and cannot be reordered.
-Any program inside can read the list of open windows; that has to be limited to
-the shell before this becomes a session.
+
+## What only the shell may do
+
+Drawing over everything, seeing the list of open windows and of workspaces, and
+locking the session are offered only to Nodalix's own programs: the engine looks
+at which file each program that connects is running. Anything else is not told
+that those exist. To use another bar or launcher, start the engine with
+`NODALIX_OPEN_SHELL=1`, which lets every program in.
 
 ## Check it
 

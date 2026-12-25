@@ -2,7 +2,12 @@
 //! Everything the engine keeps: the Wayland protocols it speaks and the windows it holds.
 
 use std::{
-    cell::RefCell, collections::HashSet, ffi::OsString, process::Command, sync::Arc, time::Instant,
+    cell::RefCell,
+    collections::HashSet,
+    ffi::OsString,
+    process::Command,
+    sync::{Arc, OnceLock},
+    time::Instant,
 };
 
 use smithay::{
@@ -57,6 +62,7 @@ use crate::{
     overview::Overview,
     toplevels,
     toplevels::Toplevels,
+    trust,
     tty::Session,
     wallpaper,
     wallpaper::Wallpaper,
@@ -167,15 +173,19 @@ impl State {
         display: Display<State>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let dh = display.handle();
-        // Any program may ask to lock; only one at a time holds it.
-        let lock = Lock::new(SessionLockManagerState::new::<Self, _>(&dh, |_| true));
+        // Only the shell's lock: another could keep everyone out, or only seem to lock.
+        let lock = Lock::new(SessionLockManagerState::new::<Self, _>(
+            &dh,
+            trust::of_the_shell,
+        ));
         IdleInhibitManagerState::new::<Self>(&dh);
         let dh_kept = dh.clone();
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         XdgDecorationState::new::<Self>(&dh);
-        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let layer_shell_state =
+            WlrLayerShellState::new_with_filter::<Self, _>(&dh, trust::of_the_shell);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         OutputManagerState::new_with_xdg_output::<Self>(&dh);
         ViewporterState::new::<Self>(&dh);
@@ -186,7 +196,8 @@ impl State {
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
-        let foreign_toplevel_state = ForeignToplevelListState::new::<Self>(&dh);
+        let foreign_toplevel_state =
+            ForeignToplevelListState::new_with_filter::<Self>(&dh, trust::of_the_shell);
 
         toplevels::announce_global(&dh);
         workspace_protocol::announce_global(&dh);
@@ -210,11 +221,10 @@ impl State {
         let socket_name = socket.socket_name().to_os_string();
         let handle = event_loop.handle();
         handle.insert_source(socket, |stream, (), state: &mut State| {
-            if let Err(error) = state
-                .display_handle
-                .insert_client(stream, Arc::new(ClientState::default()))
-            {
-                tracing::warn!(%error, "a program could not connect");
+            let data = Arc::new(ClientState::default());
+            match state.display_handle.insert_client(stream, data) {
+                Ok(client) => trust::greet(&client, &state.display_handle),
+                Err(error) => tracing::warn!(%error, "a program could not connect"),
             }
         })?;
         handle.insert_source(
@@ -326,6 +336,8 @@ impl State {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// Whether it is one of the shell's programs.
+    pub shell: OnceLock<bool>,
 }
 
 impl ClientData for ClientState {

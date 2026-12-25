@@ -15,7 +15,7 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2, compositor, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::{State, geometry::Snap, windows::memory};
+use crate::{State, geometry::Snap, trust, windows::memory};
 
 /// The newest version of the protocol this speaks.
 const VERSION: u32 = 3;
@@ -171,6 +171,10 @@ impl State {
 }
 
 impl GlobalDispatch2<ZwlrForeignToplevelManagerV1, State> for Global {
+    fn can_view(&self, client: &Client) -> bool {
+        trust::of_the_shell(client)
+    }
+
     fn bind(
         &self,
         state: &mut State,

@@ -23,6 +23,7 @@ mod render;
 mod state;
 mod tiling;
 mod toplevels;
+mod trust;
 mod tty;
 mod wallpaper;
 mod windows;

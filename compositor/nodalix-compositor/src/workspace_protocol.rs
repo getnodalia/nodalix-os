@@ -12,7 +12,7 @@ use smithay::reexports::{
 };
 use smithay::wayland::{Dispatch2, GlobalDispatch2};
 
-use crate::State;
+use crate::{State, trust};
 
 struct Instance {
     manager: ExtWorkspaceManagerV1,
@@ -100,6 +100,10 @@ impl State {
 }
 
 impl GlobalDispatch2<ExtWorkspaceManagerV1, State> for Global {
+    fn can_view(&self, client: &Client) -> bool {
+        trust::of_the_shell(client)
+    }
+
     fn bind(
         &self,
         state: &mut State,
