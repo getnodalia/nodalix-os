@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the locked screen looks like: the time, who it is and the password.
 
-use egui::{Align2, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use nodalia_theme::{Palette, for_egui::color};
 
 /// What one picture of the lock says.
@@ -18,10 +18,16 @@ pub struct Picture<'a> {
 const FIELD: egui::Vec2 = vec2(300.0, 44.0);
 const DOT: f32 = 12.0;
 
+/// What is laid over the desktop's picture, which the engine draws blurred behind the lock:
+/// enough of it for the words to be read over any picture.
+fn veil(palette: &Palette) -> Color32 {
+    color(palette.surface_window).gamma_multiply(0.75)
+}
+
 pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
     let whole = ui.max_rect();
     let painter = ui.painter();
-    painter.rect_filled(whole, 0.0, color(palette.surface_window));
+    painter.rect_filled(whole, 0.0, veil(palette));
     let centre = whole.center().x;
     let words = |y: f32, says: &str, size: f32, ink| {
         painter.text(
@@ -34,7 +40,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
     };
     let top = whole.top() + whole.height() * 0.22;
     words(top, picture.time, 88.0, palette.text_primary);
-    words(top + 68.0, picture.day, 18.0, palette.text_secondary);
+    words(top + 68.0, picture.day, 18.0, palette.text_primary);
 
     let middle = whole.top() + whole.height() * 0.58;
     painter.circle_filled(
@@ -85,13 +91,53 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
     }
     let below = field.bottom() + 24.0;
     if picture.wrong {
-        words(
-            below,
-            "Contraseña incorrecta",
-            14.0,
-            palette.status_danger_fg,
-        );
+        words(below, "Contraseña incorrecta", 14.0, palette.text_primary);
     } else if picture.caps {
-        words(below, "Bloq Mayús activado", 14.0, palette.text_secondary);
+        words(below, "Bloq Mayús activado", 14.0, palette.text_primary);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodalia_theme::{Accent, Mode};
+
+    /// How light a colour looks, as WCAG counts it.
+    fn light(red: f32, green: f32, blue: f32) -> f32 {
+        let linear = |part: f32| {
+            let part = part / 255.0;
+            if part <= 0.04045 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
+
+    fn contrast(ink: Color32, veil: Color32, behind: f32) -> f32 {
+        // Premultiplied: what is behind shows by what the veil leaves.
+        let left = 1.0 - f32::from(veil.a()) / 255.0;
+        let under = light(
+            f32::from(veil.r()) + behind * left,
+            f32::from(veil.g()) + behind * left,
+            f32::from(veil.b()) + behind * left,
+        );
+        let ink = light(f32::from(ink.r()), f32::from(ink.g()), f32::from(ink.b()));
+        (ink.max(under) + 0.05) / (ink.min(under) + 0.05)
+    }
+
+    #[test]
+    fn the_picture_shows_through_and_the_words_can_still_be_read() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let palette = mode.palette_with(Accent::Nodalix);
+            let veil = veil(&palette);
+            assert!(veil.a() < 220, "nothing would show through");
+            for behind in [0.0, 255.0] {
+                // Every word that lies on the veil is written in this ink.
+                let found = contrast(color(palette.text_primary), veil, behind);
+                assert!(found >= 4.5, "{mode:?} over {behind}: {found}");
+            }
+        }
     }
 }

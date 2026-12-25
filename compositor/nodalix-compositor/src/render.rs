@@ -458,7 +458,10 @@ impl State {
     /// Everything on a screen but the pointer, from the front to the back.
     pub fn screen_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
         if self.lock.locked {
-            return self.lock_elements(renderer, output);
+            // The lock lets the blurred wallpaper through; nothing else is ever behind it.
+            let mut elements = self.lock_elements(renderer, output);
+            elements.extend(self.wallpaper_element(renderer, output, None, true, 1.0));
+            return elements;
         }
         let mut elements = self.layer_elements(renderer, output, Layer::Overlay);
         elements.extend(self.switcher_elements(renderer, output));
