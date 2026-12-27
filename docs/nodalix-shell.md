@@ -179,6 +179,13 @@ CPU y memoria de la shell y del reproductor, así como el uso de GPU, con el
 mismo fondo y los mismos monitores tras estabilizar la sesión en cada modo.
 Comprobar que al volver al modo normal solo se recuperan los efectos elegidos.
 
+Tomar al menos tres muestras por modo con `nodalix-diagnostics --sample 30 --json`.
+En `performance`, verificar que `shell_low_power_start` y `shell_low_power_end`
+coinciden con el modo elegido y comparar las medianas de `cpu_percent_one_core`
+y `pss_bytes` del grupo `gnome-shell`. Un valor nulo indica que falta la
+medición. El grupo `gjs` puede contener otros programas y el porcentaje de GPU
+es una lectura instantánea del dispositivo entero.
+
 **Ajustes → Actualizaciones** consulta al servicio de sesión las programaciones
 de Nodalix, sistema, Flatpak y firmware. Solo se ofrecen las que devuelve el
 servicio. Probar una autorización cancelada, una reparación parcial de Flatpak

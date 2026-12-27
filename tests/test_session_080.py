@@ -206,3 +206,49 @@ assert.equal(update, null);
         with mock.patch.object(subprocess, "run", return_value=result):
             for read in (service.critical_versions, transaction.critical_versions):
                 self.assertEqual(read(), {"nodalix-gnome-shell": "0.8.0-1"})
+
+
+class PerformanceTests(unittest.TestCase):
+    def setUp(self):
+        self.diag = load_script("session_diagnostics", "integrations/scripts/nodalix-diagnostics.py")
+
+    def test_partial_package_query_includes_the_nodalix_shell(self):
+        result = subprocess.CompletedProcess([], 1, stdout="nodalix-gnome-shell 0.8.0-1\nother 1\n")
+        with (mock.patch.object(self.diag, "command", return_value=None),
+              mock.patch.object(self.diag, "read", return_value=None),
+              mock.patch.object(self.diag, "sensors", return_value={}),
+              mock.patch.object(self.diag, "display_state", return_value={}),
+              mock.patch.object(subprocess, "run", return_value=result) as query):
+            report = self.diag.support_report()
+        query.assert_called_once()
+        self.assertIn("nodalix-gnome-shell", query.call_args.args[0])
+        self.assertEqual(report["packages"], {"nodalix-gnome-shell": "0.8.0-1"})
+
+    def test_process_memory_is_read_once_and_partial_pss_is_not_a_total(self):
+        with tempfile.TemporaryDirectory() as temp:
+            proc = Path(temp)
+            for number in ("30", "31"):
+                directory = proc / number
+                directory.mkdir()
+                (directory / "comm").write_text("gnome-shell\n")
+                (directory / "stat").write_text(number + " (gnome-shell) S" + " 1" * 20)
+                (directory / "status").write_text("VmRSS: 512 kB\nvoluntary_ctxt_switches: 50\n")
+            (proc / "30/smaps_rollup").write_text("Pss: 250 kB\n")
+            before = self.diag.processes(proc, include_pss=False)
+            after = self.diag.processes(proc)
+            self.assertIsNone(before[("30", "1")]["pss_bytes"])
+            self.assertEqual(after[("30", "1")]["pss_bytes"], 250 * 1024)
+            self.assertIsNone(after[("31", "1")]["pss_bytes"])
+        with (mock.patch.object(self.diag, "processes", side_effect=[before, after]) as read,
+              mock.patch.object(self.diag, "shell_low_power", side_effect=[False, True]),
+              mock.patch.object(self.diag, "sensors", return_value={}),
+              mock.patch.object(self.diag.time, "sleep"),
+              mock.patch.object(self.diag.time, "monotonic", side_effect=[1.0, 3.0])):
+            report = self.diag.sample(2)
+        self.assertEqual(read.call_args_list, [mock.call(include_pss=False), mock.call()])
+        self.assertIs(report["shell_low_power_start"], False)
+        self.assertIs(report["shell_low_power_end"], True)
+        group = report["process_groups"]["gnome-shell"]
+        self.assertEqual(group["processes"], 2)
+        self.assertFalse(group["pss_available"])
+        self.assertIsNone(group["pss_bytes"])

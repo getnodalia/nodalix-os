@@ -48,18 +48,14 @@ impl Page for Desktop {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let look = cx.look;
         let effects = self.effects.as_ref().is_some_and(|g| {
-            gs::group(
-                ui,
-                look,
-                tr("Desktop effects"),
-                vec![g
-                    .switch(
-                        "low-power",
-                        tr("Low power mode"),
-                        tr("Pause animated backgrounds, extra blur and rounded window corners"),
-                    )
-                    .map(|row| row.icon("battery"))],
-            )
+            let power = g
+                .switch(
+                    "low-power",
+                    tr("Low power mode"),
+                    tr("Pause animated backgrounds, extra blur and rounded window corners"),
+                )
+                .map(|row| row.icon("battery"));
+            gs::group(ui, look, tr("Desktop effects"), vec![power])
         });
         let dock = self.dock.as_ref().is_some_and(|g| {
             gs::group(

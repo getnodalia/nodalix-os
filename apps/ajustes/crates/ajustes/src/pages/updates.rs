@@ -181,12 +181,8 @@ enum Action {
 fn call(live: &Live<State>, action: Action) {
     {
         let mut state = live.get();
-        if state.submitting
-            || state.verifying
-            || state.missing
-            || !state.read
-            || !state.update.idle()
-        {
+        let pending = state.submitting || state.verifying;
+        if pending || state.missing || !state.read || !state.update.idle() {
             return;
         }
         let installs = matches!(&action, Action::Check | Action::Install(_));
@@ -211,7 +207,8 @@ fn call(live: &Live<State>, action: Action) {
             Action::Restart => ("Restart", None, -1),
             // Allow time for Polkit, systemd and the service's verification.
             Action::Schedule(kind, on) => {
-                ("SetAutomaticUpdate", Some((kind, on).to_variant()), 300_000)
+                let args = (kind, on).to_variant();
+                ("SetAutomaticUpdate", Some(args), 300_000)
             }
         };
         if let Err(mut error) = proxy
