@@ -160,6 +160,31 @@ Interruptor de emergencia: `NODALIX_SHELL_LEGACY_MODULES=1` en
 `~/.config/environment.d/` vuelve a cargar las copias instaladas como antes. Lo
 mismo ocurre si falta el esquema.
 
+### Acceso, bloqueo y bajo consumo (desarrollo de 0.8.0)
+
+El fondo de GDM se compila en la shell desde `gnome/settings/login-background`.
+El perfil de GDM sigue decidiendo si se activa. La copia instalada sigue
+disponible con `NODALIX_SHELL_LEGACY_MODULES=1` en el entorno de GDM.
+El acceso y el desbloqueo conservan los controles de GNOME. Las reglas NDL
+cubren las entradas, los avisos, las notificaciones de bloqueo y los diálogos
+de Polkit y del llavero. La shell oculta Enlace móvil al bloquear, deja de
+observar el servicio y lo vuelve a observar al desbloquear.
+
+En **Ajustes → Escritorio y dock → Efectos del escritorio**, el modo de bajo
+consumo pausa Hanabi, Blur My Shell y Rounded Window Corners sin alterar la
+lista de extensiones. Viene desactivado. Para comparar la misma sesión con
+y sin estos efectos, cambiar la clave `low-power` de `os.nodalix.shell.effects`.
+El desenfoque propio del bloqueo sigue activo. Antes de publicar, comparar
+CPU y memoria de la shell y del reproductor, así como el uso de GPU, con el
+mismo fondo y los mismos monitores tras estabilizar la sesión en cada modo.
+Comprobar que al volver al modo normal solo se recuperan los efectos elegidos.
+
+**Ajustes → Actualizaciones** consulta al servicio de sesión las programaciones
+de Nodalix, sistema, Flatpak y firmware. Solo se ofrecen las que devuelve el
+servicio. Probar una autorización cancelada, una reparación parcial de Flatpak
+y un usuario distinto del que dio permiso. Comprobar que al cerrar Ajustes y
+abrirlo de nuevo se conserva el estado real de los temporizadores.
+
 ### Construcción y comprobación
 
 Ejecutar exclusivamente en una VM/chroot Arch de pruebas, con los paquetes

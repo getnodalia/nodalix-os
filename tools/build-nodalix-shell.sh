@@ -32,6 +32,9 @@ while IFS= read -r uuid; do
   fi
   module_sources+=("gnome/extensions/$uuid")
 done <<< "$module_ids"
+if python3 -c 'import json,sys; sys.exit("greeter" not in json.load(sys.stdin))' < "$root/gnome/nodalix-shell/modules.json"; then
+  module_sources+=("gnome/settings/login-background/extension.js" "gnome/settings/login-background/metadata.json")
+fi
 tar --exclude='*/__pycache__' --exclude='gschemas.compiled' --zstd -C "$root" -cf "$work/nodalix-shell-overlays.tar.zst" \
   gnome/nodalix-shell \
   tools/prepare-nodalix-shell.py \

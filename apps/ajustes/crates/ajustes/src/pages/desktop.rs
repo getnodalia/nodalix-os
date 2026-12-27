@@ -30,6 +30,7 @@ pub struct Desktop {
     dock: Option<Gs>,
     tiling: Option<Gs>,
     shell: Option<Gs>,
+    effects: Option<Gs>,
 }
 
 impl Desktop {
@@ -38,6 +39,7 @@ impl Desktop {
             dock: gs::open_in(DOCK_SCHEMAS, DOCK_SCHEMA),
             tiling: gs::open("com.nodalix.shell.extensions.autotiling"),
             shell: gs::open("os.nodalix.shell"),
+            effects: gs::open("os.nodalix.shell.effects"),
         }
     }
 }
@@ -45,6 +47,20 @@ impl Desktop {
 impl Page for Desktop {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let look = cx.look;
+        let effects = self.effects.as_ref().is_some_and(|g| {
+            gs::group(
+                ui,
+                look,
+                tr("Desktop effects"),
+                vec![g
+                    .switch(
+                        "low-power",
+                        tr("Low power mode"),
+                        tr("Pause animated backgrounds, extra blur and rounded window corners"),
+                    )
+                    .map(|row| row.icon("battery"))],
+            )
+        });
         let dock = self.dock.as_ref().is_some_and(|g| {
             gs::group(
                 ui,
@@ -111,6 +127,6 @@ impl Page for Desktop {
                 ],
             )
         });
-        gs::nothing(ui, look, &[dock, tiling, features]);
+        gs::nothing(ui, look, &[effects, dock, tiling, features]);
     }
 }

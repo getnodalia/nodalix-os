@@ -12,7 +12,7 @@ def critical_versions():
     try:result=subprocess.run(['/usr/bin/pacman','-Q'],capture_output=True,text=True,timeout=15)
     except (OSError,subprocess.SubprocessError):return None
     if result.returncode:return None
-    names={'systemd','glibc','gnome-shell','mutter','linux','linux-lts','linux-zen','linux-hardened'}
+    names={'systemd','glibc','gnome-shell','nodalix-gnome-shell','mutter','linux','linux-lts','linux-zen','linux-hardened'}
     for path in Path('/usr/lib/modules').glob('*/pkgbase'):
         try:names.add(path.read_text().strip())
         except OSError:pass

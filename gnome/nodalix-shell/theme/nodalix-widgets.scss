@@ -135,3 +135,76 @@
 .screenshot-ui-close-button {
   padding: 0 !important;
 }
+
+// --- Login, unlock and authentication --------------------------------------------------------------------------
+// GDM and the unlock screen always sit on the dark system surface, even in the light desktop theme.
+// Keep St's password masking, focus ring, warnings and authentication menu states intact.
+.login-dialog,
+.unlock-dialog {
+  .login-dialog-prompt-entry {
+    border-radius: $ndl_radius_control;
+  }
+
+  .login-dialog-auth-list-item,
+  .login-dialog-auth-list-title {
+    border-radius: $ndl_radius_popup;
+  }
+
+  .user-widget.vertical .user-widget-label {
+    font-weight: $ndl_font_weight_medium;
+  }
+}
+
+.unlock-dialog-clock {
+  .unlock-dialog-clock-date {
+    font-weight: $ndl_font_weight_medium;
+  }
+
+  .unlock-dialog-clock-hint {
+    border-radius: $ndl_radius_popup;
+    @if $contrast != 'high' {
+      background-color: $system_overlay_bg_color;
+      color: $system_fg_color;
+    }
+  }
+}
+
+.unlock-dialog-notifications-container {
+  .message,
+  .unlock-dialog-notification-source {
+    border-radius: $ndl_radius_popup;
+  }
+}
+
+// Polkit, keyring and the other modal system prompts share the same frame.
+.modal-dialog {
+  border-radius: $ndl_radius_dialog;
+  @if $contrast != 'high' {
+    box-shadow: $ndl_elevation_overlay;
+    border: $ndl_border_width solid $outer_borders_color;
+  }
+
+  .modal-dialog-button-box .modal-dialog-button {
+    border-radius: $ndl_radius_control;
+    font-weight: $ndl_font_weight_medium;
+  }
+}
+
+.prompt-dialog {
+  .prompt-dialog-password-entry,
+  .prompt-dialog-error-label,
+  .prompt-dialog-info-label {
+    border-radius: $ndl_radius_control;
+  }
+}
+
+// --- Volume, brightness and window switching --------------------------------------------------------------------
+.osd-window,
+.switcher-list,
+.resize-popup {
+  border-radius: $ndl_radius_popup;
+}
+
+.switcher-list .item-box {
+  border-radius: $ndl_radius_control;
+}

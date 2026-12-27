@@ -74,6 +74,10 @@ check() {
     gresource extract build/src/libshell-51.so "/org/gnome/shell/nodalix/features/${module#"$srcdir"/gnome/extensions/}" |
       cmp - "$module"
   done
+  for module in extension.js metadata.json; do
+    gresource extract build/src/libshell-51.so "/org/gnome/shell/nodalix/features/nodalix-login-background@getnodalia.com/$module" |
+      cmp - "$srcdir/gnome/settings/login-background/$module"
+  done
   if pkg-config --exists libmutter-test-51; then
     meson test -C build --print-errorlogs
   fi

@@ -1,7 +1,9 @@
 //! Updates, a client of the session service `com.nodalix.Settings`, which keeps running when
 //! Settings closes and does the privileged work through its own helper.
 
-use ajustes_core::updates::UpdateState;
+use std::sync::Arc;
+
+use ajustes_core::updates::{Schedule, UpdateState};
 use gio::prelude::*;
 use glib::variant::ToVariant;
 use nodalix_nui::theme::Look;
@@ -18,13 +20,21 @@ const INTERFACE: &str = "com.nodalix.Settings1";
 
 #[derive(Default)]
 struct State {
-    update: UpdateState,
+    // The log can be 24,000 characters. Share the snapshot across frames.
+    update: Arc<UpdateState>,
     /// A reading arrived at least once.
     read: bool,
     /// The service did not answer.
     missing: bool,
     /// A retry after a failed reading is already scheduled.
     retry_pending: bool,
+    /// Cover the gap before the service acknowledges a button press.
+    submitting: bool,
+    /// Keep buttons disabled until the read following a write completes.
+    verifying: bool,
+    /// Coalesce bursts of Changed signals into one trailing read.
+    reading: bool,
+    read_again: bool,
 }
 
 async fn service() -> Result<gio::DBusProxy, glib::Error> {
@@ -45,40 +55,69 @@ fn service_missing(live: &Live<State>, detail: &str) {
 }
 
 async fn refresh(live: &Live<State>, proxy: &gio::DBusProxy) {
-    let failed = match proxy
-        .call_future("GetUpdates", None, gio::DBusCallFlags::NONE, 10_000)
-        .await
     {
-        Ok(reply) => {
-            let json = reply
-                .child_value(0)
-                .str()
-                .map(str::to_owned)
-                .unwrap_or_default();
-            match UpdateState::parse(&json) {
+        let mut state = live.get();
+        if state.reading {
+            state.read_again = true;
+            return;
+        }
+        state.reading = true;
+    }
+    loop {
+        let result = match proxy
+            .call_future("GetUpdates", None, gio::DBusCallFlags::NONE, 10_000)
+            .await
+        {
+            Ok(reply) => reply
+                .get::<(String,)>()
+                .ok_or_else(|| "Invalid GetUpdates reply".to_owned())
+                .and_then(|(json,)| UpdateState::parse(&json).map_err(|e| e.to_string())),
+            Err(error) => Err(error.to_string()),
+        };
+        {
+            let mut state = live.get();
+            if std::mem::take(&mut state.read_again) {
+                continue;
+            }
+            state.reading = false;
+            state.verifying = false;
+            match result {
                 Ok(update) => {
-                    live.set(|s| {
-                        s.update = update;
-                        s.read = true;
-                        s.missing = false;
-                    });
+                    state.update = Arc::new(update);
+                    state.read = true;
+                    state.missing = false;
+                }
+                Err(error) => {
+                    state.missing = true;
+                    drop(state);
+                    eprintln!("com.nodalix.Settings: {error}");
+                    live.bg.wake();
+                    retry(live, proxy);
                     return;
                 }
-                Err(error) => error.to_string(),
             }
         }
-        Err(error) => error.to_string(),
-    };
-    // A reading failed on a proxy that exists: say so, and try again shortly, since nothing
-    // else would bring the page back if the service answers a moment later.
-    service_missing(live, &failed);
+        live.bg.wake();
+        break;
+    }
+}
+
+fn retry(live: &Live<State>, proxy: &gio::DBusProxy) {
     if std::mem::replace(&mut live.get().retry_pending, true) {
         return;
     }
     let (live, proxy) = (live.clone(), proxy.clone());
-    glib::timeout_add_seconds_local_once(5, move || {
-        live.get().retry_pending = false;
-        glib::spawn_future_local(async move { refresh(&live, &proxy).await });
+    glib::spawn_future_local(async move {
+        // Attach to the worker's context. A successful signal cancels the need to read again.
+        glib::timeout_future_seconds(5).await;
+        {
+            let mut state = live.get();
+            state.retry_pending = false;
+            if !state.missing || state.reading {
+                return;
+            }
+        }
+        refresh(&live, &proxy).await;
     });
 }
 
@@ -109,33 +148,147 @@ fn watch(live: &Live<State>) {
             None
         });
         // The service can start, stop or restart while Settings is open.
+        let owner_state = live.clone();
         proxy.connect_notify_local(Some("g-name-owner"), move |proxy, _| {
             if proxy.name_owner().is_some() {
                 again(proxy.clone());
+            } else {
+                owner_state.set(|s| s.missing = true);
+                retry(&owner_state, proxy);
             }
         });
+        // Query timers once on opening, then follow Changed, including after authorization.
+        let flags = gio::DBusCallFlags::NONE;
+        if let Err(error) = proxy
+            .call_future("RefreshAutomaticUpdates", None, flags, 2_500)
+            .await
+        {
+            eprintln!("RefreshAutomaticUpdates: {error}");
+        }
         refresh(&live, &proxy).await;
         // The proxy lives as long as this task.
         std::future::pending::<()>().await;
     });
 }
 
-fn call(live: &Live<State>, method: &'static str, argument: Option<String>) {
-    live.run(move |live| async move {
-        let Ok(proxy) = service().await else {
+enum Action {
+    Check,
+    Install(String),
+    Restart,
+    Schedule(&'static str, bool),
+}
+
+fn call(live: &Live<State>, action: Action) {
+    {
+        let mut state = live.get();
+        if state.submitting
+            || state.verifying
+            || state.missing
+            || !state.read
+            || !state.update.idle()
+        {
             return;
+        }
+        let installs = matches!(&action, Action::Check | Action::Install(_));
+        if state.update.reboot_mandatory && installs {
+            return;
+        }
+        state.submitting = true;
+    }
+    live.bg.wake();
+    live.run(move |live| async move {
+        let proxy = match service().await {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                live.bg.toast(error.to_string());
+                live.set(|s| s.submitting = false);
+                return;
+            }
         };
-        let args = argument.map(|a| (a,).to_variant());
+        let (method, args, timeout) = match action {
+            Action::Check => ("CheckUpdates", None, -1),
+            Action::Install(kind) => ("StartUpdate", Some((kind,).to_variant()), -1),
+            Action::Restart => ("Restart", None, -1),
+            // Allow time for Polkit, systemd and the service's verification.
+            Action::Schedule(kind, on) => {
+                ("SetAutomaticUpdate", Some((kind, on).to_variant()), 300_000)
+            }
+        };
         if let Err(mut error) = proxy
-            .call_future(method, args.as_ref(), gio::DBusCallFlags::NONE, -1)
+            .call_future(method, args.as_ref(), gio::DBusCallFlags::NONE, timeout)
             .await
         {
-            // The service words its own refusals ("Ya hay una operación en curso").
             gio::DBusError::strip_remote_error(&mut error);
             live.bg.toast(error.message().to_string());
         }
+        // Never assume authorization succeeded, and never retry a write.
+        live.get().verifying = true;
         refresh(&live, &proxy).await;
+        live.set(|s| s.submitting = false);
     });
+}
+
+const SCHEDULES: [(&str, &str); 4] = [
+    ("nodalix", "Nodalix OS"),
+    ("system", "Programs and kernel"),
+    ("flatpak", "Flatpak apps"),
+    ("firmware", "Firmware"),
+];
+
+fn schedule_detail(kind: &str, row: &Schedule) -> &'static str {
+    if !row.owned && row.selected() {
+        tr("Authorized by another user")
+    } else if !row.available {
+        tr("Not installed")
+    } else if row.partial {
+        tr("Incomplete schedule")
+    } else if row.enabled && row.retrying {
+        tr("Postponed. The system will try again.")
+    } else if row.enabled && !row.active {
+        tr("The timer is not running")
+    } else if row.enabled && !matches!(row.last_result.as_str(), "" | "success") {
+        tr("Last attempt failed. Check the update log.")
+    } else if kind == "firmware" {
+        tr("Weekly")
+    } else {
+        tr("Daily")
+    }
+}
+
+fn schedules(ui: &mut Ui, look: &Look, update: &UpdateState, idle: bool) -> Option<Action> {
+    let mut action = None;
+    let supported = |(kind, _): &(&str, &str)| update.automatic.contains_key(*kind);
+    if SCHEDULES.iter().any(supported) {
+        kit::group(
+            ui,
+            look,
+            tr("Automatic updates"),
+            tr("Authorize once to install future updates without another prompt. No automatic restarts. Review AUR packages manually."),
+            |rows| {
+                for (kind, name) in SCHEDULES {
+                    let Some(row) = update.automatic.get(kind) else {
+                        continue;
+                    };
+                    let title = tr(name);
+                    let detail = schedule_detail(kind, row);
+                    rows.row(source_icon(kind), title, detail, |ui| {
+                        ui.add_enabled_ui(idle && row.editable(), |ui| {
+                            if row.repairable() && kit::button(ui, look, tr("Repair")).clicked() {
+                                action = Some(Action::Schedule(kind, true));
+                            }
+                            if let Some(on) = kit::switch(ui, look, row.selected(), title) {
+                                action = Some(Action::Schedule(kind, on));
+                            }
+                        });
+                    });
+                }
+            },
+        );
+    }
+    if !update.automatic_error.is_empty() {
+        kit::banner(ui, look, &update.automatic_error);
+    }
+    action
 }
 
 fn source_icon(kind: &str) -> &'static str {
@@ -208,12 +361,17 @@ impl Updates {
 impl Page for Updates {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let look = cx.look;
-        let (update, read, missing) = {
+        let (update, read, missing, submitting) = {
             let state = self.state.get();
-            (state.update.clone(), state.read, state.missing)
+            (
+                state.update.clone(),
+                state.read,
+                state.missing,
+                state.submitting || state.verifying,
+            )
         };
         let answered = read && !missing;
-        let working = answered && !update.idle();
+        let working = submitting || (answered && !update.idle());
         let ready = answered && !working && !update.reboot_mandatory;
 
         let mut restart = false;
@@ -224,7 +382,9 @@ impl Page for Updates {
                 &update.reboot_reason
             };
             kit::banner(ui, look, reason);
-            restart = kit::primary(ui, look, tr("Restart")).clicked();
+            ui.add_enabled_ui(answered && !working, |ui| {
+                restart = kit::primary(ui, look, tr("Restart")).clicked();
+            });
         }
 
         let title = if missing {
@@ -286,21 +446,24 @@ impl Page for Updates {
                 }
             });
         }
+        if let Some(action) = schedules(ui, look, &update, answered && !working) {
+            call(&self.state, action);
+        }
         if !update.log.is_empty() {
             self.log(ui, look, &update.log);
         }
 
         if check {
-            call(&self.state, "CheckUpdates", None);
+            call(&self.state, Action::Check);
         }
         if update_all {
-            call(&self.state, "StartUpdate", Some("all".to_owned()));
+            call(&self.state, Action::Install("all".to_owned()));
         }
         if let Some(kind) = one {
-            call(&self.state, "StartUpdate", Some(kind));
+            call(&self.state, Action::Install(kind));
         }
         if restart {
-            call(&self.state, "Restart", None);
+            call(&self.state, Action::Restart);
         }
     }
 }

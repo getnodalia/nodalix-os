@@ -1,4 +1,5 @@
 {
+  "greeter": "nodalix-login-background@getnodalia.com",
   "features": {
     "nodalix-shake-pointer@getnodalia.com": "shake-pointer",
     "nodalix-startup-cursor@local": "startup-cursor",

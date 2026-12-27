@@ -22,10 +22,19 @@ def feature_files(overlay: Path) -> dict[str, Path]:
 
     The files stay in gnome/extensions/<id>/, which the stock-GNOME package installs as extensions.
     """
-    features = json.loads((overlay / "modules.json").read_text(encoding="utf-8"))["features"]
+    manifest = json.loads((overlay / "modules.json").read_text(encoding="utf-8"))
     found = {}
-    for uuid in features:
-        folder = overlay.parent / "extensions" / uuid
+    greeter = manifest["greeter"]
+    if greeter not in manifest["desktopPackages"] or greeter in manifest["features"]:
+        raise ValueError("The greeter must retain its separate packaged fallback")
+    for uuid in [*manifest["features"], greeter]:
+        folder = (overlay.parent / "settings/login-background" if uuid == greeter
+                  else overlay.parent / "extensions" / uuid)
+        metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
+        if metadata["uuid"] != uuid or not (folder / "extension.js").is_file():
+            raise ValueError(f"Missing entry point or mismatched identity for {uuid}")
+        if uuid == greeter and metadata.get("session-modes") != ["gdm"]:
+            raise ValueError("Login background must only run in GDM")
         for path in (folder / "metadata.json", *sorted(folder.glob("*.js"))):
             found[f"features/{uuid}/{path.name}"] = path
     return found

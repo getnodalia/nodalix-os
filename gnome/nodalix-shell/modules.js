@@ -7,7 +7,7 @@ import * as Transition from './transition.js';
 
 const manifest = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('modules.json');
 const [, bytes] = manifest.load_contents(null);
-const {bundled, desktopPackages, features} = JSON.parse(new TextDecoder().decode(bytes));
+const {bundled, desktopPackages, features, greeter} = JSON.parse(new TextDecoder().decode(bytes));
 const bundledIds = new Set(bundled);
 const packagedIds = new Set(desktopPackages);
 // Nodalix's own features, compiled into the shell: module id -> its switch in FEATURE_SCHEMA.
@@ -19,14 +19,28 @@ export const PHONE_LINK_ID = 'nodalix-connect@getnodalia.com';
 // them while the login transition animates costs frames, so they wait for it.
 const AFTER_TRANSITION = new Set(['hanabi-extension@jeffshee.github.io']);
 const records = new Map();
+const OPTIONAL_EFFECTS = new Set([
+    'blur-my-shell@aunetx',
+    'rounded-window-corners@ztrahmet.github.io',
+    'hanabi-extension@jeffshee.github.io',
+]);
+
+function effectsSettings() {
+    const schema = Gio.SettingsSchemaSource.get_default()?.lookup('os.nodalix.shell.effects', true);
+    return schema?.has_key('low-power') ? new Gio.Settings({settings_schema: schema}) : null;
+}
 
 // Null keeps the previous behaviour: the extension lists decide and the installed copies are loaded. That is the
 // emergency switch, and what happens if the schema is not installed.
 function featureSettings() {
     if (GLib.getenv('NODALIX_SHELL_LEGACY_MODULES') === '1')
         return null;
-    const schema = Gio.SettingsSchemaSource.get_default().lookup(FEATURE_SCHEMA, true);
-    return schema ? new Gio.Settings({settings_schema: schema}) : null;
+    const schema = Gio.SettingsSchemaSource.get_default()?.lookup(FEATURE_SCHEMA, true);
+    // A previous package may still be installed during an upgrade. Never ask
+    // GSettings for a key absent from that package's compiled schema.
+    if (!schema?.has_key('migrated') || [...featureKeys.values()].some(key => !schema.has_key(key)))
+        return null;
+    return new Gio.Settings({settings_schema: schema});
 }
 
 function moduleDirectory(uuid, builtIn = false) {
@@ -50,7 +64,7 @@ function moduleDirectory(uuid, builtIn = false) {
 }
 
 export function managesModule(uuid) {
-    return uuid === PHONE_LINK_ID || moduleDirectory(uuid) !== null;
+    return uuid === PHONE_LINK_ID || uuid === greeter || moduleDirectory(uuid) !== null;
 }
 
 // Existing Shell integrations can discover a built-in peer by UUID. Discovery,
@@ -68,7 +82,10 @@ export class DesktopModules {
         this.sessionSignal = sessionMode.connect('updated', () => this.schedule());
         this.colorSignal = St.Settings.get().connect('notify::color-scheme', () => this.reloadStyles());
         this.idleWaiters = [];
-        this.features = featureSettings();
+        this.nativeGreeter = sessionMode.isGreeter && GLib.getenv('NODALIX_SHELL_LEGACY_MODULES') !== '1';
+        this.effects = sessionMode.isGreeter ? null : effectsSettings();
+        this.effectsSignal = this.effects?.connect('changed::low-power', () => this.schedule());
+        this.features = sessionMode.isGreeter ? null : featureSettings();
         if (this.features) {
             this.migrateFeatures();
             this.featureSignal = this.features.connect('changed', () => this.schedule());
@@ -103,10 +120,12 @@ export class DesktopModules {
             return;
         const disabled = new Set(global.settings.get_strv('disabled-extensions'));
         for (const [uuid, key] of pending) {
-            if (disabled.has(uuid) && this.features.get_user_value(key) === null)
-                this.features.set_boolean(key, false);
+            if (disabled.has(uuid) && this.features.get_user_value(key) === null &&
+                this.features.set_boolean(key, false) === false)
+                continue; // An administrator locked this key. Retry at the next login.
+            done.add(key);
         }
-        this.features.set_strv('migrated', [...done, ...pending.map(([, key]) => key)]);
+        this.features.set_strv('migrated', [...done]);
     }
 
     selectedModules() {
@@ -114,9 +133,18 @@ export class DesktopModules {
         const requested = global.settings.get_boolean('disable-user-extensions')
             ? ids : [...ids, ...global.settings.get_strv('enabled-extensions')];
         const disabled = new Set(global.settings.get_strv('disabled-extensions'));
+        // GDM never needs user code, preferences or video renderers.
+        if (this.sessionMode.isGreeter)
+            return requested.includes(greeter) && !disabled.has(greeter) ? [greeter] : [];
+        const lowPower = this.effects?.get_boolean('low-power');
         const builtIn = uuid => Boolean(this.features) && featureKeys.has(uuid);
         const listed = [...new Set(requested)].filter(uuid =>
-            uuid !== PHONE_LINK_ID && !builtIn(uuid) && managesModule(uuid) && !disabled.has(uuid));
+            uuid !== PHONE_LINK_ID && !builtIn(uuid) && !disabled.has(uuid) &&
+            !(lowPower && OPTIONAL_EFFECTS.has(uuid)) && managesModule(uuid));
+        // The lock screen never needs desktop-only features, including
+        // their packaged copies when the emergency switch is active.
+        if (this.sessionMode.isLocked)
+            return listed.filter(uuid => !featureKeys.has(uuid));
         const own = [...featureKeys].filter(([uuid, key]) => builtIn(uuid) && this.features.get_boolean(key));
         return [...listed, ...own.map(([uuid]) => uuid)];
     }
@@ -169,15 +197,17 @@ export class DesktopModules {
         let record;
         const started = Date.now();
         try {
-            const dir = moduleDirectory(uuid, Boolean(this.features));
+            const dir = this.nativeGreeter && uuid === greeter
+                ? featureRoot.get_child(uuid) : moduleDirectory(uuid, Boolean(this.features));
             if (!dir)
                 return;
+            const compiled = dir.has_uri_scheme('resource');
             const metadata = loadExtensionMetadata(uuid, dir);
             record = {
-                uuid, dir, metadata, path: dir.get_path(), type: ExtensionType.SYSTEM,
+                uuid, dir, metadata, path: dir.get_path() ?? dir.get_uri(), type: ExtensionType.SYSTEM,
                 state: ExtensionState.ACTIVATING, sessionModes: metadata['session-modes'] ?? ['user'],
                 error: '', enabled: true, hasUpdate: false, canChange: false,
-                hasPrefs: dir.get_child('prefs.js').query_exists(null),
+                hasPrefs: !compiled && dir.get_child('prefs.js').query_exists(null),
             };
             if (!this.supportsSession(record))
                 return;
@@ -186,17 +216,23 @@ export class DesktopModules {
                 return;
             record.stateObj = new Component({...metadata, dir, path: record.path});
             records.set(uuid, record);
-            // Apply the same St stylesheet selection as the stock desktop.
-            this.extensionManager._loadExtensionStylesheet(record);
+            // The compiled features share the shell theme. Only packaged
+            // modules have separate stylesheets to probe and load.
+            if (!compiled)
+                this.extensionManager._loadExtensionStylesheet(record);
             await record.stateObj.enable();
-            if (this.stopped || !records.has(uuid))
+            if (this.stopped || records.get(uuid) !== record)
                 return;
+            if (!this.supportsSession(record)) {
+                this.disable(record);
+                return;
+            }
             record.state = ExtensionState.ACTIVE;
             this.extensionManager.emit('extension-state-changed', record);
             console.info(`Nodalix Shell module active: ${uuid}`);
             Transition.trace(`module ${uuid} ready in ${Date.now() - started} ms`);
         } catch (error) {
-            if (records.has(uuid))
+            if (record && records.get(uuid) === record)
                 this.disable(record);
             logError(error, `Nodalix Shell module failed: ${uuid}`);
         }
@@ -211,11 +247,19 @@ export class DesktopModules {
         } catch (error) {
             logError(error, `Nodalix Shell module cleanup failed: ${record.uuid}`);
         } finally {
-            this.extensionManager._unloadExtensionStylesheet(record);
+            try {
+                this.extensionManager._unloadExtensionStylesheet(record);
+            } catch (error) {
+                logError(error, `Nodalix Shell stylesheet cleanup failed: ${record.uuid}`);
+            }
             record.enabled = false;
             record.state = ExtensionState.INACTIVE;
-            this.extensionManager.emit('extension-state-changed', record);
             records.delete(record.uuid);
+            try {
+                this.extensionManager.emit('extension-state-changed', record);
+            } catch (error) {
+                logError(error, `Nodalix Shell state notification failed: ${record.uuid}`);
+            }
         }
     }
 
@@ -223,8 +267,12 @@ export class DesktopModules {
         for (const record of records.values()) {
             if (!/-(dark|light)\.css$/.test(record.stylesheet?.get_path() ?? ''))
                 continue;
-            this.extensionManager._unloadExtensionStylesheet(record);
-            this.extensionManager._loadExtensionStylesheet(record);
+            try {
+                this.extensionManager._unloadExtensionStylesheet(record);
+                this.extensionManager._loadExtensionStylesheet(record);
+            } catch (error) {
+                logError(error, `Nodalix Shell stylesheet reload failed: ${record.uuid}`);
+            }
         }
     }
 
@@ -234,6 +282,8 @@ export class DesktopModules {
         for (const id of this.settingsSignals)
             global.settings.disconnect(id);
         this.sessionMode.disconnect(this.sessionSignal);
+        if (this.effectsSignal)
+            this.effects.disconnect(this.effectsSignal);
         if (this.featureSignal)
             this.features.disconnect(this.featureSignal);
         St.Settings.get().disconnect(this.colorSignal);

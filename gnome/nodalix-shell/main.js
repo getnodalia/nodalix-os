@@ -14,7 +14,7 @@ export function start({panel, sessionMode, extensionManager, notifyError}) {
     started = true;
     try {
         if (!sessionMode.isGreeter && !global.settings.get_strv('disabled-extensions').includes(PHONE_LINK_ID))
-            components.push(new NodalixConnect(panel.statusArea.quickSettings, notifyError));
+            components.push(new NodalixConnect(panel.statusArea.quickSettings, notifyError, sessionMode));
     } catch (error) {
         console.error('Nodalix Shell: native Phone Link failed to initialize', error);
     }
