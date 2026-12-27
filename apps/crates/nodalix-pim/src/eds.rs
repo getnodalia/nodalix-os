@@ -507,47 +507,6 @@ impl Eds {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_newest_version_of_a_service_wins() {
-        let names: Vec<String> = [
-            "org.gnome.evolution.dataserver.Calendar7",
-            "org.gnome.evolution.dataserver.Calendar8",
-            "org.gnome.evolution.dataserver.CalendarX",
-            "org.gnome.evolution.dataserver.Sources5",
-        ]
-        .map(String::from)
-        .to_vec();
-        assert_eq!(
-            newest(&names, "Calendar").as_deref(),
-            Some("org.gnome.evolution.dataserver.Calendar8")
-        );
-        assert_eq!(newest(&names, "AddressBook"), None);
-    }
-
-    #[test]
-    fn a_source_is_read_from_its_key_file() {
-        let data = source_data(Kind::Tasks, "Compras; casa", "#e01b24");
-        let (source, parent) =
-            read_source(Kind::Tasks, "u", &data, true, "/p").expect("a task list");
-        assert_eq!(source.name, "Compras; casa");
-        assert_eq!((source.color.as_str(), source.shown), ("#e01b24", true));
-        assert_eq!(parent, "local-stub");
-        assert!(read_source(Kind::Events, "u", &data, true, "/p").is_none());
-    }
-
-    #[test]
-    fn only_plain_colors_are_taken() {
-        assert!(is_color("#0a1B2c"));
-        for bad in ["red", "#fff", "#12345g", "#123456;}*{", ""] {
-            assert!(!is_color(bad), "{bad}");
-        }
-    }
-}
-
 /// All the calendars or all the lists, with what is in the ones that are shown.
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -598,5 +557,46 @@ impl Eds {
             }
         }
         Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_version_of_a_service_wins() {
+        let names: Vec<String> = [
+            "org.gnome.evolution.dataserver.Calendar7",
+            "org.gnome.evolution.dataserver.Calendar8",
+            "org.gnome.evolution.dataserver.CalendarX",
+            "org.gnome.evolution.dataserver.Sources5",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            newest(&names, "Calendar").as_deref(),
+            Some("org.gnome.evolution.dataserver.Calendar8")
+        );
+        assert_eq!(newest(&names, "AddressBook"), None);
+    }
+
+    #[test]
+    fn a_source_is_read_from_its_key_file() {
+        let data = source_data(Kind::Tasks, "Compras; casa", "#e01b24");
+        let (source, parent) =
+            read_source(Kind::Tasks, "u", &data, true, "/p").expect("a task list");
+        assert_eq!(source.name, "Compras; casa");
+        assert_eq!((source.color.as_str(), source.shown), ("#e01b24", true));
+        assert_eq!(parent, "local-stub");
+        assert!(read_source(Kind::Events, "u", &data, true, "/p").is_none());
+    }
+
+    #[test]
+    fn only_plain_colors_are_taken() {
+        assert!(is_color("#0a1B2c"));
+        for bad in ["red", "#fff", "#12345g", "#123456;}*{", ""] {
+            assert!(!is_color(bad), "{bad}");
+        }
     }
 }
