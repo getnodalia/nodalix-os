@@ -342,7 +342,9 @@ mod tests {
         assert!(mesh.vertices[2].pos.y >= 23.0);
         assert!(mesh.vertices[2].color.a() >= 170);
         assert_eq!(mesh.vertices[5].color, Color32::TRANSPARENT);
-        for pair in mesh.vertices.chunks_exact(2) {
+        let (pairs, remainder) = mesh.vertices.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        for pair in pairs {
             assert_eq!(pair[0].color, pair[1].color);
         }
         let solid = bar_fade(area, Color32::WHITE, Color32::WHITE);
