@@ -1,0 +1,41 @@
+pkgname=nodalix-emoji
+pkgver=1.0.0
+pkgrel=1
+options=('!strip')
+pkgdesc="Nodalia Emoji 1.0 color font and family selection for Nodalix"
+arch=('any')
+url="https://github.com/getnodalia/foundation"
+license=('OFL-1.1' 'Unicode-3.0')
+provides=('emoji-font')
+replaces=('nodalix-fluent-emoji')
+conflicts=('nodalix-fluent-emoji')
+depends=('fontconfig')
+_fonts_commit=230b07dc968cd1d6dcfa50edc93f8310b3ea815a
+_raw="https://raw.githubusercontent.com/getnodalia/foundation/$_fonts_commit/fonts/nodalia-emoji"
+source=(
+  "$_raw/NodaliaEmoji-Regular.ttf"
+  "$_raw/OFL.txt"
+  "$_raw/UNICODE-LICENSE.txt"
+  '44-nodalix-emoji.conf'
+  '76-nodalix-emoji-fallback.conf'
+)
+sha256sums=(
+  '425257eceeafbc6fcdf8276ec0f1af2955a264fcb2fc050679a154680dd01527'
+  'd37eb93ebcfbd342736c8cc93a4f7807db311450d8826372fc8697d1cc40cac9'
+  'fe5c62b543e287981db198f2acfa0ca732d12591a1024536dc8fd85dacd77104'
+  '42077d35e927010bd867ff09c30b64561e2d25c4010ba11a5bbd42c0ab20197f'
+  '879804904e9f49653c8411c0da15d1bed0b3f771d7adfd8e7d5c1ac37bb0f985'
+)
+
+package() {
+  install -Dm644 "$srcdir/NodaliaEmoji-Regular.ttf" "$pkgdir/usr/share/fonts/nodalia/NodaliaEmoji-Regular.ttf"
+  local file
+  for file in OFL.txt UNICODE-LICENSE.txt; do
+    install -Dm644 "$srcdir/$file" "$pkgdir/usr/share/licenses/$pkgname/$file"
+  done
+  install -d "$pkgdir/etc/fonts/conf.d"
+  for file in 44-nodalix-emoji.conf 76-nodalix-emoji-fallback.conf; do
+    install -Dm644 "$srcdir/$file" "$pkgdir/etc/fonts/conf.avail/$file"
+    ln -s "../conf.avail/$file" "$pkgdir/etc/fonts/conf.d/$file"
+  done
+}

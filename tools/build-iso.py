@@ -239,7 +239,7 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
     # /usr/share/nodalix-installer/packages and is installed into the
     # target system by the installer. Installing all of them into the
     # live root as well duplicates large assets such as wallpapers and
-    # emoji fonts and can push the ISO over GitHub Releases 2 GiB limit.
+    # large font collections and can push the ISO over GitHub Releases 2 GiB limit.
     live_nodalix_packages = [
         "nodalix-gnome",
         "nodalix-gnome-shell",
@@ -262,6 +262,7 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
         "nodalix-integrations",
         "nodalix-wallpapers",
         "nodalix-cursor-theme",
+        "nodalix-emoji",
         "nodalix-fonts",
         "nodalix-colloid-icons",
         "nodalix-phone-link",
