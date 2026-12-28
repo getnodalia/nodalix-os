@@ -57,7 +57,12 @@ fn install(account: &Account) -> std::io::Result<bool> {
     if let Some(folder) = env.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    std::fs::write(env, cloud::instance_env(&account.mount_dir(&home())))?;
+    let mut vars = cloud::instance_env(&account.mount_dir(&home()));
+    if account.provider == Provider::Nodalia {
+        let config = env.with_extension("conf");
+        vars.push_str(&format!("RCLONE_CONFIG={}\n", config.display()));
+    }
+    std::fs::write(env, vars)?;
     let unit = glib::user_config_dir()
         .join("systemd")
         .join("user")
@@ -101,7 +106,7 @@ fn status_text(status: Status) -> &'static str {
 
 fn provider_icon(provider: Provider) -> &'static str {
     match provider {
-        Provider::ICloudDrive => "cloud",
+        Provider::ICloudDrive | Provider::Nodalia => "cloud",
         _ => "folder",
     }
 }
@@ -192,7 +197,11 @@ async fn remove(live: &Live<State>, account: &Account) {
         None,
     )
     .await;
-    capture(&["rclone", "config", "delete", &account.remote()], None).await;
+    if account.provider == Provider::Nodalia {
+        let _ = std::fs::remove_file(env_file(&account.id).with_extension("conf"));
+    } else {
+        capture(&["rclone", "config", "delete", &account.remote()], None).await;
+    }
     let id = account.id.clone();
     let saved = gio::spawn_blocking(move || {
         let _ = std::fs::remove_file(env_file(&id));
@@ -210,6 +219,7 @@ async fn remove(live: &Live<State>, account: &Account) {
 struct Request {
     provider: Provider,
     name: String,
+    server: String,
     apple_id: String,
     password: String,
 }
@@ -277,10 +287,11 @@ async fn add(live: &Live<State>, request: Request) -> Result<(), String> {
     let Request {
         provider,
         name,
+        server,
         apple_id,
         password,
     } = request;
-    if !provider.uses_browser() && (apple_id.is_empty() || password.is_empty()) {
+    if provider == Provider::ICloudDrive && (apple_id.is_empty() || password.is_empty()) {
         return Err(tr("Enter your Apple ID and password").to_owned());
     }
     say(live, tr("Checking rclone…"));
@@ -293,6 +304,9 @@ async fn add(live: &Live<State>, request: Request) -> Result<(), String> {
         provider,
         name,
     };
+    if provider == Provider::Nodalia {
+        return add_nodalia(&account, &server, &apple_id, &password).await;
+    }
     let remote = account.remote();
 
     let mut create: Vec<String> = ["rclone", "config", "create", &remote, provider.key()]
@@ -442,6 +456,7 @@ pub struct Cloud {
     every: Every,
     provider: usize,
     name: String,
+    server: String,
     apple_id: String,
     password: String,
     code: String,
@@ -456,6 +471,7 @@ impl Cloud {
             every: Every::default(),
             provider: 0,
             name: String::new(),
+            server: String::new(),
             apple_id: String::new(),
             password: String::new(),
             code: String::new(),
@@ -527,7 +543,12 @@ impl Cloud {
                         Some(self.provider),
                         220.0,
                     ) {
-                        self.provider = at;
+                        if self.provider != at {
+                            self.apple_id.clear();
+                            self.password.clear();
+                            self.server.clear();
+                            self.provider = at;
+                        }
                     }
                 });
             });
@@ -537,9 +558,24 @@ impl Cloud {
                 });
             });
             if !provider.uses_browser() {
-                rows.row("user", tr("Apple ID"), "", |ui| {
+                if provider == Provider::Nodalia {
+                    rows.row("cloud", "WebDAV", "https://…/dav/", |ui| {
+                        ui.add_enabled_ui(free, |ui| {
+                            kit::entry(ui, look_of, &mut self.server, "https://…/dav/", false);
+                        });
+                    });
+                    rows.row("", "Nodalia", "", |ui| {
+                        if kit::button(ui, look_of, tr("Create account")).clicked() {
+                            glib::MainContext::default().spawn_local(async {
+                                run(&["gio", "open", "https://cuenta.getnodalia.com/cuenta/#crear"]).await;
+                            });
+                        }
+                    });
+                }
+                let login = if provider == Provider::Nodalia { tr("User name") } else { tr("Apple ID") };
+                rows.row("user", login, "", |ui| {
                     ui.add_enabled_ui(free, |ui| {
-                        kit::entry(ui, look_of, &mut self.apple_id, tr("Apple ID"), false);
+                        kit::entry(ui, look_of, &mut self.apple_id, login, false);
                     });
                 });
                 rows.row("lock", tr("Password"), "", |ui| {
@@ -593,6 +629,7 @@ impl Cloud {
                 Request {
                     provider,
                     name: self.name.trim().to_owned(),
+                    server: self.server.trim().to_owned(),
                     apple_id: self.apple_id.trim().to_owned(),
                     password: self.password.clone(),
                 },
@@ -643,4 +680,40 @@ impl Page for Cloud {
         }
         self.form(ui, look_of, &adding);
     }
+}
+
+async fn add_nodalia(account: &Account, server: &str, user: &str, key: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let failed = || tr("The connection could not be set up").to_owned();
+    if key.is_empty() || read_accounts().iter().any(|a| cloud::folder_name(a) == cloud::folder_name(account)) {
+        return Err(failed());
+    }
+    let result = capture(&["rclone", "obscure", "-"], Some(key)).await;
+    if !result.ok {
+        return Err(failed());
+    }
+    let config = cloud::nodalia_config(account, server, user, result.out.trim()).ok_or_else(failed)?;
+    let path = env_file(&account.id).with_extension("conf");
+    std::fs::create_dir_all(path.parent().ok_or_else(failed)?).map_err(|_| failed())?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .open(&path).map_err(|_| failed())?;
+    let written = file.write_all(config.as_bytes()).and_then(|_| file.sync_all()).is_ok();
+    drop(file);
+    let remote = format!("{}:", account.remote());
+    let connected = written && capture(&[
+        "rclone", "--config", &path.to_string_lossy(), "lsf", &remote,
+        "--max-depth", "1", "--retries", "1", "--low-level-retries", "1",
+    ], None).await.ok;
+    let saved = connected && install(account).and_then(|_| {
+        let mut accounts = read_accounts();
+        accounts.push(account.clone());
+        write_accounts(&accounts)
+    }).is_ok();
+    if !saved {
+        let _ = std::fs::remove_file(path);
+        return Err(failed());
+    }
+    capture(&["systemctl", "--user", "daemon-reload"], None).await;
+    Ok(())
 }
