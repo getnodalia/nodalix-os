@@ -88,6 +88,16 @@ impl HasWindows for Dock {
 impl App for Dock {
     const LASTS: bool = true;
 
+    fn icons_changed(&mut self) {
+        let themes = icons::themes(theme::icon_theme(), &self.data_dirs);
+        if self.themes != themes {
+            self.themes = themes;
+            for view in self.views.values_mut() {
+                view.refresh_icons();
+            }
+        }
+    }
+
     fn turn_to(&mut self, screen: Screen) {
         self.screen = screen;
     }

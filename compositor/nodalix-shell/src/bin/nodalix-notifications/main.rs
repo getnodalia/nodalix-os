@@ -101,6 +101,14 @@ impl Notifications {
 impl App for Notifications {
     const LASTS: bool = true;
 
+    fn icons_changed(&mut self) {
+        let themes = icons::themes(theme::icon_theme(), &self.data_dirs);
+        if self.themes != themes {
+            self.themes = themes;
+            self.view.refresh_icons();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let now = Instant::now();
         if self.view.hovered {

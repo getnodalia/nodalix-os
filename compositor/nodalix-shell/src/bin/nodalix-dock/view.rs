@@ -20,6 +20,17 @@ const LABEL_ROOM: f32 = 40.0;
 const SIDE: f32 = 80.0;
 const CELL: f32 = 56.0;
 const ICON: f32 = 44.0;
+const ZOOM: f32 = 0.19;
+
+fn lifted(area: Rect, strength: f32, held: f32) -> Rect {
+    let base = (area.width() - 10.0).clamp(1.0, ICON);
+    let side = (base * (1.0 + ZOOM * strength - 0.085 * held)).min(area.width());
+    let up = (8.0 * strength - 2.0 * held).min(LABEL_ROOM * 0.25);
+    Rect::from_center_size(
+        pos2(area.center().x, area.top() + 28.0 - up),
+        vec2(side, side),
+    )
+}
 const PAD: f32 = 6.0;
 /// The room the line between pinned and other applications takes.
 const BREAK: f32 = 13.0;
@@ -182,6 +193,10 @@ impl Layout {
 }
 
 impl View {
+    pub fn refresh_icons(&mut self) {
+        self.icons.clear();
+    }
+
     pub fn layout(&self, items: &[Item]) -> Layout {
         Layout::new(items, self.width.unwrap_or(800), self.first)
     }
@@ -202,15 +217,20 @@ impl View {
         let pill = layout.pill();
         let scale = ui.ctx().pixels_per_point().to_bits();
         if self.scale != scale {
-            self.icons.clear();
+            self.refresh_icons();
             self.scale = scale;
         }
         ui.painter().rect(
             pill,
             18.0,
-            color(palette.surface_panel).gamma_multiply(0.80),
-            Stroke::new(1.0, color(palette.border_subtle)),
+            color(palette.surface_panel).gamma_multiply(0.73),
+            Stroke::new(1.0, color(palette.border_default).gamma_multiply(0.88)),
             StrokeKind::Inside,
+        );
+        ui.painter().hline(
+            pill.shrink(18.0).x_range(),
+            pill.top() + 1.0,
+            Stroke::new(1.0, Color32::from_white_alpha(42)),
         );
         if let Some(first) = layout.arrows(ui, palette) {
             self.first = first;
@@ -231,6 +251,10 @@ impl View {
 
         let mut clicked = None;
         let mut hovered = None;
+        let moves = ui.ctx().global_style().animation_time > 0.0;
+        let pointer = ui
+            .input(|input| input.pointer.hover_pos())
+            .filter(|pos| moves && pill.contains(*pos) && self.menu.is_none());
         // A press that lands on nothing that keeps the menu open puts it away.
         let mut away = ui.input(|input| input.pointer.any_click());
         for index in (layout.first..layout.last).chain(std::iter::once(items.len())) {
@@ -292,18 +316,27 @@ impl View {
                 ui.painter().rect_filled(
                     area.shrink2(vec2(2.0, 4.0)),
                     12.0,
-                    color(palette.control_bg_hover).gamma_multiply(lit),
+                    color(palette.control_bg_hover).gamma_multiply(0.54 * lit),
                 );
             }
             if response.hovered() {
                 hovered = Some((index, area));
             }
-            // Grow into the label gutter, without moving neighbours or the running marker.
-            let side = (layout.step - 10.0).clamp(1.0, ICON) * (1.0 + 0.12 * lit);
-            let picture = Rect::from_center_size(
-                pos2(area.center().x, area.top() + 28.0 - 4.0 * lit),
-                vec2(side, side),
-            );
+            // Neighbours follow a little, but the event regions never move.
+            let picture = if moves {
+                let near =
+                    pointer.is_some_and(|p| (p.x - area.center().x).abs() < layout.step * 1.45);
+                let shoulder =
+                    nodalix_shell::theme::emphasis(ui.ctx(), response.id.with("near"), near);
+                let press = nodalix_shell::theme::emphasis(
+                    ui.ctx(),
+                    response.id.with("press"),
+                    response.is_pointer_button_down_on(),
+                );
+                lifted(area, lit.max(0.32 * shoulder), press)
+            } else {
+                lifted(area, 0.0, 0.0)
+            };
             let Some(item) = item else {
                 grid_mark(ui, palette, picture);
                 if response.clicked() {
@@ -313,10 +346,16 @@ impl View {
             };
             self.icon(ui, palette, item, picture, draw);
             if !item.windows.is_empty() {
-                let (ink, width) = if item.active {
-                    (palette.accent_default, 14.0)
+                let active = nodalix_shell::theme::emphasis(
+                    ui.ctx(),
+                    response.id.with("running"),
+                    item.active,
+                );
+                let width = 5.0 + active * 11.0;
+                let ink = if item.active {
+                    palette.accent_default
                 } else {
-                    (palette.text_tertiary, 5.0)
+                    palette.text_tertiary
                 };
                 let dot = Rect::from_center_size(
                     pos2(area.center().x, pill.bottom() - 5.0),
@@ -377,7 +416,7 @@ impl View {
         draw: &mut Draw<'_>,
     ) {
         let texture = self.icons.entry(item.id.clone()).or_insert_with(|| {
-            let side = (ICON * 1.12 * ui.ctx().pixels_per_point()).ceil() as u32;
+            let side = (ICON * (1.0 + ZOOM) * ui.ctx().pixels_per_point()).ceil() as u32;
             let pixels = draw(item, side)?;
             let size = [side as usize, side as usize];
             let image = egui::ColorImage::from_rgba_premultiplied(size, &pixels);
@@ -472,6 +511,33 @@ mod tests {
             windows: Vec::new(),
             active: false,
         }
+    }
+
+    #[test]
+    fn magnified_icons_clear_labels_neighbours_and_running_marks() {
+        for step in [27.0, 40.0, 48.0, CELL] {
+            let area = Rect::from_min_size(pos2(0.0, LABEL_ROOM), vec2(step, HEIGHT));
+            for phase in 0..=100 {
+                for press in [0.0, 0.5, 1.0] {
+                    let picture = lifted(area, phase as f32 / 100.0, press);
+                    assert!(picture.left() >= area.left() && picture.right() <= area.right());
+                    assert!(picture.top() > LABEL_ROOM - 7.0);
+                    assert!(picture.bottom() <= area.bottom() - 8.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn switching_icon_theme_drops_cached_misses_and_keeps_context() {
+        let mut screen = Screen::new();
+        assert_eq!(screen.view.icons.len(), 2);
+        screen.view.menu = Some("a".into());
+        screen.view.refresh_icons();
+        assert!(screen.view.icons.is_empty());
+        assert!(screen.view.menu_open());
+        screen.frame(vec![]);
+        assert_eq!(screen.view.icons.len(), 2);
     }
 
     struct Screen {

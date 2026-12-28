@@ -10,9 +10,11 @@ use std::{path::Path, sync::mpsc::Sender, time::Duration};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
-    battery,
+    apps, battery,
     host::{self, App, Surface},
+    icons,
     status::{self, Status},
+    theme,
     toolkit::{
         reexports::{
             calloop::{
@@ -33,6 +35,7 @@ type Host = host::Host<Panel>;
 
 struct Panel {
     spanish: bool,
+    logo_revision: u64,
     status: Status,
     /// When the clock's menu was last opened: what has come since is news.
     seen: i64,
@@ -45,8 +48,31 @@ struct Panel {
 }
 
 impl Panel {
+    /// Each screen has its own NodUI texture namespace. Resolve the real theme asset
+    /// on the first frame and on style changes only, including a cached missing logo.
+    fn logo(&self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        type Logo = (u64, Option<egui::TextureHandle>);
+        let key = egui::Id::new("nodalix-panel-logo");
+        if let Some((revision, image)) = ctx.data(|data| data.get_temp::<Logo>(key))
+            && revision == self.logo_revision
+        {
+            return image;
+        }
+        let dirs = apps::data_dirs(|key| std::env::var(key).ok());
+        let themes = icons::themes(theme::icon_theme(), &dirs);
+        let image = icons::find("nodalix-logo", &dirs, &themes)
+            .and_then(|path| icons::render(&path, 64))
+            .map(|rgba| {
+                let image = egui::ColorImage::from_rgba_premultiplied([64, 64], &rgba);
+                ctx.load_texture("nodalix-logo", image, egui::TextureOptions::LINEAR)
+            });
+        ctx.data_mut(|data| data.insert_temp(key, (self.logo_revision, image.clone())));
+        image
+    }
+
     fn bind(globals: &GlobalList, queue: &QueueHandle<Host>) -> Self {
         Self {
+            logo_revision: 0,
             spanish: clock::spanish(|name| std::env::var(name).ok()),
             status: Status::default(),
             seen: chrono::Utc::now().timestamp(),
@@ -67,6 +93,10 @@ impl HasWindows for Panel {
 impl App for Panel {
     const LASTS: bool = true;
 
+    fn icons_changed(&mut self) {
+        self.logo_revision = self.logo_revision.wrapping_add(1);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
         let time = clock::label(chrono::Local::now().naive_local(), self.spanish);
         let windows: Vec<bar::Entry> = self
@@ -80,7 +110,9 @@ impl App for Panel {
             })
             .collect();
         let battery = battery::battery(Path::new(battery::SUPPLIES));
+        let logo = self.logo(ui.ctx());
         let contents = bar::Contents {
+            logo: logo.as_ref(),
             workspaces: &self.workspaces.active(),
             windows: &windows,
             time: &time,

@@ -73,8 +73,7 @@ impl Picture {
 pub fn straight(bgra: &[u8], width: u32, height: u32, stride: u32, solid: bool) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
     for line in bgra.chunks(stride as usize).take(height as usize) {
-        for dot in line.chunks_exact(4).take(width as usize) {
-            let [blue, green, red, alpha] = [dot[0], dot[1], dot[2], dot[3]];
+        for &[blue, green, red, alpha] in line.as_chunks::<4>().0.iter().take(width as usize) {
             let alpha = if solid { 255 } else { alpha };
             let part = |value: u8| match alpha {
                 0 => 0,

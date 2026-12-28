@@ -67,10 +67,11 @@ impl Window {
 
 /// The `state` event's list holds whether the window is the active one.
 fn is_active(states: &[u8]) -> bool {
-    states.chunks_exact(4).any(|bytes| {
-        u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-            == handle::State::Activated as u32
-    })
+    states
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|&bytes| u32::from_ne_bytes(bytes) == handle::State::Activated as u32)
 }
 
 impl Windows {

@@ -58,6 +58,9 @@ pub trait App: Sized + 'static {
     /// Whether it stays on long enough to have to change with the desktop's light or dark.
     const LASTS: bool = false;
 
+    /// Drop only derived artwork when the desktop switches theme.
+    fn icons_changed(&mut self) {}
+
     /// Says which surface is about to be drawn, measured or typed into, for a part that keeps
     /// something for each screen.
     fn turn_to(&mut self, _screen: Screen) {}
@@ -419,12 +422,13 @@ impl<A: App> Host<A> {
     }
 }
 
-/// Takes on the desktop's light or dark whenever it changes.
-fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>, key: &str) -> Option<Watch> {
-    let arguments = ["monitor", "org.gnome.desktop.interface", key];
-    let (watching, changes) = watch::lines("gsettings", &arguments)?;
+/// One subscription per client covers mode, motion and icon themes.
+fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> {
+    let arguments = ["monitor", "org.gnome.desktop.interface"];
+    let (watching, changes) = watch::matching("gsettings", &arguments, theme::appearance_key)?;
     let added = handle.insert_source(changes, |event, (), host: &mut Host<A>| {
         if let channel::Event::Msg(()) = event {
+            host.app.icons_changed();
             let mode = theme::mode();
             for view in &host.views {
                 host.palette = theme::install(&view.ui, mode, None);
@@ -471,10 +475,7 @@ fn serve<A: App>(
     let mut event_loop: EventLoop<'static, Host<A>> = EventLoop::try_new()?;
     app.watch(&event_loop.handle());
     let _theme = A::LASTS
-        .then(|| follow_theme(&event_loop.handle(), "color-scheme"))
-        .flatten();
-    let _motion = A::LASTS
-        .then(|| follow_theme(&event_loop.handle(), "enable-animations"))
+        .then(|| follow_theme(&event_loop.handle()))
         .flatten();
     let font = theme::font();
     // Read here for a part that has no screen yet; each surface takes it again.

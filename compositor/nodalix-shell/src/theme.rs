@@ -54,6 +54,14 @@ pub fn mode() -> Mode {
     }
 }
 
+/// The key before the colon in a line from gsettings monitor.
+pub fn appearance_key(line: &str) -> bool {
+    matches!(
+        line.split_once(':').map(|(key, _)| key.trim()),
+        Some("color-scheme" | "enable-animations" | "icon-theme")
+    )
+}
+
 /// Keep explicit user choices. A plain session without a desktop schema uses the OS artwork.
 pub fn icon_theme() -> Option<String> {
     Some(setting("icon-theme").unwrap_or_else(|| "Nodalix-Icons".into()))
@@ -94,6 +102,24 @@ pub fn font() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_appearance_changes_refresh_the_shell() {
+        for line in [
+            "icon-theme: 'Nodalix-Icons-Flat'",
+            "color-scheme: 'prefer-dark'",
+            "enable-animations: false",
+        ] {
+            assert!(appearance_key(line));
+        }
+        for line in [
+            "cursor-theme: 'Nodalix'",
+            "font-name: 'icon-theme'",
+            "icon-theme",
+        ] {
+            assert!(!appearance_key(line));
+        }
+    }
+
     fn sample(ctx: &egui::Context, when: f64, on: bool) -> f32 {
         let mut value = 0.0;
         let mut frame = ctx.run_ui(

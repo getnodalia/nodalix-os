@@ -87,6 +87,19 @@ pub struct Grid {
     pub web: bool,
     selected: usize,
     icons: HashMap<usize, Option<TextureHandle>>,
+    scale: u32,
+    opened: Option<f64>,
+}
+
+/// A short stagger across the first rows, bounded even for very large app lists.
+/// Text and images move together. Pointer and keyboard targets stay in place.
+fn arrival(elapsed: f32, row: usize, duration: f32) -> f32 {
+    if duration <= 0.0 {
+        return 0.0;
+    }
+    let delay = row.min(4) as f32 * 0.014;
+    let t = ((elapsed - delay) / duration.clamp(0.12, 0.21)).clamp(0.0, 1.0);
+    9.0 * (1.0 - t).powi(3)
 }
 
 /// How far the arrows ask to move, in cells.
@@ -107,6 +120,10 @@ fn arrows(ui: &Ui, columns: usize) -> isize {
 }
 
 impl Grid {
+    pub fn refresh_icons(&mut self) {
+        self.icons.clear();
+    }
+
     pub fn new(comma: bool, web: bool) -> Self {
         Self {
             comma,
@@ -144,6 +161,11 @@ impl Grid {
         list: &[Entry],
         draw: &mut Draw<'_>,
     ) -> Outcome {
+        let scale = ui.ctx().pixels_per_point().to_bits();
+        if self.scale != scale {
+            self.refresh_icons();
+            self.scale = scale;
+        }
         let whole = ui.max_rect();
         ui.painter().rect_filled(
             whole,
@@ -204,6 +226,9 @@ impl Grid {
             self.selected = 0;
         }
 
+        let now = ui.input(|input| input.time);
+        let elapsed = (now - *self.opened.get_or_insert(now)) as f32;
+        let duration = ui.ctx().global_style().animation_time;
         let found = apps::matching(list, &self.query);
         if step != 0 && !found.is_empty() {
             let last = found.len() as isize - 1;
@@ -293,9 +318,17 @@ impl Grid {
                             StrokeKind::Inside,
                         );
                     }
-                    let side = ICON * (1.0 + 0.06 * lit);
+                    let offset = arrival(elapsed, place / columns, duration);
+                    if offset > 0.0 {
+                        ui.ctx().request_repaint();
+                    }
+                    let rise = if duration > 0.0 { lit } else { 0.0 };
+                    let side = ICON * (1.0 + 0.06 * rise);
                     let picture = Rect::from_center_size(
-                        pos2(cell.center().x, cell.top() + 8.0 + ICON / 2.0 - 2.0 * lit),
+                        pos2(
+                            cell.center().x,
+                            cell.top() + 8.0 + ICON / 2.0 - 2.0 * rise + offset,
+                        ),
                         vec2(side, side),
                     );
                     match self.icon(ui, position, entry, draw) {
@@ -326,7 +359,7 @@ impl Grid {
                     let name = ui.painter().layout_job(name);
                     let at = pos2(
                         cell.center().x - name.size().x / 2.0,
-                        cell.top() + ICON + 16.0,
+                        cell.top() + ICON + 16.0 + offset,
                     );
                     ui.painter().galley(at, name, Color32::PLACEHOLDER);
                     if response.clicked() {
@@ -426,6 +459,35 @@ mod tests {
                 modifiers: Modifiers::NONE,
             }])
         }
+    }
+
+    #[test]
+    fn arrival_stops_on_every_row_and_never_plays_with_motion_disabled() {
+        for row in [0, 1, 2, 3, 4, 99, usize::MAX] {
+            assert_eq!(arrival(0.0, row, 0.0), 0.0);
+            for hz in [60, 90, 120, 144] {
+                let mut last = 9.0;
+                for frame in 0..=hz / 3 {
+                    let y = arrival(frame as f32 / hz as f32, row, 0.18);
+                    assert!((0.0..=last).contains(&y));
+                    last = y;
+                }
+                assert_eq!(last, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn style_refresh_preserves_filter_and_keyboard_selection() {
+        let mut screen = Screen::new();
+        screen.frame(vec![Event::Text("a".into())]);
+        screen.press(Key::ArrowRight);
+        let selected = screen.grid.selected;
+        assert!(selected > 0 && !screen.grid.icons.is_empty());
+        screen.grid.refresh_icons();
+        assert!(screen.grid.icons.is_empty());
+        assert_eq!(screen.grid.query, "a");
+        assert_eq!(screen.grid.selected, selected);
     }
 
     #[test]

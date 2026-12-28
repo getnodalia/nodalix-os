@@ -16,7 +16,7 @@ const GAP: f32 = 4.0;
 const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
 const ACTIVE_MARK: f32 = 24.0;
-const APPS_WIDTH: f32 = 100.0;
+const APPS_WIDTH: f32 = 122.0;
 /// The room of each sign at the right end, and of the battery's number.
 const SIGN: f32 = 26.0;
 const PERCENT: f32 = 40.0;
@@ -43,19 +43,36 @@ pub enum Click {
 }
 
 /// The button that opens the application view, at the start of the bar.
-fn apps_button(ui: &Ui, palette: &Palette, font: FontId) -> bool {
+fn highlight(ui: &Ui, response: &egui::Response, palette: &Palette) {
+    let light = nodalix_shell::theme::emphasis(ui.ctx(), response.id, response.hovered());
+    if light > 0.0 {
+        ui.painter().rect_filled(
+            response.rect,
+            8.0,
+            color(palette.control_bg_hover).gamma_multiply(light),
+        );
+    }
+}
+
+fn apps_button(
+    ui: &Ui,
+    palette: &Palette,
+    font: FontId,
+    logo: Option<&egui::TextureHandle>,
+) -> bool {
     let whole = ui.max_rect();
     let area = Rect::from_min_size(
         pos2(whole.left() + 8.0, whole.top() + 4.0),
         vec2(APPS_WIDTH, 24.0),
     );
     let response = ui.interact(area, ui.scope_id().with("apps"), Sense::click());
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(area, 6.0, color(palette.control_bg_hover));
+    highlight(ui, &response, palette);
+    if let Some(icon) = logo {
+        let place = Rect::from_center_size(area.left_center() + vec2(16.0, 0.0), vec2(23.0, 23.0));
+        egui::Image::new(icon).paint_at(ui, place);
     }
     ui.painter().text(
-        area.center(),
+        area.center() + vec2(if logo.is_some() { 12.0 } else { 0.0 }, 0.0),
         Align2::CENTER_CENTER,
         "Aplicaciones",
         font,
@@ -64,39 +81,57 @@ fn apps_button(ui: &Ui, palette: &Palette, font: FontId) -> bool {
     response.clicked()
 }
 
-/// The marks of the workspaces: a dot each, longer for the one on screen. Returns where they
-/// end and the one clicked.
+/// The active mark travels between stationary hit targets. No targets move under
+/// the pointer, even halfway through a switch or when a workspace disappears.
 fn marks(ui: &Ui, palette: &Palette, left: f32, active: &[bool]) -> (f32, Option<usize>) {
     let whole = ui.max_rect();
-    let mut left = left;
     let mut clicked = None;
-    for (position, &on) in active.iter().enumerate() {
-        let width = if on { ACTIVE_MARK } else { MARK };
-        // The whole height answers, so a small dot is not hard to hit.
-        let area = Rect::from_min_size(
-            pos2(left, whole.top()),
-            vec2(width + MARK_GAP, whole.height()),
+    let stride = (ACTIVE_MARK + MARK) / 2.0 + MARK_GAP;
+    let current = active.iter().position(|&on| on);
+    let at = current.map(|index| {
+        let duration = ui.ctx().global_style().animation_time;
+        if duration <= 0.0 {
+            return index as f32;
+        }
+        let slide = ui.ctx().animate_value_with_time(
+            ui.scope_id().with("workspace-slide"),
+            index as f32,
+            duration,
         );
+        let fraction = slide.fract();
+        (slide.floor() + fraction * fraction * (3.0 - 2.0 * fraction))
+            .clamp(0.0, active.len() as f32 - 1.0)
+    });
+    for position in 0..active.len() {
+        let x = left + position as f32 * stride;
+        let area = Rect::from_min_size(pos2(x, whole.top()), vec2(stride, whole.height()));
         let response = ui.interact(
             area,
             ui.scope_id().with(("workspace", position)),
             Sense::click(),
         );
-        let ink = if on {
-            palette.text_primary
-        } else if response.hovered() {
+        let ink = if response.hovered() {
             palette.text_secondary
         } else {
             palette.text_tertiary
         };
-        let mark = Rect::from_center_size(area.center(), vec2(width, MARK));
-        ui.painter().rect_filled(mark, MARK / 2.0, color(ink));
+        ui.painter()
+            .circle_filled(area.center(), MARK / 2.0, color(ink));
         if response.clicked() {
             clicked = Some(position);
         }
-        left += width + MARK_GAP;
     }
-    (left, clicked)
+    if let Some(at) = at {
+        let mid = pos2(left + (at + 0.5) * stride, whole.center().y);
+        let stretch = 4.0 * at.fract() * (1.0 - at.fract());
+        let width = ACTIVE_MARK - 4.0 + 8.0 * stretch;
+        ui.painter().rect_filled(
+            Rect::from_center_size(mid, vec2(width, MARK)),
+            MARK / 2.0,
+            color(palette.text_primary),
+        );
+    }
+    (left + active.len() as f32 * stride, clicked)
 }
 
 /// How wide each window's button is when `count` of them share `room`.
@@ -110,6 +145,7 @@ fn button_width(room: f32, count: usize) -> f32 {
 
 /// What the bar has to show.
 pub struct Contents<'a> {
+    pub logo: Option<&'a egui::TextureHandle>,
     /// For each workspace in order, whether it is the one on screen.
     pub workspaces: &'a [bool],
     pub windows: &'a [Entry],
@@ -123,6 +159,7 @@ pub struct Contents<'a> {
 /// Draws the bar and returns what the person clicked, if anything.
 pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<Click> {
     let &Contents {
+        logo,
         workspaces,
         windows,
         time,
@@ -149,9 +186,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     let clock_left = whole.center().x - clock.size().x / 2.0;
     let date = Rect::from_center_size(whole.center(), vec2(clock.size().x + 24.0, 24.0));
     let date_pressed = ui.interact(date, ui.scope_id().with("clock"), Sense::click());
-    if date_pressed.hovered() {
-        painter.rect_filled(date, 6.0, color(palette.control_bg_hover));
-    }
+    highlight(ui, &date_pressed, palette);
     let clock_right = clock_left + clock.size().x;
     painter.galley(
         pos2(clock_left, whole.center().y - clock.size().y / 2.0),
@@ -167,7 +202,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         );
     }
 
-    let apps = apps_button(ui, palette, font.clone());
+    let apps = apps_button(ui, palette, font.clone(), logo);
     let after = whole.left() + 8.0 + APPS_WIDTH + 12.0;
     let (mut left, workspace) = marks(ui, palette, after, workspaces);
     if !workspaces.is_empty() {
@@ -255,10 +290,7 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, battery: Option<(u8, bool)>
         vec2(width, 24.0),
     );
     let response = ui.interact(area, ui.scope_id().with("status"), Sense::click());
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(area, 6.0, color(palette.control_bg_hover));
-    }
+    highlight(ui, &response, palette);
     for (place, sign) in shown.iter().enumerate() {
         let at = Rect::from_min_size(
             pos2(area.left() + 7.0 + SIGN * place as f32, area.top()),
@@ -318,6 +350,7 @@ mod tests {
                 ui,
                 &palette,
                 &Contents {
+                    logo: None,
                     workspaces: &[true, false],
                     windows: &windows,
                     time: "jue 24 dic  07:05",

@@ -58,6 +58,14 @@ pub struct View {
 }
 
 impl View {
+    pub fn refresh_icons(&mut self) {
+        // Keep the notification lifetime and arrival time.
+        for seen in self.seen.values_mut() {
+            seen.icon = None;
+            seen.drawn = false;
+        }
+    }
+
     /// How tall the surface has to be for what was last drawn; 0 with nothing to show.
     pub fn height(&self) -> f32 {
         self.cards.last().map_or(0.0, |card| card.area.bottom())
@@ -89,7 +97,11 @@ impl View {
                 seen.drawn = true;
                 seen.icon = texture(ui, notice, draw);
             }
-            let arrived = (seen.since.elapsed().as_secs_f32() / ARRIVAL).min(1.0);
+            let arrived = if ui.ctx().global_style().animation_time > 0.0 {
+                (seen.since.elapsed().as_secs_f32() / ARRIVAL).min(1.0)
+            } else {
+                1.0
+            };
             if arrived < 1.0 {
                 ui.ctx().request_repaint();
             }

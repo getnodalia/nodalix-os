@@ -111,7 +111,9 @@ pub fn render(path: &Path, side: u32) -> Option<Vec<u8>> {
     // A picture this cannot draw comes out empty: better no icon than a blank space.
     let pixels = square.take();
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|pixel| pixel[3] != 0)
         .then_some(pixels)
 }

@@ -100,7 +100,7 @@ pub fn plain(text: &str, limit: usize) -> String {
 
 /// The actions of the specification's flat list, without the one for the banner itself.
 pub fn actions(flat: &[String]) -> (Vec<(String, String)>, bool) {
-    let pairs = flat.chunks_exact(2);
+    let pairs = flat.as_chunks::<2>().0.iter();
     let opens = pairs.clone().any(|pair| pair[0] == "default");
     let buttons = pairs
         .filter(|pair| pair[0] != "default")
