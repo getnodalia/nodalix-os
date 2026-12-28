@@ -87,10 +87,11 @@ release_dir="$workdir/nodalix-release"
 phone_link_dir="$workdir/nodalix-phone-link"
 emoji_dir="$workdir/nodalix-emoji"
 fonts_dir="$workdir/nodalix-fonts"
+world_dir="$workdir/nodalix-fonts-world"
 wallpaper_dir="$workdir/nodalix-wallpapers"
 colloid_dir="$workdir/nodalix-colloid-icons"
 cursor_dir="$workdir/nodalix-cursor-theme"
-mkdir -p "$updater_dir" "$apps_dir" "$nxpm_dir" "$release_dir" "$phone_link_dir" "$emoji_dir" "$fonts_dir" "$wallpaper_dir" "$colloid_dir" "$cursor_dir"
+mkdir -p "$updater_dir" "$apps_dir" "$nxpm_dir" "$release_dir" "$phone_link_dir" "$emoji_dir" "$fonts_dir" "$world_dir" "$wallpaper_dir" "$colloid_dir" "$cursor_dir"
 
 cp "$root/packaging/nodalix-updater/PKGBUILD" "$root/packaging/nodalix-updater/nodalix-updater.install" "$updater_dir/"
 cp "$srcdir/nodalix-updater-$pkgver.tar.zst" "$updater_dir/"
@@ -127,6 +128,7 @@ inject_sha256 "$phone_link_dir/PKGBUILD" "$phone_link_dir/nodalix-phone-link-$ph
 cp "$root/packaging/nodalix-emoji/"{PKGBUILD,44-nodalix-emoji.conf,76-nodalix-emoji-fallback.conf} "$emoji_dir/"
 
 cp "$root/packaging/nodalix-fonts/PKGBUILD" "$fonts_dir/"
+cp "$root/packaging/nodalix-fonts-world/"{PKGBUILD,*.ttf,*.conf,*.txt} "$world_dir/"
 
 cp "$root/packaging/nodalix-colloid-icons/PKGBUILD" "$colloid_dir/"
 find "$root/packaging/nodalix-cursor-theme" -maxdepth 1 -type f \
@@ -185,6 +187,7 @@ if [[ ${NODALIX_SKIP_MAKEPKG:-0} != 1 ]]; then
   makepkg_one "$xpadneo_dir"
   makepkg_one "$emoji_dir"
   makepkg_one "$fonts_dir"
+  makepkg_one "$world_dir"
   makepkg_one "$colloid_dir"
   makepkg_one "$cursor_dir"
   makepkg_one "$wallpaper_dir"

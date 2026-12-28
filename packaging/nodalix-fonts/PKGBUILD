@@ -90,7 +90,16 @@ sha256sums=(
 )
 
 package() {
-  install -d "$pkgdir/usr/share/fonts/nodalia"
+  install -d "$pkgdir/usr/share/fonts/nodalia" "$pkgdir/etc/fonts/conf.avail" "$pkgdir/etc/fonts/conf.d"
+  cat > "$pkgdir/etc/fonts/conf.avail/56-nodalix-arco.conf" <<'XML'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <alias><family>sans-serif</family><prefer><family>Nodalia Arco</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>Nodalia Arco Mono</family></prefer></alias>
+</fontconfig>
+XML
+  ln -s ../conf.avail/56-nodalix-arco.conf "$pkgdir/etc/fonts/conf.d/56-nodalix-arco.conf"
   install -m644 "$srcdir"/NodaliaArco*.ttf "$pkgdir/usr/share/fonts/nodalia/"
   install -Dm644 "$srcdir/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
 }

@@ -1,0 +1,54 @@
+pkgname=nodalix-fonts-world
+pkgver=17.0.1
+pkgrel=1
+arch=('any')
+pkgdesc="Last-resort fonts for historic scripts and extended Han in Nodalix"
+license=('OFL-1.1')
+url="https://github.com/getnodalia/nodalix-os"
+depends=('fontconfig')
+options=('!strip')
+source=(
+  'https://unifoundry.com/pub/unifont/unifont-17.0.04/font-builds/unifont-17.0.04.otf'
+  'https://unifoundry.com/pub/unifont/unifont-17.0.04/font-builds/unifont_upper-17.0.04.otf'
+  'https://raw.githubusercontent.com/thesaurus-linguae-aegyptiae/unihieroglyphica/9375eba4e2b626658e57e3a526118b8225c0581e/font_files/UniHieroglyphica.ttf'
+  'https://github.com/Losketch/Plangothic-Project/releases/download/V2.9.5795/Plangothic-Static-V2.9.5795.zip'
+  'https://github.com/notofonts/tangut/releases/download/NotoSerifTangut-v2.170/NotoSerifTangut-v2.170.zip'
+  '77-nodalix-world.conf'
+  'NotoSansAnatolianHieroglyphs-Regular.ttf'
+  'NotoSansBamum-Regular.ttf'
+  'NotoSansCuneiform-Regular.ttf'
+  'egypt.txt'
+  'noto.txt'
+  'plangothic-copyright.txt'
+  'plangothic.txt'
+  'unifont.txt'
+)
+sha256sums=(
+  'd1f664a9753b9c6b7ff357128749e32b5d3eee90c7c03618363fabd43a39b5b7'
+  'adce94bc065675242e9d65d8cc4c250de9471041f0c0f22deb9d14086d9f59ea'
+  'ad60bb2f469697837b556388d47b500a21d866370a49a8be770b206108aaf664'
+  'b1ed76bf30240fa44c37428d60a290c666bdf9564886ff67d552089c53192929'
+  '741ef7bca66790c51c5f2efea3c291f5a82cc2e3992d9413a020aec26dbd75b1'
+  '10a4b8739a29717702fb5cea673cd5524a251448b311f9a8d634d5c4bea9e9ca'
+  'bdaafffb532df2c2000166dcb4250b1c48635c41d9502e223d9d51922a692728'
+  '5de881d26f4913c63f81db283bcffaafe1f0775d1be8072f39a4f8c0c09b90aa'
+  '1138815fabc470753e09876c6deeb4a006219b756e6b2d9bfe0e91aa4bcc21e1'
+  '1817ef535b6a95566b2059cce6c77ae4d451909002b7f80a05cfc7343047655e'
+  '075f91382875da1c4b491f1facf2586f55448705133264d98ce15cab6211b125'
+  '8eec2acbea77bece2ffa6cdfa38f5f707c26b94245e7af3ac46c3235e5dd0f5f'
+  'e564f06d018e7b95bc3594c96a17f1d41865af4038c375e7aa974dd69df38602'
+  'd29306b285ef7ef3e2d59b5697731dce007bb7cbac596dabf6b8e7f480cbfb0e'
+)
+
+package() {
+  local fonts="$pkgdir/usr/share/fonts/nodalix-world" doc="$pkgdir/usr/share/licenses/$pkgname"
+  install -d "$fonts" "$doc" "$pkgdir/etc/fonts/conf.d"
+  install -m644 "$srcdir"/unifont{,_upper}-17.0.04.otf "$srcdir/UniHieroglyphica.ttf" "$fonts/"
+  install -m644 "$srcdir"/NotoSans{AnatolianHieroglyphs,Bamum,Cuneiform}-Regular.ttf "$fonts/"
+  install -m644 "$srcdir/NotoSerifTangut/full/ttf/NotoSerifTangut-Regular.ttf" "$fonts/"
+  install -m644 "$srcdir/Plangothic-Static-V2.9.5795/Plangothic.ttc" "$fonts/"
+  install -m644 "$srcdir"/{unifont,egypt,plangothic,plangothic-copyright,noto}.txt "$doc/"
+  install -m644 "$srcdir/OFL.txt" "$doc/tangut.txt"
+  install -Dm644 "$srcdir/77-nodalix-world.conf" "$pkgdir/etc/fonts/conf.avail/77-nodalix-world.conf"
+  ln -s ../conf.avail/77-nodalix-world.conf "$pkgdir/etc/fonts/conf.d/77-nodalix-world.conf"
+}
