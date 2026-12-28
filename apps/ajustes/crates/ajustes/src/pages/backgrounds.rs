@@ -501,8 +501,14 @@ mod tests {
     fn only_installed_artwork_has_collection_priority() {
         let root = Path::new(COLLECTION);
         assert_eq!(roots()[0], root);
-        assert_eq!(original(&root.join("nodalix-pliegue.jpg")), Some((0, "Pliegue")));
-        assert_eq!(original(&root.join("nodalix-paramo.jpg")), Some((3, "Páramo")));
+        assert_eq!(
+            original(&root.join("nodalix-pliegue.jpg")),
+            Some((0, "Pliegue"))
+        );
+        assert_eq!(
+            original(&root.join("nodalix-paramo.jpg")),
+            Some((3, "Páramo"))
+        );
         assert_eq!(original(Path::new("/tmp/nodalix-paramo.jpg")), None);
     }
 }
