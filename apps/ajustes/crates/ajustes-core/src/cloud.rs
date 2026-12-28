@@ -371,7 +371,12 @@ mod tests {
 }
 
 /// A dedicated config for this mount. Never pass device keys on a command line.
-pub fn nodalia_config(account: &Account, origin: &str, user: &str, obscured: &str) -> Option<String> {
+pub fn nodalia_config(
+    account: &Account,
+    origin: &str,
+    user: &str,
+    obscured: &str,
+) -> Option<String> {
     let origin = origin.trim().trim_end_matches('/');
     let origin = origin.strip_suffix("/dav").unwrap_or(origin);
     let (scheme, host) = origin.split_once("://")?;
@@ -379,13 +384,19 @@ pub fn nodalia_config(account: &Account, origin: &str, user: &str, obscured: &st
     if !(scheme == "https" || scheme == "http" && matches!(domain, "localhost" | "127.0.0.1"))
         || !is_valid_id(&account.id)
         || domain.is_empty()
-        || !domain.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+        || !domain
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
         || !matches!(port.parse::<u16>(), Ok(1..))
         || user.len() > 63
         || user.is_empty()
-        || !user.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+        || !user
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
         || obscured.is_empty()
-        || !obscured.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        || !obscured
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
     {
         return None;
     }
@@ -397,13 +408,22 @@ pub fn nodalia_config(account: &Account, origin: &str, user: &str, obscured: &st
 
 #[test]
 fn self_hosted_account_has_no_central_service_dependency() {
-    let a = Account { id: "lab".into(), provider: Provider::Nodalia, name: String::new() };
+    let a = Account {
+        id: "lab".into(),
+        provider: Provider::Nodalia,
+        name: String::new(),
+    };
     assert_eq!(parse(&to_json(std::slice::from_ref(&a))), vec![a.clone()]);
     assert!(!a.provider.uses_browser());
     assert_eq!(a.mount_dir("/home/a"), "/home/a/Nube/Nodalia Cloud");
     let cfg = nodalia_config(&a, "https://nas.test:8443/dav/", "d_ana", "test");
     assert!(cfg.is_some_and(|s| s.contains("url = https://nas.test:8443/dav/\n")));
-    for bad in ["http://nas.test", "https://a@b", "https://a\npass=x", "https://a?x"] {
+    for bad in [
+        "http://nas.test",
+        "https://a@b",
+        "https://a\npass=x",
+        "https://a?x",
+    ] {
         assert!(nodalia_config(&a, bad, "ana", "test").is_none());
     }
 }

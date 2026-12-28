@@ -392,5 +392,8 @@ mod tests {
 fn nodalia_workspace_in_sidebar() {
     let accounts = parse(r#"[{"id":"lab","provider":"nodalia","name":"Aula"}]"#);
     let path = Path::new("/home/u/Nube/Aula/informe.docx");
-    assert_eq!(provider_of(&accounts, Path::new("/home/u"), path), Some(Provider::Nodalia));
+    assert_eq!(
+        provider_of(&accounts, Path::new("/home/u"), path),
+        Some(Provider::Nodalia)
+    );
 }

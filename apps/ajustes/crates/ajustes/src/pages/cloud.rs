@@ -567,12 +567,21 @@ impl Cloud {
                     rows.row("", "Nodalia", "", |ui| {
                         if kit::button(ui, look_of, tr("Create account")).clicked() {
                             glib::MainContext::default().spawn_local(async {
-                                run(&["gio", "open", "https://cuenta.getnodalia.com/cuenta/#crear"]).await;
+                                run(&[
+                                    "gio",
+                                    "open",
+                                    "https://cuenta.getnodalia.com/cuenta/#crear",
+                                ])
+                                .await;
                             });
                         }
                     });
                 }
-                let login = if provider == Provider::Nodalia { tr("User name") } else { tr("Apple ID") };
+                let login = if provider == Provider::Nodalia {
+                    tr("User name")
+                } else {
+                    tr("Apple ID")
+                };
                 rows.row("user", login, "", |ui| {
                     ui.add_enabled_ui(free, |ui| {
                         kit::entry(ui, look_of, &mut self.apple_id, login, false);
@@ -686,30 +695,60 @@ async fn add_nodalia(account: &Account, server: &str, user: &str, key: &str) -> 
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let failed = || tr("The connection could not be set up").to_owned();
-    if key.is_empty() || read_accounts().iter().any(|a| cloud::folder_name(a) == cloud::folder_name(account)) {
+    if key.is_empty()
+        || read_accounts()
+            .iter()
+            .any(|a| cloud::folder_name(a) == cloud::folder_name(account))
+    {
         return Err(failed());
     }
     let result = capture(&["rclone", "obscure", "-"], Some(key)).await;
     if !result.ok {
         return Err(failed());
     }
-    let config = cloud::nodalia_config(account, server, user, result.out.trim()).ok_or_else(failed)?;
+    let config =
+        cloud::nodalia_config(account, server, user, result.out.trim()).ok_or_else(failed)?;
     let path = env_file(&account.id).with_extension("conf");
     std::fs::create_dir_all(path.parent().ok_or_else(failed)?).map_err(|_| failed())?;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(&path).map_err(|_| failed())?;
-    let written = file.write_all(config.as_bytes()).and_then(|_| file.sync_all()).is_ok();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|_| failed())?;
+    let written = file
+        .write_all(config.as_bytes())
+        .and_then(|_| file.sync_all())
+        .is_ok();
     drop(file);
     let remote = format!("{}:", account.remote());
-    let connected = written && capture(&[
-        "rclone", "--config", &path.to_string_lossy(), "lsf", &remote,
-        "--max-depth", "1", "--retries", "1", "--low-level-retries", "1",
-    ], None).await.ok;
-    let saved = connected && install(account).and_then(|_| {
-        let mut accounts = read_accounts();
-        accounts.push(account.clone());
-        write_accounts(&accounts)
-    }).is_ok();
+    let connected = written
+        && capture(
+            &[
+                "rclone",
+                "--config",
+                &path.to_string_lossy(),
+                "lsf",
+                &remote,
+                "--max-depth",
+                "1",
+                "--retries",
+                "1",
+                "--low-level-retries",
+                "1",
+            ],
+            None,
+        )
+        .await
+        .ok;
+    let saved = connected
+        && install(account)
+            .and_then(|_| {
+                let mut accounts = read_accounts();
+                accounts.push(account.clone());
+                write_accounts(&accounts)
+            })
+            .is_ok();
     if !saved {
         let _ = std::fs::remove_file(path);
         return Err(failed());
