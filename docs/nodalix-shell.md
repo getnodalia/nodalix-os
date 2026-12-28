@@ -99,9 +99,10 @@ importarlos en lugar de `_colors.scss` y hace que `_common.scss` lea los radios
 de NDL (control 10 px, ventana emergente 16 px, diálogo 20 px). Si el código de
 GNOME no coincide con las anclas, la preparación falla y no cambia nada.
 
-Esto es solo la capa 0: color y radios. Las formas de los widgets, la
-tipografía y los iconos siguen siendo los de GNOME hasta las fases siguientes
-del diseño (`docs/superpowers/specs/2026-12-19-nodalix-shell-ndl-design.md`).
+La capa 0 cubre color y radios. La sesión usa Nodalia Arco y Arco Mono por
+defecto y conserva las preferencias tipográficas del usuario. El tema Nodalix
+aporta los iconos del sistema y del cursor. Los iconos sin equivalente propio
+siguen resolviéndose mediante los temas heredados.
 El acento sigue siendo el del escritorio (`-st-accent-color`). Comprobado:
 `prepare` sobre el código de GNOME Shell 51.1 fijado y compilación con libsass
 de las tres variantes. **No se ha visto en una sesión real**: hay que probar
@@ -113,8 +114,9 @@ claro y oscuro en una VM y en el PC antes de publicar.
 `theme/nodalix-widgets.scss` se importa justo después de los widgets de GNOME
 y cambia la forma de la barra superior, los menús, los ajustes rápidos, el
 calendario, las notificaciones y la vista de apps: radios, borde, sombra y peso
-de letra de NDL. No sustituye ningún módulo ni cambia qué hace cada widget; los
-módulos propios `panel` y `appview` del diseño no están hechos.
+de letra de NDL. Los módulos propios del reloj y de la rejilla se compilan
+aparte de los estilos. El resto de la barra y el buscador siguen en la base
+de GNOME Shell y sus módulos.
 
 blur-my-shell dibuja el desenfoque de las ventanas emergentes con sus propios
 radios, así que `90-nodalix-popup-radii.gschema.override` los iguala a los de la
@@ -191,6 +193,29 @@ de Nodalix, sistema, Flatpak y firmware. Solo se ofrecen las que devuelve el
 servicio. Probar una autorización cancelada, una reparación parcial de Flatpak
 y un usuario distinto del que dio permiso. Comprobar que al cerrar Ajustes y
 abrirlo de nuevo se conserva el estado real de los temporizadores.
+
+### Aplicaciones y favoritos (0.8.0)
+
+`nodalix/appview.js` organiza la rejilla y las carpetas de Súper+Espacio.
+Indexa las posiciones una vez por actualización y evita mover un icono que
+ya está en su sitio. Conserva los actores, los filtros de visibilidad y el
+control parental de la shell. Durante el arrastre con marcador provisional
+se usa la rutina anterior.
+
+El lanzador resuelve los identificadores antiguos al leer favoritos, páginas,
+carpetas y exclusiones. Si una aplicación anterior sigue instalada, conserva
+su acceso. Las entradas ocultas que instala Nodalix para compatibilidad con
+Nautilus, Ajustes y Monitor se resuelven al identificador de su aplicación.
+Si hay dos posiciones gana la asignada explícitamente a la aplicación nueva.
+El módulo no escribe preferencias. Al editar el usuario una carpeta o mover un
+favorito, la shell guarda la nueva selección con su procedimiento habitual.
+
+En la VM, conservar una carpeta con exclusiones y un favorito de Nautilus desde
+la versión anterior. Probar también un lanzador local, la coexistencia de dos
+visores y aplicaciones restringidas. Mover un icono entre páginas, extraerlo de
+una carpeta y fijarlo al dock. Comprobar la persistencia tras cerrar sesión.
+Con `NODALIX_SHELL_LEGACY_MODULES=1` deben usarse los identificadores originales
+y el algoritmo de GNOME.
 
 ### Panel del reloj y Tiempo (0.8.0)
 
