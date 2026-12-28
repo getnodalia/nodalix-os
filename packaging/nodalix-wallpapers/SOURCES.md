@@ -2,9 +2,10 @@
 
 ## Nodalix Pliegue
 
-`nodalix-pliegue.jpg` is the original Nodalix 0.8.0 desktop artwork. Generated
-for Nodalix with OpenAI ImageGen and encoded as JPEG at its original 1672×941
-resolution. Its fold, cobalt and turquoise follow the Nodalix mark. This
+`nodalix-pliegue.jpg` is the original Nodalix 0.8.0 desktop artwork. Created
+for Nodalix with OpenAI ImageGen. The 1672×941 restoration was resampled
+with Lanczos to 3840×2160 for this UHD edition and encoded as JPEG. Its
+fold, cobalt and turquoise follow the Nodalix mark. This
 artwork is separate from the Unsplash collection below.
 
 ## Optional photographs

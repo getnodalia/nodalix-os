@@ -339,6 +339,9 @@ mod tests {
     #[test]
     fn pliegue_is_the_default_without_a_desktop_service() {
         assert_eq!(chosen(None, |_, _| None), Choice::BuiltIn);
+        let source =
+            ImageReader::with_format(std::io::Cursor::new(PLIEGUE), image::ImageFormat::Jpeg);
+        assert_eq!(source.into_dimensions().unwrap(), (3840, 2160));
         let frame = load(&Choice::BuiltIn, (640, 360)).unwrap();
         assert_eq!(frame.sharp.dimensions(), (640, 360));
         assert_eq!(frame.soft.dimensions(), (80, 45));

@@ -1,6 +1,6 @@
 pkgname=nodalix-wallpapers
 pkgver=0.8.0
-pkgrel=1
+pkgrel=2
 options=("!strip")
 pkgdesc="Nodalix Pliegue desktop artwork and optional photographs"
 arch=('any')
@@ -19,7 +19,7 @@ source=(
   'SOURCES.md'
 )
 sha256sums=(
-  '1f0bef644e96a8aa6877a8a60ce21105da9de4d784f5c587f3bbf1aaf25b55f3'
+  '18f2fa416caa1d303d58dda36e1a978ba7cfc3bceaba3e4cb873f03f988bef10'
   '63b3fcaca5d56acd50f4739dec7e753b9c8699a248ee99227f5be7091864a693'
   '819f5ae40dc3dd52712c415e064b307882304faf77f2411c8683af189047da88'
   'd9b9d3a692e0343d1777b9e4b61b921e77d6cca59ac9f2e51719cddb3e0c3ce6'
