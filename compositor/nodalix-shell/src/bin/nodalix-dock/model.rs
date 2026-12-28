@@ -25,6 +25,37 @@ pub enum Action {
     Nothing,
 }
 
+pub fn defaults() -> Vec<String> {
+    [
+        "os.nodalix.Archivador",
+        "os.nodalix.Terminal",
+        "os.nodalix.Settings",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Move between visible pins by id. Leave missing, temporarily uninstalled applications
+/// in their original slots so they return in the right place.
+pub fn moved(pins: &[String], items: &[Item], from: usize, to: usize) -> Option<Vec<String>> {
+    if from == to || !items.get(from)?.pinned || !items.get(to)?.pinned {
+        return None;
+    }
+    let mut result = pins.to_vec();
+    let mut visible: Vec<_> = items
+        .iter()
+        .take_while(|item| item.pinned)
+        .map(|item| &item.id)
+        .collect();
+    let item = visible.remove(from);
+    visible.insert(to, item);
+    for (before, after) in items.iter().zip(visible) {
+        let slot = pins.iter().position(|pin| pin == &before.id)?;
+        result[slot].clone_from(after);
+    }
+    Some(result)
+}
+
 /// The desktop ids in a `gsettings` list such as `['a.desktop', 'b.desktop']`.
 pub fn pinned(answer: &str) -> Vec<String> {
     answer
@@ -168,6 +199,27 @@ mod tests {
             app_id: app_id.into(),
             active,
             used,
+        }
+    }
+
+    #[test]
+    fn reorder_respects_absent_pins_and_excludes_running_only_apps() {
+        let apps = [
+            app("a", None),
+            app("b", None),
+            app("c", None),
+            app("d", None),
+        ];
+        let pins = ["a", "missing", "b", "c"].map(String::from);
+        let visible = items(&pins, &apps, &[window(1, "d", true, 1)]);
+        let result = moved(&pins, &visible, 0, 2).unwrap();
+        assert_eq!(result, ["b", "missing", "c", "a"]);
+        assert_eq!(
+            moved(&result, &items(&result, &apps, &[]), 2, 0).unwrap(),
+            pins
+        );
+        for (from, to) in [(0, 0), (0, 3), (3, 1), (4, 1), (2, 99)] {
+            assert!(moved(&pins, &visible, from, to).is_none());
         }
     }
 

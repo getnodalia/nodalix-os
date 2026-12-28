@@ -78,7 +78,7 @@ pub struct Line {
 impl Type {
     pub fn desktop() -> Self {
         let font = Command::new("fc-match")
-            .args(["--format=%{file}", "Adwaita Sans"])
+            .args(["--format=%{file}", "Nodalia Arco"])
             .output()
             .ok()
             .and_then(|answer| String::from_utf8(answer.stdout).ok())

@@ -68,6 +68,9 @@ pub trait App: Sized + 'static {
     /// Says which screen a new surface was put on, by the screen's name.
     fn placed(&mut self, _screen: Screen, _name: &str) {}
 
+    /// Logical width available to a content-sized surface, including later mode changes.
+    fn available(&mut self, _screen: Screen, _width: u32) {}
+
     /// Takes a key press, with what it writes, before egui sees it: for a password, which
     /// egui would keep copies of. `true` keeps it from egui.
     fn typed(&mut self, _key: Option<Key>, _text: &str) -> bool {
@@ -242,6 +245,25 @@ impl<A: App> Host<A> {
         }
     }
 
+    fn tell_width(&mut self, screen: Screen, output: &wl_output::WlOutput) {
+        let Some(info) = self.outputs.info(output) else {
+            return;
+        };
+        let width = info.logical_size.map(|size| size.0).or_else(|| {
+            let mode = info.modes.iter().find(|mode| mode.current)?;
+            let (w, h) = mode.dimensions;
+            use smithay_client_toolkit::reexports::client::protocol::wl_output::Transform;
+            let rotated = matches!(
+                info.transform,
+                Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270
+            );
+            Some((if rotated { h } else { w }) / info.scale_factor.max(1))
+        });
+        if let Some(width) = width.filter(|w| *w > 0) {
+            self.app.available(screen, width as u32);
+        }
+    }
+
     /// Puts another surface of the part up, on `output` or wherever the compositor likes.
     fn add_view(&mut self, queue: &QueueHandle<Self>, output: Option<&wl_output::WlOutput>) {
         let screen = self.next_screen;
@@ -258,6 +280,9 @@ impl<A: App> Host<A> {
         self.app.turn_to(screen);
         if let Some(name) = output.and_then(|output| self.outputs.info(output)?.name) {
             self.app.placed(screen, &name);
+        }
+        if let Some(output) = output {
+            self.tell_width(screen, output);
         }
         let [width, height] = self
             .app
@@ -395,8 +420,8 @@ impl<A: App> Host<A> {
 }
 
 /// Takes on the desktop's light or dark whenever it changes.
-fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> {
-    let arguments = ["monitor", "org.gnome.desktop.interface", "color-scheme"];
+fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>, key: &str) -> Option<Watch> {
+    let arguments = ["monitor", "org.gnome.desktop.interface", key];
     let (watching, changes) = watch::lines("gsettings", &arguments)?;
     let added = handle.insert_source(changes, |event, (), host: &mut Host<A>| {
         if let channel::Event::Msg(()) = event {
@@ -446,7 +471,10 @@ fn serve<A: App>(
     let mut event_loop: EventLoop<'static, Host<A>> = EventLoop::try_new()?;
     app.watch(&event_loop.handle());
     let _theme = A::LASTS
-        .then(|| follow_theme(&event_loop.handle()))
+        .then(|| follow_theme(&event_loop.handle(), "color-scheme"))
+        .flatten();
+    let _motion = A::LASTS
+        .then(|| follow_theme(&event_loop.handle(), "enable-animations"))
         .flatten();
     let font = theme::font();
     // Read here for a part that has no screen yet; each surface takes it again.
@@ -828,7 +856,21 @@ impl<A: App> OutputHandler for Host<A> {
         }
     }
 
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        if let Some(index) = self
+            .views
+            .iter()
+            .position(|v| v.output.as_ref() == Some(&output))
+        {
+            self.tell_width(self.views[index].screen, &output);
+            self.views[index].dirty = true;
+        }
+    }
 
     fn output_destroyed(
         &mut self,

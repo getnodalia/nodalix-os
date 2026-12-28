@@ -29,7 +29,7 @@ pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palett
             mode,
             accent: Accent::Nodalix,
             density: Density::REGULAR,
-            reduced_motion: false,
+            reduced_motion: !animations(),
         },
     );
     mode.palette_with(Accent::Nodalix)
@@ -54,11 +54,89 @@ pub fn mode() -> Mode {
     }
 }
 
-/// Adwaita Sans, as the rest of Nodalix uses. Nodalia UI's own font stands in without it.
+/// Keep explicit user choices. A plain session without a desktop schema uses the OS artwork.
+pub fn icon_theme() -> Option<String> {
+    Some(setting("icon-theme").unwrap_or_else(|| "Nodalix-Icons".into()))
+}
+
+/// Same override as the window engine. Read at theme setup, never in the render loop.
+fn animations() -> bool {
+    match std::env::var("NODALIX_ANIMATIONS") {
+        Ok(value) => value != "0",
+        Err(_) => setting("enable-animations").as_deref() != Some("false"),
+    }
+}
+
+/// A shared, reversible emphasis for keyboard and pointer. NodUI requests frames only
+/// while moving. The hit box stays fixed, even when the icon grows.
+pub fn emphasis(ctx: &egui::Context, id: egui::Id, active: bool) -> f32 {
+    let duration = ctx.global_style().animation_time;
+    if duration <= 0.0 {
+        return f32::from(u8::from(active));
+    }
+    let t = ctx.animate_bool_with_time(id.with("emphasis"), active, duration);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The same regular face as the system apps. Fontconfig can find a user installation
+/// or substitute a font on a development system without the Nodalix package.
 pub fn font() -> Option<Vec<u8>> {
+    if let Ok(bytes) = std::fs::read("/usr/share/fonts/nodalia/NodaliaArco-Regular.ttf") {
+        return Some(bytes);
+    }
     let answer = Command::new("fc-match")
-        .args(["--format=%{file}", "Adwaita Sans"])
+        .args(["--format=%{file}", "Nodalia Arco"])
         .output()
         .ok()?;
     std::fs::read(String::from_utf8(answer.stdout).ok()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(ctx: &egui::Context, when: f64, on: bool) -> f32 {
+        let mut value = 0.0;
+        let mut frame = ctx.run_ui(
+            egui::RawInput {
+                time: Some(when),
+                ..Default::default()
+            },
+            |ui| {
+                value = emphasis(ui.ctx(), ui.scope_id().with("test"), on);
+            },
+        );
+        frame.textures_delta.clear();
+        value
+    }
+
+    #[test]
+    fn emphasis_reverses_and_settles_at_different_refresh_rates() {
+        for hz in [60, 90, 120, 144] {
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|s| s.animation_time = 0.16);
+            assert_eq!(sample(&ctx, 0.0, false), 0.0);
+            let mut last = 0.0;
+            for step in 1..=hz / 12 {
+                let v = sample(&ctx, f64::from(step) / f64::from(hz), true);
+                assert!(v >= last && v <= 1.0);
+                last = v;
+            }
+            assert!(last > 0.0 && last < 1.0);
+            for step in hz / 12 + 1..=hz / 2 {
+                let v = sample(&ctx, f64::from(step) / f64::from(hz), false);
+                assert!(v <= last && v >= 0.0);
+                last = v;
+            }
+            assert_eq!(last, 0.0);
+        }
+    }
+
+    #[test]
+    fn reduced_motion_changes_state_in_one_frame() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        assert_eq!(sample(&ctx, 0.0, false), 0.0);
+        assert_eq!(sample(&ctx, 0.001, true), 1.0);
+        assert_eq!(sample(&ctx, 0.002, false), 0.0);
+    }
 }

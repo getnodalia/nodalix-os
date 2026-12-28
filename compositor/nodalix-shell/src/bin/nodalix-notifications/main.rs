@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         service,
         history,
         asked: Some(asked),
-        themes: icons::themes(theme::setting("icon-theme"), &data_dirs),
+        themes: icons::themes(theme::icon_theme(), &data_dirs),
         data_dirs,
     };
     let surface = Surface {

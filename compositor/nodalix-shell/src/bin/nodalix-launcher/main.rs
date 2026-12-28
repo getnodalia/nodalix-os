@@ -39,7 +39,7 @@ impl Launcher {
         Self {
             list: apps::scan(&data_dirs, &language),
             grid,
-            themes: icons::themes(theme::setting("icon-theme"), &data_dirs),
+            themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
         }
     }

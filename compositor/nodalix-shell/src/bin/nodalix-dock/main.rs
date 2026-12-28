@@ -58,7 +58,7 @@ impl Dock {
             .unwrap_or_default();
         Self {
             apps: apps::scan(&data_dirs, &language),
-            themes: icons::themes(theme::setting("icon-theme"), &data_dirs),
+            themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
             pins: pins::read(),
             windows: Windows::bind(globals, queue),
@@ -90,6 +90,10 @@ impl App for Dock {
 
     fn turn_to(&mut self, screen: Screen) {
         self.screen = screen;
+    }
+
+    fn available(&mut self, screen: Screen, width: u32) {
+        self.views.entry(screen).or_default().width = Some(width);
     }
 
     fn forget(&mut self, screen: Screen) {
@@ -133,10 +137,20 @@ impl App for Dock {
                     self.start(entry);
                 }
             }
+            Some(Click::Move(from, to)) => {
+                if let Some(after) = model::moved(&self.pins, &items, from, to)
+                    && pins::write(&after)
+                {
+                    self.pins = after;
+                    ui.ctx().request_repaint();
+                }
+            }
             Some(Click::Pin(index)) => {
                 if let Some(item) = items.get(index) {
-                    self.pins = model::toggled(&self.pins, &item.id);
-                    pins::write(&self.pins);
+                    let after = model::toggled(&self.pins, &item.id);
+                    if pins::write(&after) {
+                        self.pins = after;
+                    }
                     ui.ctx().request_repaint();
                 }
             }
@@ -152,10 +166,14 @@ impl App for Dock {
 
     fn shape(&self) -> Option<Shape> {
         let items = self.items();
-        let pill = view::pill(&items);
-        let (left, width) = (pill.left() as i32, pill.width() as i32);
+        let layout = self.views.get(&self.screen).map_or_else(
+            || view::Layout::new(&items, 800, 0),
+            |view| view.layout(&items),
+        );
+        let pill = layout.pill();
+        let (left, width) = (pill.left() as i32, pill.width().round() as i32);
         Some(Shape {
-            size: view::size(&items),
+            size: layout.size(),
             body: [left, pill.top() as i32, width, pill.height() as i32],
             // The room over the pill, where the menu is.
             extra: self

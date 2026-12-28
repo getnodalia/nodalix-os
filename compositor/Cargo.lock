@@ -550,7 +550,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
  "emath",
@@ -559,7 +559,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "accesskit",
  "ahash",
@@ -577,7 +577,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
  "egui",
@@ -595,7 +595,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
 ]
@@ -630,7 +630,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=7977e172083c01a21dbc197ca9d4ef01fef43efb#7977e172083c01a21dbc197ca9d4ef01fef43efb"
+source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1460,7 +1460,7 @@ dependencies = [
 [[package]]
 name = "nodalia-theme"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/getnodalia/nodalia-design?rev=c5d6fa758d99dd209a10d31271021f1053bb43d5#c5d6fa758d99dd209a10d31271021f1053bb43d5"
+source = "git+https://github.com/getnodalia/nodalia-design?rev=1c522c3b3e2ba539c4cb0862f4303141004a6c69#1c522c3b3e2ba539c4cb0862f4303141004a6c69"
 dependencies = [
  "egui",
 ]

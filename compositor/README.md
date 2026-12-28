@@ -7,6 +7,14 @@ installs it.
 
 The design and the phases up to 0.8.0 are in the project's design document.
 
+## Try the whole desktop inside a window
+
+From the repository root on Linux, `bash tools/preview-nodalix.sh` builds the
+pinned workspace and starts the engine, bar, dock and notifications on a
+private session bus. It never requests the real seat or starts a policy agent.
+Alt+Space opens the application view. Page Up and Page Down move by a screen
+of results. Alt+Shift+E leaves the nested desktop.
+
 ## Run it
 
 ```sh
@@ -48,7 +56,7 @@ dbus-run-session -- ./target/release/nodalix-compositor --spawn ./target/release
 
 It needs Rust 1.95 or newer and the development files of Wayland, xkbcommon,
 EGL, GBM, libinput, libseat, udev and PAM (on Arch and CachyOS: `wayland`,
-`libxkbcommon`, `mesa`, `libinput`, `seatd`, `systemd-libs` and `pam`).
+`libxkbcommon`, `mesa`, `libinput`, `seatd`, `systemd-libs` `pam` and `dconf`).
 
 ## On the real screens
 
@@ -80,11 +88,16 @@ title bars are drawn by it, not yet in Nodalia Design.
 
 ## Dock
 
-`nodalix-dock` shows the pinned applications (the desktop's favourites, so those
-from GNOME Shell carry over), the other open ones after a line, and the button of
+`nodalix-dock` shows pinned applications, the other open ones after a line, and the button of
 the application view. A click starts an application or brings it forward, and
 walks its windows when it is already in front; the middle button opens another
-window; the right button offers to pin or unpin it. The engine slides it away
+window; the right button offers to pin or unpin it. Drag pinned apps to change
+their order. Targets shrink to 40 logical pixels on a crowded screen, then
+arrows expose the rest. The launcher stays in place. Drop on an arrow to
+move a pin across a page boundary. An uninstalled app keeps its slot.
+The dock reads explicit GNOME favourites until the first edit. Changes go to
+`/os/nodalix/shell/favorite-apps` in dconf, including an empty list. It never
+writes to the old desktop's preferences. The engine slides it away
 while the window in use needs its place; push the pointer against the bottom
 edge to call it back. Every screen has its own bar and dock, each gives way on
 its own, and the application view and the cards open on the screen the pointer
@@ -265,8 +278,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 A second graphics card, settings for the screens (place, size, refresh rate),
 suspend, the keys of the keyboard's light, animated wallpapers, blur behind
-menus, the global menu and the events of the calendar. The dock does not shrink when it has many applications and cannot
-be reordered.
+menus, the global menu and the events of the calendar.
 
 ## What only the shell may do
 
@@ -278,6 +290,11 @@ that those exist. To use another bar or launcher, start the engine with
 `NODALIX_OPEN_SHELL=1`, which lets every program in.
 
 ## Check it
+
+From the repository root, `bash tools/test-nodalix-compositor.sh` also checks
+the real panel, dock and launcher under Xvfb on Linux. It requires xdotool,
+xorg-server-xvfb, xorg-xauth, dbus and Mesa software rendering in addition to
+the build dependencies. It runs under a regular account.
 
 ```sh
 cargo fmt --check

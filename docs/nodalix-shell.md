@@ -1,4 +1,32 @@
-# Nodalix Shell — GNOME nativo, mantenido por Nodalix
+# Nodalix Shell
+
+## Sesión Wayland de 0.8.0 en pruebas
+
+La nueva sesión está en [compositor](../compositor/README.md). El compositor
+de Nodalix controla las ventanas con Rust y Smithay. Sus procesos de interfaz
+usan NodUI y los componentes de Nodalia Design. La sesión puede arrancar sin
+GNOME Shell ni Mutter. Aún se usan servicios de Linux como PAM, polkit,
+dconf, D-Bus y los portales.
+
+Para probarla desde un escritorio Linux, ejecutar `bash tools/preview-nodalix.sh`.
+La prueba abre una ventana y se cierra con Alt+Mayús+E. En la ventana,
+Alt+Espacio abre las aplicaciones, Alt+W la vista general y Alt+T el mosaico.
+El modo anidado mantiene el bloqueo, el agente de permisos y la gestión de
+energía en la sesión anfitriona.
+
+El código de partida de `claude/motor-ventanas` se conserva en `d51a4db`.
+Las aplicaciones, la Tienda, los temas y las fuentes siguen sus proyectos y
+paquetes existentes. El dock y el lanzador usan la misma revisión de NodUI
+y Nodalia Design que las aplicaciones del sistema.
+
+Antes de cambiar la sesión predeterminada quedan por validar en equipos reales
+el bloqueo y desbloqueo, la autorización, suspensión y reanudación, varias
+pantallas y el rendimiento en reposo y durante las transiciones. También
+faltan el menú global y los eventos del calendario. La ISO y su prueba de
+arranque siguen utilizando la sesión de compatibilidad que se describe debajo.
+
+## Sesión de compatibilidad con GNOME Shell
+
 
 ## Visión
 

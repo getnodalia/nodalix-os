@@ -83,7 +83,7 @@ impl Cursors {
         let theme = std::env::var("XCURSOR_THEME")
             .ok()
             .or_else(|| setting("cursor-theme"))
-            .unwrap_or_else(|| "default".into());
+            .unwrap_or_else(|| "Nodalix".into());
         let size = std::env::var("XCURSOR_SIZE")
             .ok()
             .or_else(|| setting("cursor-size"))

@@ -32,6 +32,7 @@ pub enum Click {
     NewWindow(usize),
     /// Keep it in the dock, or stop keeping it.
     Pin(usize),
+    Move(usize, usize),
     /// The application view.
     Apps,
 }
@@ -41,6 +42,9 @@ pub type Draw<'a> = dyn FnMut(&Item, u32) -> Option<Vec<u8>> + 'a;
 
 #[derive(Default)]
 pub struct View {
+    pub width: Option<u32>,
+    first: usize,
+    scale: u32,
     /// The application whose menu is open.
     menu: Option<String>,
     icons: HashMap<String, Option<TextureHandle>>,
@@ -52,30 +56,136 @@ fn split(items: &[Item]) -> Option<usize> {
     (at > 0).then_some(at)
 }
 
-/// The place of the icon at `index`; the one after the last is the application view's button.
-pub fn cell(items: &[Item], index: usize) -> Rect {
-    let past = match split(items) {
-        Some(at) if index >= at => BREAK,
-        _ => 0.0,
-    };
-    let left = SIDE + PAD + index as f32 * CELL + past;
-    Rect::from_min_size(pos2(left, LABEL_ROOM), vec2(CELL, HEIGHT))
+/// One layout for painting, pointer hit tests and the compositor's input region.
+/// The launcher never scrolls. Shrink the label gutters first, then icons down to
+/// a 40-point target. Beyond that two arrows pan through the complete list.
+#[derive(Clone, Copy)]
+pub struct Layout {
+    first: usize,
+    last: usize,
+    split: Option<usize>,
+    side: f32,
+    step: f32,
+    arrow: f32,
+    count: usize,
+    width: f32,
 }
 
-pub fn pill(items: &[Item]) -> Rect {
-    let right = cell(items, items.len()).right() + PAD;
-    Rect::from_min_max(pos2(SIDE, LABEL_ROOM), pos2(right, LABEL_ROOM + HEIGHT))
-}
+impl Layout {
+    pub fn new(items: &[Item], limit: u32, offset: usize) -> Self {
+        let count = items.len();
+        let limit = limit as f32;
+        let split = split(items);
+        let gap = if split.is_some() { BREAK } else { 0.0 };
+        let room = (limit - 2.0 * PAD - gap).max(0.0);
+        let capacity = (room / 40.0) as usize;
+        let arrow = if capacity <= count {
+            28.0_f32.min(room / 5.0)
+        } else {
+            0.0
+        };
+        let available = room - 2.0 * arrow;
+        let visible = count.min(((available / 40.0) as usize).saturating_sub(1).max(1));
+        let step = (available / (visible + 1) as f32).min(CELL);
+        let first = offset.min(count - visible);
+        let width = step * (visible + 1) as f32 + 2.0 * (PAD + arrow) + gap;
+        let side = ((limit - width).max(0.0) * 0.5).floor().min(SIDE);
+        Self {
+            first,
+            last: first + visible,
+            split,
+            side,
+            step,
+            arrow,
+            count,
+            width,
+        }
+    }
 
-/// How big the dock's surface has to be for these items.
-pub fn size(items: &[Item]) -> (u32, u32) {
-    (
-        (pill(items).right() + SIDE).ceil() as u32,
-        (LABEL_ROOM + HEIGHT) as u32,
-    )
+    fn cell(self, index: usize) -> Rect {
+        let slot = index.min(self.last) - self.first;
+        let past = if self
+            .split
+            .is_some_and(|at| self.first < at && at <= self.last && index >= at)
+        {
+            BREAK
+        } else {
+            0.0
+        };
+        let left = self.side + PAD + self.arrow + slot as f32 * self.step + past;
+        Rect::from_min_size(pos2(left, LABEL_ROOM), vec2(self.step, HEIGHT))
+    }
+
+    pub fn pill(self) -> Rect {
+        Rect::from_min_size(pos2(self.side, LABEL_ROOM), vec2(self.width, HEIGHT))
+    }
+
+    pub fn size(self) -> (u32, u32) {
+        (
+            (self.width + 2.0 * self.side).round() as u32,
+            (LABEL_ROOM + HEIGHT) as u32,
+        )
+    }
+
+    fn button(self, right: bool) -> Rect {
+        let x = if right {
+            self.pill().right() - PAD - self.arrow
+        } else {
+            self.side + PAD
+        };
+        Rect::from_min_size(pos2(x, LABEL_ROOM), vec2(self.arrow, HEIGHT))
+    }
+
+    fn can_pan(self, right: bool) -> bool {
+        if right {
+            self.last < self.count
+        } else {
+            self.first > 0
+        }
+    }
+
+    fn arrows(self, ui: &Ui, palette: &Palette) -> Option<usize> {
+        if self.arrow == 0.0 {
+            return None;
+        }
+        let mut next = None;
+        for right in [false, true] {
+            let rect = self.button(right);
+            let enabled = self.can_pan(right);
+            let response = ui.interact(rect, ui.scope_id().with(("pan", right)), Sense::click());
+            let ink = if !enabled {
+                palette.border_default
+            } else if response.hovered() {
+                palette.accent_default
+            } else {
+                palette.text_secondary
+            };
+            let tip = rect.center();
+            let dir = if right { 1.0 } else { -1.0 };
+            for y in [-5.0, 5.0] {
+                ui.painter().line_segment(
+                    [tip + vec2(-dir * 2.5, y), tip + vec2(dir * 2.5, 0.0)],
+                    Stroke::new(1.8, color(ink)),
+                );
+            }
+            if enabled && response.clicked() {
+                let page = self.last - self.first;
+                next = Some(if right {
+                    self.last.min(self.count - page)
+                } else {
+                    self.first.saturating_sub(page)
+                });
+            }
+        }
+        next
+    }
 }
 
 impl View {
+    pub fn layout(&self, items: &[Item]) -> Layout {
+        Layout::new(items, self.width.unwrap_or(800), self.first)
+    }
+
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
     }
@@ -87,7 +197,14 @@ impl View {
         items: &[Item],
         draw: &mut Draw<'_>,
     ) -> Option<Click> {
-        let pill = pill(items);
+        let layout = self.layout(items);
+        self.first = layout.first;
+        let pill = layout.pill();
+        let scale = ui.ctx().pixels_per_point().to_bits();
+        if self.scale != scale {
+            self.icons.clear();
+            self.scale = scale;
+        }
         ui.painter().rect(
             pill,
             18.0,
@@ -95,8 +212,16 @@ impl View {
             Stroke::new(1.0, color(palette.border_subtle)),
             StrokeKind::Inside,
         );
-        if let Some(at) = split(items) {
-            let x = cell(items, at).left() - BREAK / 2.0;
+        if let Some(first) = layout.arrows(ui, palette) {
+            self.first = first;
+            self.menu = None;
+            ui.ctx().request_repaint();
+        }
+        if let Some(at) = layout
+            .split
+            .filter(|at| layout.first < *at && *at < layout.last)
+        {
+            let x = layout.cell(at).left() - BREAK / 2.0;
             ui.painter().vline(
                 x,
                 pill.shrink(14.0).y_range(),
@@ -108,14 +233,61 @@ impl View {
         let mut hovered = None;
         // A press that lands on nothing that keeps the menu open puts it away.
         let mut away = ui.input(|input| input.pointer.any_click());
-        for index in 0..=items.len() {
-            let area = cell(items, index);
+        for index in (layout.first..layout.last).chain(std::iter::once(items.len())) {
+            let area = layout.cell(index);
             let item = items.get(index);
             let id = item.map_or("", |item| item.id.as_str());
-            let response = ui.interact(area, ui.scope_id().with(("item", id)), Sense::click());
-            let lit = ui
-                .ctx()
-                .animate_bool_with_time(response.id, response.hovered(), 0.12);
+            let pinned = item.is_some_and(|item| item.pinned);
+            let sense = if pinned {
+                Sense::click_and_drag()
+            } else {
+                Sense::click()
+            };
+            let response = ui.interact(
+                area,
+                ui.scope_id().with(("item", index == items.len(), id)),
+                sense,
+            );
+            let lit = nodalix_shell::theme::emphasis(
+                ui.ctx(),
+                response.id,
+                response.hovered() || response.dragged(),
+            );
+            if pinned
+                && (response.dragged_by(PointerButton::Primary)
+                    || response.drag_stopped_by(PointerButton::Primary))
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                let target = (layout.first..layout.last)
+                    .find(|&to| items[to].pinned && layout.cell(to).contains(at))
+                    .or_else(|| {
+                        let to = if layout.first > 0 && layout.button(false).contains(at) {
+                            layout.first - 1
+                        } else if layout.button(true).contains(at) {
+                            layout.last
+                        } else {
+                            return None;
+                        };
+                        items.get(to).is_some_and(|item| item.pinned).then_some(to)
+                    });
+                if let Some(to) = target.filter(|&to| to != index) {
+                    let slot = to.clamp(layout.first, layout.last - 1);
+                    let x = if to > index {
+                        layout.cell(slot).right()
+                    } else {
+                        layout.cell(slot).left()
+                    };
+                    ui.painter().vline(
+                        x,
+                        pill.shrink(12.0).y_range(),
+                        Stroke::new(2.0, color(palette.accent_default)),
+                    );
+                    if response.drag_stopped_by(PointerButton::Primary) {
+                        clicked = Some(Click::Move(index, to));
+                        self.menu = None;
+                    }
+                }
+            }
             if lit > 0.0 {
                 ui.painter().rect_filled(
                     area.shrink2(vec2(2.0, 4.0)),
@@ -126,9 +298,11 @@ impl View {
             if response.hovered() {
                 hovered = Some((index, area));
             }
+            // Grow into the label gutter, without moving neighbours or the running marker.
+            let side = (layout.step - 10.0).clamp(1.0, ICON) * (1.0 + 0.12 * lit);
             let picture = Rect::from_center_size(
-                pos2(area.center().x, area.top() + 6.0 + ICON / 2.0),
-                vec2(ICON, ICON),
+                pos2(area.center().x, area.top() + 28.0 - 4.0 * lit),
+                vec2(side, side),
             );
             let Some(item) = item else {
                 grid_mark(ui, palette, picture);
@@ -166,13 +340,17 @@ impl View {
             .menu
             .as_ref()
             .and_then(|id| items.iter().position(|item| item.id == *id));
+        let menu = menu.filter(|index| (layout.first..layout.last).contains(index));
+        if menu.is_none() {
+            self.menu = None;
+        }
         if let Some(index) = menu {
             let text = if items[index].pinned {
                 "Quitar del dock"
             } else {
                 "Fijar en el dock"
             };
-            let chip = label(ui, palette, cell(items, index).center().x, text);
+            let chip = label(ui, palette, layout.cell(index).center().x, text);
             let response = ui.interact(chip, ui.scope_id().with("pin"), Sense::click());
             if response.clicked() {
                 clicked = Some(Click::Pin(index));
@@ -199,7 +377,7 @@ impl View {
         draw: &mut Draw<'_>,
     ) {
         let texture = self.icons.entry(item.id.clone()).or_insert_with(|| {
-            let side = (ICON * ui.ctx().pixels_per_point()).round() as u32;
+            let side = (ICON * 1.12 * ui.ctx().pixels_per_point()).ceil() as u32;
             let pixels = draw(item, side)?;
             let size = [side as usize, side as usize];
             let image = egui::ColorImage::from_rgba_premultiplied(size, &pixels);
@@ -230,8 +408,8 @@ fn grid_mark(ui: &Ui, palette: &Palette, area: Rect) {
     for row in [-1.0, 0.0, 1.0] {
         for column in [-1.0, 0.0, 1.0] {
             ui.painter().circle_filled(
-                area.center() + vec2(column, row) * 10.0,
-                3.0,
+                area.center() + vec2(column, row) * (area.width() * 0.227),
+                area.width() * 0.068,
                 color(palette.text_primary),
             );
         }
@@ -245,7 +423,7 @@ fn label(ui: &Ui, palette: &Palette, middle: f32, text: &str) -> Rect {
         FontId::proportional(13.0),
         color(palette.text_primary),
     );
-    job.wrap.max_width = 2.0 * SIDE;
+    job.wrap.max_width = (ui.max_rect().width() - 20.0).clamp(1.0, 2.0 * SIDE);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
@@ -274,6 +452,16 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, Pos2, RawInput};
     use nodalia_theme::{Accent, Mode};
+
+    fn cell(items: &[Item], index: usize) -> Rect {
+        Layout::new(items, 800, 0).cell(index)
+    }
+    fn pill(items: &[Item]) -> Rect {
+        Layout::new(items, 800, 0).pill()
+    }
+    fn size(items: &[Item]) -> (u32, u32) {
+        Layout::new(items, 800, 0).size()
+    }
 
     fn item(id: &str, pinned: bool) -> Item {
         Item {
@@ -305,7 +493,7 @@ mod tests {
 
         fn frame(&mut self, events: Vec<Event>) -> Option<Click> {
             let palette = Mode::Light.palette_with(Accent::Nodalix);
-            let (width, height) = size(&self.items);
+            let (width, height) = self.view.layout(&self.items).size();
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
@@ -376,6 +564,79 @@ mod tests {
         screen.click(icon, PointerButton::Secondary);
         screen.click(cell(&screen.items, 0).center(), PointerButton::Primary);
         assert!(!screen.view.menu_open());
+    }
+
+    #[test]
+    fn every_icon_is_reachable_even_on_a_narrow_monitor() {
+        for width in [160, 240, 320, 375, 640, 800, 1366, 1920, 3840] {
+            for count in [0, 1, 2, 3, 7, 16, 31, 128, 512] {
+                let items: Vec<_> = (0..count)
+                    .map(|i| item(&i.to_string(), i < count / 2))
+                    .collect();
+                let mut next = 0;
+                loop {
+                    let frame = Layout::new(&items, width, next);
+                    assert!(frame.size().0 <= width);
+                    assert!(frame.step >= 40.0);
+                    assert!(frame.cell(count).right() <= frame.pill().right() + 0.001);
+                    assert!(frame.first <= next);
+                    for i in frame.first..frame.last {
+                        let rect = frame.cell(i);
+                        assert!(frame.pill().contains(rect.center()));
+                        assert!(rect.right() <= frame.cell(i + 1).left() + 0.001);
+                    }
+                    if !frame.can_pan(true) {
+                        assert_eq!(frame.last, count);
+                        break;
+                    }
+                    assert!(frame.last > next);
+                    next = frame.last;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_page_keeps_launcher_static_and_corrects_after_windows_close() {
+        let mut screen = Screen::new();
+        screen.items = (0..30).map(|i| item(&i.to_string(), true)).collect();
+        screen.view.width = Some(320);
+        screen.frame(vec![]);
+        let start = screen.view.layout(&screen.items);
+        let at = start.button(true).center();
+        assert_eq!(screen.click(at, PointerButton::Primary), None);
+        let page = screen.view.layout(&screen.items);
+        assert_eq!(page.first, start.last);
+        assert_eq!(start.cell(30), page.cell(30));
+        assert_eq!(
+            screen.click(page.cell(page.first).center(), PointerButton::Primary),
+            Some(Click::Item(page.first))
+        );
+        screen.items.truncate(1);
+        screen.frame(vec![]);
+        assert_eq!(screen.view.first, 0);
+    }
+
+    #[test]
+    fn dragging_a_pin_does_not_launch_it() {
+        let mut screen = Screen::new();
+        screen.items[1].pinned = true;
+        screen.frame(vec![]);
+        let from = cell(&screen.items, 0).center();
+        let to = cell(&screen.items, 1).center();
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        screen.frame(vec![Event::PointerMoved(from)]);
+        assert_eq!(screen.frame(vec![press(from, true)]), None);
+        assert_eq!(screen.frame(vec![Event::PointerMoved(to)]), None);
+        assert_eq!(
+            screen.frame(vec![press(to, false)]),
+            Some(Click::Move(0, 1))
+        );
     }
 
     #[test]

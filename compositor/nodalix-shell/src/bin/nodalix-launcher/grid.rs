@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use egui::{
-    Align2, Color32, FontId, Key, Modifiers, Rect, ScrollArea, Sense, TextEdit, TextureHandle,
-    TextureOptions, Ui, UiBuilder, pos2, text::LayoutJob, vec2,
+    Align2, Color32, FontId, Key, Modifiers, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextureHandle, TextureOptions, Ui, UiBuilder, pos2, text::LayoutJob, vec2,
 };
 use nodalia_theme::{Palette, for_egui::color};
 
@@ -125,7 +125,7 @@ impl Grid {
         self.icons
             .entry(position)
             .or_insert_with(|| {
-                let side = (ICON * ui.ctx().pixels_per_point()).round() as u32;
+                let side = (ICON * 1.06 * ui.ctx().pixels_per_point()).ceil() as u32;
                 let pixels = draw(entry, side)?;
                 let size = [side as usize, side as usize];
                 let image = egui::ColorImage::from_rgba_premultiplied(size, &pixels);
@@ -155,7 +155,16 @@ impl Grid {
         let room = (whole.width() - 64.0).clamp(CELL.x, CELL.x * 8.0);
         let columns = (room / CELL.x).floor() as usize;
         // Keys are read before the search field, which would otherwise keep them.
-        let step = arrows(ui, columns);
+        let mut step = arrows(ui, columns);
+        let page = ((whole.height() - 112.0) / CELL.y).floor().max(1.0) as isize * columns as isize;
+        ui.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::PageDown) {
+                step = page;
+            }
+            if input.consume_key(Modifiers::NONE, Key::PageUp) {
+                step = -page;
+            }
+        });
         let (to_web, enter, escape) = ui.input_mut(|input| {
             (
                 input.consume_key(Modifiers::CTRL, Key::Enter),
@@ -236,7 +245,7 @@ impl Grid {
                         (place / columns) as f32 * CELL.y,
                     );
                     let cell = Rect::from_min_size(grid.min + corner, CELL).shrink(4.0);
-                    if place == self.selected && step != 0 {
+                    if place == self.selected && (step != 0 || response.changed()) {
                         ui.scroll_to_rect(cell, None);
                     }
                     if !ui.is_rect_visible(cell) {
@@ -244,17 +253,33 @@ impl Grid {
                     }
                     let entry = &list[position];
                     let response = ui.interact(cell, ui.scope_id().with(position), Sense::click());
-                    if place == self.selected || response.hovered() {
-                        let fill = if place == self.selected {
-                            palette.control_bg_pressed
+                    let selected = place == self.selected && result.is_none();
+                    let lit = nodalix_shell::theme::emphasis(
+                        ui.ctx(),
+                        response.id,
+                        selected || response.hovered(),
+                    );
+                    if lit > 0.0 {
+                        let fill = if selected {
+                            palette.accent_subtle
                         } else {
                             palette.control_bg_hover
                         };
-                        ui.painter().rect_filled(cell, 12.0, color(fill));
+                        ui.painter()
+                            .rect_filled(cell, 18.0, color(fill).gamma_multiply(lit));
                     }
+                    if selected {
+                        ui.painter().rect_stroke(
+                            cell,
+                            18.0,
+                            Stroke::new(1.5, color(palette.accent_default)),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    let side = ICON * (1.0 + 0.06 * lit);
                     let picture = Rect::from_center_size(
-                        pos2(cell.center().x, cell.top() + 8.0 + ICON / 2.0),
-                        vec2(ICON, ICON),
+                        pos2(cell.center().x, cell.top() + 8.0 + ICON / 2.0 - 2.0 * lit),
+                        vec2(side, side),
                     );
                     match self.icon(ui, position, entry, draw) {
                         Some(texture) => {
@@ -284,7 +309,7 @@ impl Grid {
                     let name = ui.painter().layout_job(name);
                     let at = pos2(
                         cell.center().x - name.size().x / 2.0,
-                        picture.bottom() + 8.0,
+                        cell.top() + ICON + 16.0,
                     );
                     ui.painter().galley(at, name, Color32::PLACEHOLDER);
                     if response.clicked() {
@@ -402,6 +427,20 @@ mod tests {
         }
         screen.press(Key::ArrowLeft);
         assert_eq!(screen.press(Key::Enter), Outcome::Launch(1));
+    }
+
+    #[test]
+    fn pages_follow_screen_capacity_and_a_new_query_resets_the_cursor() {
+        let mut screen = Screen::new();
+        screen.list = (0..40).flat_map(|_| list()).collect();
+        screen.press(Key::PageDown);
+        assert_eq!(screen.grid.selected, 40);
+        screen.press(Key::PageUp);
+        assert_eq!(screen.grid.selected, 0);
+        screen.press(Key::PageDown);
+        screen.frame(vec![Event::Text("ter".into())]);
+        assert_eq!(screen.grid.selected, 0);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(2));
     }
 
     #[test]

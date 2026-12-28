@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The pinned applications, kept where the desktop keeps its favourites, so that whoever
-//! comes from GNOME Shell finds theirs.
+//! Native pins are independent of GNOME Shell. Read old favourites only until the first
+//! intentional edit. An explicitly empty list is different from an unset key.
 
 use std::process::Command;
 
@@ -11,45 +11,37 @@ use nodalix_shell::{
 
 use crate::model;
 
-const SCHEMA: &str = "org.gnome.shell";
-const KEY: &str = "favorite-apps";
-const PATH: &str = "/org/gnome/shell/favorite-apps";
+const PATH: &str = "/os/nodalix/shell/favorite-apps";
+const LEGACY: &str = "/org/gnome/shell/favorite-apps";
 
-fn answer(program: &str, arguments: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(arguments).output().ok()?;
+fn stored(path: &str) -> Option<String> {
+    let output = Command::new("dconf").args(["read", path]).output().ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
     (output.status.success() && !text.trim().is_empty()).then_some(text)
 }
 
-/// The pinned desktop ids. Without GNOME's schema the stored value is read as it is.
 pub fn read() -> Vec<String> {
-    answer("gsettings", &["get", SCHEMA, KEY])
-        .or_else(|| answer("dconf", &["read", PATH]))
+    stored(PATH)
+        .or_else(|| stored(LEGACY))
         .map(|text| model::pinned(&text))
-        .unwrap_or_default()
+        .unwrap_or_else(model::defaults)
 }
 
-pub fn write(pins: &[String]) {
+pub fn write(pins: &[String]) -> bool {
     let value = model::written(pins);
-    let done = answer("gsettings", &["list-keys", SCHEMA]).is_some();
-    let status = if done {
-        Command::new("gsettings")
-            .args(["set", SCHEMA, KEY, &value])
+    if model::pinned(&value) == pins
+        && Command::new("dconf")
+            .args(["write", PATH, &value])
             .status()
+            .is_ok_and(|status| status.success())
+    {
+        true
     } else {
-        Command::new("dconf").args(["write", PATH, &value]).status()
-    };
-    if !status.is_ok_and(|status| status.success()) {
         tracing::warn!("could not keep the pinned applications");
+        false
     }
 }
 
-/// Says something on the channel each time the pins change.
 pub fn watch() -> Option<(Watch, Channel<()>)> {
-    let known = answer("gsettings", &["list-keys", SCHEMA]).is_some();
-    if known {
-        watch::lines("gsettings", &["monitor", SCHEMA, KEY])
-    } else {
-        watch::lines("dconf", &["watch", PATH])
-    }
+    watch::lines("dconf", &["watch", PATH])
 }
