@@ -42,6 +42,24 @@ pub enum Click {
     Clock,
 }
 
+/// Each surface has a different NodUI context. Cache misses as well as textures.
+pub fn cached_logo(
+    ctx: &egui::Context,
+    revision: u64,
+    load: impl FnOnce() -> Option<egui::TextureHandle>,
+) -> Option<egui::TextureHandle> {
+    type Logo = (u64, Option<egui::TextureHandle>);
+    let key = egui::Id::unique("nodalix-panel-logo");
+    if let Some((saved, image)) = ctx.data(|data| data.get_temp::<Logo>(key))
+        && saved == revision
+    {
+        return image;
+    }
+    let image = load();
+    ctx.data_mut(|data| data.insert_temp(key, (revision, image.clone())));
+    image
+}
+
 /// The button that opens the application view, at the start of the bar.
 fn highlight(ui: &Ui, response: &egui::Response, palette: &Palette) {
     let light = nodalix_shell::theme::emphasis(ui.ctx(), response.id, response.hovered());
@@ -382,6 +400,39 @@ mod tests {
     /// Where the windows start, after two workspace marks.
     const FIRST_MARK: f32 = 8.0 + APPS_WIDTH + 12.0;
     const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
+
+    #[test]
+    fn logo_cache_is_per_screen_and_retries_misses_only_on_a_theme_change() {
+        let first = egui::Context::default();
+        let other = egui::Context::default();
+        let mut loads = 0;
+        for ctx in [&first, &first, &other] {
+            assert!(
+                cached_logo(ctx, 0, || {
+                    loads += 1;
+                    None
+                })
+                .is_none()
+            );
+        }
+        assert_eq!(loads, 2);
+        let fresh = cached_logo(&first, 1, || {
+            Some(first.load_texture(
+                "logo",
+                egui::ColorImage::filled([8, 8], Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            ))
+        })
+        .unwrap();
+        let again = cached_logo(&first, 1, || panic!("a redraw must reuse the texture")).unwrap();
+        assert_eq!(fresh.id(), again.id());
+        assert!(
+            cached_logo(&other, 0, || panic!(
+                "the other screen still has a cached miss"
+            ))
+            .is_none()
+        );
+    }
 
     #[test]
     fn a_click_on_the_status_opens_quick_settings() {

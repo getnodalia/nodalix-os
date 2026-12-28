@@ -48,26 +48,17 @@ struct Panel {
 }
 
 impl Panel {
-    /// Each screen has its own NodUI texture namespace. Resolve the real theme asset
-    /// on the first frame and on style changes only, including a cached missing logo.
     fn logo(&self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        type Logo = (u64, Option<egui::TextureHandle>);
-        let key = egui::Id::new("nodalix-panel-logo");
-        if let Some((revision, image)) = ctx.data(|data| data.get_temp::<Logo>(key))
-            && revision == self.logo_revision
-        {
-            return image;
-        }
-        let dirs = apps::data_dirs(|key| std::env::var(key).ok());
-        let themes = icons::themes(theme::icon_theme(), &dirs);
-        let image = icons::find("nodalix-logo", &dirs, &themes)
-            .and_then(|path| icons::render(&path, 64))
-            .map(|rgba| {
-                let image = egui::ColorImage::from_rgba_premultiplied([64, 64], &rgba);
-                ctx.load_texture("nodalix-logo", image, egui::TextureOptions::LINEAR)
-            });
-        ctx.data_mut(|data| data.insert_temp(key, (self.logo_revision, image.clone())));
-        image
+        bar::cached_logo(ctx, self.logo_revision, || {
+            let dirs = apps::data_dirs(|key| std::env::var(key).ok());
+            let themes = icons::themes(theme::icon_theme(), &dirs);
+            icons::find("nodalix-logo", &dirs, &themes)
+                .and_then(|path| icons::render(&path, 64))
+                .map(|rgba| {
+                    let image = egui::ColorImage::from_rgba_premultiplied([64, 64], &rgba);
+                    ctx.load_texture("nodalix-logo", image, egui::TextureOptions::LINEAR)
+                })
+        })
     }
 
     fn bind(globals: &GlobalList, queue: &QueueHandle<Host>) -> Self {
