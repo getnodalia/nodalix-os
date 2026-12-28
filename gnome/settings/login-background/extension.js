@@ -9,8 +9,8 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 // A soft backdrop for the compatibility greeter, independent on each monitor.
-const BRIGHTNESS = 0.72;
-const BLUR_RADIUS = 68;
+const BRIGHTNESS = 0.65;
+const BLUR_RADIUS = 90;
 
 export default class LoginBackground extends Extension {
     enable() {
@@ -45,7 +45,6 @@ export default class LoginBackground extends Extension {
                     'background-gradient-start: rgba(8, 15, 30, 0.12); ' +
                     'background-gradient-end: rgba(5, 10, 24, 0.56);',
             }));
-
         });
         this._updateEffects();
     }
