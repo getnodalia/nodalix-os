@@ -149,14 +149,21 @@ class WallpaperTests(unittest.TestCase):
             self.assertNotEqual(POSTER.poster_for(video,root/'cache'),poster)
             self.assertEqual(poster.read_bytes()[:3],b'\xff\xd8\xff')
 
-    def test_static_catalog_contains_seven_readable_paths(self):
+    def test_static_catalog_contains_pliegue_and_seven_readable_photos(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
             subprocess.run(['bash','-c','source "$1"; srcdir="$2"; pkgdir="$3"; package','stage',str(ROOT/'packaging/nodalix-wallpapers/PKGBUILD'),str(ROOT/'packaging/nodalix-wallpapers'),str(root)],check=True)
             catalog=ET.parse(root/'usr/share/gnome-background-properties/nodalix-wallpapers.xml')
-            items=catalog.findall('wallpaper');self.assertEqual(len(items),7)
+            items=catalog.findall('wallpaper');self.assertEqual(len(items),8)
+            self.assertEqual(len({item.findtext('filename') for item in items}),8)
+            self.assertEqual(items[0].findtext('name'),'Nodalix Pliegue')
+            self.assertEqual(items[0].findtext('filename'),'/usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg')
             for item in items:self.assertTrue((root/item.findtext('filename').lstrip('/')).is_file())
-            self.assertTrue((root/'usr/share/backgrounds/nodalix/login/nodalix-login-fallback.jpg').is_file())
+            fallback=root/'usr/share/backgrounds/nodalix/login/nodalix-login-fallback.jpg'
+            self.assertTrue(fallback.is_file())
+            artwork=ROOT/'packaging/nodalix-wallpapers/nodalix-pliegue.jpg'
+            self.assertEqual(fallback.read_bytes(),artwork.read_bytes())
+            self.assertEqual((root/items[0].findtext('filename').lstrip('/')).read_bytes(),artwork.read_bytes())
 
     def test_no_profile_claims_missing_rounded_blur(self):
         rows=json.loads((ROOT/'gnome/session/extension-defaults.json').read_text())

@@ -64,6 +64,9 @@ alternatives={
     'nodalix-secondary-bars@getnodalia.com':'multi-monitors-bar@frederykabryan',
     'nodalix-auto-tiling@getnodalia.com':'tiling-assistant@leleat-on-github',
 }
+# A video renderer would cover the system wallpaper on first login. Keep an
+# existing selection, but start it for a new profile only on an explicit choice.
+player='hanabi-extension@jeffshee.github.io'
 for uuid in uuids:
     if alternatives.get(uuid) in enabled:continue
     if not Path('/usr/share/gnome-shell/extensions',uuid).is_dir():continue
@@ -72,7 +75,7 @@ for uuid in uuids:
     if source.is_dir() and not source.is_symlink() and "51" not in json.loads((source/"metadata.json").read_text()).get("shell-version",[]):
         backup.mkdir(parents=True,exist_ok=True)
         shutil.move(str(source),str(backup/uuid))
-    if uuid not in enabled and uuid not in disabled:enabled.append(uuid)
+    if uuid!=player and uuid not in enabled and uuid not in disabled:enabled.append(uuid)
 # Apply the captured desktop appearance only where the user has no preference.
 profile=Path('/usr/share/nodalix/gnome-extension-defaults.json')
 for row in json.loads(profile.read_text()) if profile.is_file() else []:
@@ -119,10 +122,14 @@ if old.is_file():
     if wallpaper.get('path'):
         if not path.is_file():path=Path('/usr/share/backgrounds/nodalix/animated')/path.name
         background=Gio.Settings.new('org.gnome.desktop.background')
-        if path.is_file() and background.get_user_value('picture-uri') is None:
+        if (path.is_file() and background.get_string('picture-options')!='none'
+                and background.get_user_value('picture-uri') is None
+                and background.get_user_value('picture-uri-dark') is None):
             still=path
             if wallpaper.get('type')=='video':
                 video=Gio.Settings.new('io.github.jeffshee.hanabi-extension')
+                if player in uuids and player not in enabled and player not in disabled:
+                    enabled.append(player)
                 if video.get_user_value('video-path') is None:
                     video.set_string('video-path',str(path));video.set_boolean('mute',True)
                     video.set_int('pause-on-maximize-or-fullscreen',2 if wallpaper.get('pauseAnimatedFullscreen',True) else 0)
@@ -130,7 +137,9 @@ if old.is_file():
             if still.is_file():
                 background.set_string('picture-uri',still.as_uri())
                 background.set_string('picture-uri-dark',still.as_uri())
-                Gio.Settings.new('org.gnome.desktop.screensaver').set_string('picture-uri',still.as_uri())
+                lock=Gio.Settings.new('org.gnome.desktop.screensaver')
+                if lock.get_user_value('picture-uri') is None:
+                    lock.set_string('picture-uri',still.as_uri())
     clock=data.get('bar',{}).get('clock',{})
     interface=Gio.Settings.new('org.gnome.desktop.interface')
     if 'use24h' in clock and interface.get_user_value('clock-format') is None:

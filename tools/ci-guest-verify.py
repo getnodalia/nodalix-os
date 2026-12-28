@@ -117,6 +117,15 @@ native_ids=set(registry['bundled']+registry['desktopPackages']+[phone_uuid])
 assert not native_ids.intersection(listed),listed
 print('Nodalix functions are built in and absent from the extension list')
 
+player='hanabi-extension@jeffshee.github.io'
+shell_preferences=Gio.Settings.new('org.gnome.shell')
+if os.environ.get('NODALIX_CI_FRESH')=='1':
+    default=Path('/usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg')
+    assert default.is_file() and default.read_bytes()==default.parent.parent.joinpath('login/nodalix-login-fallback.jpg').read_bytes()
+    assert player not in shell_preferences.get_strv('enabled-extensions')
+    for schema,key in [('background','picture-uri'),('background','picture-uri-dark'),('screensaver','picture-uri')]:
+        assert Gio.Settings.new('org.gnome.desktop.'+schema).get_string(key)==default.as_uri(),(schema,key)
+    print('Pliegue visible by default without an automatic video renderer')
 assert Gio.Settings.new('io.github.jeffshee.hanabi-extension').get_string('video-path').endswith('nodalix-aurora-forest-4k.mp4')
 # TCG and llvmpipe emulate the GPU on two CPU cores. Exercise the actual
 # renderer, selection and portals using a reduced sample of the verified 4K
@@ -132,6 +141,11 @@ from wallpaper_poster import poster_for
 assert poster_for(video).stat().st_size
 video_preferences=Gio.Settings.new('io.github.jeffshee.hanabi-extension')
 video_preferences.set_string('video-path',str(video))
+# Explicitly opt the disposable QA account into playback before testing the
+# full profile. Keep the existing renderer and Settings switch tests below.
+enabled=shell_preferences.get_strv('enabled-extensions')
+if player not in enabled:
+    shell_preferences.set_strv('enabled-extensions',[*enabled,player])
 Gio.Settings.sync()
 print('Original wallpaper preference verified; reduced guest-only playback prepared')
 deadline=time.monotonic()+240

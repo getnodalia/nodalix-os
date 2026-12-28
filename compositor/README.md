@@ -213,6 +213,11 @@ wheel work too. Inside a window of another desktop only Alt+W opens it.
 
 ## Wallpaper and blur
 
+**Pliegue** is the default desktop artwork. The executable carries the same JPEG
+as the system package, so even a standalone build with no settings service or
+an unreadable personal image can draw it. Choosing no picture is respected.
+The panel, overview and lock use a softened copy of the active picture.
+
 The engine draws the desktop's wallpaper (JPEG, PNG or WebP;
 `NODALIX_WALLPAPER` names another file) and makes a blurred copy of it once, off
 the main thread. The bar, the application view and the overview sit on that

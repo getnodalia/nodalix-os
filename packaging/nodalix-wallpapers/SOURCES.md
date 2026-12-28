@@ -1,5 +1,14 @@
 # Nodalix wallpaper sources
 
+## Nodalix Pliegue
+
+`nodalix-pliegue.jpg` is the original Nodalix 0.8.0 desktop artwork. Generated
+for Nodalix with OpenAI ImageGen and encoded as JPEG at its original 1672×941
+resolution. Its fold, cobalt and turquoise follow the Nodalix mark. This
+artwork is separate from the Unsplash collection below.
+
+## Optional photographs
+
 The original-resolution photographs in this package were selected from
 Unsplash and are distributed under the Unsplash License. Nodalix preserves the
 original pixels and records the author page for attribution and provenance.

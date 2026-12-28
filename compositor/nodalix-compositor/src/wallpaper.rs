@@ -148,27 +148,37 @@ fn setting(schema: &str, key: &str) -> Option<String> {
     (answer.status.success() && !value.is_empty()).then(|| value.to_owned())
 }
 
-/// `NODALIX_WALLPAPER`, or else what the desktop has set for its light or dark.
-fn chosen() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("NODALIX_WALLPAPER") {
-        return Some(path.into());
-    }
-    let background = "org.gnome.desktop.background";
-    if setting(background, "picture-options").as_deref() == Some("none") {
-        return None;
-    }
-    let dark =
-        setting("org.gnome.desktop.interface", "color-scheme").as_deref() == Some("prefer-dark");
-    let key = if dark {
-        "picture-uri-dark"
-    } else {
-        "picture-uri"
-    };
-    path_of(&setting(background, key)?)
+/// Always available, including standalone builds launched without a desktop schema.
+/// These are the exact bytes installed by nodalix-wallpapers, not a second artwork.
+const PLIEGUE: &[u8] = include_bytes!("../../../packaging/nodalix-wallpapers/nodalix-pliegue.jpg");
+
+#[derive(Debug, PartialEq, Eq)]
+enum Choice {
+    Disabled,
+    BuiltIn,
+    File(PathBuf),
 }
 
-/// Reads a picture, no larger than it takes to fill `screen`, and its blurred copy.
-fn read(path: &std::path::Path, screen: (u32, u32)) -> Result<(RgbaImage, RgbaImage), String> {
+fn chosen(override_path: Option<PathBuf>, get: impl Fn(&str, &str) -> Option<String>) -> Choice {
+    if let Some(path) = override_path {
+        return Choice::File(path);
+    }
+    let background = "org.gnome.desktop.background";
+    if get(background, "picture-options").as_deref() == Some("none") {
+        return Choice::Disabled;
+    }
+    let dark = get("org.gnome.desktop.interface", "color-scheme").as_deref() == Some("prefer-dark");
+    let file = |key| {
+        get(background, key)
+            .and_then(|uri| path_of(&uri))
+            .filter(|p| p.is_absolute())
+    };
+    let path = if dark { file("picture-uri-dark") } else { None }.or_else(|| file("picture-uri"));
+    path.map_or(Choice::BuiltIn, Choice::File)
+}
+
+/// Decode a user file with bounded dimensions on the wallpaper thread.
+fn decode(path: &std::path::Path) -> Result<RgbaImage, String> {
     let mut reader = ImageReader::open(path)
         .and_then(ImageReader::with_guessed_format)
         .map_err(|error| error.to_string())?;
@@ -176,11 +186,28 @@ fn read(path: &std::path::Path, screen: (u32, u32)) -> Result<(RgbaImage, RgbaIm
     limits.max_image_width = Some(LARGEST * 2);
     limits.max_image_height = Some(LARGEST * 2);
     reader.limits(limits);
-    let whole = reader
+    reader
         .decode()
-        .map_err(|error| error.to_string())?
-        .to_rgba8();
+        .map(|image| image.to_rgba8())
+        .map_err(|error| error.to_string())
+}
 
+fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
+    let builtin = || {
+        image::load_from_memory_with_format(PLIEGUE, image::ImageFormat::Jpeg)
+            .map(|image| image.to_rgba8())
+            .map_err(|error| error.to_string())
+    };
+    let whole = match choice {
+        Choice::Disabled => return None,
+        Choice::BuiltIn => builtin(),
+        Choice::File(path) => decode(path).or_else(|error| {
+            tracing::warn!(?path, %error, "could not read the wallpaper, using Pliegue");
+            builtin()
+        }),
+    }
+    .map_err(|error| tracing::warn!(%error, "could not read Pliegue"))
+    .ok()?;
     let (width, height) = whole.dimensions();
     let fill = (f64::from(screen.0) / f64::from(width.max(1)))
         .max(f64::from(screen.1) / f64::from(height.max(1)))
@@ -200,7 +227,7 @@ fn read(path: &std::path::Path, screen: (u32, u32)) -> Result<(RgbaImage, RgbaIm
     let (w, h) = sharp.dimensions();
     let small = imageops::thumbnail(&sharp, (w / SHRINK).max(1), (h / SHRINK).max(1));
     let soft = imageops::blur(&small, BLUR);
-    Ok((sharp, soft))
+    Some(Loaded { sharp, soft })
 }
 
 /// Starts loading the wallpaper for a screen of `size` pixels, and keeps watching for another.
@@ -229,24 +256,23 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
             while let Ok(mut next) = asked.recv() {
                 // Several changes in a row are loaded once.
                 while let Ok(later) = asked.try_recv() {
-                    next = later;
+                    // A settings notification must not discard a pending monitor resize.
+                    if later != (0, 0) {
+                        next = later;
+                    }
                 }
                 if next != (0, 0) {
                     size = next;
                 }
-                let path = chosen();
-                if path == shown && next == (0, 0) {
+                let choice = chosen(
+                    std::env::var_os("NODALIX_WALLPAPER").map(Into::into),
+                    setting,
+                );
+                if shown.as_ref() == Some(&choice) && next == (0, 0) {
                     continue;
                 }
-                let loaded = path.as_deref().and_then(|path| {
-                    read(path, size)
-                        .map(|(sharp, soft)| Loaded { sharp, soft })
-                        .map_err(|error| {
-                            tracing::warn!(?path, %error, "could not read the wallpaper");
-                        })
-                        .ok()
-                });
-                shown = path;
+                let loaded = load(&choice, size);
+                shown = Some(choice);
                 if ready.send(loaded).is_err() {
                     break;
                 }
@@ -309,6 +335,50 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pliegue_is_the_default_without_a_desktop_service() {
+        assert_eq!(chosen(None, |_, _| None), Choice::BuiltIn);
+        let frame = load(&Choice::BuiltIn, (640, 360)).unwrap();
+        assert_eq!(frame.sharp.dimensions(), (640, 360));
+        assert_eq!(frame.soft.dimensions(), (80, 45));
+        let missing = Choice::File(PathBuf::from("/nonexistent/nodalix-missing-test.jpg"));
+        let fallback = load(&missing, (640, 360)).unwrap();
+        assert_eq!(frame.sharp, fallback.sharp);
+        assert_eq!(frame.soft, fallback.soft);
+    }
+
+    #[test]
+    fn keep_explicit_backgrounds_and_the_no_picture_option() {
+        let custom = |_: &str, key: &str| match key {
+            "picture-uri" => Some("file:///home/a/Light%20Scene.jpg".into()),
+            "picture-uri-dark" => Some("file:///home/a/Dark.jpg".into()),
+            _ => None,
+        };
+        let light = Choice::File("/home/a/Light Scene.jpg".into());
+        assert_eq!(chosen(None, custom), light);
+        let dark = |schema: &str, key: &str| {
+            if key == "color-scheme" {
+                Some("prefer-dark".into())
+            } else {
+                custom(schema, key)
+            }
+        };
+        assert_eq!(chosen(None, dark), Choice::File("/home/a/Dark.jpg".into()));
+        assert_eq!(
+            chosen(None, |schema, key| if key == "picture-uri-dark" {
+                None
+            } else {
+                dark(schema, key)
+            }),
+            light
+        );
+        let off = |_: &str, _: &str| Some("none".to_owned());
+        assert_eq!(chosen(None, off), Choice::Disabled);
+        assert!(load(&Choice::Disabled, (1, 1)).is_none());
+        let path = PathBuf::from("/tmp/custom.jpg");
+        assert_eq!(chosen(Some(path.clone()), off), Choice::File(path));
+    }
 
     #[test]
     fn a_wide_picture_loses_its_sides() {

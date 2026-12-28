@@ -1,13 +1,14 @@
 pkgname=nodalix-wallpapers
-pkgver=0.5.0
+pkgver=0.8.0
 pkgrel=1
 options=("!strip")
-pkgdesc="Curated original-resolution wallpapers for Nodalix"
+pkgdesc="Nodalix Pliegue desktop artwork and optional photographs"
 arch=('any')
 makedepends=("python")
 url="https://github.com/getnodalia/nodalix-os"
 license=('custom:Unsplash')
 source=(
+  'nodalix-pliegue.jpg'
   'nodalix-abstract-wave.jpg'
   'nodalix-violet-forms.jpg'
   'nodalix-blue-structure.jpg'
@@ -18,6 +19,7 @@ source=(
   'SOURCES.md'
 )
 sha256sums=(
+  '1f0bef644e96a8aa6877a8a60ce21105da9de4d784f5c587f3bbf1aaf25b55f3'
   '63b3fcaca5d56acd50f4739dec7e753b9c8699a248ee99227f5be7091864a693'
   '819f5ae40dc3dd52712c415e064b307882304faf77f2411c8683af189047da88'
   'd9b9d3a692e0343d1777b9e4b61b921e77d6cca59ac9f2e51719cddb3e0c3ce6'
@@ -35,12 +37,13 @@ package() {
   done
   install -d "$pkgdir/usr/share/gnome-background-properties" "$pkgdir/usr/share/backgrounds/nodalix/login"
   ln -s static "$pkgdir/usr/share/backgrounds/nodalix/Estáticos"
-  install -m644 "$srcdir/nodalix-abstract-wave.jpg" "$pkgdir/usr/share/backgrounds/nodalix/login/nodalix-login-fallback.jpg"
+  install -m644 "$srcdir/nodalix-pliegue.jpg" "$pkgdir/usr/share/backgrounds/nodalix/login/nodalix-login-fallback.jpg"
   python - "$pkgdir" <<'PYXML'
 from pathlib import Path
 import sys,xml.etree.ElementTree as ET
 root=Path(sys.argv[1]);catalog=ET.Element('wallpapers')
-for path in sorted((root/'usr/share/backgrounds/nodalix/static').glob('*.jpg')):
+pictures=(root/'usr/share/backgrounds/nodalix/static').glob('*.jpg')
+for path in sorted(pictures,key=lambda p:(p.name!='nodalix-pliegue.jpg',p.name)):
     wallpaper=ET.SubElement(catalog,'wallpaper',deleted='false')
     ET.SubElement(wallpaper,'name').text=path.stem.replace('nodalix-','Nodalix ').replace('-',' ').title()
     ET.SubElement(wallpaper,'filename').text='/'+str(path.relative_to(root))
