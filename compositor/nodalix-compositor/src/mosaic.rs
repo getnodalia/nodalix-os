@@ -51,7 +51,7 @@ impl Mosaic {
 #[derive(Debug)]
 pub struct Preview {
     pub window: Window,
-    pub area: Area,
+    pub hint: crate::anim::Hint,
     pub since: Option<Instant>,
 }
 
@@ -332,15 +332,20 @@ impl State {
         };
         match area {
             Some(area) => {
-                if self.preview.as_ref().is_none_or(|shown| shown.area != area) {
-                    let since = match &self.preview {
-                        // It only fades in where there was none.
-                        Some(shown) => shown.since,
-                        None => self.animations.begin(motion::STATE),
+                let target = rectangle(area);
+                let current = self
+                    .preview
+                    .as_ref()
+                    .filter(|shown| &shown.window == window);
+                if current.is_none_or(|shown| shown.hint.target != target) {
+                    let start = self.animations.begin(motion::STATE);
+                    let (hint, since) = match current {
+                        Some(shown) => (shown.hint.redirect(target, start), shown.since),
+                        None => (crate::anim::Hint::new(target), start),
                     };
                     self.preview = Some(Preview {
                         window: window.clone(),
-                        area,
+                        hint,
                         since,
                     });
                 }
@@ -380,8 +385,8 @@ impl State {
                     .map_element(window.clone(), middle - size.to_point().downscale(2), true);
             }
             self.mosaic.groups.insert((workspace, output.name()), tree);
-        } else if let Some((_, snap)) = self.edge_at(at) {
-            self.snap(window, snap);
+        } else if let Some((output, snap)) = self.edge_at(at) {
+            self.snap_on(window, snap, &output);
             // Restoring it goes back to where it was picked up.
             memory(window, |m| m.floating = Some(from));
         }

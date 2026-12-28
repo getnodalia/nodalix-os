@@ -83,6 +83,42 @@ pub fn between(
     )
 }
 
+/// A snap hint can change targets several times before the first movement ends.
+/// Each change starts at the currently drawn rectangle, independent of the client.
+#[derive(Clone, Copy, Debug)]
+pub struct Hint {
+    from: Rectangle<i32, Logical>,
+    pub target: Rectangle<i32, Logical>,
+    since: Option<Instant>,
+}
+
+impl Hint {
+    pub fn new(target: Rectangle<i32, Logical>) -> Self {
+        Self {
+            from: target,
+            target,
+            since: None,
+        }
+    }
+
+    pub fn at(self, now: Instant) -> Rectangle<i32, Logical> {
+        self.since
+            .and_then(|start| progress(start, now, motion::STATE))
+            .map_or(self.target, |part| between(self.from, self.target, part))
+    }
+
+    pub fn redirect(self, target: Rectangle<i32, Logical>, start: Option<Instant>) -> Self {
+        match start {
+            Some(now) => Self {
+                from: self.at(now),
+                target,
+                since: start,
+            },
+            None => Self::new(target),
+        }
+    }
+}
+
 /// How a window that has been closed is drawn as it leaves.
 pub fn leaving(done: f64) -> Look {
     Look {
@@ -107,6 +143,12 @@ pub struct Animations {
     until: Option<Instant>,
 }
 
+impl Default for Animations {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Animations {
     /// Still if `NODALIX_ANIMATIONS=0` or the desktop asks for no animations.
     pub fn new() -> Self {
@@ -126,6 +168,10 @@ impl Animations {
             slide: None,
             until: None,
         }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// The moment to remember for something that has just appeared.
@@ -218,6 +264,23 @@ mod tests {
         assert_eq!(between(from, to, 0.5), rect(50, 66, 1100, 634));
         // Never nothing, which cannot be drawn.
         assert_eq!(between(rect(0, 0, 0, 0), to, 0.0).size, (1, 1).into());
+    }
+
+    #[test]
+    fn snap_preview_redirects_without_a_jump_and_always_settles() {
+        let start = Instant::now();
+        let duration = Duration::from_millis(u64::from(motion::STATE.duration_ms));
+        let left = Rectangle::new((-1912, 40).into(), (948, 1016).into());
+        let right = Rectangle::new((-956, 40).into(), (948, 504).into());
+        let first = Hint::new(left).redirect(right, Some(start));
+        let turn = start + duration / 3;
+        let part = first.at(turn);
+        assert!(left.loc.x < part.loc.x && part.loc.x < right.loc.x);
+        let back = first.redirect(left, Some(turn));
+        assert_eq!(back.at(turn), part);
+        assert_eq!(back.at(turn + duration), left);
+        assert_eq!(first.redirect(left, None).at(turn), left);
+        assert_eq!(first.at(start + duration), right);
     }
 
     #[test]

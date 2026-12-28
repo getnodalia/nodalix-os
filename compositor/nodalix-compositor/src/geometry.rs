@@ -30,6 +30,24 @@ pub enum Snap {
     BottomRight,
 }
 
+impl Snap {
+    /// Move to the upper or lower corner of the current half. From a floating or
+    /// maximised window use the side on which its centre lies.
+    pub fn corner(current: Option<Self>, usable: Area, center_x: i32, upper: bool) -> Self {
+        let left = match current {
+            Some(Self::Left | Self::TopLeft | Self::BottomLeft) => true,
+            Some(Self::Right | Self::TopRight | Self::BottomRight) => false,
+            _ => center_x < usable.x + usable.width / 2,
+        };
+        match (left, upper) {
+            (true, true) => Self::TopLeft,
+            (true, false) => Self::BottomLeft,
+            (false, true) => Self::TopRight,
+            (false, false) => Self::BottomRight,
+        }
+    }
+}
+
 /// How close to an edge of the screen the pointer has to drag a window for it to snap.
 const EDGE: i32 = 16;
 
@@ -59,22 +77,26 @@ pub fn snapped(usable: Area, snap: Snap) -> Area {
     if snap == Snap::Maximized {
         return usable;
     }
-    let inner = (usable.width - GAP * 3).max(2);
+    // Compress the gutters before reducing a tile below a single pixel.
+    let gap = GAP.min((usable.width.min(usable.height) - 2).max(0) / 3);
+    let inner = (usable.width - gap * 3).max(2);
     let left = inner / 2;
     let (x, width) = match snap {
-        Snap::Left | Snap::TopLeft | Snap::BottomLeft => (usable.x + GAP, left),
-        _ => (usable.x + GAP * 2 + left, inner - left),
+        Snap::Left | Snap::TopLeft | Snap::BottomLeft => (usable.x + gap, left),
+        _ => (usable.x + gap * 2 + left, inner - left),
     };
-    let tall = (usable.height - GAP * 2).max(1);
-    let upper = (usable.height - GAP * 3).max(2) / 2;
+    let tall = (usable.height - gap * 2).max(1);
+    let upper = (usable.height - gap * 3).max(2) / 2;
     let (y, height) = match snap {
-        Snap::TopLeft | Snap::TopRight => (usable.y + GAP, upper),
-        Snap::BottomLeft | Snap::BottomRight => (usable.y + GAP * 2 + upper, tall - GAP - upper),
-        _ => (usable.y + GAP, tall),
+        Snap::TopLeft | Snap::TopRight => (usable.y + gap, upper),
+        Snap::BottomLeft | Snap::BottomRight => {
+            (usable.y + gap * 2 + upper, (tall - gap - upper).max(1))
+        }
+        _ => (usable.y + gap, tall),
     };
     Area {
-        x,
-        y,
+        x: x.min(usable.x + (usable.width - width).max(0)),
+        y: y.min(usable.y + (usable.height - height).max(0)),
         width,
         height,
     }
@@ -125,6 +147,53 @@ mod tests {
         width: 1920,
         height: 1048,
     };
+
+    #[test]
+    fn corners_keep_the_side_on_offset_screens_and_during_a_resize() {
+        for x in [-1920, 0, 1280] {
+            let screen = Area { x, ..SCREEN };
+            assert_eq!(Snap::corner(None, screen, x + 120, true), Snap::TopLeft);
+            assert_eq!(
+                Snap::corner(None, screen, x + 1200, false),
+                Snap::BottomRight
+            );
+            assert_eq!(
+                Snap::corner(Some(Snap::Right), screen, x, true),
+                Snap::TopRight
+            );
+            assert_eq!(
+                Snap::corner(Some(Snap::TopLeft), screen, x + 1400, false),
+                Snap::BottomLeft
+            );
+        }
+    }
+
+    #[test]
+    fn targets_are_positive_and_inside_the_output_even_while_it_shrinks() {
+        for width in [1, 2, 8, 24, 25, 30, 1365, 1920, 3840] {
+            for height in [1, 2, 9, 17, 24, 25, 1080, 2160] {
+                let area = Area {
+                    x: -110,
+                    y: 33,
+                    width,
+                    height,
+                };
+                for side in [
+                    Snap::Left,
+                    Snap::Right,
+                    Snap::TopLeft,
+                    Snap::TopRight,
+                    Snap::BottomLeft,
+                    Snap::BottomRight,
+                ] {
+                    let tile = snapped(area, side);
+                    assert!(tile.width > 0 && tile.height > 0);
+                    assert!(tile.x >= area.x && tile.x + tile.width <= area.x + width);
+                    assert!(tile.y >= area.y && tile.y + tile.height <= area.y + height);
+                }
+            }
+        }
+    }
 
     #[test]
     fn maximised_fills_the_usable_area() {

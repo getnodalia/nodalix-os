@@ -247,6 +247,18 @@ impl State {
             (Action::Maximize, Some(window)) => self.snap(&window, Snap::Maximized),
             (Action::SnapLeft, Some(window)) => self.snap(&window, Snap::Left),
             (Action::SnapRight, Some(window)) => self.snap(&window, Snap::Right),
+            (Action::Corner { upper }, Some(window)) => {
+                if let Some(output) = self.output_of(&window) {
+                    let center = self.place_of(&window).x + window.geometry().size.w / 2;
+                    let side = Snap::corner(
+                        memory(&window, |m| m.snap),
+                        self.usable_area(&output),
+                        center,
+                        upper,
+                    );
+                    self.snap_on(&window, side, &output);
+                }
+            }
             (Action::Restore, Some(window)) => self.restore(&window),
             (Action::Fullscreen, Some(window)) => {
                 let on = memory(&window, |m| m.fullscreen);

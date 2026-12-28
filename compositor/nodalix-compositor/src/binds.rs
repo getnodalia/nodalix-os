@@ -20,6 +20,9 @@ pub enum Action {
     Restore,
     SnapLeft,
     SnapRight,
+    Corner {
+        upper: bool,
+    },
     Fullscreen,
     /// Automatic tiling on or off.
     Mosaic,
@@ -146,6 +149,9 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
         return match keysym {
             Keysym::e | Keysym::E => Some(Action::Quit),
             Keysym::space => Some(Action::Loose),
+            Keysym::Up | Keysym::Down => Some(Action::Corner {
+                upper: keysym == Keysym::Up,
+            }),
             Keysym::Page_Up => Some(Action::MoveToPreviousWorkspace),
             Keysym::Page_Down => Some(Action::MoveToNextWorkspace),
             Keysym::Tab => Some(Action::SwitchWindows {
@@ -256,6 +262,24 @@ mod tests {
             action(Modifier::Alt, &mods(true, false, false), Keysym::Left),
             None
         );
+    }
+
+    #[test]
+    fn corners_are_explicit_and_do_not_steal_plain_arrows() {
+        for (modifier, logo, alt) in [(Modifier::Super, true, false), (Modifier::Alt, false, true)]
+        {
+            for (key, upper, plain) in [
+                (Keysym::Up, true, Action::Maximize),
+                (Keysym::Down, false, Action::Restore),
+            ] {
+                assert_eq!(
+                    action(modifier, &mods(logo, alt, true), key),
+                    Some(Action::Corner { upper })
+                );
+                assert_eq!(action(modifier, &mods(logo, alt, false), key), Some(plain));
+                assert_eq!(action(modifier, &mods(false, false, true), key), None);
+            }
+        }
     }
 
     #[test]

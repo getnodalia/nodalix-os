@@ -125,7 +125,14 @@ impl State {
 
     /// Places a window that has just drawn for the first time, and gives it the keyboard.
     pub fn show(&mut self, window: &Window) {
-        let Some(output) = self.space.outputs().next().cloned() else {
+        let Some(output) = self
+            .pointer_output()
+            .or_else(|| {
+                self.focused_window()
+                    .and_then(|focused| self.output_of(&focused))
+            })
+            .or_else(|| self.space.outputs().next().cloned())
+        else {
             return;
         };
         self.close_overview();
@@ -263,12 +270,17 @@ impl State {
         let Some(output) = self.output_of(window) else {
             return;
         };
+        self.snap_on(window, snap, &output);
+    }
+
+    /// The pointer can be over a different screen while most of the window remains behind.
+    pub fn snap_on(&mut self, window: &Window, snap: Snap, output: &Output) {
         self.remember_floating(window);
         memory(window, |m| {
             m.snap = Some(snap);
             m.fullscreen = false;
         });
-        let to = rectangle(geometry::snapped(self.usable_area(&output), snap));
+        let to = rectangle(geometry::snapped(self.usable_area(output), snap));
         self.configure(window, to, Some(snap), false);
     }
 

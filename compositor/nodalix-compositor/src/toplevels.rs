@@ -287,8 +287,11 @@ mod tests {
         };
         let numbers: Vec<u32> = details
             .states()
-            .chunks_exact(4)
-            .map(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_ne_bytes)
             .collect();
         assert_eq!(numbers, [0, 2]);
         assert!(Details::default().states().is_empty());

@@ -35,7 +35,7 @@ use crate::{
     dock, launcher,
     overview::Area,
     wallpaper,
-    windows::{memory, rectangle},
+    windows::memory,
 };
 
 /// The colour behind everything, until there is a wallpaper.
@@ -373,15 +373,16 @@ impl State {
         let Some(preview) = &self.preview else {
             return Vec::new();
         };
+        let now = Instant::now();
         let shown = preview
             .since
-            .and_then(|since| anim::progress(since, Instant::now(), motion::STATE))
+            .and_then(|since| anim::progress(since, now, motion::STATE))
             .unwrap_or(1.0);
         let accent = Mode::Dark.palette_with(Accent::Nodalix).accent_default;
-        let area = rectangle(preview.area).to_f64();
+        let area = preview.hint.at(now).to_f64();
         let (x, y) = (area.loc.x, area.loc.y);
         let (w, h) = (area.size.w, area.size.h);
-        let line = 2.0;
+        let line = 2.0_f64.min(w * 0.25).min(h * 0.25);
         let edges = [
             Area::new((x, y).into(), (w, line).into()),
             Area::new((x, y + h - line).into(), (w, line).into()),

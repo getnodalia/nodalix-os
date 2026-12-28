@@ -49,6 +49,8 @@ pub struct Ghost {
 #[derive(Clone, Copy)]
 pub struct Morph {
     pub from: Rectangle<i32, Logical>,
+    /// Identifies this resize so an earlier timer cannot release a newer one.
+    requested: Instant,
     /// Nothing while the program has not drawn at its new size.
     pub since: Option<Instant>,
 }
@@ -94,7 +96,7 @@ fn picture(
 impl State {
     /// Keeps a picture of a window that is about to go, to see it off.
     pub fn leave_ghost(&mut self, window: &Window) {
-        if self.lock.locked || self.overview_open() {
+        if !self.animations.is_enabled() || self.lock.locked || self.overview_open() {
             return;
         }
         let Some(place) = self.space.element_location(window) else {
@@ -156,6 +158,10 @@ impl State {
         let Some(place) = self.space.element_location(window) else {
             return;
         };
+        if !self.animations.is_enabled() {
+            memory(window, |m| m.morph = None);
+            return;
+        }
         let now = Rectangle::new(place, window.geometry().size);
         if now == to || now.size.is_empty() {
             return;
@@ -169,18 +175,30 @@ impl State {
         if now.size == to.size && since.is_none() {
             return;
         }
-        memory(window, |m| m.morph = Some(Morph { from, since }));
+        let requested = Instant::now();
+        memory(window, |m| {
+            m.morph = Some(Morph {
+                from,
+                since,
+                requested,
+            })
+        });
         if since.is_none() {
-            let window = window.clone();
+            let pending_window = window.clone();
             let waiting = self.loop_handle.insert_source(
                 Timer::from_duration(PATIENCE),
                 move |_, _, state| {
-                    state.begin_morph(&window);
+                    if memory(&pending_window, |m| {
+                        m.morph.is_some_and(|active| active.requested == requested)
+                    }) {
+                        state.begin_morph(&pending_window);
+                    }
                     TimeoutAction::Drop
                 },
             );
             if let Err(error) = waiting {
                 tracing::warn!(%error, "could not wait for a window");
+                self.begin_morph(window);
             }
         }
     }
