@@ -192,6 +192,28 @@ servicio. Probar una autorización cancelada, una reparación parcial de Flatpak
 y un usuario distinto del que dio permiso. Comprobar que al cerrar Ajustes y
 abrirlo de nuevo se conserva el estado real de los temporizadores.
 
+### Panel del reloj y Tiempo (0.8.0)
+
+El menú del reloj llama al modo sin ventana de Tiempo en el monitor que se abre.
+La interfaz se compila como `nodalix/panel.js`. Las barras comparten una petición
+mientras estén abiertas. El último cierre, el bloqueo y desactivar la tarjeta
+cancelan la consulta. Sin una configuración guardada no se inicia el proceso.
+En **Ajustes → Escritorio y dock → Barra superior** se puede desactivar Tiempo.
+El esquema es `os.nodalix.shell.panel` y su clave es `weather`.
+
+Para una ciudad elegida se usan el proveedor, la caché, la zona horaria y las
+unidades de Tiempo. Para «Mi ubicación» solo se lee la previsión guardada. La
+tarjeta nunca solicita acceso a la ubicación. Si falta el ejecutable compatible,
+el esquema o se activa el modo de recuperación, se usa la sección anterior.
+La instalación nueva ya no incluye GNOME Weather. Las actualizaciones conservan
+el programa y sus datos para quien lo tenía instalado.
+
+En la VM, abrir el reloj sin lugares guardados y pulsar la tarjeta para elegir
+una ciudad. Comparar las cinco horas siguientes en ambos monitores, cambiar
+unidades, desconectar la red, desactivar la tarjeta y bloquear con la consulta
+en curso. Comprobar también la vuelta al modo heredado. El nombre de sesión
+es Nodalix. Se mantiene la identidad GNOME para portales y servicios de sesión.
+
 ### Construcción y comprobación
 
 Ejecutar exclusivamente en una VM/chroot Arch de pruebas, con los paquetes

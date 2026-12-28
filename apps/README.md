@@ -67,7 +67,8 @@ Text Editor (text and code) are the system's default for those types, in `/etc/x
 what a person picks in Settings wins over it. Terminal is the default terminal, through
 `xdg-terminals.list`, the keyboard's calculator key opens Calculator and Print opens Screenshot.
 Calendar and Maps replace GNOME Calendar and GNOME Maps in the same way, and are the default for
-`.ics` files and `geo:` links. Reminders and Notes are new. Weather is installed beside GNOME
-Weather, which stays: GNOME Shell only shows the forecast in the clock menu when it is installed.
+`.ics` files and `geo:` links. Reminders and Notes are new. On new installations the clock menu uses Nodalix Weather
+directly. The clock reads the selected place, unit and time zone with the same code as the app.
+A previous GNOME Weather installation and its saved locations survive upgrades.
 
 To try them as installed apps from a checkout: `tools/install-native-apps-local.sh`.

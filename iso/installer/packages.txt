@@ -93,7 +93,6 @@ glibc-locales
 gnome-rounded-blur
 xdg-terminal-exec
 gnome-contacts
-gnome-weather
 snapshot
 gnome-clocks
 baobab

@@ -159,7 +159,7 @@ impl Weather {
             .collect()
     }
 
-    fn current(&self) -> Option<Place> {
+    pub(crate) fn current(&self) -> Option<Place> {
         self.rows()
             .into_iter()
             .find(|(key, _)| *key == self.selected)

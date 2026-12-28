@@ -77,25 +77,40 @@ fn language() -> &'static str {
     }
 }
 
+fn spot(place: &Place) -> String {
+    // MET asks for no more than four decimals.
+    format!("lat={:.4}&lon={:.4}", place.latitude, place.longitude)
+}
+
+/// A missing client is deliberately cache-only. The clock must never send a
+/// geolocation fix to the network or prompt for a location on its own.
+pub(crate) async fn forecast(
+    client: Option<&Client>,
+    place: &Place,
+) -> Result<(Forecast, bool), Trouble> {
+    let base = services::address(services::WEATHER).ok_or(Trouble::Off)?;
+    let address = format!("{base}?{}", spot(place));
+    let reply = match client {
+        Some(client) => client.get(&address, FORECAST).await.map_err(|error| {
+            eprintln!("weather: forecast: {error}");
+            Trouble::Unreachable
+        })?,
+        None => Client::cached("Weather", &address).ok_or(Trouble::Unreachable)?,
+    };
+    let data = tiempo_core::parse(&reply.body).map_err(|error| {
+        eprintln!("weather: forecast: {error}");
+        Trouble::Unreachable
+    })?;
+    Ok((data, reply.stale))
+}
+
 async fn fetch(
     client: &Client,
     place: &Place,
     zone: &glib::TimeZone,
 ) -> Result<Box<Fetched>, Trouble> {
-    let base = services::address(services::WEATHER).ok_or(Trouble::Off)?;
-    // MET asks for no more than four decimals.
-    let spot = format!("lat={:.4}&lon={:.4}", place.latitude, place.longitude);
-    let reply = client
-        .get(&format!("{base}?{spot}"), FORECAST)
-        .await
-        .map_err(|error| {
-            eprintln!("weather: forecast: {error}");
-            Trouble::Unreachable
-        })?;
-    let forecast = tiempo_core::parse(&reply.body).map_err(|error| {
-        eprintln!("weather: forecast: {error}");
-        Trouble::Unreachable
-    })?;
+    let (forecast, stale) = forecast(Some(client), place).await?;
+    let spot = spot(place);
     // Sunrise and sunset are a nicety: without them the forecast still stands.
     let mut sun = None;
     let today =
@@ -109,7 +124,7 @@ async fn fetch(
     Ok(Box::new(Fetched {
         forecast,
         sun,
-        stale: reply.stale,
+        stale,
     }))
 }
 

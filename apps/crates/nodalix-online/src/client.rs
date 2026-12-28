@@ -64,12 +64,25 @@ pub struct Client {
 impl Client {
     /// `app` names the caller: `Weather`, `Maps`.
     pub fn new(app: &str) -> Self {
-        Self::keeping_in(
-            app,
-            glib::user_cache_dir()
-                .join("nodalix")
-                .join(app.to_lowercase()),
-        )
+        Self::keeping_in(app, Self::directory(app))
+    }
+
+    fn directory(app: &str) -> PathBuf {
+        glib::user_cache_dir()
+            .join("nodalix")
+            .join(app.to_lowercase())
+    }
+
+    /// Read a previous answer without creating a session or initiating I/O on the network.
+    pub fn cached(app: &str, address: &str) -> Option<Reply> {
+        let entry = cache::read(&cache::path(&Self::directory(app), address))?;
+        if entry.body.len() > LIMIT {
+            return None;
+        }
+        Some(Reply {
+            stale: entry.expires <= cache::now(),
+            body: entry.body,
+        })
     }
 
     pub fn keeping_in(app: &str, dir: PathBuf) -> Self {

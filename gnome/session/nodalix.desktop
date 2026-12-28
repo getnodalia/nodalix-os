@@ -1,6 +1,7 @@
 [Desktop Entry]
-Name=Nodalix (GNOME)
-Comment=Nodalix with GNOME Shell and Mutter
+Name=Nodalix
+Comment=Nodalix Shell on Mutter
+Comment[es]=Escritorio Nodalix sobre Mutter
 Exec=/usr/lib/nodalix/nodalix-gnome-session
 TryExec=/usr/bin/gnome-session
 Type=Application

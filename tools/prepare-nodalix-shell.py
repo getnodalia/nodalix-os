@@ -13,7 +13,7 @@ import shutil
 import sys
 
 GNOME_VERSION = "51.1"
-RESOURCES = ("main.js", "connect.js", "modules.js", "modules.json", "handoff.js", "transition.js")
+RESOURCES = ("main.js", "connect.js", "modules.js", "modules.json", "handoff.js", "transition.js", "panel.js")
 
 
 
@@ -40,6 +40,8 @@ def feature_files(overlay: Path) -> dict[str, Path]:
     return found
 
 
+DATE_IMPORT = "import * as Weather from '../misc/weather.js';\n"
+DATE_WEATHER = "        this._weatherItem = new WeatherSection();\n"
 MAIN_IMPORT = "import * as Panel from './panel.js';\n"
 MAIN_INITIALIZE = "    await _initializeUI();\n"
 MAIN_LAYOUT = "    layoutManager = new Layout.LayoutManager();\n"
@@ -98,12 +100,15 @@ def prepare(source: Path, overlay: Path) -> None:
     if f"version: '{GNOME_VERSION}'" not in meson or "mutter_api_version = '51'" not in meson:
         raise ValueError("Nodalix Shell requires the explicitly pinned GNOME Shell 51.1 / Mutter 51 sources")
 
+    date_menu = source / "js/ui/dateMenu.js"
     main = source / "js/ui/main.js"
     resources = source / "js/js-resources.gresource.xml"
     extensions = source / "js/ui/extensionSystem.js"
     gettext = source / "js/extensions/sharedInternals.js"
     layout = source / "js/ui/layout.js"
     for path, needle in (
+        (date_menu, DATE_IMPORT),
+        (date_menu, DATE_WEATHER),
         (main, MAIN_REGISTER),
         (layout, LAYOUT_IMPORT),
         (layout, LAYOUT_FIRST_FRAME),
@@ -152,6 +157,15 @@ def prepare(source: Path, overlay: Path) -> None:
         (destination / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination / name)
 
+    replace_once(
+        date_menu, DATE_IMPORT,
+        DATE_IMPORT + "import {clockWeather} from '../nodalix/panel.js';\n")
+    replace_once(
+        date_menu, DATE_WEATHER,
+        "        this._weatherItem = clockWeather(Main.sessionMode, () => {\n"
+        "            this.menu.close();\n"
+        "            Main.overview.hide();\n"
+        "        }, () => new WeatherSection());\n")
     replace_once(
         main, MAIN_IMPORT,
         MAIN_IMPORT + "import * as Nodalix from '../nodalix/main.js';\n")

@@ -24,6 +24,9 @@ def digest(path):
 
 
 def snapshot(directory, ancestors=()):
+    # XDG_DATA_HOME and the directory holding a staged copy may have
+    # symlinked parents. Compare canonical paths on both sides of the boundary.
+    directory = directory.resolve(strict=True)
     if directory in ancestors:
         raise ValueError(f'Cyclic cursor alias: {directory}')
     ancestors = (*ancestors, directory)
@@ -85,6 +88,8 @@ def synchronize(source, icons, state):
             try:
                 previous = json.loads(receipt.read_text(encoding='utf-8'))
             except (OSError, ValueError):
+                previous = {}
+            if not isinstance(previous, dict):
                 previous = {}
             if target.is_symlink() or (target.exists() and not target.is_dir()):
                 continue

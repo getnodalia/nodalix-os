@@ -2,6 +2,8 @@
 
 pub const ES: &[(&str, &str)] = &[
     ("Weather", "Tiempo"),
+    ("Saved forecast", "Previsión guardada"),
+    ("Last known location", "Última ubicación conocida"),
     (
         "The forecast for your places, from MET Norway.",
         "La previsión de tus lugares, de MET Norway.",
@@ -112,6 +114,7 @@ nodalix_base::translation_tests!(
     ES,
     include_str!("app.rs"),
     include_str!("page.rs"),
+    include_str!("panel.rs"),
     include_str!("picture.rs"),
     include_str!("search.rs"),
     include_str!("net.rs"),

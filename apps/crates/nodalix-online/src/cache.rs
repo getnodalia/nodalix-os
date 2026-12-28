@@ -41,13 +41,30 @@ pub fn write(path: &Path, entry: &Entry) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let beside = path.with_extension("new");
-    let mut file = std::fs::File::create(&beside)?;
-    writeln!(file, "{}", entry.expires)?;
-    writeln!(file, "{}", entry.last_modified.replace('\n', " "))?;
-    file.write_all(&entry.body)?;
-    drop(file);
-    std::fs::rename(beside, path)
+    // A window and the clock can refresh the same URL concurrently. Never
+    // truncate a temporary file belonging to a different writer.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (beside, mut file) = loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("new-{}-{id}", std::process::id()));
+        match std::fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = (|| {
+        writeln!(file, "{}", entry.expires)?;
+        writeln!(file, "{}", entry.last_modified.replace(['\n', '\r'], " "))?;
+        file.write_all(&entry.body)?;
+        drop(file);
+        std::fs::rename(&beside, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(beside);
+    }
+    result
 }
 
 /// Removes answers nobody has asked about for `age`.
@@ -109,6 +126,33 @@ mod tests {
         assert_eq!(read(&file), Some(entry));
         std::fs::write(&file, "rubbish").unwrap();
         assert_eq!(read(&file), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_updates_publish_complete_entries() {
+        let dir = std::env::temp_dir().join(format!("nodalix-writers-{}", std::process::id()));
+        let target = dir.join("forecast");
+        std::thread::scope(|scope| {
+            for n in 1..=8u8 {
+                let target = &target;
+                scope.spawn(move || {
+                    let entry = Entry {
+                        expires: i64::from(n),
+                        last_modified: n.to_string(),
+                        body: vec![n; 32_768],
+                    };
+                    write(target, &entry).unwrap();
+                    let found = read(target).unwrap();
+                    assert_eq!(found.last_modified, found.expires.to_string());
+                    assert_eq!(
+                        found.body,
+                        vec![u8::try_from(found.expires).unwrap(); 32_768]
+                    );
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -18,9 +18,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$root/packaging/nodalix-gnome-shell/PKGBUILD" "$work/PKGBUILD"
 if [[ "$pkgname" == nodalix-shell-preview ]]; then
-  sed -i -e 's/^pkgname=.*/pkgname=nodalix-shell-preview/' \
-    -e '/^pkgrel=/a epoch=1' \
-    -e "s/^conflicts=.*/conflicts=('gnome-shell' 'nodalix-gnome-shell')/" "$work/PKGBUILD"
+  sed -e 's/^pkgname=.*/pkgname=nodalix-shell-preview/' \
+    -e '/^pkgrel=/a\
+epoch=1
+' \
+    -e "s/^conflicts=.*/conflicts=('gnome-shell' 'nodalix-gnome-shell')/" "$work/PKGBUILD" > "$work/preview"
+  mv "$work/preview" "$work/PKGBUILD"
 fi
 module_ids=$(python3 -c 'import json, sys; print(*json.load(sys.stdin)["bundled"], sep="\n")'   < "$root/gnome/nodalix-shell/modules.json")
 module_sources=()
@@ -41,7 +44,8 @@ tar --exclude='*/__pycache__' --exclude='gschemas.compiled' --zstd -C "$root" -c
   tools/patch-nowplaying-multimonitor.py \
   "${module_sources[@]}"
 sum=$(sha256sum "$work/nodalix-shell-overlays.tar.zst" | cut -d' ' -f1)
-sed -i "s/AUTO_OVERLAY_SHA256/$sum/" "$work/PKGBUILD"
+sed "s/AUTO_OVERLAY_SHA256/$sum/" "$work/PKGBUILD" > "$work/verified"
+mv "$work/verified" "$work/PKGBUILD"
 if [[ "${1:-}" == '--prepare-only' ]]; then
   target="$root/dist/$pkgname-source"
   mkdir -p "$target"

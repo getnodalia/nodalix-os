@@ -29,6 +29,7 @@ def fixture(path: Path, version: str = "51.1") -> None:
     (path / "meson.build").write_text(
         f"project('gnome-shell', 'c',\n  version: '{version}',\n)\n"
         "mutter_api_version = '51'\n")
+    (path / "js/ui/dateMenu.js").write_text(MODULE.DATE_IMPORT + MODULE.DATE_WEATHER)
     (path / "js/ui/main.js").write_text(
         "import * as Panel from './panel.js';\n"
         "export async function start() {\n"

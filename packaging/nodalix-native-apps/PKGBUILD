@@ -341,6 +341,9 @@ package_nodalix-weather() {
   depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
            "adwaita-fonts" "xdg-desktop-portal" "libsoup3" "glib-networking" "geoclue" "tzdata")
   _app nodalix-weather tiempo os.nodalix.Weather
+  # Only this generation supports the non-graphical --clock invocation.
+  install -d "$pkgdir/usr/lib/nodalix"
+  ln -s ../../bin/nodalix-weather "$pkgdir/usr/lib/nodalix/weather-panel"
   _licenses
   _nui_licenses
 }

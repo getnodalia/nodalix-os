@@ -31,6 +31,7 @@ pub struct Desktop {
     tiling: Option<Gs>,
     shell: Option<Gs>,
     effects: Option<Gs>,
+    panel: Option<Gs>,
 }
 
 impl Desktop {
@@ -40,6 +41,7 @@ impl Desktop {
             tiling: gs::open("com.nodalix.shell.extensions.autotiling"),
             shell: gs::open("os.nodalix.shell"),
             effects: gs::open("os.nodalix.shell.effects"),
+            panel: gs::open("os.nodalix.shell.panel"),
         }
     }
 }
@@ -56,6 +58,16 @@ impl Page for Desktop {
                 )
                 .map(|row| row.icon("battery"));
             gs::group(ui, look, tr("Desktop effects"), vec![power])
+        });
+        let panel = self.panel.as_ref().is_some_and(|g| {
+            let weather = g
+                .switch(
+                    "weather",
+                    tr("Weather in the clock menu"),
+                    tr("Show the forecast for the place selected in Weather"),
+                )
+                .map(|row| row.icon("cloud"));
+            gs::group(ui, look, tr("Top bar"), vec![weather])
         });
         let dock = self.dock.as_ref().is_some_and(|g| {
             gs::group(
@@ -123,6 +135,6 @@ impl Page for Desktop {
                 ],
             )
         });
-        gs::nothing(ui, look, &[effects, dock, tiling, features]);
+        gs::nothing(ui, look, &[effects, panel, dock, tiling, features]);
     }
 }
