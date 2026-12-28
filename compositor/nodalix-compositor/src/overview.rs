@@ -62,29 +62,46 @@ struct Carried {
 /// How far the pointer moves before a press becomes a drag.
 const DRAG: f64 = 8.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 /// A key pressed in the overview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     Leave,
     Pick,
-    Left,
-    Right,
-    Up,
-    Down,
+    Select(Direction),
+    SendToScreen(Direction),
+    SendPrevious,
+    SendNext,
     PreviousWorkspace,
     NextWorkspace,
     CloseWindow,
 }
 
 impl Press {
-    pub fn of(keysym: Keysym) -> Option<Self> {
+    pub fn of(keysym: Keysym, shift: bool) -> Option<Self> {
+        let arrow = |direction| {
+            if shift {
+                Self::SendToScreen(direction)
+            } else {
+                Self::Select(direction)
+            }
+        };
         match keysym {
             Keysym::Escape => Some(Press::Leave),
             Keysym::Return | Keysym::KP_Enter => Some(Press::Pick),
-            Keysym::Left => Some(Press::Left),
-            Keysym::Right => Some(Press::Right),
-            Keysym::Up => Some(Press::Up),
-            Keysym::Down => Some(Press::Down),
+            Keysym::Left => Some(arrow(Direction::Left)),
+            Keysym::Right => Some(arrow(Direction::Right)),
+            Keysym::Up => Some(arrow(Direction::Up)),
+            Keysym::Down => Some(arrow(Direction::Down)),
+            Keysym::Page_Up if shift => Some(Press::SendPrevious),
+            Keysym::Page_Down if shift => Some(Press::SendNext),
             Keysym::Page_Up => Some(Press::PreviousWorkspace),
             Keysym::Page_Down => Some(Press::NextWorkspace),
             Keysym::Delete => Some(Press::CloseWindow),
@@ -100,6 +117,8 @@ pub fn grid(windows: &[Area], area: Area, gap: f64) -> Vec<Area> {
     if count == 0 {
         return Vec::new();
     }
+    // Even the square arrangement must leave room for actual windows.
+    let gap = gap.min(area.size.w.min(area.size.h).max(0.0) / (2.0 * (count as f64).sqrt().ceil()));
     let cell = |columns: usize| {
         let rows = count.div_ceil(columns);
         (
@@ -112,17 +131,21 @@ pub fn grid(windows: &[Area], area: Area, gap: f64) -> Vec<Area> {
             .min(h / window.size.h.max(1.0))
             .clamp(0.0, 1.0)
     };
-    let smallest = |columns: usize| {
-        windows
-            .iter()
-            .map(|window| fit(window, cell(columns)))
-            .fold(1.0, f64::min)
-    };
+    // All cells have equal dimensions. Only the widest and tallest windows
+    // constrain the minimum scale, even when they are different windows.
+    let mut bounds = Area::default();
+    for window in windows {
+        bounds.size.w = bounds.size.w.max(window.size.w);
+        bounds.size.h = bounds.size.h.max(window.size.h);
+    }
     let mut columns = 1;
+    let mut best = fit(&bounds, cell(columns));
     for more in 2..=count {
+        let scale = fit(&bounds, cell(more));
         // More columns when they leave the windows at least as large.
-        if smallest(more) >= smallest(columns) {
+        if scale >= best {
             columns = more;
+            best = scale;
         }
     }
     let (width, height) = cell(columns);
@@ -157,10 +180,16 @@ pub fn grid(windows: &[Area], area: Area, gap: f64) -> Vec<Area> {
 
 /// The workspaces in a row at the top of `area`, each in the shape of the screen.
 pub fn strip(count: usize, screen: (f64, f64), area: Area) -> Vec<Area> {
-    let gap = GAP / 2.0;
+    if count == 0 || screen.0 <= 0.0 || screen.1 <= 0.0 || area.size.is_empty() {
+        return Vec::new();
+    }
+    // Reserve at least half the row for thumbnails, however many desktops there are.
+    let gap = (GAP / 2.0)
+        .min(area.size.w / (2.0 * (count as f64 + 3.0)))
+        .min(area.size.h / 4.0);
     let gaps = gap * count.saturating_sub(1) as f64;
-    let shape = screen.0 / screen.1.max(1.0);
-    let width = (area.size.h * STRIP * shape).min((area.size.w - GAP * 2.0 - gaps) / count as f64);
+    let shape = screen.0 / screen.1;
+    let width = (area.size.h * STRIP * shape).min((area.size.w - gap * 4.0 - gaps) / count as f64);
     let height = width / shape;
     let left = area.loc.x + (area.size.w - width * count as f64 - gaps) / 2.0;
     (0..count)
@@ -204,6 +233,16 @@ struct Layout {
 }
 
 impl State {
+    /// Pointer releases belong only to the workspace where the press began.
+    /// This also covers switches requested through ext-workspace-v1.
+    pub fn sync_overview_workspace(&mut self) {
+        if self.overview.open {
+            self.overview.carried = None;
+            self.overview.closing = None;
+            self.overview.selected = self.space.elements().next_back().cloned();
+        }
+    }
+
     pub fn overview_open(&self) -> bool {
         self.overview.open
     }
@@ -228,7 +267,9 @@ impl State {
         self.overview.start = self.overview_amount().unwrap_or(0.0);
         self.overview.open = true;
         self.overview.since = self.animations.begin(motion::PANEL);
-        self.overview.selected = self.focused_window();
+        self.overview.selected = self
+            .focused_window()
+            .or_else(|| self.space.elements().next_back().cloned());
         // The window under the pointer is not to be written or clicked through.
         self.refresh_pointer();
         self.queue_redraw();
@@ -401,28 +442,40 @@ impl State {
         let Some(carried) = self.overview.carried.take() else {
             return;
         };
+        if self.space.element_location(&carried.window).is_none() {
+            self.queue_redraw();
+            return;
+        }
         if !carried.moved {
             self.close_overview();
             self.focus(Some(&carried.window));
             return;
         }
-        let onto = self.layout_at(carried.at).and_then(|layout| {
-            layout
-                .spaces
-                .iter()
-                .position(|space| space.contains(carried.at))
-        });
         let destination = self.space.output_under(carried.at).next().cloned();
         if let Some(output) = destination {
+            let onto = self.overview_layout(&output).and_then(|layout| {
+                layout
+                    .spaces
+                    .iter()
+                    .position(|space| space.contains(carried.at))
+            });
             self.move_to_output(&carried.window, &output);
-        }
-        if let Some(to) = onto {
-            self.send_to_workspace(&carried.window, to);
+            if let Some(to) = onto {
+                self.send_to_workspace(&carried.window, to);
+            }
         }
         self.queue_redraw();
     }
 
     pub fn overview_press(&mut self, press: Press) {
+        if self.overview.carried.is_some() || self.overview.closing.is_some() {
+            if press == Press::Leave {
+                self.overview.carried = None;
+                self.overview.closing = None;
+                self.queue_redraw();
+            }
+            return;
+        }
         match press {
             Press::Leave => self.close_overview(),
             Press::Pick => {
@@ -441,7 +494,41 @@ impl State {
                     self.close(&window);
                 }
             }
-            Press::Left | Press::Right | Press::Up | Press::Down => self.overview_move(press),
+            Press::Select(direction) => self.overview_move(direction),
+            Press::SendToScreen(direction) => self.overview_send_screen(direction),
+            Press::SendPrevious | Press::SendNext => {
+                let active = self.workspaces.active();
+                let to = if press == Press::SendPrevious {
+                    active.saturating_sub(1)
+                } else {
+                    active + 1
+                };
+                if let Some(window) = self.selected_window() {
+                    self.send_to_workspace(&window, to);
+                }
+            }
+        }
+    }
+
+    fn overview_send_screen(&mut self, direction: Direction) {
+        let Some(window) = self.selected_window() else {
+            return;
+        };
+        let Some(current) = self.output_of(&window) else {
+            return;
+        };
+        // A monitor may be empty. Use output geometry, not the window grid.
+        let (outputs, places): (Vec<_>, Vec<_>) = self
+            .space
+            .outputs()
+            .filter_map(|output| {
+                Some((output.clone(), self.space.output_geometry(output)?.to_f64()))
+            })
+            .unzip();
+        if let Some(from) = outputs.iter().position(|o| *o == current)
+            && let Some(to) = adjacent_screen(&places, from, direction)
+        {
+            self.move_to_output(&window, &outputs[to]);
         }
     }
 
@@ -455,7 +542,7 @@ impl State {
     }
 
     /// Marks the next window in one direction.
-    fn overview_move(&mut self, press: Press) {
+    fn overview_move(&mut self, direction: Direction) {
         let windows: Vec<(Window, Area)> = self
             .space
             .outputs()
@@ -469,7 +556,7 @@ impl State {
             .iter()
             .position(|(window, _)| Some(window) == selected.as_ref());
         let next = match from {
-            Some(from) => toward(&places, from, press),
+            Some(from) => toward(&places, from, direction),
             None => (!windows.is_empty()).then_some(0),
         };
         if let Some(next) = next {
@@ -698,8 +785,34 @@ impl State {
     }
 }
 
+/// A taller monitor on the right isn't a monitor below. Compare facing edges
+/// and favour a shared edge over crossing a corner or a gap.
+fn adjacent_screen(places: &[Area], from: usize, direction: Direction) -> Option<usize> {
+    let edges = |area: Area| {
+        let (x, y) = (area.loc.x, area.loc.y);
+        let (r, b) = (x + area.size.w, y + area.size.h);
+        match direction {
+            Direction::Left => (-r, -x, y, b),
+            Direction::Right => (x, r, y, b),
+            Direction::Up => (-b, -y, x, r),
+            Direction::Down => (y, b, x, r),
+        }
+    };
+    let (_, edge, start, end) = edges(*places.get(from)?);
+    places
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &place)| {
+            let (near, _, low, high) = edges(place);
+            let overlap = high.min(end) - low.max(start);
+            (i != from && near >= edge && overlap > 0.0).then_some((i, near - edge, overlap))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)))
+        .map(|(i, _, _)| i)
+}
+
 /// The nearest rectangle from `from` in the direction of an arrow.
-fn toward(places: &[Area], from: usize, press: Press) -> Option<usize> {
+fn toward(places: &[Area], from: usize, direction: Direction) -> Option<usize> {
     let middle = |area: &Area| {
         (
             area.loc.x + area.size.w / 2.0,
@@ -712,12 +825,11 @@ fn toward(places: &[Area], from: usize, press: Press) -> Option<usize> {
         .enumerate()
         .filter_map(|(i, place)| {
             let (dx, dy) = (middle(place).0 - start.0, middle(place).1 - start.1);
-            let (ahead, aside) = match press {
-                Press::Left => (-dx, dy),
-                Press::Right => (dx, dy),
-                Press::Up => (-dy, dx),
-                Press::Down => (dy, dx),
-                _ => return None,
+            let (ahead, aside) = match direction {
+                Direction::Left => (-dx, dy),
+                Direction::Right => (dx, dy),
+                Direction::Up => (-dy, dx),
+                Direction::Down => (dy, dx),
             };
             (ahead > 1.0).then(|| (i, ahead + aside.abs() * 2.0))
         })
@@ -812,15 +924,86 @@ mod tests {
     }
 
     #[test]
+    fn shift_moves_the_selection_instead_of_changing_focus() {
+        for (key, direction) in [
+            (Keysym::Left, Direction::Left),
+            (Keysym::Right, Direction::Right),
+            (Keysym::Up, Direction::Up),
+            (Keysym::Down, Direction::Down),
+        ] {
+            assert_eq!(Press::of(key, false), Some(Press::Select(direction)));
+            assert_eq!(Press::of(key, true), Some(Press::SendToScreen(direction)));
+        }
+        assert_eq!(Press::of(Keysym::Page_Up, true), Some(Press::SendPrevious));
+        assert_eq!(Press::of(Keysym::Page_Down, true), Some(Press::SendNext));
+        assert_eq!(
+            Press::of(Keysym::Page_Up, false),
+            Some(Press::PreviousWorkspace)
+        );
+        assert_eq!(
+            Press::of(Keysym::Page_Down, false),
+            Some(Press::NextWorkspace)
+        );
+        assert_eq!(Press::of(Keysym::a, true), None);
+    }
+
+    #[test]
+    fn moving_to_a_screen_uses_its_edges_even_when_empty_or_offset() {
+        let screens = [
+            area(0.0, 0.0, 1280.0, 720.0),
+            area(-1080.0, -300.0, 1080.0, 1920.0),
+            area(1280.0, 0.0, 1920.0, 1080.0),
+            area(0.0, -1080.0, 1280.0, 1080.0),
+            area(3200.0, 0.0, 800.0, 600.0),
+        ];
+        assert_eq!(adjacent_screen(&screens, 0, Direction::Left), Some(1));
+        assert_eq!(adjacent_screen(&screens, 0, Direction::Right), Some(2));
+        assert_eq!(adjacent_screen(&screens, 0, Direction::Up), Some(3));
+        assert_eq!(adjacent_screen(&screens, 3, Direction::Down), Some(0));
+        assert_eq!(adjacent_screen(&screens, 0, Direction::Down), None);
+        assert_eq!(adjacent_screen(&screens, 4, Direction::Right), None);
+        assert_eq!(adjacent_screen(&screens[..1], 0, Direction::Right), None);
+    }
+
+    #[test]
+    fn dense_overviews_keep_real_targets_on_narrow_screens() {
+        let small = area(-320.0, 32.0, 320.0, 180.0);
+        let strip = strip(96, (320.0, 240.0), small);
+        let windows = vec![area(0.0, 0.0, 1280.0, 720.0); 256];
+        let grid = grid(&windows, small, GAP);
+        for batch in [&strip, &grid] {
+            for (i, thumb) in batch.iter().enumerate() {
+                assert!(thumb.size.w > 0.0 && thumb.size.h > 0.0);
+                assert!(thumb.loc.x >= -320.001 && thumb.loc.x + thumb.size.w <= 0.001);
+                assert!(thumb.loc.y >= 31.999 && thumb.loc.y + thumb.size.h <= 212.001);
+                assert!(batch[i + 1..].iter().all(|other| !overlap(*thumb, *other)));
+            }
+        }
+    }
+
+    #[test]
+    fn widest_and_tallest_can_be_different_windows() {
+        let windows = [
+            area(0.0, 0.0, 1800.0, 200.0),
+            area(50.0, 50.0, 120.0, 1200.0),
+            area(500.0, 500.0, 800.0, 600.0),
+        ];
+        let places = grid(&windows, room(), GAP);
+        // Three columns yield a better minimum scale than two rows.
+        assert_eq!(places[0].size.w, (ROOM.2 - 2.0 * GAP) / 3.0);
+        assert_eq!(places[1].size.h, ROOM.3);
+    }
+
+    #[test]
     fn arrows_go_to_the_window_that_way() {
         let places = [
             area(0.0, 0.0, 100.0, 100.0),
             area(200.0, 0.0, 100.0, 100.0),
             area(0.0, 200.0, 100.0, 100.0),
         ];
-        assert_eq!(toward(&places, 0, Press::Right), Some(1));
-        assert_eq!(toward(&places, 0, Press::Down), Some(2));
-        assert_eq!(toward(&places, 0, Press::Left), None);
-        assert_eq!(toward(&places, 1, Press::Left), Some(0));
+        assert_eq!(toward(&places, 0, Direction::Right), Some(1));
+        assert_eq!(toward(&places, 0, Direction::Down), Some(2));
+        assert_eq!(toward(&places, 0, Direction::Left), None);
+        assert_eq!(toward(&places, 1, Direction::Left), Some(0));
     }
 }

@@ -16,7 +16,7 @@ use zbus::{
     zvariant::OwnedValue,
 };
 
-use crate::{bluetooth, wifi};
+use crate::{battery, bluetooth, wifi};
 
 /// How often it is all looked at when nothing says it has changed.
 const EVERY: Duration = Duration::from_secs(5);
@@ -37,6 +37,8 @@ pub enum Link {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
+    /// Sampled once on the worker for all outputs, never during a redraw.
+    pub battery: Option<(u8, bool)>,
     pub link: Link,
     /// The sound's level out of 100 and whether it is silenced.
     pub volume: Option<(u8, bool)>,
@@ -121,6 +123,7 @@ fn newest(bus: &Connection) -> i64 {
 
 fn read(system: Option<&Connection>, session: Option<&Connection>) -> Status {
     Status {
+        battery: battery::battery(std::path::Path::new(battery::SUPPLIES)),
         link: system.map(link).unwrap_or_default(),
         volume: answer("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
             .and_then(|text| volume(&text)),
@@ -191,6 +194,30 @@ pub fn follow(tell: impl Fn(Status) -> bool + Send + 'static) -> Sender<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_charge_change_alone_refreshes_the_panel() {
+        let empty = Status::default();
+        let unplugged = Status {
+            battery: Some((73, false)),
+            ..empty
+        };
+        assert_ne!(empty, unplugged);
+        assert_ne!(
+            unplugged,
+            Status {
+                battery: Some((73, true)),
+                ..unplugged
+            }
+        );
+        assert_ne!(
+            unplugged,
+            Status {
+                battery: Some((72, false)),
+                ..unplugged
+            }
+        );
+    }
 
     #[test]
     fn only_news_of_the_sound_that_is_heard_counts() {

@@ -17,6 +17,8 @@ const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
 const ACTIVE_MARK: f32 = 24.0;
 const APPS_WIDTH: f32 = 74.0;
+const STRIDE: f32 = (ACTIVE_MARK + MARK) / 2.0 + MARK_GAP;
+const MIN_TITLE: f32 = 72.0;
 /// The room of each sign at the right end, and of the battery's number.
 const SIGN: f32 = 26.0;
 const PERCENT: f32 = 40.0;
@@ -53,32 +55,56 @@ fn highlight(ui: &Ui, response: &egui::Response, palette: &Palette) {
     }
 }
 
-fn apps_button(ui: &Ui, palette: &Palette, font: FontId) -> bool {
+fn apps_button(ui: &Ui, palette: &Palette, font: FontId, width: f32) -> bool {
     let whole = ui.max_rect();
     let area = Rect::from_min_size(
         pos2(whole.left() + 8.0, whole.top() + 4.0),
-        vec2(APPS_WIDTH, 24.0),
+        vec2(width, 24.0),
     );
     let response = ui.interact(area, ui.scope_id().with("apps"), Sense::click());
     highlight(ui, &response, palette);
-    ui.painter().text(
-        area.center(),
-        Align2::CENTER_CENTER,
-        "Buscar",
-        font,
-        color(palette.text_primary),
-    );
+    if width < APPS_WIDTH {
+        signs::SEARCH.paint(ui, area, palette.text_primary);
+    } else {
+        ui.painter().text(
+            area.center(),
+            Align2::CENTER_CENTER,
+            "Buscar",
+            font,
+            color(palette.text_primary),
+        );
+    }
     response.clicked()
+}
+
+/// Keep the current item visible, retaining original protocol indices for clicks.
+fn visible(count: usize, active: Option<usize>, capacity: usize) -> std::ops::Range<usize> {
+    let length = capacity.min(count);
+    let start = active
+        .unwrap_or_default()
+        .saturating_sub(length / 2)
+        .min(count - length);
+    start..start + length
 }
 
 /// The active mark travels between stationary hit targets. No targets move under
 /// the pointer, even halfway through a switch or when a workspace disappears.
-fn marks(ui: &Ui, palette: &Palette, left: f32, active: &[bool]) -> (f32, Option<usize>) {
+fn marks(
+    ui: &Ui,
+    palette: &Palette,
+    left: f32,
+    active: &[bool],
+    room: f32,
+) -> (f32, Option<usize>) {
     let whole = ui.max_rect();
     let mut clicked = None;
-    let stride = (ACTIVE_MARK + MARK) / 2.0 + MARK_GAP;
     let current = active.iter().position(|&on| on);
+    let range = visible(active.len(), current, (room / STRIDE).floor() as usize);
+    if range.is_empty() {
+        return (left, None);
+    }
     let at = current.map(|index| {
+        let index = index - range.start;
         let duration = ui.ctx().global_style().animation_time;
         if duration <= 0.0 {
             return index as f32;
@@ -90,11 +116,11 @@ fn marks(ui: &Ui, palette: &Palette, left: f32, active: &[bool]) -> (f32, Option
         );
         let fraction = slide.fract();
         (slide.floor() + fraction * fraction * (3.0 - 2.0 * fraction))
-            .clamp(0.0, active.len() as f32 - 1.0)
+            .clamp(0.0, range.len() as f32 - 1.0)
     });
-    for position in 0..active.len() {
-        let x = left + position as f32 * stride;
-        let area = Rect::from_min_size(pos2(x, whole.top()), vec2(stride, whole.height()));
+    for (slot, position) in range.clone().enumerate() {
+        let x = left + slot as f32 * STRIDE;
+        let area = Rect::from_min_size(pos2(x, whole.top()), vec2(STRIDE, whole.height()));
         let response = ui.interact(
             area,
             ui.scope_id().with(("workspace", position)),
@@ -112,7 +138,7 @@ fn marks(ui: &Ui, palette: &Palette, left: f32, active: &[bool]) -> (f32, Option
         }
     }
     if let Some(at) = at {
-        let mid = pos2(left + (at + 0.5) * stride, whole.center().y);
+        let mid = pos2(left + (at + 0.5) * STRIDE, whole.center().y);
         let stretch = 4.0 * at.fract() * (1.0 - at.fract());
         let width = ACTIVE_MARK - 4.0 + 8.0 * stretch;
         ui.painter().rect_filled(
@@ -121,7 +147,7 @@ fn marks(ui: &Ui, palette: &Palette, left: f32, active: &[bool]) -> (f32, Option
             color(palette.text_primary),
         );
     }
-    (left + active.len() as f32 * stride, clicked)
+    (left + range.len() as f32 * STRIDE, clicked)
 }
 
 /// How wide each window's button is when `count` of them share `room`.
@@ -141,7 +167,6 @@ pub struct Contents<'a> {
     pub windows: &'a [Entry],
     pub time: &'a str,
     pub status: &'a Status,
-    pub battery: Option<(u8, bool)>,
     /// A notification has come that has not been looked at.
     pub unread: bool,
 }
@@ -234,7 +259,6 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         windows,
         time,
         status,
-        battery,
         unread,
     } = contents;
     let whole = ui.max_rect();
@@ -251,6 +275,11 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     painter.add(egui::Shape::mesh(fade));
 
     let font = FontId::proportional(13.0);
+    let time = if whole.width() < 560.0 {
+        time.split_whitespace().next_back().unwrap_or(time)
+    } else {
+        time
+    };
     let clock = painter.layout_no_wrap(time.to_owned(), font.clone(), color(palette.text_primary));
     let clock_left = whole.center().x - clock.size().x / 2.0;
     let date = Rect::from_center_size(whole.center(), vec2(clock.size().x + 24.0, 24.0));
@@ -271,18 +300,33 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         );
     }
 
-    let apps = apps_button(ui, palette, font.clone());
-    let after = whole.left() + 8.0 + APPS_WIDTH + 12.0;
-    let (mut left, workspace) = marks(ui, palette, after, workspaces);
-    if !workspaces.is_empty() {
+    let search_width = if whole.width() < 320.0 {
+        32.0
+    } else {
+        APPS_WIDTH
+    };
+    let apps = apps_button(ui, palette, font.clone(), search_width);
+    let after = whole.left() + 8.0 + search_width + 12.0;
+    let right = date.left() - GAP;
+    let room = (right - after).max(0.0);
+    let reserve = if !windows.is_empty() && room >= 3.0 * STRIDE + 12.0 + MIN_TITLE {
+        MIN_TITLE + 12.0
+    } else {
+        0.0
+    };
+    let (mut left, workspace) = marks(ui, palette, after, workspaces, room - reserve);
+    if left > after {
         left += 12.0;
     }
-    let width = button_width(clock_left - left - 16.0, windows.len());
+    let count = ((right - left + GAP) / (MIN_TITLE + GAP)).floor() as usize;
+    let selected = windows.iter().position(|window| window.active);
+    let shown = &windows[visible(windows.len(), selected, count)];
+    let width = button_width(right - left, shown.len());
     let mut clicked = workspace.map(Click::Workspace);
     if apps {
         clicked = Some(Click::Apps);
     }
-    for window in windows {
+    for window in shown {
         let area = Rect::from_min_size(pos2(left, whole.top() + 4.0), vec2(width, 24.0));
         left += width + GAP;
         let response = ui.interact(area, ui.scope_id().with(window.id), Sense::click());
@@ -313,7 +357,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     if date_pressed.clicked() {
         clicked = Some(Click::Clock);
     }
-    if tray(ui, palette, status, battery) {
+    if tray(ui, palette, status, whole.right() - date.right() - 12.0) {
         clicked = Some(Click::Quick);
     }
     clicked
@@ -329,7 +373,7 @@ enum Sign {
     Battery(u8, bool),
 }
 
-fn signs(status: &Status, battery: Option<(u8, bool)>) -> Vec<Sign> {
+fn signs(status: &Status) -> Vec<Sign> {
     let network = (status.link != Link::Unknown).then_some(Sign::Network(status.link));
     [
         status.quiet.then_some(Sign::Quiet),
@@ -337,7 +381,9 @@ fn signs(status: &Status, battery: Option<(u8, bool)>) -> Vec<Sign> {
         status.bluetooth.then_some(Sign::Bluetooth),
         // The speaker is always there: it is what the button was before anything was known.
         Some(Sign::Sound(status.volume)),
-        battery.map(|(percent, charging)| Sign::Battery(percent, charging)),
+        status
+            .battery
+            .map(|(percent, charging)| Sign::Battery(percent, charging)),
     ]
     .into_iter()
     .flatten()
@@ -345,11 +391,25 @@ fn signs(status: &Status, battery: Option<(u8, bool)>) -> Vec<Sign> {
 }
 
 /// The button of quick settings, which shows how the computer stands.
-fn tray(ui: &Ui, palette: &Palette, status: &Status, battery: Option<(u8, bool)>) -> bool {
+fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> bool {
     let whole = ui.max_rect();
-    let shown = signs(status, battery);
-    let number = if battery.is_some() { PERCENT } else { 0.0 };
-    let width = SIGN * shown.len() as f32 + number + 14.0;
+    let mut shown = signs(status);
+    let capacity = ((room - 14.0) / SIGN).floor() as usize;
+    // Hide the percentage first, then secondary signs. Sound keeps the menu reachable.
+    for hide in [Sign::Quiet, Sign::Bluetooth] {
+        if shown.len() > capacity {
+            shown.retain(|sign| *sign != hide);
+        }
+    }
+    if shown.len() > capacity {
+        shown.retain(|sign| !matches!(sign, Sign::Battery(..)));
+    }
+    if shown.len() > capacity {
+        shown.retain(|sign| matches!(sign, Sign::Sound(..)));
+    }
+    let icons = SIGN * shown.len() as f32 + 14.0;
+    let percentage = icons + PERCENT <= room && matches!(shown.last(), Some(Sign::Battery(..)));
+    let width = icons + if percentage { PERCENT } else { 0.0 };
     let area = Rect::from_min_size(
         pos2(whole.right() - 8.0 - width, whole.top() + 4.0),
         vec2(width, 24.0),
@@ -375,6 +435,9 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, battery: Option<(u8, bool)>
             Sign::Sound(None) => signs::SOUND.paint(ui, at, palette.text_secondary),
             Sign::Battery(percent, charging) => {
                 signs::battery(ui, palette, at, percent, charging);
+                if !percentage {
+                    continue;
+                }
                 ui.painter().text(
                     pos2(area.right() - 8.0, area.center().y),
                     Align2::RIGHT_CENTER,
@@ -478,8 +541,10 @@ mod tests {
                     workspaces: &[true, false],
                     windows: &windows,
                     time: "jue 24 dic  07:05",
-                    status: &Status::default(),
-                    battery: Some((80, false)),
+                    status: &Status {
+                        battery: Some((80, false)),
+                        ..Status::default()
+                    },
                     unread: true,
                 },
             );
@@ -515,8 +580,9 @@ mod tests {
     #[test]
     fn a_sign_is_shown_only_for_what_there_is_to_tell() {
         let quiet = Status::default();
-        assert_eq!(signs(&quiet, None), [Sign::Sound(None)]);
+        assert_eq!(signs(&quiet), [Sign::Sound(None)]);
         let all = Status {
+            battery: Some((50, true)),
             link: Link::Wifi(70),
             volume: Some((30, true)),
             bluetooth: true,
@@ -524,7 +590,7 @@ mod tests {
             newest: 0,
         };
         assert_eq!(
-            signs(&all, Some((50, true))),
+            signs(&all),
             [
                 Sign::Quiet,
                 Sign::Network(Link::Wifi(70)),
@@ -552,6 +618,86 @@ mod tests {
     #[test]
     fn the_first_button_opens_the_applications() {
         assert_eq!(click(pos2(30.0, 16.0)), Some(Click::Apps));
+    }
+
+    #[test]
+    fn a_crowded_panel_always_keeps_the_active_item_in_view() {
+        for count in [1, 2, 8, 32, 256] {
+            for capacity in 0..=32 {
+                for at in 0..count {
+                    let range = visible(count, Some(at), capacity);
+                    assert!(range.end <= count);
+                    assert_eq!(range.len(), count.min(capacity));
+                    assert_eq!(range.contains(&at), capacity != 0);
+                }
+            }
+        }
+        assert_eq!(visible(0, None, 4), 0..0);
+        assert_eq!(visible(32, None, 4), 0..4);
+    }
+
+    #[test]
+    fn crowded_panels_preserve_clock_search_and_status_hits() {
+        let windows: Vec<_> = (0..120)
+            .map(|id| Entry {
+                id,
+                name: "Terminal".into(),
+                active: id == 100,
+            })
+            .collect();
+        let mut workspaces = [false; 96];
+        workspaces[85] = true;
+        let status = Status {
+            battery: Some((100, true)),
+            quiet: true,
+            link: Link::Wifi(90),
+            bluetooth: true,
+            ..Status::default()
+        };
+        for width in [192.0, 320.0, 480.0, 640.0, 1280.0, 3840.0] {
+            let ctx = egui::Context::default();
+            let palette = install(&ctx, Mode::Dark, None);
+            let frame = |events| {
+                let mut clicked = None;
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, HEIGHT as f32))),
+                    events,
+                    ..RawInput::default()
+                };
+                let mut frame = ctx.run_ui(input, |ui| {
+                    clicked = draw(
+                        ui,
+                        &palette,
+                        &Contents {
+                            strip: None,
+                            workspaces: &workspaces,
+                            windows: &windows,
+                            status: &status,
+                            time: "mié 30 sept  23:59",
+                            unread: true,
+                        },
+                    );
+                });
+                frame.textures_delta.clear();
+                clicked
+            };
+            for (x, expected) in [
+                (24.0, Click::Apps),
+                (width / 2.0, Click::Clock),
+                (width - 24.0, Click::Quick),
+            ] {
+                let pos = pos2(x, 16.0);
+                let button = |pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                assert_eq!(frame(vec![Event::PointerMoved(pos)]), None);
+                assert_eq!(frame(vec![button(true)]), None);
+                assert_eq!(frame(vec![button(false)]), Some(expected), "width {width}");
+            }
+        }
     }
 
     #[test]

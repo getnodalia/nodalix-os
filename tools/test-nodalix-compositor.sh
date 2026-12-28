@@ -145,6 +145,19 @@ await_size "$width" "$((height - 32))"
 xdotool key --delay 80 alt+Down
 await_size 360 240
 sleep 0.4
+# Move the selected client away without following. Re-enter its workspace
+# and move it again without touching the pointer: the new selection must work.
+xdotool key --delay 80 alt+w
+for pass in 1 2; do
+    xdotool key --delay 80 shift+Page_Down
+    await_activation inactive
+    xdotool key --delay 80 Page_Down
+    await_activation active
+    await_size 360 240
+done
+xdotool key Escape
+sleep 0.4
+echo 'Verified two moves and restored overview selection on Wayland.'
 # A menu must reach the GPU blur path on llvmpipe. A wallpaper fallback alone
 # is not sufficient. Open the two real panel buttons and dismiss each view.
 for name in quick clock spotlight; do

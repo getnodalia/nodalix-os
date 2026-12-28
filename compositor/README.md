@@ -250,7 +250,11 @@ The Super key alone, or Super+W, shows the windows of the workspace side by side
 and every workspace above them. Click a window to go to it, a workspace to show
 it, or empty room to leave. Drag a window onto a workspace to send it there.
 The arrows, Return, Delete (close), Page Up, Page Down, Escape and the mouse
-wheel work too. Inside a window of another desktop only Alt+W opens it.
+wheel work too. Shift+Page Up or Shift+Page Down sends the selected window to
+that workspace without following it. Shift+Arrow sends it to the neighbouring
+monitor in that direction, even when the monitor is empty. Escape during a
+drag cancels the gesture and keeps the overview open. Inside a window of
+another desktop only Alt+W opens it.
 
 ## Wallpaper and blur
 

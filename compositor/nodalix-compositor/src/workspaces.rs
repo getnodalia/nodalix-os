@@ -173,6 +173,7 @@ impl State {
             self.fit_snapped(&output);
         }
         self.focus_topmost();
+        self.sync_overview_workspace();
         self.queue_redraw();
     }
 
@@ -214,6 +215,7 @@ impl State {
         self.workspaces.put(to, (window.clone(), at));
         self.tidy_workspaces();
         self.focus_topmost();
+        self.sync_overview_workspace();
         self.queue_redraw();
     }
 

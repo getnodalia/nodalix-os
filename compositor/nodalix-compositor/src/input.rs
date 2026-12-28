@@ -165,7 +165,12 @@ impl State {
                     return FilterResult::Forward;
                 }
                 state.swallowed.insert(code);
-                FilterResult::Intercept(action.or_else(|| Press::of(sym).map(Action::InOverview)))
+                FilterResult::Intercept(action.or_else(|| {
+                    if !state.overview_open() {
+                        return None;
+                    }
+                    Press::of(sym, mods.shift).map(Action::InOverview)
+                }))
             },
         );
         // Letting go of the key that brought the switcher up chooses.
@@ -189,8 +194,6 @@ impl State {
             match action {
                 Action::Overview
                 | Action::InOverview(_)
-                | Action::PreviousWorkspace
-                | Action::NextWorkspace
                 | Action::Console(_)
                 | Action::Media(_)
                 | Action::Capture(_)
@@ -198,6 +201,10 @@ impl State {
                 | Action::Quit => {}
                 // The window marked, not the one that was being written to.
                 Action::Close => return self.overview_press(Press::CloseWindow),
+                Action::PreviousWorkspace => return self.overview_press(Press::PreviousWorkspace),
+                Action::NextWorkspace => return self.overview_press(Press::NextWorkspace),
+                Action::MoveToPreviousWorkspace => return self.overview_press(Press::SendPrevious),
+                Action::MoveToNextWorkspace => return self.overview_press(Press::SendNext),
                 _ => self.close_overview(),
             }
         }

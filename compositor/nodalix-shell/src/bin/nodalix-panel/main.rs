@@ -6,11 +6,10 @@ mod bar;
 mod clock;
 mod workspaces;
 
-use std::{path::Path, sync::mpsc::Sender, time::Duration};
+use std::{sync::mpsc::Sender, time::Duration};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
-    battery,
     host::{self, App, Surface},
     status::{self, Status},
     toolkit::{
@@ -81,14 +80,12 @@ impl App for Panel {
                 active: window.active,
             })
             .collect();
-        let battery = battery::battery(Path::new(battery::SUPPLIES));
         let contents = bar::Contents {
             strip: self.strip,
             workspaces: &self.workspaces.active(),
             windows: &windows,
             time: &time,
             status: &self.status,
-            battery,
             unread: self.status.newest > self.seen,
         };
         let clicked = bar::draw(ui, palette, &contents);
