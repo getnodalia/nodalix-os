@@ -2633,6 +2633,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_system_font_provider",
+ "fontique",
  "gio",
  "glib",
  "libc",
