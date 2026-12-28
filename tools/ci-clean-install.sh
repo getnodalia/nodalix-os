@@ -4,6 +4,8 @@ set -euo pipefail
 [[ ${NODALIX_CI_CONTAINER:-} == 1 ]] || exit 1
 mkdir -p dist/migration-evidence
 pacman -Syu --noconfirm
+# The Arch container has public keys but may lack pacman's local signing key.
+pacman-key --init
 pacman -S --needed --noconfirm python libarchive glibc-locales glib2-devel
 python - <<'PY'
 from pathlib import Path
@@ -18,6 +20,7 @@ printf 'LANG=es_ES.UTF-8\n' > /etc/locale.conf
 printf 'KEYMAP=es\n' > /etc/vconsole.conf
 pacman -U --noconfirm --ask 4 dist/packages/*.pkg.tar.zst
 nodalix-gnome-migrate --system
+python /src/tools/ci-verify-install.py clean
 python - <<'PY'
 import locale,json
 from pathlib import Path
