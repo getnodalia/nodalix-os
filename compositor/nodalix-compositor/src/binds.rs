@@ -201,8 +201,14 @@ mod tests {
     #[test]
     fn overview_and_minimize_leave_plain_typing_alone() {
         for (key, expected) in [(Keysym::w, Action::Overview), (Keysym::m, Action::Minimize)] {
-            assert_eq!(action(Modifier::Super, &mods(true, false, false), key), Some(expected));
-            assert_eq!(action(Modifier::Super, &mods(false, false, false), key), None);
+            assert_eq!(
+                action(Modifier::Super, &mods(true, false, false), key),
+                Some(expected)
+            );
+            assert_eq!(
+                action(Modifier::Super, &mods(false, false, false), key),
+                None
+            );
         }
     }
 

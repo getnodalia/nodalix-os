@@ -161,7 +161,10 @@ pub fn parse(text: &str, language: &str) -> Option<Entry> {
             .get("StartupWMClass")
             .map(|class| (*class).to_owned()),
         words: plain(&format!("{name};{keywords}")),
-        folder: folder(&exec[0], values.get("Categories").copied().unwrap_or_default()),
+        folder: folder(
+            &exec[0],
+            values.get("Categories").copied().unwrap_or_default(),
+        ),
         name,
         exec,
         icon: values.get("Icon").map(|icon| (*icon).to_owned()),

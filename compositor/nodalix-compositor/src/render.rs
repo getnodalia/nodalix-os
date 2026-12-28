@@ -688,7 +688,9 @@ impl State {
 
     /// The blurred wallpaper over a whole screen, or the plain colour without one.
     pub fn blurred(&self, renderer: &mut GlesRenderer, output: &Output, alpha: f32) -> Vec<Frame> {
-        let layers: Vec<_> = self.wallpaper_layers(renderer, output, None, true, alpha).collect();
+        let layers: Vec<_> = self
+            .wallpaper_layers(renderer, output, None, true, alpha)
+            .collect();
         if !layers.is_empty() {
             return layers;
         }

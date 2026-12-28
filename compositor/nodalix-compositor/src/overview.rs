@@ -382,7 +382,8 @@ impl State {
                 .iter()
                 .position(|space| space.contains(carried.at))
         });
-        if let Some(output) = self.space.output_under(carried.at).next().cloned() {
+        let destination = self.space.output_under(carried.at).next().cloned();
+        if let Some(output) = destination {
             self.move_to_output(&carried.window, &output);
         }
         if let Some(to) = onto {

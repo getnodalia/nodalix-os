@@ -86,9 +86,9 @@ struct Folder {
 }
 
 fn organize(list: &[Entry]) -> Vec<Folder> {
-    let mut groups = std::collections::BTreeMap::new();
+    let mut groups = std::collections::BTreeMap::<_, Vec<usize>>::new();
     for (index, entry) in list.iter().enumerate() {
-        groups.entry(entry.folder).or_insert_with(Vec::new).push(index);
+        groups.entry(entry.folder).or_default().push(index);
     }
     let mut folders: Vec<_> = groups
         .into_iter()
@@ -510,7 +510,14 @@ impl Grid {
                     let label = if folders {
                         let ink = color(palette.surface_raised).gamma_multiply(0.78);
                         ui.painter().rect_filled(picture, 16.0, ink);
-                        self.preview(ui, picture, position, list, draw, color(palette.text_primary));
+                        self.preview(
+                            ui,
+                            picture,
+                            position,
+                            list,
+                            draw,
+                            color(palette.text_primary),
+                        );
                         let folder = &self.folders[position];
                         format!("{} · {}", folder.name, folder.entries.len())
                     } else {

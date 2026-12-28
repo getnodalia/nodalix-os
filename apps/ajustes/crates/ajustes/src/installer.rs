@@ -105,7 +105,11 @@ impl Installer {
                 .color(look.ink()),
         );
         if !self.live {
-            kit::banner(ui, look, "Vista previa. Para instalar, arranca desde la ISO.");
+            kit::banner(
+                ui,
+                look,
+                "Vista previa. Para instalar, arranca desde la ISO.",
+            );
         }
         let steps = [
             ("flag", "Idioma del sistema", LANGUAGES),
