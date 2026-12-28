@@ -11,7 +11,7 @@ scratch=$(mktemp -d)
 evidence=/src/dist/migration-evidence
 finish() {
     local shot
-    for shot in "$scratch"/shots/*.jpg; do
+    for shot in "$scratch"/shots/*.{jpg,mp4}; do
         if [[ -f $shot && ! -L $shot ]]; then
             install -m644 "$shot" "$evidence/"
         fi
@@ -53,6 +53,15 @@ shot() {
         -i "$DISPLAY+0,0" -frames:v 1 -q:v 2 -threads 1 -update 1 "$QA/shots/$1.jpg"
     test -s "$QA/shots/$1.jpg"
 }
+# Only record the isolated Xvfb with fixture data. Bound each recording even
+# if a later check fails, and leave the browser and account dialogs out of it.
+record() {
+    ffmpeg -nostdin -loglevel error -f x11grab -framerate 30 -draw_mouse 0 \
+        -video_size "${w}x${h}" -i "$DISPLAY+0,0" -t "$2" -c:v mpeg4 -threads 2 \
+        -pix_fmt yuv420p -q:v 3 "$QA/shots/$1.mp4" &
+    recorder=$!
+    sleep 0.5
+}
 shot desktop
 for panel in clock spotlight quick; do
     case "$panel" in
@@ -66,6 +75,7 @@ for panel in clock spotlight quick; do
     xdotool key Escape
     sleep 0.5
 done
+record launcher 9
 xdotool mousemove --window "$win" "$((w / 2 + 84))" "$((h - 32))" sleep 0.4 click 1
 sleep 1.5
 shot grid
@@ -85,6 +95,7 @@ shot folder
 test "$(body_digest folder)" != "$(body_digest folders)"
 xdotool key Escape sleep 0.4 key --delay 80 ctrl+1 sleep 0.4 key Escape
 test "$(cat "$HOME/.local/state/nodalix/launcher-view")" = grid
+wait "$recorder"
 sleep 0.6
 xdotool mousemove --window "$win" "$((w - 18))" "$((h - 92))"
 failed=0
@@ -110,6 +121,7 @@ for app in installer settings monitor archivador terminal vista calculator edito
         xdotool mousemove --window "$win" "$((w - 18))" "$((h - 92))"
     fi
     if [[ $app == editor ]]; then
+        record windows 20
         xdotool key alt+Up sleep 1
         shot expanded
         xdotool key alt+Down sleep 1 key alt+m sleep 1
@@ -124,14 +136,19 @@ for app in installer settings monitor archivador terminal vista calculator edito
         shot overview
         # Carry the right-hand window to the next workspace in the strip.
         xdotool mousemove --window "$win" "$((3 * w / 4))" "$((h / 2))" sleep 0.3 mousedown 1
-        xdotool mousemove --window "$win" "$((w / 2 + 152))" 225 sleep 0.4
-        xdotool mousemove --window "$win" "$((w / 2 + 95))" 95 sleep 0.4 mouseup 1
+        for step in {1..32}; do
+            x=$((3 * w / 4 + (95 - w / 4) * step / 32))
+            y=$((h / 2 + (95 - h / 2) * step / 32))
+            xdotool mousemove --window "$win" "$x" "$y" sleep 0.023
+        done
+        xdotool sleep 0.3 mouseup 1
         sleep 1
         shot organized
         xdotool key Escape sleep 0.6 key --delay 80 alt+Page_Down sleep 1
         shot workspace
         xdotool key --delay 80 alt+Page_Up sleep 1
         shot first
+        wait "$recorder"
         kill -TERM "$buddy"
         wait "$buddy" || [[ $? == 143 ]]
     fi

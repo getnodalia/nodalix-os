@@ -53,7 +53,7 @@ with its number. A dot beside the time says that a notification has come since
 the clock's menu was last opened. A sign with nothing to tell is left out.
 
 The grid remembers the view in the user state directory. Ctrl+1 shows all apps and
-Ctrl+2 groups them by desktop categories. Enter opens a folder, Backspace goes back
+Ctrl+2 groups them by desktop categories. Enter opens a folder, Esc or Backspace goes back
 and typing searches across folders. Super+M minimises the focused window. Activate it
 from the dock or Alt+Tab to restore it on the current workspace.
 
@@ -258,6 +258,8 @@ wheel work too. Inside a window of another desktop only Alt+W opens it.
 as the system package, so even a standalone build with no settings service or
 an unreadable personal image can draw it. Choosing no picture is respected.
 The panel, overview and lock use a softened copy of the active picture.
+The wallpaper worker prepares a premultiplied strip for the panel to fade
+into the picture in one pass. Menus can also blur the windows below them.
 
 The engine draws the desktop's wallpaper (JPEG, PNG or WebP;
 `NODALIX_WALLPAPER` names another file) and makes a blurred copy of it once, off
@@ -330,8 +332,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, the keys of the keyboard's light, animated wallpapers, blur behind
-menus, the global menu and the events of the calendar.
+suspend, the keys of the keyboard's light, animated wallpapers, the global menu and the events of the calendar.
 
 ## What only the shell may do
 

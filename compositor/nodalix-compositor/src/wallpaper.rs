@@ -311,7 +311,7 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
                 panel: MemoryRenderBuffer::from_slice(
                     loaded.panel.as_raw(),
                     Fourcc::Abgr8888,
-                    (loaded.panel.width() as i32, 32).into(),
+                    (loaded.panel.width() as i32, 32),
                     1,
                     Transform::Normal,
                     None,
