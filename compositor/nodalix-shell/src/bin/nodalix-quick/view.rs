@@ -3,14 +3,13 @@
 
 use egui::{
     Align2, CursorIcon, Event, FontId, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind,
-    Ui, pos2, vec2,
+    Ui, pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
 };
 use nodalia_theme::{Palette, for_egui::color};
 
-use nodalix_shell::{
-    secret::Entry,
-    signs::{speaker, sun},
-};
+use nodalix_shell::{secret::Entry, signs, theme};
 
 use crate::{
     sound::Device,
@@ -90,13 +89,11 @@ impl View {
     /// A round button of the top row.
     fn round(&mut self, ui: &Ui, palette: &Palette, spot: Spot, area: Rect, on: bool) -> bool {
         let response = self.spot(ui, spot, area, Sense::click());
-        let fill = if on || response.hovered() {
-            palette.control_bg_hover
-        } else {
-            palette.control_bg
-        };
+        let emphasis = theme::emphasis(ui.ctx(), response.id, on || response.hovered());
+        let fill =
+            color(palette.control_bg).lerp_to_gamma(color(palette.control_bg_hover), emphasis);
         ui.painter()
-            .circle_filled(area.center(), area.width() / 2.0, color(fill));
+            .circle_filled(area.center(), area.width() / 2.0, fill);
         response.clicked()
     }
 
@@ -139,35 +136,47 @@ impl View {
         spot: Spot,
         area: Rect,
         on: bool,
+        icon: signs::Symbol,
         title: &str,
         state: &str,
     ) -> bool {
         let response = self.spot(ui, spot, area, Sense::click());
-        let fill = match (on, response.hovered()) {
-            (true, false) => palette.accent_default,
-            (true, true) => palette.accent_hover,
-            (false, true) => palette.control_bg_hover,
-            (false, false) => palette.control_bg,
+        let emphasis = theme::emphasis(ui.ctx(), response.id, response.hovered());
+        let (base, hover) = if on {
+            (palette.accent_default, palette.accent_hover)
+        } else {
+            (palette.control_bg, palette.control_bg_hover)
         };
+        let fill = color(base).lerp_to_gamma(color(hover), emphasis);
         let (ink, soft) = if on {
             (palette.text_on_accent, palette.text_on_accent)
         } else {
             (palette.text_primary, palette.text_secondary)
         };
-        ui.painter().rect_filled(area, 14.0, color(fill));
-        let painter = ui.painter().with_clip_rect(area.shrink(8.0));
+        ui.painter().rect_filled(area, 14.0, fill);
+        let mark = Rect::from_center_size(area.left_center() + vec2(20.0, 0.0), vec2(18.0, 18.0));
+        icon.paint(ui, mark, ink);
+        let mut text = area.shrink(8.0);
+        text.min.x = area.left() + 36.0;
+        if on && matches!(spot, Spot::Wifi | Spot::Bluetooth) {
+            // Long network names must not run underneath the disclosure button.
+            text.max.x = area.right() - ARROW;
+        }
+        let painter = ui.painter().with_clip_rect(text);
         painter.text(
-            area.left_top() + vec2(14.0, 10.0),
+            pos2(text.left(), area.top() + 9.0),
             Align2::LEFT_TOP,
             title,
             FontId::proportional(14.0),
             color(ink),
         );
-        painter.text(
-            area.left_bottom() + vec2(14.0, -9.0),
-            Align2::LEFT_BOTTOM,
-            state,
-            FontId::proportional(12.0),
+        let mut line =
+            LayoutJob::simple_singleline(state.to_owned(), FontId::proportional(12.0), color(soft));
+        line.wrap = TextWrapping::truncate_at_width(text.width());
+        let line = painter.layout_job(line);
+        painter.galley(
+            pos2(text.left(), area.bottom() - 9.0 - line.size().y),
+            line,
             color(soft),
         );
         response.clicked()
@@ -394,12 +403,9 @@ impl View {
                 network.connected,
             );
             if says.is_empty() {
-                bars(
-                    ui,
-                    palette,
-                    area.right_center() - vec2(28.0, 0.0),
-                    network.strength,
-                );
+                let mark =
+                    Rect::from_center_size(area.right_center() - vec2(20.0, 0.0), vec2(18.0, 18.0));
+                signs::wifi(network.strength).paint(ui, mark, palette.text_secondary);
             }
             *top += LINE;
             if pressed && !network.connected && !busy {
@@ -526,25 +532,32 @@ impl View {
             }
             about.push_str(name);
         }
-        ui.painter().text(
-            pos2(left, top + ROW / 2.0),
+        let settings = circle(2.0 * ROW + GAP);
+        let mut label = Rect::from_min_max(pos2(left, top), pos2(settings.left() - GAP, top + ROW));
+        if let Some((percent, charging)) = status.battery {
+            let at =
+                Rect::from_center_size(label.left_center() + vec2(11.0, 0.0), vec2(22.0, 22.0));
+            signs::battery(ui, palette, at, percent, charging);
+            label.min.x += 26.0;
+        }
+        ui.painter().with_clip_rect(label).text(
+            label.left_center(),
             Align2::LEFT_CENTER,
             about,
             FontId::proportional(13.0),
             color(palette.text_secondary),
         );
-        let settings = circle(2.0 * ROW + GAP);
         if self.round(ui, palette, Spot::Settings, settings, false) {
             outcome = act(Action::Settings);
         }
-        gear(ui, palette, settings);
+        signs::SETTINGS.paint(ui, settings, palette.text_primary);
         let power = circle(ROW);
         if self.round(ui, palette, Spot::Power, power, self.stopping) {
             self.stopping = !self.stopping;
             self.armed = None;
             ui.ctx().request_repaint();
         }
-        power_mark(ui, palette, power);
+        signs::POWER.paint(ui, power, palette.text_primary);
         top += ROW + GAP;
 
         if self.stopping {
@@ -608,7 +621,7 @@ impl View {
             if self.round(ui, palette, Spot::Mute, button, muted) {
                 outcome = act(Action::Mute(!muted));
             }
-            speaker(ui, palette, button, muted);
+            signs::speaker(signs::percent(level), muted).paint(ui, button, palette.text_primary);
             let shown = if muted { 0.0 } else { level };
             if let Some(level) = self.slider(ui, palette, Spot::Volume, bar, shown)
                 // Programs are told in hundredths, and only of a change.
@@ -633,7 +646,7 @@ impl View {
         }
         if let Some((device, light, most)) = &status.brightness {
             let (mark, bar) = row(top);
-            sun(ui, palette, mark);
+            signs::BRIGHTNESS.paint(ui, mark, palette.text_primary);
             let level = *light as f32 / *most as f32;
             if let Some(level) = self.slider(ui, palette, Spot::Light, bar, level) {
                 let value = (level.max(DARKEST) * *most as f32).round() as u32;
@@ -645,26 +658,33 @@ impl View {
         }
 
         let tile_width = (width - GAP) / 2.0;
+        // Dark mode and notifications are always available. Let a final
+        // unpaired tile span both columns, even on desktops without radios.
+        let count = 2
+            + usize::from(status.wifi.is_some())
+            + usize::from(status.bluetooth.is_some())
+            + usize::from(status.profile.is_some());
         let mut placed = 0;
         let mut next = || {
+            let last_alone = placed + 1 == count && count % 2 == 1;
             let area = Rect::from_min_size(
                 pos2(
                     left + (placed % 2) as f32 * (tile_width + GAP),
                     top + (placed / 2) as f32 * (TILE + GAP),
                 ),
-                vec2(tile_width, TILE),
+                vec2(if last_alone { width } else { tile_width }, TILE),
             );
             placed += 1;
             area
         };
         if let Some(on) = status.wifi {
-            let name = match &status.network {
-                Some((name, false)) if on => name.as_str(),
-                _ if on => "Sin conexión",
-                _ => "Desactivado",
+            let (name, icon) = match &status.network {
+                Some((name, false)) if on => (name.as_str(), signs::WIRELESS),
+                _ if on => ("Sin conexión", signs::DISCONNECTED),
+                _ => ("Desactivado", signs::WIFI_OFF),
             };
             let area = next();
-            if self.tile(ui, palette, Spot::Wifi, area, on, "Wi-Fi", name) {
+            if self.tile(ui, palette, Spot::Wifi, area, on, icon, "Wi-Fi", name) {
                 outcome = act(Action::Wifi(!on));
             }
             if on
@@ -683,6 +703,11 @@ impl View {
                 Spot::Bluetooth,
                 area,
                 on,
+                if on {
+                    signs::BLUETOOTH
+                } else {
+                    signs::BLUETOOTH_OFF
+                },
                 "Bluetooth",
                 said(on),
             ) {
@@ -702,6 +727,7 @@ impl View {
             Spot::Dark,
             next(),
             dark,
+            signs::DARK,
             "Modo oscuro",
             said(dark),
         ) {
@@ -714,6 +740,7 @@ impl View {
             Spot::Quiet,
             next(),
             quiet,
+            signs::QUIET,
             "No molestar",
             said(quiet),
         ) {
@@ -726,11 +753,20 @@ impl View {
                 _ => "Equilibrado",
             };
             let area = next();
-            if self.tile(ui, palette, Spot::Profile, area, false, "Energía", says) {
+            if self.tile(
+                ui,
+                palette,
+                Spot::Profile,
+                area,
+                false,
+                signs::profile(profile),
+                "Energía",
+                says,
+            ) {
                 outcome = act(Action::Profile(next_profile(profile).to_owned()));
             }
         }
-        let rows = (placed as f32 / 2.0).ceil();
+        let rows = placed.div_ceil(2) as f32;
         top += rows * (TILE + GAP);
         let listed = match self.open {
             Some(List::Networks) => self.networks(ui, palette, &mut top, left, width, status),
@@ -770,15 +806,8 @@ fn circle_at(x: f32, y: f32) -> Rect {
 
 /// Points right when folded and down when open.
 fn chevron(ui: &Ui, centre: egui::Pos2, open: bool, ink: nodalia_theme::Rgba) {
-    let points = if open {
-        [vec2(-4.5, -2.0), vec2(0.0, 2.5), vec2(4.5, -2.0)]
-    } else {
-        [vec2(-2.0, -4.5), vec2(2.5, 0.0), vec2(-2.0, 4.5)]
-    };
-    ui.painter().add(egui::Shape::line(
-        points.map(|point| centre + point).to_vec(),
-        Stroke::new(2.0, color(ink)),
-    ));
+    let icon = if open { signs::EXPANDED } else { signs::MORE };
+    icon.paint(ui, Rect::from_center_size(centre, vec2(16.0, 16.0)), ink);
 }
 
 fn note(ui: &Ui, palette: &Palette, at: egui::Pos2, text: &str) {
@@ -794,24 +823,6 @@ fn note(ui: &Ui, palette: &Palette, at: egui::Pos2, text: &str) {
 fn said_alone(ui: &Ui, palette: &Palette, top: &mut f32, left: f32, text: &str) {
     note(ui, palette, pos2(left + 10.0, *top), text);
     *top += 24.0;
-}
-
-/// How near a network is, in three steps.
-fn bars(ui: &Ui, palette: &Palette, centre: egui::Pos2, strength: u8) {
-    for step in 0..3_u8 {
-        let height = 5.0 + 4.0 * f32::from(step);
-        let base = centre + vec2(f32::from(step) * 6.0, 6.0);
-        let ink = if strength > step * 33 {
-            palette.text_secondary
-        } else {
-            palette.control_track
-        };
-        ui.painter().rect_filled(
-            Rect::from_min_max(base - vec2(0.0, height), base + vec2(4.0, 0.0)),
-            1.0,
-            color(ink),
-        );
-    }
 }
 
 /// The box the password is written in: a dot for each character, never the character.
@@ -840,35 +851,6 @@ fn field(ui: &Ui, palette: &Palette, area: Rect, entry: &Entry) {
             color(palette.text_primary),
         );
     }
-}
-
-/// A cog: a ring with teeth.
-fn gear(ui: &Ui, palette: &Palette, area: Rect) {
-    let ink = Stroke::new(2.0, color(palette.text_primary));
-    let centre = area.center();
-    ui.painter().circle_stroke(centre, 5.0, ink);
-    for tooth in 0..8 {
-        let angle = tooth as f32 * std::f32::consts::FRAC_PI_4;
-        let way = vec2(angle.cos(), angle.sin());
-        ui.painter()
-            .line_segment([centre + way * 5.0, centre + way * 8.5], ink);
-    }
-}
-
-/// The sign of power: a broken ring with a line through the gap.
-fn power_mark(ui: &Ui, palette: &Palette, area: Rect) {
-    let ink = Stroke::new(2.0, color(palette.text_primary));
-    let centre = area.center() + vec2(0.0, 1.0);
-    let ring: Vec<_> = (0..=24)
-        .map(|step| {
-            // From just right of the top, all the way round to just left of it.
-            let angle = -1.0 + step as f32 / 24.0 * 5.14;
-            centre + vec2(angle.cos(), angle.sin()) * 7.0
-        })
-        .collect();
-    ui.painter().add(egui::Shape::line(ring, ink));
-    ui.painter()
-        .line_segment([centre - vec2(0.0, 9.0), centre - vec2(0.0, 1.0)], ink);
 }
 
 #[cfg(test)]
@@ -1030,6 +1012,22 @@ mod tests {
             screen.click(Spot::Item(Power::Off)),
             Outcome::Act(Action::Power(Power::Off))
         );
+    }
+
+    #[test]
+    fn only_a_single_last_tile_expands_and_keeps_its_action() {
+        let mut screen = Screen::new();
+        let profile = screen.at(Spot::Profile);
+        assert_eq!(profile.left(), screen.at(Spot::Dark).left());
+        assert_eq!(profile.right(), screen.at(Spot::Quiet).right());
+        assert_eq!(
+            screen.click_at(profile.right_center() - vec2(12.0, 0.0)),
+            Outcome::Act(Action::Profile("performance".into()))
+        );
+        screen.status.wifi = None;
+        screen.frame(vec![]);
+        assert!(screen.at(Spot::Profile).width() < profile.width());
+        assert!(screen.at(Spot::Quiet).right() < screen.at(Spot::Profile).left());
     }
 
     #[test]

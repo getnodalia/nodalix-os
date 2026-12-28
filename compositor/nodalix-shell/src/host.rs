@@ -431,6 +431,7 @@ fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> 
             host.app.icons_changed();
             let mode = theme::mode();
             for view in &host.views {
+                crate::signs::invalidate(&view.ui);
                 host.palette = theme::install(&view.ui, mode, None);
             }
             host.redraw();

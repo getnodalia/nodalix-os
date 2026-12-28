@@ -10,11 +10,9 @@ use std::{path::Path, sync::mpsc::Sender, time::Duration};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
-    apps, battery,
+    battery,
     host::{self, App, Surface},
-    icons,
     status::{self, Status},
-    theme,
     toolkit::{
         reexports::{
             calloop::{
@@ -35,7 +33,6 @@ type Host = host::Host<Panel>;
 
 struct Panel {
     spanish: bool,
-    logo_revision: u64,
     status: Status,
     /// When the clock's menu was last opened: what has come since is news.
     seen: i64,
@@ -48,22 +45,8 @@ struct Panel {
 }
 
 impl Panel {
-    fn logo(&self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        bar::cached_logo(ctx, self.logo_revision, || {
-            let dirs = apps::data_dirs(|key| std::env::var(key).ok());
-            let themes = icons::themes(theme::icon_theme(), &dirs);
-            icons::find("nodalix-logo", &dirs, &themes)
-                .and_then(|path| icons::render(&path, 64))
-                .map(|rgba| {
-                    let image = egui::ColorImage::from_rgba_premultiplied([64, 64], &rgba);
-                    ctx.load_texture("nodalix-logo", image, egui::TextureOptions::LINEAR)
-                })
-        })
-    }
-
     fn bind(globals: &GlobalList, queue: &QueueHandle<Host>) -> Self {
         Self {
-            logo_revision: 0,
             spanish: clock::spanish(|name| std::env::var(name).ok()),
             status: Status::default(),
             seen: chrono::Utc::now().timestamp(),
@@ -84,10 +67,6 @@ impl HasWindows for Panel {
 impl App for Panel {
     const LASTS: bool = true;
 
-    fn icons_changed(&mut self) {
-        self.logo_revision = self.logo_revision.wrapping_add(1);
-    }
-
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
         let time = clock::label(chrono::Local::now().naive_local(), self.spanish);
         let windows: Vec<bar::Entry> = self
@@ -101,9 +80,7 @@ impl App for Panel {
             })
             .collect();
         let battery = battery::battery(Path::new(battery::SUPPLIES));
-        let logo = self.logo(ui.ctx());
         let contents = bar::Contents {
-            logo: logo.as_ref(),
             workspaces: &self.workspaces.active(),
             windows: &windows,
             time: &time,

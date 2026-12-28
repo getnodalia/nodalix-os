@@ -16,7 +16,7 @@ const GAP: f32 = 4.0;
 const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
 const ACTIVE_MARK: f32 = 24.0;
-const APPS_WIDTH: f32 = 122.0;
+const APPS_WIDTH: f32 = 100.0;
 /// The room of each sign at the right end, and of the battery's number.
 const SIGN: f32 = 26.0;
 const PERCENT: f32 = 40.0;
@@ -42,25 +42,6 @@ pub enum Click {
     Clock,
 }
 
-/// Each surface has a different NodUI context. Cache misses as well as textures.
-pub fn cached_logo(
-    ctx: &egui::Context,
-    revision: u64,
-    load: impl FnOnce() -> Option<egui::TextureHandle>,
-) -> Option<egui::TextureHandle> {
-    type Logo = (u64, Option<egui::TextureHandle>);
-    let key = egui::Id::unique("nodalix-panel-logo");
-    if let Some((saved, image)) = ctx.data(|data| data.get_temp::<Logo>(key))
-        && saved == revision
-    {
-        return image;
-    }
-    let image = load();
-    ctx.data_mut(|data| data.insert_temp(key, (revision, image.clone())));
-    image
-}
-
-/// The button that opens the application view, at the start of the bar.
 fn highlight(ui: &Ui, response: &egui::Response, palette: &Palette) {
     let light = nodalix_shell::theme::emphasis(ui.ctx(), response.id, response.hovered());
     if light > 0.0 {
@@ -72,12 +53,7 @@ fn highlight(ui: &Ui, response: &egui::Response, palette: &Palette) {
     }
 }
 
-fn apps_button(
-    ui: &Ui,
-    palette: &Palette,
-    font: FontId,
-    logo: Option<&egui::TextureHandle>,
-) -> bool {
+fn apps_button(ui: &Ui, palette: &Palette, font: FontId) -> bool {
     let whole = ui.max_rect();
     let area = Rect::from_min_size(
         pos2(whole.left() + 8.0, whole.top() + 4.0),
@@ -85,12 +61,8 @@ fn apps_button(
     );
     let response = ui.interact(area, ui.scope_id().with("apps"), Sense::click());
     highlight(ui, &response, palette);
-    if let Some(icon) = logo {
-        let place = Rect::from_center_size(area.left_center() + vec2(16.0, 0.0), vec2(23.0, 23.0));
-        egui::Image::new(icon).paint_at(ui, place);
-    }
     ui.painter().text(
-        area.center() + vec2(if logo.is_some() { 12.0 } else { 0.0 }, 0.0),
+        area.center(),
         Align2::CENTER_CENTER,
         "Aplicaciones",
         font,
@@ -163,7 +135,6 @@ fn button_width(room: f32, count: usize) -> f32 {
 
 /// What the bar has to show.
 pub struct Contents<'a> {
-    pub logo: Option<&'a egui::TextureHandle>,
     /// For each workspace in order, whether it is the one on screen.
     pub workspaces: &'a [bool],
     pub windows: &'a [Entry],
@@ -177,7 +148,6 @@ pub struct Contents<'a> {
 /// Draws the bar and returns what the person clicked, if anything.
 pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<Click> {
     let &Contents {
-        logo,
         workspaces,
         windows,
         time,
@@ -220,7 +190,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         );
     }
 
-    let apps = apps_button(ui, palette, font.clone(), logo);
+    let apps = apps_button(ui, palette, font.clone());
     let after = whole.left() + 8.0 + APPS_WIDTH + 12.0;
     let (mut left, workspace) = marks(ui, palette, after, workspaces);
     if !workspaces.is_empty() {
@@ -274,7 +244,7 @@ enum Sign {
     Quiet,
     Network(Link),
     Bluetooth,
-    Sound(bool),
+    Sound(Option<(u8, bool)>),
     Battery(u8, bool),
 }
 
@@ -285,11 +255,7 @@ fn signs(status: &Status, battery: Option<(u8, bool)>) -> Vec<Sign> {
         network,
         status.bluetooth.then_some(Sign::Bluetooth),
         // The speaker is always there: it is what the button was before anything was known.
-        Some(Sign::Sound(
-            status
-                .volume
-                .is_some_and(|(level, muted)| muted || level == 0),
-        )),
+        Some(Sign::Sound(status.volume)),
         battery.map(|(percent, charging)| Sign::Battery(percent, charging)),
     ]
     .into_iter()
@@ -315,12 +281,17 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, battery: Option<(u8, bool)>
             vec2(SIGN, area.height()),
         );
         match *sign {
-            Sign::Quiet => signs::moon(ui, palette, at),
-            Sign::Network(Link::Wifi(strength)) => signs::wifi(ui, palette, at, strength),
-            Sign::Network(Link::Wired) => signs::wired(ui, palette, at),
-            Sign::Network(_) => signs::offline(ui, palette, at),
-            Sign::Bluetooth => signs::bluetooth(ui, palette, at),
-            Sign::Sound(silent) => signs::speaker(ui, palette, at, silent),
+            Sign::Quiet => signs::QUIET.paint(ui, at, palette.text_primary),
+            Sign::Network(Link::Wifi(strength)) => {
+                signs::wifi(strength).paint(ui, at, palette.text_primary)
+            }
+            Sign::Network(Link::Wired) => signs::WIRED.paint(ui, at, palette.text_primary),
+            Sign::Network(_) => signs::OFFLINE.paint(ui, at, palette.text_secondary),
+            Sign::Bluetooth => signs::BLUETOOTH.paint(ui, at, palette.text_primary),
+            Sign::Sound(Some((percent, muted))) => {
+                signs::speaker(percent, muted).paint(ui, at, palette.text_primary);
+            }
+            Sign::Sound(None) => signs::SOUND.paint(ui, at, palette.text_secondary),
             Sign::Battery(percent, charging) => {
                 signs::battery(ui, palette, at, percent, charging);
                 ui.painter().text(
@@ -368,7 +339,6 @@ mod tests {
                 ui,
                 &palette,
                 &Contents {
-                    logo: None,
                     workspaces: &[true, false],
                     windows: &windows,
                     time: "jue 24 dic  07:05",
@@ -402,39 +372,6 @@ mod tests {
     const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
 
     #[test]
-    fn logo_cache_is_per_screen_and_retries_misses_only_on_a_theme_change() {
-        let first = egui::Context::default();
-        let other = egui::Context::default();
-        let mut loads = 0;
-        for ctx in [&first, &first, &other] {
-            assert!(
-                cached_logo(ctx, 0, || {
-                    loads += 1;
-                    None
-                })
-                .is_none()
-            );
-        }
-        assert_eq!(loads, 2);
-        let fresh = cached_logo(&first, 1, || {
-            Some(first.load_texture(
-                "logo",
-                egui::ColorImage::filled([8, 8], Color32::WHITE),
-                egui::TextureOptions::LINEAR,
-            ))
-        })
-        .unwrap();
-        let again = cached_logo(&first, 1, || panic!("a redraw must reuse the texture")).unwrap();
-        assert_eq!(fresh.id(), again.id());
-        assert!(
-            cached_logo(&other, 0, || panic!(
-                "the other screen still has a cached miss"
-            ))
-            .is_none()
-        );
-    }
-
-    #[test]
     fn a_click_on_the_status_opens_quick_settings() {
         assert_eq!(click(pos2(1280.0 - 30.0, 16.0)), Some(Click::Quick));
     }
@@ -442,7 +379,7 @@ mod tests {
     #[test]
     fn a_sign_is_shown_only_for_what_there_is_to_tell() {
         let quiet = Status::default();
-        assert_eq!(signs(&quiet, None), [Sign::Sound(false)]);
+        assert_eq!(signs(&quiet, None), [Sign::Sound(None)]);
         let all = Status {
             link: Link::Wifi(70),
             volume: Some((30, true)),
@@ -456,7 +393,7 @@ mod tests {
                 Sign::Quiet,
                 Sign::Network(Link::Wifi(70)),
                 Sign::Bluetooth,
-                Sign::Sound(true),
+                Sign::Sound(Some((30, true))),
                 Sign::Battery(50, true),
             ]
         );

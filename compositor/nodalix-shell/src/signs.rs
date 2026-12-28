@@ -1,188 +1,314 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The small drawings that more than one part of the shell uses.
+//! The panel, quick settings and OSD share the symbolic artwork shipped with Nodalix.
+//! Both the glass and flat themes use this same set. No application-icon fallback.
 
-use egui::{Rect, Stroke, Ui, vec2};
-use nodalia_theme::{Palette, for_egui::color};
+use std::{borrow::Cow, collections::HashMap};
 
-/// A loudspeaker, with waves or crossed out.
-pub fn speaker(ui: &Ui, palette: &Palette, area: Rect, muted: bool) {
-    let ink = color(palette.text_primary);
-    let centre = area.center();
-    let at = |x: f32, y: f32| centre + vec2(x, y);
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            at(-8.0, -3.0),
-            at(-4.0, -3.0),
-            at(1.0, -7.0),
-            at(1.0, 7.0),
-            at(-4.0, 3.0),
-            at(-8.0, 3.0),
-        ],
-        ink,
-        Stroke::NONE,
-    ));
-    let line = Stroke::new(1.5, ink);
-    if muted {
-        ui.painter()
-            .line_segment([at(4.0, -3.0), at(9.0, 3.0)], line);
-        ui.painter()
-            .line_segment([at(4.0, 3.0), at(9.0, -3.0)], line);
-    } else {
-        ui.painter()
-            .line_segment([at(5.0, -3.0), at(5.0, 3.0)], line);
-        ui.painter()
-            .line_segment([at(8.0, -6.0), at(8.0, 6.0)], line);
+use egui::{
+    Align2, ColorImage, Context, FontId, Id, Rect, TextureHandle, TextureOptions, Ui, Vec2,
+};
+use nodalia_theme::{Palette, Rgba, for_egui::color};
+
+use crate::{apps, icons};
+
+const SIDE: u32 = 64;
+
+/// Only names from this module can become paths. The short label is for a
+/// recovery session or a development machine without the installed icon package.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Symbol(Cow<'static, str>, &'static str);
+
+const fn symbol(name: &'static str, label: &'static str) -> Symbol {
+    Symbol(Cow::Borrowed(name), label)
+}
+
+pub const SOUND: Symbol = symbol("status/audio-volume-medium", "Vol");
+pub const WIRED: Symbol = symbol("devices/network-wired", "LAN");
+pub const OFFLINE: Symbol = symbol("status/network-offline", "Sin");
+pub const WIRELESS: Symbol = symbol("status/network-wireless-connected", "Wi-Fi");
+pub const DISCONNECTED: Symbol = symbol("status/network-wireless-offline", "Wi-Fi");
+pub const WIFI_OFF: Symbol = symbol("status/network-wireless-disabled", "Wi-Fi");
+pub const BLUETOOTH: Symbol = symbol("status/bluetooth-active", "BT");
+pub const BLUETOOTH_OFF: Symbol = symbol("status/bluetooth-disabled", "BT");
+pub const QUIET: Symbol = symbol("status/notifications-disabled", "DND");
+pub const DARK: Symbol = symbol("status/night-light", "Luna");
+pub const BRIGHTNESS: Symbol = symbol("status/display-brightness", "Sol");
+pub const SETTINGS: Symbol = symbol("categories/preferences-system", "Ajust.");
+pub const POWER: Symbol = symbol("actions/system-shutdown", "Apag.");
+pub const MORE: Symbol = symbol("ui/pan-end", "›");
+pub const EXPANDED: Symbol = symbol("ui/pan-down", "⌄");
+
+pub fn profile(name: &str) -> Symbol {
+    match name {
+        "power-saver" => symbol("status/power-profile-power-saver", "Eco"),
+        "performance" => symbol("status/power-profile-performance", "Máx"),
+        _ => symbol("status/power-profile-balanced", "Eq"),
     }
 }
 
-/// A sun, for the screen's light.
-pub fn sun(ui: &Ui, palette: &Palette, area: Rect) {
-    let ink = color(palette.text_primary);
-    let centre = area.center();
-    ui.painter().circle_filled(centre, 4.0, ink);
-    for ray in 0..8 {
-        let angle = ray as f32 * std::f32::consts::FRAC_PI_4;
-        let way = vec2(angle.cos(), angle.sin());
-        ui.painter().line_segment(
-            [centre + way * 6.5, centre + way * 9.0],
-            Stroke::new(1.5, ink),
-        );
+pub fn wifi(strength: u8) -> Symbol {
+    match strength {
+        0 => symbol("status/network-wireless-signal-none", "0"),
+        1..=25 => symbol("status/network-wireless-signal-weak", "1"),
+        26..=50 => symbol("status/network-wireless-signal-ok", "2"),
+        51..=75 => symbol("status/network-wireless-signal-good", "3"),
+        _ => symbol("status/network-wireless-signal-excellent", "4"),
     }
 }
 
-/// Waves over a point, as many lit as the signal is strong.
-pub fn wifi(ui: &Ui, palette: &Palette, area: Rect, strength: u8) {
-    let base = area.center() + vec2(0.0, 6.0);
-    let lit = match strength {
-        0..=33 => 1,
-        34..=66 => 2,
-        _ => 3,
+pub fn speaker(percent: u8, muted: bool) -> Symbol {
+    match percent {
+        _ if muted || percent == 0 => symbol("status/audio-volume-muted", "Sil."),
+        1..=33 => symbol("status/audio-volume-low", "Vol"),
+        34..=66 => SOUND,
+        67..=100 => symbol("status/audio-volume-high", "Vol"),
+        _ => symbol("status/audio-volume-overamplified", "Vol+"),
+    }
+}
+
+pub fn microphone(percent: u8, muted: bool) -> Symbol {
+    match percent {
+        _ if muted => symbol("status/microphone-sensitivity-muted", "Sil."),
+        0..=33 => symbol("status/microphone-sensitivity-low", "Mic"),
+        34..=66 => symbol("status/microphone-sensitivity-medium", "Mic"),
+        _ => symbol("status/microphone-sensitivity-high", "Mic"),
+    }
+}
+
+pub fn percent(level: f32) -> u8 {
+    (level * 100.0).round() as u8
+}
+
+fn battery_symbol(percent: u8, charging: bool) -> Symbol {
+    // The full battery has a separate name. Never announce full at 99%.
+    let level = percent.min(100) / 10 * 10;
+    let suffix = match (charging, level) {
+        (false, _) => "",
+        (true, 100) => "-charged",
+        (true, _) => "-charging",
     };
-    for wave in 1..=3 {
-        let ink = if wave <= lit {
-            color(palette.text_primary)
-        } else {
-            color(palette.text_tertiary)
-        };
-        let radius = 4.0 * wave as f32;
-        let points = (0..=12)
-            .map(|step| {
-                // A quarter of a circle over the point.
-                let angle = (225.0 + 7.5 * step as f32).to_radians();
-                base + vec2(angle.cos(), angle.sin()) * radius
-            })
-            .collect();
-        ui.painter()
-            .add(egui::Shape::line(points, Stroke::new(1.5, ink)));
-    }
-    ui.painter()
-        .circle_filled(base, 1.5, color(palette.text_primary));
+    Symbol(
+        format!("status/battery-level-{level}{suffix}").into(),
+        if charging { "+" } else { "Bat" },
+    )
 }
 
-/// A network by cable: two computers joined below one.
-pub fn wired(ui: &Ui, palette: &Palette, area: Rect) {
-    let line = Stroke::new(1.5, color(palette.text_primary));
-    let centre = area.center();
-    let at = |x: f32, y: f32| centre + vec2(x, y);
-    for [from, to] in [
-        [at(0.0, -2.0), at(0.0, 2.0)],
-        [at(-5.0, 2.0), at(5.0, 2.0)],
-        [at(-5.0, 2.0), at(-5.0, 4.0)],
-        [at(5.0, 2.0), at(5.0, 4.0)],
-    ] {
-        ui.painter().line_segment([from, to], line);
-    }
-    for middle in [at(0.0, -4.5), at(-5.0, 6.0), at(5.0, 6.0)] {
-        ui.painter().rect_filled(
-            Rect::from_center_size(middle, vec2(5.0, 4.0)),
-            1.0,
-            color(palette.text_primary),
-        );
-    }
-}
-
-/// No network: an empty ring struck through.
-pub fn offline(ui: &Ui, palette: &Palette, area: Rect) {
-    let line = Stroke::new(1.5, color(palette.text_secondary));
-    let centre = area.center();
-    ui.painter().circle_stroke(centre, 6.0, line);
-    ui.painter()
-        .line_segment([centre + vec2(-4.5, 4.5), centre + vec2(4.5, -4.5)], line);
-}
-
-/// Bluetooth's rune.
-pub fn bluetooth(ui: &Ui, palette: &Palette, area: Rect) {
-    let centre = area.center();
-    let at = |x: f32, y: f32| centre + vec2(x, y);
-    let points = vec![
-        at(-4.0, -3.5),
-        at(4.0, 3.5),
-        at(0.0, 7.0),
-        at(0.0, -7.0),
-        at(4.0, -3.5),
-        at(-4.0, 3.5),
-    ];
-    ui.painter().add(egui::Shape::line(
-        points,
-        Stroke::new(1.4, color(palette.text_primary)),
-    ));
-}
-
-/// A crescent, for do not disturb.
-pub fn moon(ui: &Ui, palette: &Palette, area: Rect) {
-    let centre = area.center() + vec2(-0.5, 0.5);
-    // What a circle leaves uncovered when another of the same size sits up and to the right.
-    let (radius, bite) = (6.5_f32, vec2(3.8, -3.0));
-    let turned = bite.angle();
-    let half = (bite.length() / (2.0 * radius)).clamp(-1.0, 1.0).acos();
-    let arc = |from: f32, to: f32, around: egui::Vec2| {
-        (0..=20).map(move |step| {
-            let angle = from + (to - from) * step as f32 / 20.0;
-            centre + around + vec2(angle.cos(), angle.sin()) * radius
-        })
-    };
-    let back = turned + std::f32::consts::PI;
-    let outer = arc(
-        turned + half,
-        turned + std::f32::consts::TAU - half,
-        egui::Vec2::ZERO,
-    );
-    // Home again along the biting circle. Two lines, as one would shoot out at its points.
-    let inner = arc(back + half, back - half, bite);
-    let line = Stroke::new(1.5, color(palette.text_primary));
-    ui.painter().add(egui::Shape::line(outer.collect(), line));
-    ui.painter().add(egui::Shape::line(inner.collect(), line));
-}
-
-/// A battery filled as far as it is charged.
 pub fn battery(ui: &Ui, palette: &Palette, area: Rect, percent: u8, charging: bool) {
-    let ink = color(palette.text_primary);
-    let body = Rect::from_center_size(area.center() - vec2(1.0, 0.0), vec2(18.0, 10.0));
-    ui.painter()
-        .rect_stroke(body, 3.0, Stroke::new(1.2, ink), egui::StrokeKind::Inside);
-    ui.painter().rect_filled(
-        Rect::from_center_size(body.right_center() + vec2(1.5, 0.0), vec2(2.0, 4.0)),
-        1.0,
-        ink,
-    );
-    let fill = body.shrink(2.5);
-    let fill = Rect::from_min_size(
-        fill.min,
-        vec2(
-            fill.width() * f32::from(percent.min(100)) / 100.0,
-            fill.height(),
-        ),
-    );
-    let low = percent <= 15 && !charging;
-    ui.painter().rect_filled(
-        fill,
-        1.0,
-        if low {
-            color(palette.status_danger_fg)
-        } else if charging {
-            color(palette.status_success_fg)
+    let ink = if charging {
+        palette.status_success_fg
+    } else if percent <= 15 {
+        palette.status_danger_fg
+    } else {
+        palette.text_primary
+    };
+    battery_symbol(percent, charging).paint(ui, area, ink);
+}
+
+// Each output has its own texture namespace. Cache both hits and misses by
+// asset, so that a slider or a weak signal does not read the disk every frame.
+#[derive(Clone, Default)]
+struct Cache(HashMap<String, Option<TextureHandle>>);
+
+fn key() -> Id {
+    Id::unique("nodalix-symbolic-icons")
+}
+
+pub fn invalidate(ctx: &Context) {
+    ctx.data_mut(|data| data.remove::<Cache>(key()));
+}
+
+fn cached(
+    ctx: &Context,
+    name: &str,
+    load: impl FnOnce() -> Option<TextureHandle>,
+) -> Option<TextureHandle> {
+    if let Some(texture) = ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Cache>(key())
+            .0
+            .get(name)
+            .cloned()
+    }) {
+        return texture;
+    }
+    // Textures must be created outside the context data lock.
+    let texture = load();
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Cache>(key())
+            .0
+            .insert(name.to_owned(), texture.clone());
+    });
+    texture
+}
+
+fn mask(pixels: &mut [u8]) {
+    // White premultiplied by the original coverage. This preserves faint
+    // waves, cut-outs and antialiasing when NodUI tints the same mask.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        *pixel = [pixel[3]; 4];
+    }
+}
+
+impl Symbol {
+    fn path(&self) -> String {
+        format!("icons/Nodalix-Icons/symbolic/{}-symbolic.svg", self.0)
+    }
+
+    fn load(&self, ctx: &Context) -> Option<TextureHandle> {
+        let path = self.path();
+        let mut pixels = apps::data_dirs(|key| std::env::var(key).ok())
+            .into_iter()
+            .find_map(|dir| icons::render(&dir.join(&path), SIDE))?;
+        mask(&mut pixels);
+        let image = ColorImage::from_rgba_premultiplied([SIDE as usize; 2], &pixels);
+        Some(ctx.load_texture(self.0.as_ref(), image, TextureOptions::LINEAR))
+    }
+
+    pub fn paint(&self, ui: &Ui, area: Rect, ink: Rgba) {
+        if let Some(texture) = cached(ui.ctx(), &self.0, || self.load(ui.ctx())) {
+            let side = area.width().min(area.height()).min(20.0);
+            let bounds = Rect::from_center_size(area.center(), Vec2::splat(side));
+            egui::Image::new(&texture)
+                .tint(color(ink))
+                .paint_at(ui, bounds);
         } else {
-            ink
-        },
-    );
+            ui.painter().text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                self.1,
+                FontId::proportional(10.0),
+                color(ink),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Color32;
+
+    #[test]
+    fn symbols_follow_device_state() {
+        assert_eq!(speaker(0, false), speaker(90, true));
+        assert_eq!(speaker(33, false).0, "status/audio-volume-low");
+        assert_eq!(speaker(34, false).0, "status/audio-volume-medium");
+        assert_eq!(speaker(67, false).0, "status/audio-volume-high");
+        assert_eq!(speaker(101, false).0, "status/audio-volume-overamplified");
+        assert_ne!(microphone(0, false), microphone(0, true));
+        assert_eq!(percent(0.675), 68);
+        assert_eq!(percent(1.5), 150);
+        for (level, word) in [
+            (0, "none"),
+            (25, "weak"),
+            (50, "ok"),
+            (75, "good"),
+            (76, "excellent"),
+        ] {
+            assert_eq!(
+                wifi(level).0,
+                format!("status/network-wireless-signal-{word}")
+            );
+        }
+        assert_eq!(battery_symbol(0, false).0, "status/battery-level-0");
+        assert_eq!(
+            battery_symbol(99, true).0,
+            "status/battery-level-90-charging"
+        );
+        assert_eq!(
+            battery_symbol(100, true).0,
+            "status/battery-level-100-charged"
+        );
+        assert_eq!(battery_symbol(120, false).0, "status/battery-level-100");
+    }
+
+    #[test]
+    fn the_packaged_shell_can_draw_the_complete_status_set() {
+        let mut symbols = vec![
+            WIRED,
+            OFFLINE,
+            WIRELESS,
+            DISCONNECTED,
+            WIFI_OFF,
+            BLUETOOTH,
+            BLUETOOTH_OFF,
+            QUIET,
+            DARK,
+            BRIGHTNESS,
+            SETTINGS,
+            POWER,
+            MORE,
+            EXPANDED,
+            profile("balanced"),
+            profile("power-saver"),
+            profile("performance"),
+            microphone(60, true),
+            speaker(60, true),
+        ];
+        symbols.extend([0, 10, 35, 70, 90].map(wifi));
+        symbols.extend([10, 50, 80, 110].map(|level| speaker(level, false)));
+        symbols.extend([10, 50, 80].map(|level| microphone(level, false)));
+        for level in (0..=100).step_by(10) {
+            symbols.push(battery_symbol(level, false));
+            symbols.push(battery_symbol(level, true));
+        }
+        let paths: std::collections::BTreeSet<_> = symbols.iter().map(Symbol::path).collect();
+        assert_eq!(paths.len(), 53);
+        // The native package check runs with its actual icon dependency installed.
+        // Plain cargo tests also exercise the name mapping on machines without a desktop.
+        if let Some(root) = std::env::var_os("NODALIX_TEST_ICON_DATA") {
+            for path in paths {
+                let file = std::path::Path::new(&root).join(path);
+                assert!(
+                    icons::render(&file, SIDE).is_some(),
+                    "unreadable symbol: {}",
+                    file.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_survives_tinting() {
+        let mut bytes = [29, 33, 45, 255, 10, 12, 16, 89, 0, 0, 0, 0];
+        mask(&mut bytes);
+        assert_eq!(bytes, [255, 255, 255, 255, 89, 89, 89, 89, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn cache_is_per_screen_and_retries_misses_only_on_a_theme_change() {
+        let first = Context::default();
+        let other = Context::default();
+        let mut loads = 0;
+        for ctx in [&first, &first, &other] {
+            assert!(
+                cached(ctx, &WIRED.0, || {
+                    loads += 1;
+                    None
+                })
+                .is_none()
+            );
+        }
+        assert_eq!(loads, 2);
+        invalidate(&first);
+        let fresh = cached(&first, &WIRED.0, || {
+            Some(first.load_texture(
+                "wired",
+                ColorImage::filled([8, 8], Color32::WHITE),
+                TextureOptions::LINEAR,
+            ))
+        })
+        .unwrap();
+        let again = cached(&first, &WIRED.0, || {
+            panic!("a redraw must reuse the texture")
+        })
+        .unwrap();
+        assert_eq!(fresh.id(), again.id());
+        assert!(
+            cached(&other, &WIRED.0, || panic!(
+                "the other screen still has a cached miss"
+            ))
+            .is_none()
+        );
+        assert!(cached(&first, &OFFLINE.0, || None).is_none());
+    }
 }

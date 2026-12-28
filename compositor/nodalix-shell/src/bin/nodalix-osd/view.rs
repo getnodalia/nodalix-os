@@ -3,7 +3,7 @@
 
 use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use nodalia_theme::{Palette, for_egui::color};
-use nodalix_shell::signs::{speaker, sun};
+use nodalix_shell::signs;
 
 pub const WIDTH: u32 = 280;
 pub const HEIGHT: u32 = 52;
@@ -32,11 +32,13 @@ pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
         StrokeKind::Inside,
     );
     let sign = Rect::from_min_size(card.min + vec2(14.0, 8.0), vec2(36.0, 36.0));
-    match shown.sign {
-        Sign::Sound { muted } => speaker(ui, palette, sign, muted),
-        Sign::Microphone { muted } => microphone(ui, palette, sign, muted),
-        Sign::Light => sun(ui, palette, sign),
-    }
+    let percent = signs::percent(shown.level);
+    let symbol = match shown.sign {
+        Sign::Sound { muted } => signs::speaker(percent, muted),
+        Sign::Microphone { muted } => signs::microphone(percent, muted),
+        Sign::Light => signs::BRIGHTNESS,
+    };
+    symbol.paint(ui, sign, palette.text_primary);
     let track = Rect::from_min_max(
         pos2(sign.right() + 12.0, card.center().y - 3.0),
         pos2(card.right() - 24.0, card.center().y + 3.0),
@@ -58,26 +60,4 @@ pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
         3.0,
         color(palette.accent_default),
     );
-}
-
-fn microphone(ui: &Ui, palette: &Palette, area: Rect, muted: bool) {
-    let ink = color(palette.text_primary);
-    let line = Stroke::new(1.5, ink);
-    let centre = area.center();
-    let at = |x: f32, y: f32| centre + vec2(x, y);
-    ui.painter()
-        .rect_filled(Rect::from_min_max(at(-3.0, -9.0), at(3.0, 2.0)), 3.0, ink);
-    let cup: Vec<_> = (0..=12)
-        .map(|step| {
-            let angle = step as f32 / 12.0 * std::f32::consts::PI;
-            at(angle.cos() * 6.0, -1.0 + angle.sin() * 6.0)
-        })
-        .collect();
-    ui.painter().add(egui::Shape::line(cup, line));
-    ui.painter()
-        .line_segment([at(0.0, 5.0), at(0.0, 9.0)], line);
-    if muted {
-        ui.painter()
-            .line_segment([at(-8.0, -8.0), at(8.0, 8.0)], line);
-    }
 }

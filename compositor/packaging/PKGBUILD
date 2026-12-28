@@ -26,7 +26,7 @@ build() {
 
 check() {
     cd "$srcdir/compositor"
-    CARGO_TARGET_DIR="$srcdir/target" cargo test --locked --release --workspace
+    NODALIX_TEST_ICON_DATA=/usr/share CARGO_TARGET_DIR="$srcdir/target" cargo test --locked --release --workspace
 }
 
 package() {
