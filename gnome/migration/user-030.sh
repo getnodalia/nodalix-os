@@ -14,16 +14,21 @@ if [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" ]; then
 fi
 [ -f "$backup/unit-states" ] || touch "$backup/unit-states"
 for unit in nodalix-shell.service nodalix-wallpaper.service nodalix-app-accent.path; do
-    if ! grep -q "^$unit " "$backup/unit-states"; then
-        printf '%s ' "$unit" >> "$backup/unit-states"
-        systemctl --user is-enabled "$unit" >> "$backup/unit-states" 2>/dev/null || true
+    if ! grep -Fq "$unit " "$backup/unit-states"; then
+        # A missing unit can give no output. Keep one complete record per unit
+        # so a retry never mistakes the next name for this one's state.
+        state=$(systemctl --user is-enabled "$unit" 2>/dev/null || true)
+        printf '%s %s\n' "$unit" "${state:-unknown}" >> "$backup/unit-states"
     fi
 done
-systemctl --user disable --now nodalix-shell.service nodalix-app-accent.path 2>/dev/null || true
-systemctl --user stop nodalix-shell.service nodalix-wallpaper.service 2>/dev/null || true
-systemctl --user mask --force nodalix-shell.service nodalix-wallpaper.service nodalix-localsend.service nodalix-app-accent.path hypridle.service hyprpaper.service hyprlock.service
+
+# Stage the old enable links and masks together. Separate stop from disable
+# so a missing unit file doesn't keep the other running units alive.
+systemctl --user disable --no-reload nodalix-shell.service nodalix-app-accent.path 2>/dev/null || true
+systemctl --user disable --no-reload nodalix-localsend.service 2>/dev/null || true
+systemctl --user stop nodalix-shell.service nodalix-wallpaper.service nodalix-app-accent.path nodalix-localsend.service 2>/dev/null || true
+systemctl --user mask --no-reload --force nodalix-shell.service nodalix-wallpaper.service nodalix-localsend.service nodalix-app-accent.path hypridle.service hyprpaper.service hyprlock.service
 systemctl --user daemon-reload
-printf 'GNOME migration complete. Configuration backup: %s\n' "$backup"
 
 # Retire user startup configurations after the reboot, retaining a private backup.
 config="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -33,7 +38,6 @@ for directory in hypr quickshell uwsm; do
         mv "$config/$directory" "$backup/config/$directory"
     fi
 done
-systemctl --user disable --now nodalix-localsend.service 2>/dev/null || true
 
 nodalix-shell-symbols || true
 nodalix-app-icons || true
@@ -177,3 +181,4 @@ Gio.Settings.sync()
 EXTENSIONS
 mkdir -p "$(dirname "$marker")"
 printf '%s\n' '0.3.0' > "$marker"
+printf 'GNOME migration complete. Configuration backup: %s\n' "$backup"
