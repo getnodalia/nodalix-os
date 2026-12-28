@@ -5,14 +5,7 @@
 
 mod model;
 
-use std::{
-    error::Error,
-    io::{BufRead, BufReader},
-    process::{Command, Stdio},
-    sync::mpsc,
-    thread,
-    time::Duration,
-};
+use std::{error::Error, process::Command, thread, time::Duration};
 
 use nodalix_shell::{
     toolkit::reexports::{
@@ -40,30 +33,10 @@ const LOGIND: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 
-/// Locks and waits a moment for the screen to be covered, which the lock says by writing a
-/// line. Where a lock already holds it, the new one leaves at once.
+/// A duplicate request can be refused if another lock already covers the session.
 fn lock() {
-    let program = std::env::current_exe().map(|own| own.with_file_name("nodalix-lock"));
-    let child = program.and_then(|program| Command::new(program).stdout(Stdio::piped()).spawn());
-    let mut child = match child {
-        Ok(child) => child,
-        Err(error) => {
-            tracing::error!(%error, "could not lock the screen");
-            return;
-        }
-    };
-    let (told, locked) = mpsc::channel();
-    let said = child.stdout.take();
-    thread::spawn(move || {
-        if let Some(said) = said {
-            // The line, or nothing if the program went first.
-            let _ = BufReader::new(said).read_line(&mut String::new());
-        }
-        let _ = told.send(());
-        let _ = child.wait();
-    });
-    if locked.recv_timeout(Duration::from_secs(3)).is_err() {
-        tracing::warn!("the lock has not said that the screen is covered");
+    if let Err(error) = nodalix_shell::locking::when_locked(|| {}) {
+        tracing::warn!(%error, "no confirmation from the screen lock");
     }
 }
 

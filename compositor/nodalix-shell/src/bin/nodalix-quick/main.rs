@@ -108,9 +108,11 @@ fn carry_out(action: &Action) {
         Action::Power(Power::Lock) => nodalix_shell::open_view("nodalix-lock"),
         // Locked first, so that it wakes up asking for the password.
         Action::Power(Power::Suspend) => {
-            nodalix_shell::open_view("nodalix-lock");
-            thread::sleep(Duration::from_secs(1));
-            nodalix_shell::launch(&words);
+            if let Err(error) =
+                nodalix_shell::locking::when_locked(|| nodalix_shell::launch(&words))
+            {
+                tracing::warn!(%error, "suspend cancelled because the lock was not confirmed");
+            }
         }
         // These live on after this view has gone.
         Action::Settings | Action::Power(_) => nodalix_shell::launch(&words),

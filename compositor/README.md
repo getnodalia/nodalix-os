@@ -160,6 +160,11 @@ does not have is not shown. Restarting and powering off take a second press,
 also inside a window, where they act on the real computer. Logging out is only
 offered when the engine is the session.
 
+On short screens the controls scroll below the fixed Settings and power buttons.
+Use the wheel, Page Up, Page Down, Home or End. Opening the power menu shows
+its first entry. The password field scrolls into view when first requested or
+after a refused connection.
+
 The arrows open the lists. Next to the volume, where the sound goes and comes
 from. On Wi-Fi, the networks in reach: one that needs nothing is joined with a
 press, a new one asks for its password, which goes straight to NetworkManager
@@ -225,7 +230,11 @@ keys still work. If the lock's program dies the screen stays locked and the
 engine starts another, up to three times, after which Super+L starts it again.
 The password is checked by PAM with the rules of `data/nodalix-lock.pam`, to be
 installed as `/etc/pam.d/nodalix-lock`, and with those of logging in where they
-are not. "Suspender" locks first.
+are not. Quick settings asks for suspend only after the lock client confirms that
+the compositor has covered the screen. A missing client, an early exit, an
+unexpected reply or three seconds without confirmation cancels the request.
+A late lock can still cover the screen. It cannot trigger a late suspend.
+The separate logind delay inhibitor for external sleep requests is time limited.
 
 `nodalix-idle`, which draws nothing, looks after an unattended computer. After
 the time of `org.gnome.desktop.session idle-delay` with nobody there (0 is
