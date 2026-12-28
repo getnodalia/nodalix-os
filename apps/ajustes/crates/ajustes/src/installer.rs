@@ -236,16 +236,14 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         use egui_kittest::Harness;
 
-        let mut screen = Harness::builder()
-            .with_size([800.0, 720.0])
-            .build_ui_state(
-                |ui: &mut Ui, state: &mut (Installer, Option<Shell>)| {
-                    let ctx = ui.ctx().clone();
-                    let shell = state.1.get_or_insert_with(|| Shell::detached(ctx));
-                    state.0.ui(ui, shell);
-                },
-                (Installer::default(), None),
-            );
+        let mut screen = Harness::builder().with_size([800.0, 720.0]).build_ui_state(
+            |ui: &mut Ui, state: &mut (Installer, Option<Shell>)| {
+                let ctx = ui.ctx().clone();
+                let shell = state.1.get_or_insert_with(|| Shell::detached(ctx));
+                state.0.ui(ui, shell);
+            },
+            (Installer::default(), None),
+        );
         screen.run_steps(3);
         screen.get_by_label("Bienvenido a Nodalix");
         screen.state_mut().0.review = true;
