@@ -4,8 +4,8 @@
 use std::{collections::HashMap, time::Instant};
 
 use egui::{
-    Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
-    pos2, text::LayoutJob, vec2,
+    Align2, Color32, FontId, Rect, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2,
+    text::LayoutJob, vec2,
 };
 use nodalia_theme::{Palette, for_egui::color};
 
@@ -146,12 +146,10 @@ impl View {
             // It comes down a little as it fades in; its buttons are already in place.
             let fade = |ink| color(ink).gamma_multiply(arrived);
             let lift = vec2(0.0, -12.0 * (1.0 - arrived));
-            ui.painter().rect(
+            ui.painter().rect_filled(
                 area.translate(lift),
                 16.0,
                 nodalix_shell::theme::glass(palette.surface_raised, 0.92).gamma_multiply(arrived),
-                Stroke::new(1.0, fade(palette.border_default)),
-                StrokeKind::Inside,
             );
             let response = ui.interact(area, ui.scope_id().with(notice.id), Sense::click());
             self.hovered |= ui.rect_contains_pointer(area);

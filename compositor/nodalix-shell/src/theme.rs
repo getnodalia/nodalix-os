@@ -35,12 +35,17 @@ pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palett
     mode.palette_with(Accent::Nodalix)
 }
 
+/// Keep panel colours and surface opacity in sync for the whole session.
+pub fn blur_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("NODALIX_BLUR").as_deref() != Ok("0"))
+}
+
 /// The compositor provides the filtered backdrop. Keep text and controls at
 /// full opacity, and let users of reduced transparency opt out for the session.
 pub fn glass(ink: nodalia_theme::Rgba, opacity: f32) -> egui::Color32 {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let ink = for_egui::color(ink);
-    if *ENABLED.get_or_init(|| std::env::var("NODALIX_BLUR").as_deref() != Ok("0")) {
+    if blur_enabled() {
         ink.gamma_multiply(opacity)
     } else {
         ink
@@ -49,10 +54,7 @@ pub fn glass(ink: nodalia_theme::Rgba, opacity: f32) -> egui::Color32 {
 
 /// Shared material for menus, search, authentication and the session lock.
 pub fn card(rect: egui::Rect, palette: &Palette) -> egui::Shape {
-    use egui::{
-        Color32, Shape, Stroke, StrokeKind,
-        epaint::{RectShape, Shadow},
-    };
+    use egui::{Color32, Shape, epaint::Shadow};
     let shadow = Shadow {
         offset: [0, 4],
         blur: 20,
@@ -61,14 +63,23 @@ pub fn card(rect: egui::Rect, palette: &Palette) -> egui::Shape {
     };
     Shape::Vec(vec![
         Shape::Rect(shadow.as_shape(rect, 20)),
-        Shape::Rect(RectShape::new(
-            rect,
-            20,
-            glass(palette.surface_panel, 0.72),
-            Stroke::new(1.0, Color32::from_white_alpha(48)),
-            StrokeKind::Inside,
-        )),
+        Shape::rect_filled(rect, 20, glass(palette.surface_panel, 0.72)),
     ])
+}
+
+/// The active password field. A short mark conveys focus without framing the input.
+pub fn password_field(ui: &egui::Ui, rect: egui::Rect, palette: &Palette, wrong: bool) {
+    let ink = if wrong {
+        palette.status_danger_fg
+    } else {
+        palette.accent_default
+    };
+    let ink = for_egui::color(ink);
+    let fill = for_egui::color(palette.control_bg).lerp_to_gamma(ink, 0.08);
+    ui.painter().rect_filled(rect, 12.0, fill);
+    let at = egui::pos2(rect.center().x, rect.bottom() - 3.0);
+    let mark = egui::Rect::from_center_size(at, egui::vec2(30.0, 2.0));
+    ui.painter().rect_filled(mark, 1.0, ink);
 }
 
 /// What `gsettings` says a key of the desktop's interface is, without its quotes.
@@ -138,6 +149,24 @@ pub fn font() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_have_no_outline_in_either_theme() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 180.0));
+        for mode in [Mode::Light, Mode::Dark] {
+            let palette = mode.palette_with(Accent::Nodalix);
+            let egui::Shape::Vec(layers) = card(rect, &palette) else {
+                panic!("missing card layers");
+            };
+            let Some(egui::Shape::Rect(panel)) = layers.last() else {
+                panic!("missing card surface");
+            };
+            assert_eq!(panel.rect, rect);
+            assert_eq!(panel.stroke, egui::Stroke::NONE);
+            assert!(panel.fill.a() > 0);
+        }
+    }
+
     #[test]
     fn only_appearance_changes_refresh_the_shell() {
         for line in [

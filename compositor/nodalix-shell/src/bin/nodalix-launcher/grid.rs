@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use egui::{
-    Align2, Color32, FontId, Key, Modifiers, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    Align2, Color32, FontId, Key, Modifiers, Rect, ScrollArea, Sense, Stroke, TextEdit,
     TextureHandle, TextureOptions, Ui, UiBuilder, pos2, text::LayoutJob, vec2,
 };
 use nodalia_theme::{Palette, for_egui::color};
@@ -201,7 +201,10 @@ impl Grid {
             pos2(whole.center().x, whole.top() + 56.0),
             vec2((whole.width() - 32.0).clamp(1.0, 440.0), 40.0),
         );
+        ui.painter()
+            .rect_filled(search, 20.0, color(palette.control_bg));
         let field = TextEdit::singleline(&mut self.query)
+            .frame(egui::Frame::NONE)
             .hint_text("Buscar aplicaciones")
             .desired_width(search.width())
             .margin(egui::Margin {
@@ -218,12 +221,6 @@ impl Grid {
         ui.painter().circle_stroke(lens, 5.25, stroke);
         ui.painter()
             .line_segment([lens + vec2(3.75, 3.75), lens + vec2(7.5, 7.5)], stroke);
-        ui.painter().rect_stroke(
-            bounds,
-            bounds.height() / 2.0,
-            Stroke::new(1.0, color(palette.border_default)),
-            StrokeKind::Inside,
-        );
         if response.changed() {
             self.selected = 0;
         }
@@ -311,14 +308,6 @@ impl Grid {
                         };
                         ui.painter()
                             .rect_filled(cell, 18.0, color(fill).gamma_multiply(lit));
-                    }
-                    if selected {
-                        ui.painter().rect_stroke(
-                            cell,
-                            18.0,
-                            Stroke::new(1.0, color(palette.accent_default).gamma_multiply(0.65)),
-                            StrokeKind::Inside,
-                        );
                     }
                     let offset = arrival(elapsed, place / columns, duration);
                     if offset > 0.0 {

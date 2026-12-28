@@ -24,8 +24,6 @@ const FADE: f64 = 0.1;
 /// Around the windows inside the card, and between them.
 const PAD: f64 = 16.0;
 const GAP: f64 = 8.0;
-/// The line around the one marked.
-const RING: f64 = 2.0;
 /// Around a window inside its own place.
 const CELL: f64 = 10.0;
 /// The height a window is shrunk to, and the narrowest and widest place it gets.
@@ -351,7 +349,7 @@ impl State {
         for (index, (window, place)) in open.windows.iter().zip(places).enumerate() {
             let selected = index == open.selected;
             let ink = if selected {
-                palette.text_primary
+                palette.accent_default
             } else {
                 palette.text_secondary
             };
@@ -376,19 +374,9 @@ impl State {
                     .map(Frame::Moving),
             );
             if selected {
-                // A ring of the accent's colour around a lighter place.
                 let mut inside = palette.control_bg_hover;
                 inside.a = 255;
-                let ring = Area::new(
-                    place.loc - Point::from((RING, RING)),
-                    (place.size.w + RING * 2.0, place.size.h + RING * 2.0).into(),
-                );
-                for (area, radius, color) in [
-                    (place, 10.0, inside),
-                    (ring, 10.0 + RING, palette.accent_default),
-                ] {
-                    marks.extend(self.card_picture(renderer, output, area, radius, color, opacity));
-                }
+                marks.extend(self.card_picture(renderer, output, place, 10.0, inside, opacity));
             }
         }
         let mut back = palette.surface_panel;

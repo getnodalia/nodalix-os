@@ -2,8 +2,7 @@
 //! What quick settings looks like: a card under the right end of the bar.
 
 use egui::{
-    Align2, CursorIcon, Event, FontId, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind,
-    Ui, pos2,
+    Align2, CursorIcon, Event, FontId, Key, Modifiers, Rect, Response, Sense, Stroke, Ui, pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
@@ -869,13 +868,7 @@ fn said_alone(ui: &Ui, palette: &Palette, top: &mut f32, left: f32, text: &str) 
 
 /// The box the password is written in: a dot for each character, never the character.
 fn field(ui: &Ui, palette: &Palette, area: Rect, entry: &Entry) {
-    ui.painter().rect(
-        area,
-        10.0,
-        color(palette.control_bg),
-        Stroke::new(1.5, color(palette.accent_default)),
-        StrokeKind::Inside,
-    );
+    theme::password_field(ui, area, palette, false);
     let at = area.left_center() + vec2(14.0, 0.0);
     if entry.length() == 0 {
         ui.painter().text(

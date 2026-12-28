@@ -30,8 +30,6 @@ pub type Area = Rectangle<f64, Logical>;
 const GAP: f64 = 24.0;
 /// The share of the screen's height that a workspace in the strip takes.
 const STRIP: f64 = 0.14;
-/// How far a highlight shows around what it marks.
-const EDGE: f64 = 3.0;
 
 #[derive(Debug, Default)]
 pub struct Overview {
@@ -178,11 +176,12 @@ fn between(from: Area, to: Area, done: f64) -> Area {
     )
 }
 
-fn around(area: Area, edge: f64) -> Area {
-    Area::new(
-        (area.loc.x - edge, area.loc.y - edge).into(),
-        (area.size.w + edge * 2.0, area.size.h + edge * 2.0).into(),
-    )
+/// A short focus mark in the gap, clear of the thumbnail and its title.
+fn indicator(area: Area) -> Area {
+    let width = area.size.w.clamp(0.0, 36.0);
+    let x = area.loc.x + (area.size.w - width) / 2.0;
+    let y = area.loc.y + area.size.h + 4.0;
+    Area::new((x, y).into(), (width, 3.0).into())
 }
 
 /// Where everything of one screen's overview is, once open.
@@ -529,7 +528,7 @@ impl State {
                 elements.push(self.solid(
                     output,
                     paint::SELECTED,
-                    around(at, EDGE),
+                    indicator(at),
                     palette.accent_default,
                     amount,
                 ));
@@ -579,7 +578,7 @@ impl State {
                 elements.push(self.solid(
                     output,
                     name,
-                    around(*small, EDGE),
+                    indicator(*small),
                     palette.accent_default,
                     amount,
                 ));
@@ -669,6 +668,18 @@ mod tests {
             && b.loc.x < a.loc.x + a.size.w
             && a.loc.y < b.loc.y + b.size.h
             && b.loc.y < a.loc.y + a.size.h
+    }
+
+    #[test]
+    fn focus_mark_is_centred_below_even_a_narrow_thumbnail() {
+        for width in [12.0, 36.0, 480.0] {
+            let thumb = area(-120.0, 40.0, width, 80.0);
+            let mark = indicator(thumb);
+            assert!(!overlap(thumb, mark));
+            assert!(mark.size.w <= width && mark.size.w <= 36.0);
+            assert_eq!(mark.loc.x + mark.size.w / 2.0, -120.0 + width / 2.0);
+            assert!(mark.loc.y > 120.0 && mark.loc.y + mark.size.h < 120.0 + GAP);
+        }
     }
 
     #[test]

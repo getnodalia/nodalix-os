@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use egui::{
-    Align2, Color32, FontId, PointerButton, Rect, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Ui, pos2, vec2,
+    Align2, Color32, FontId, PointerButton, Rect, Sense, Stroke, TextureHandle, TextureOptions, Ui,
+    pos2, vec2,
 };
 use nodalia_theme::{Palette, for_egui::color};
 
@@ -220,17 +220,10 @@ impl View {
             self.refresh_icons();
             self.scale = scale;
         }
-        ui.painter().rect(
+        ui.painter().rect_filled(
             pill,
             18.0,
             nodalix_shell::theme::glass(palette.surface_panel, 0.56),
-            Stroke::new(1.0, color(palette.border_default).gamma_multiply(0.88)),
-            StrokeKind::Inside,
-        );
-        ui.painter().hline(
-            pill.shrink(18.0).x_range(),
-            pill.top() + 1.0,
-            Stroke::new(1.0, Color32::from_white_alpha(42)),
         );
         if let Some(first) = layout.arrows(ui, palette) {
             self.first = first;
@@ -474,13 +467,8 @@ fn label(ui: &Ui, palette: &Palette, middle: f32, text: &str) -> Rect {
     let inside = ui.max_rect();
     let shift = (inside.left() - chip.left()).max(0.0) - (chip.right() - inside.right()).max(0.0);
     let chip = chip.translate(vec2(shift, 0.0));
-    ui.painter().rect(
-        chip,
-        8.0,
-        color(palette.surface_raised),
-        Stroke::new(1.0, color(palette.border_subtle)),
-        StrokeKind::Inside,
-    );
+    ui.painter()
+        .rect_filled(chip, 8.0, color(palette.surface_raised));
     ui.painter()
         .galley(chip.min + vec2(10.0, 5.0), galley, Color32::PLACEHOLDER);
     chip

@@ -2,7 +2,7 @@
 //! What the bar looks like: the open windows on the left, the date and time in the middle.
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
-use nodalia_theme::{Palette, for_egui::color};
+use nodalia_theme::{Accent, Mode, Palette, for_egui::color};
 use nodalix_shell::{
     signs,
     status::{Link, Status},
@@ -145,6 +145,18 @@ pub struct Contents<'a> {
     pub unread: bool,
 }
 
+/// Glass belongs to the wallpaper. A common dark shade keeps the clock and
+/// status signs light when the menus change theme. Opaque bars follow the theme.
+fn bar_style(theme: &Palette, glass: bool) -> (&Palette, Color32, Color32) {
+    if !glass {
+        let solid = color(theme.surface_panel);
+        return (theme, solid, solid);
+    }
+    static NIGHT: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
+    let ink = NIGHT.get_or_init(|| Mode::Dark.palette_with(Accent::Nodalix));
+    (ink, color(ink.surface_panel), Color32::TRANSPARENT)
+}
+
 /// Draws the bar and returns what the person clicked, if anything.
 pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<Click> {
     let &Contents {
@@ -159,8 +171,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     let painter = ui.painter().clone();
     // Lets the blurred wallpaper through, which the engine draws behind the bar.
     let mut fade = egui::Mesh::default();
-    let top = color(palette.surface_panel);
-    let bottom = nodalix_shell::theme::glass(palette.surface_panel, 0.0);
+    let (palette, top, bottom) = bar_style(palette, nodalix_shell::theme::blur_enabled());
     for (point, ink) in [
         (whole.left_top(), top),
         (whole.right_top(), top),
@@ -315,8 +326,23 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, battery: Option<(u8, bool)>
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
-    use nodalia_theme::{Accent, Mode};
     use nodalix_shell::theme::install;
+
+    #[test]
+    fn glass_fades_to_the_wallpaper_without_a_white_band() {
+        let night = Mode::Dark.palette_with(Accent::Nodalix);
+        for mode in [Mode::Light, Mode::Dark] {
+            let theme = mode.palette_with(Accent::Nodalix);
+            let (ink, top, bottom) = bar_style(&theme, true);
+            assert_eq!(color(ink.text_primary), color(night.text_primary));
+            assert_eq!(top, color(night.surface_panel));
+            assert_eq!(bottom, Color32::TRANSPARENT);
+            let (ink, top, bottom) = bar_style(&theme, false);
+            assert_eq!(color(ink.text_primary), color(theme.text_primary));
+            assert_eq!(top, color(theme.surface_panel));
+            assert_eq!(bottom, top);
+        }
+    }
 
     fn frame(ctx: &egui::Context, events: Vec<Event>) -> Option<Click> {
         let palette = Mode::Dark.palette_with(Accent::Nodalix);

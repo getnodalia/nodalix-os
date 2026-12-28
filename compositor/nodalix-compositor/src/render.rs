@@ -60,14 +60,14 @@ pub mod paint {
     pub const SELECTED: usize = 0;
     pub const ACTIVE: usize = 1;
     pub const ONTO: usize = 2;
-    /// The first of five: where a dragged window would go.
+    /// Where a dragged window would go.
     pub const PREVIEW: usize = 3;
     /// Dims what is behind the overview.
-    pub const SCRIM: usize = 8;
+    pub const SCRIM: usize = 4;
     /// Stands in for the blurred wallpaper where there is none.
-    pub const COVER: usize = 9;
+    pub const COVER: usize = 5;
     /// The first of as many as there are workspaces.
-    pub const SPACES: usize = 10;
+    pub const SPACES: usize = 6;
 }
 
 /// How tall the letters of a name are.
@@ -428,7 +428,7 @@ impl State {
         elements
     }
 
-    /// Where the carried window would go, drawn as a tinted frame.
+    /// Where the carried window would go, shown with a translucent fill.
     fn preview_elements(&self, output: &Output) -> Vec<Frame> {
         let Some(preview) = &self.preview else {
             return Vec::new();
@@ -440,25 +440,7 @@ impl State {
             .unwrap_or(1.0);
         let accent = Mode::Dark.palette_with(Accent::Nodalix).accent_default;
         let area = preview.hint.at(now).to_f64();
-        let (x, y) = (area.loc.x, area.loc.y);
-        let (w, h) = (area.size.w, area.size.h);
-        let line = 2.0_f64.min(w * 0.25).min(h * 0.25);
-        let edges = [
-            Area::new((x, y).into(), (w, line).into()),
-            Area::new((x, y + h - line).into(), (w, line).into()),
-            Area::new((x, y + line).into(), (line, h - line * 2.0).into()),
-            Area::new(
-                (x + w - line, y + line).into(),
-                (line, h - line * 2.0).into(),
-            ),
-        ];
-        let mut elements: Vec<Frame> = edges
-            .into_iter()
-            .enumerate()
-            .map(|(i, edge)| self.solid(output, paint::PREVIEW + 1 + i, edge, accent, shown))
-            .collect();
-        elements.push(self.solid(output, paint::PREVIEW, area, accent, shown * 0.22));
-        elements
+        vec![self.solid(output, paint::PREVIEW, area, accent, shown * 0.26)]
     }
 
     /// Start the clock only after a view has a buffer to show.

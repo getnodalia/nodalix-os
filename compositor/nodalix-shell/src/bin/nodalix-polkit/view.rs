@@ -2,10 +2,7 @@
 //! What asking for permission looks like: the desktop dimmed and a card in the middle of it
 //! saying what wants to be done, with a field for the password.
 
-use egui::{
-    Align2, CursorIcon, FontId, Key, Rect, Sense, Stroke, StrokeKind, Ui, pos2, text::LayoutJob,
-    vec2,
-};
+use egui::{Align2, CursorIcon, FontId, Key, Rect, Sense, Ui, pos2, text::LayoutJob, vec2};
 use nodalia_theme::{Palette, for_egui::color};
 use nodalix_shell::secret::{Entry, Secret};
 
@@ -188,13 +185,7 @@ impl View {
             top += tall + after;
         }
         let field = Rect::from_min_size(pos2(left, top), vec2(inner, ROW));
-        ui.painter().rect(
-            field,
-            10.0,
-            color(palette.control_bg),
-            Stroke::new(1.5, color(palette.accent_default)),
-            StrokeKind::Inside,
-        );
+        nodalix_shell::theme::password_field(ui, field, palette, false);
         let at = field.left_center() + vec2(14.0, 0.0);
         if self.shown.is_empty() {
             for dot in 0..self.entry.length().min(38) {

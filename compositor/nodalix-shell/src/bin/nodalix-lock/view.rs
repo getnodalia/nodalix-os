@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the locked screen looks like: the time, who it is and the password.
 
-use egui::{Align2, Color32, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Ui, pos2, vec2};
 use nodalia_theme::{Palette, for_egui::color};
 
 /// What one picture of the lock says.
@@ -51,11 +51,6 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
     painter.add(nodalix_shell::theme::card(card, palette));
     painter.circle_filled(
         pos2(centre, middle - 94.0),
-        40.0,
-        color(palette.surface_panel),
-    );
-    painter.circle_filled(
-        pos2(centre, middle - 94.0),
         36.0,
         color(palette.accent_default),
     );
@@ -86,18 +81,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
         pos2(centre, middle + 8.0),
         vec2(FIELD.x.min(width - 36.0), FIELD.y),
     );
-    let edge = if picture.wrong {
-        palette.status_danger_fg
-    } else {
-        palette.accent_default
-    };
-    painter.rect(
-        field,
-        12.0,
-        color(palette.control_bg),
-        Stroke::new(1.0, color(edge)),
-        StrokeKind::Inside,
-    );
+    nodalix_shell::theme::password_field(ui, field, palette, picture.wrong);
     if picture.length == 0 || picture.checking {
         let says = if picture.checking {
             "Comprobando…"

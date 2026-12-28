@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The pill that says how loud or how bright it now is.
 
-use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
-use nodalia_theme::{Palette, for_egui::color, slider::Capsule};
+use egui::{Rect, Ui, pos2, vec2};
+use nodalia_theme::{Palette, slider::Capsule};
 use nodalix_shell::signs;
 
 pub const WIDTH: u32 = 280;
@@ -24,12 +24,10 @@ pub struct Shown {
 
 pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
     let card = ui.max_rect();
-    ui.painter().rect(
+    ui.painter().rect_filled(
         card,
         card.height() / 2.0,
         nodalix_shell::theme::glass(palette.surface_panel, 0.75),
-        Stroke::new(1.0, color(palette.border_default)),
-        StrokeKind::Inside,
     );
     let sign = Rect::from_min_size(card.min + vec2(14.0, 8.0), vec2(36.0, 36.0));
     let percent = signs::percent(shown.level);
