@@ -214,6 +214,8 @@ fn key(keysym: Keysym, ctrl: bool) -> Option<Key> {
         Keysym::Page_Down => Key::PageDown,
         Keysym::Home => Key::Home,
         Keysym::End => Key::End,
+        Keysym::F5 => Key::F5,
+        Keysym::n | Keysym::N if ctrl => Key::N,
         _ => return None,
     })
 }
@@ -937,6 +939,21 @@ mod tests {
         assert_eq!(key(Keysym::_2, true), Some(Key::Num2));
         assert_eq!(key(Keysym::KP_2, true), Some(Key::Num2));
         assert_eq!(key(Keysym::Page_Down, true), Some(Key::PageDown));
+    }
+
+    #[test]
+    fn clock_shortcuts_do_not_steal_plain_text() {
+        assert_eq!(key(Keysym::F5, false), Some(Key::F5));
+        for letter in [Keysym::n, Keysym::N] {
+            assert_eq!(key(letter, true), Some(Key::N));
+            assert_eq!(key(letter, false), None);
+        }
+        let held = Modifiers::CTRL | Modifiers::COMMAND;
+        assert_eq!(text(Some("n".into()), held), None);
+        assert_eq!(
+            text(Some("n".into()), Modifiers::NONE).as_deref(),
+            Some("n")
+        );
     }
 
     #[test]

@@ -853,7 +853,7 @@ mod tests {
         };
         assert_eq!(screen.frame(key(Key::N, Modifiers::NONE)), Outcome::Stay);
         assert_eq!(
-            screen.frame(key(Key::N, Modifiers::CTRL)),
+            screen.frame(key(Key::N, Modifiers::CTRL | Modifiers::COMMAND)),
             Outcome::Draft(picked)
         );
         assert_eq!(
