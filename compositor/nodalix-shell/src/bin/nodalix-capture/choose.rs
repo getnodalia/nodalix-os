@@ -61,13 +61,8 @@ struct Chooser {
 impl App for Chooser {
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let whole = ui.max_rect();
-        ui.painter().rect(
-            whole,
-            14.0,
-            color(palette.surface_panel),
-            egui::Stroke::new(1.0, color(palette.border_default)),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter()
+            .rect_filled(whole, 14.0, color(palette.surface_panel));
         let title = if self.spanish { "Compartir" } else { "Share" };
         ui.painter().text(
             pos2(whole.left() + 20.0, whole.top() + HEAD / 2.0),

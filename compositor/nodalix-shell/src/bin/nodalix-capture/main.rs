@@ -11,7 +11,7 @@ mod select;
 
 use std::{cell::RefCell, collections::HashMap, error::Error, path::Path, rc::Rc};
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, TextureHandle, vec2};
 use nodalia_theme::{Palette, for_egui::color};
 use nodalix_shell::{
     clipboard,
@@ -104,12 +104,11 @@ impl App for Overlay {
                 for part in around(whole, area) {
                     painter.rect_filled(part, 0.0, DIM);
                 }
-                painter.rect_stroke(
-                    area,
-                    0.0,
-                    Stroke::new(1.0, Color32::WHITE),
-                    StrokeKind::Outside,
-                );
+                // Keep all four corners visible even when the desktop is black.
+                let corners = [area.min, area.right_top(), area.max, area.left_bottom()];
+                for corner in corners {
+                    painter.circle_filled(corner, 2.5, Color32::WHITE);
+                }
                 let [_, _, width, height] =
                     select::dots(area, whole.size(), [picture.width, picture.height]);
                 pill(
@@ -172,13 +171,7 @@ fn pill(painter: &egui::Painter, palette: &Palette, centre: Pos2, words: &str) {
         color(palette.text_primary),
     );
     let area = Rect::from_center_size(centre, text.size() + vec2(28.0, 14.0));
-    painter.rect(
-        area,
-        area.height() / 2.0,
-        color(palette.surface_panel),
-        Stroke::new(1.0, color(palette.border_default)),
-        StrokeKind::Inside,
-    );
+    painter.rect_filled(area, area.height() / 2.0, color(palette.surface_panel));
     painter.text(
         centre,
         Align2::CENTER_CENTER,
