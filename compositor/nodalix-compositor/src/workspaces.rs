@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Workspaces as Nodalix has them today: as many as are in use, plus an empty one at the end.
+
+use smithay::{
+    backend::input::InputTime,
+    desktop::Window,
+    utils::{Logical, Point, SERIAL_COUNTER},
+};
+
+use crate::State;
+
+/// A window that is not on screen, and where it was.
+pub type Parked = (Window, Point<i32, Logical>);
+
+/// The workspaces in order. The one on screen keeps its windows in the compositor's space, so
+/// its list here is empty.
+pub struct Workspaces<T> {
+    list: Vec<Vec<T>>,
+    /// A name for each, which stays with it when the ones before it go.
+    keys: Vec<u64>,
+    named: u64,
+    active: usize,
+}
+
+impl<T> Default for Workspaces<T> {
+    fn default() -> Self {
+        Self {
+            list: vec![Vec::new()],
+            keys: vec![0],
+            named: 0,
+            active: 0,
+        }
+    }
+}
+
+impl<T> Workspaces<T> {
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    /// The name of the one on screen.
+    pub fn key(&self) -> u64 {
+        self.keys[self.active]
+    }
+
+    fn add(&mut self) {
+        self.named += 1;
+        self.list.push(Vec::new());
+        self.keys.push(self.named);
+    }
+
+    pub fn count(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Puts something on a workspace that is not on screen.
+    pub fn put(&mut self, to: usize, item: T) {
+        if to != self.active
+            && let Some(workspace) = self.list.get_mut(to)
+        {
+            workspace.push(item);
+        }
+    }
+
+    /// What one workspace holds off screen; nothing for the one on screen.
+    pub fn get(&self, index: usize) -> &[T] {
+        self.list.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    /// What is off screen, workspace by workspace, each from the bottom to the top.
+    pub fn parked(&self) -> impl Iterator<Item = &T> {
+        self.list.iter().flatten()
+    }
+
+    /// The workspace that holds the first parked item `wanted` picks.
+    pub fn index_of(&self, wanted: impl Fn(&T) -> bool) -> Option<usize> {
+        self.list
+            .iter()
+            .position(|workspace| workspace.iter().any(&wanted))
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        for workspace in &mut self.list {
+            workspace.retain(&mut keep);
+        }
+    }
+
+    /// Goes to workspace `to`, leaving `shown` in the current one, and returns what was in the
+    /// new one. An index that does not exist changes nothing.
+    pub fn switch(&mut self, to: usize, shown: Vec<T>) -> Vec<T> {
+        if to == self.active || to >= self.list.len() {
+            return shown;
+        }
+        self.list[self.active] = shown;
+        self.active = to;
+        std::mem::take(&mut self.list[to])
+    }
+
+    /// Drops the empty workspaces in between and keeps one empty at the end. `shown` says
+    /// whether the one on screen has windows.
+    pub fn tidy(&mut self, shown: bool) {
+        let mut index = 0;
+        while index + 1 < self.list.len() {
+            if index != self.active && self.list[index].is_empty() {
+                self.list.remove(index);
+                self.keys.remove(index);
+                if index < self.active {
+                    self.active -= 1;
+                }
+            } else {
+                index += 1;
+            }
+        }
+        let last = self.list.len() - 1;
+        if last == self.active {
+            if shown {
+                self.add();
+            }
+        } else if !self.list[last].is_empty() {
+            self.add();
+        } else if !shown && self.active + 1 == last {
+            // The one on screen has just emptied: it becomes the empty one at the end.
+            self.list.pop();
+            self.keys.pop();
+        }
+    }
+}
+
+impl State {
+    /// Takes every window off the screen, keeping their places and their order.
+    fn take_shown(&mut self) -> Vec<Parked> {
+        let shown: Vec<Parked> = self
+            .space
+            .elements()
+            .map(|window| {
+                let at = self.space.element_location(window).unwrap_or_default();
+                (window.clone(), at)
+            })
+            .collect();
+        for (window, _) in &shown {
+            window.set_activated(false);
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.send_pending_configure();
+            }
+            self.space.unmap_elem(window);
+        }
+        shown
+    }
+
+    /// Shows another workspace, taking `carried` there on top if there is one.
+    fn show_workspace(&mut self, to: usize, carried: Option<Parked>) {
+        // A drag in progress would put its window back on the workspace it left.
+        if let Some(pointer) = self.seat.get_pointer()
+            && pointer.is_grabbed()
+        {
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
+        }
+        let shown = self.take_shown();
+        let next = self.workspaces.switch(to, shown);
+        for (window, at) in next.into_iter().chain(carried) {
+            self.space.map_element(window, at, false);
+        }
+        self.tidy_workspaces();
+        for output in self.space.outputs().cloned().collect::<Vec<_>>() {
+            self.fit_snapped(&output);
+        }
+        self.focus_topmost();
+        self.queue_redraw();
+    }
+
+    pub fn switch_workspace(&mut self, to: usize) {
+        if to != self.workspaces.active() && to < self.workspaces.count() {
+            self.animations.slide(to > self.workspaces.active());
+            self.show_workspace(to, None);
+        }
+    }
+
+    /// Takes a window on screen to another workspace, and goes with it.
+    pub fn move_to_workspace(&mut self, window: &Window, to: usize) {
+        if to == self.workspaces.active() || to >= self.workspaces.count() {
+            return;
+        }
+        let Some(at) = self.space.element_location(window) else {
+            return;
+        };
+        self.space.unmap_elem(window);
+        self.show_workspace(to, Some((window.clone(), at)));
+    }
+
+    /// Sends a window on screen to another workspace, staying on this one.
+    pub fn send_to_workspace(&mut self, window: &Window, to: usize) {
+        if to == self.workspaces.active() || to >= self.workspaces.count() {
+            return;
+        }
+        let Some(at) = self.space.element_location(window) else {
+            return;
+        };
+        window.set_activated(false);
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.send_pending_configure();
+        }
+        self.space.unmap_elem(window);
+        self.workspaces.put(to, (window.clone(), at));
+        self.tidy_workspaces();
+        self.focus_topmost();
+        self.queue_redraw();
+    }
+
+    pub fn tidy_workspaces(&mut self) {
+        let shown = self.space.elements().next().is_some();
+        self.workspaces.tidy(shown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_brings_an_empty_workspace_after_it() {
+        let mut spaces = Workspaces::<u8>::default();
+        spaces.tidy(false);
+        assert_eq!(spaces.count(), 1);
+        spaces.tidy(true);
+        assert_eq!((spaces.active(), spaces.count()), (0, 2));
+    }
+
+    #[test]
+    fn switching_leaves_the_windows_behind_and_finds_them_again() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        assert!(spaces.switch(1, vec![1, 2]).is_empty());
+        assert_eq!(spaces.index_of(|n| *n == 2), Some(0));
+        assert_eq!(spaces.switch(0, Vec::new()), [1, 2]);
+        assert_eq!(spaces.parked().count(), 0);
+    }
+
+    #[test]
+    fn an_empty_workspace_in_between_goes_away_once_left() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1]);
+        spaces.tidy(true);
+        spaces.switch(2, vec![2]);
+        spaces.tidy(true);
+        assert_eq!(spaces.count(), 4);
+        // Back to the second one, which then loses its only window.
+        let second = spaces.switch(1, vec![3]);
+        assert_eq!(second, [2]);
+        spaces.tidy(false);
+        assert_eq!((spaces.active(), spaces.count()), (1, 4));
+        let third = spaces.switch(2, Vec::new());
+        assert_eq!(third, [3]);
+        spaces.tidy(true);
+        assert_eq!((spaces.active(), spaces.count()), (1, 3));
+    }
+
+    #[test]
+    fn closing_the_last_window_leaves_a_single_empty_one_after() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1]);
+        spaces.tidy(true);
+        assert_eq!(spaces.count(), 3);
+        spaces.tidy(false);
+        assert_eq!((spaces.active(), spaces.count()), (1, 2));
+    }
+
+    #[test]
+    fn something_sent_to_the_empty_workspace_brings_another_after_it() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.put(1, 7);
+        spaces.tidy(true);
+        assert_eq!((spaces.active(), spaces.count()), (0, 3));
+        assert_eq!(spaces.get(1), [7]);
+    }
+
+    #[test]
+    fn a_workspace_keeps_its_name_when_one_before_it_goes() {
+        let mut spaces = Workspaces::<u8>::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1]);
+        spaces.tidy(true);
+        let second = spaces.key();
+        // The first loses its window while away from it.
+        spaces.retain(|item| *item != 1);
+        spaces.tidy(true);
+        assert_eq!((spaces.active(), spaces.key()), (0, second));
+    }
+
+    #[test]
+    fn a_workspace_that_does_not_exist_is_not_entered() {
+        let mut spaces = Workspaces::default();
+        assert_eq!(spaces.switch(5, vec![1]), [1]);
+        assert_eq!(spaces.active(), 0);
+    }
+}

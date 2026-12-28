@@ -1,0 +1,881 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Runs one part of the shell: its layer-shell surfaces, their input and their frames. It draws
+//! only when something has changed, so an idle shell uses no processor.
+
+use std::{
+    error::Error,
+    time::{Duration, Instant},
+};
+use zeroize::Zeroize;
+
+use egui::{
+    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect,
+    TouchPhase, ViewportId, pos2, vec2,
+};
+use nodalia_theme::Palette;
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
+    delegate_registry,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::{EventLoop, LoopHandle, channel},
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, QueueHandle,
+            globals::{GlobalList, registry_queue_init},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as Held, RawModifiers},
+        pointer::{
+            BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerEvent, PointerEventKind, PointerHandler,
+        },
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+    },
+};
+
+use crate::{
+    gl::Gl,
+    theme,
+    watch::{self, Watch},
+};
+
+/// Which of a part's surfaces is meant. A part that is on every screen has one for each.
+pub type Screen = u32;
+
+/// One part of the shell.
+pub trait App: Sized + 'static {
+    /// Whether it stays on long enough to have to change with the desktop's light or dark.
+    const LASTS: bool = false;
+
+    /// Says which surface is about to be drawn, measured or typed into, for a part that keeps
+    /// something for each screen.
+    fn turn_to(&mut self, _screen: Screen) {}
+
+    /// A surface has gone, and what was kept for it can go.
+    fn forget(&mut self, _screen: Screen) {}
+
+    /// Says which screen a new surface was put on, by the screen's name.
+    fn placed(&mut self, _screen: Screen, _name: &str) {}
+
+    /// Takes a key press, with what it writes, before egui sees it: for a password, which
+    /// egui would keep copies of. `true` keeps it from egui.
+    fn typed(&mut self, _key: Option<Key>, _text: &str) -> bool {
+        false
+    }
+
+    /// Draws one frame. `false` closes the program.
+    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool;
+
+    /// How long until it changes with nobody touching it, as a clock does.
+    fn next_change(&self) -> Option<Duration> {
+        None
+    }
+
+    /// How big it wants to be and where it takes the pointer, for a part that grows and
+    /// shrinks with what it holds.
+    fn shape(&self) -> Option<Shape> {
+        None
+    }
+
+    /// Lets the part listen to something of its own.
+    fn watch(&mut self, _: &LoopHandle<'static, Host<Self>>) {}
+}
+
+/// The size of a part and where it answers to the pointer, in logical pixels. Rectangles are
+/// left, top, width and height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub size: (u32, u32),
+    /// What can be seen of the part. The engine reads it from the input region, where it
+    /// goes first, to know where to blur and what a window covers.
+    pub body: [i32; 4],
+    /// Something that also answers for now, such as an open menu.
+    pub extra: Option<[i32; 4]>,
+}
+
+/// Where the part sits on the screen.
+pub struct Surface {
+    pub namespace: &'static str,
+    pub layer: Layer,
+    pub anchor: Anchor,
+    /// In logical pixels; 0 fills the width between the anchors.
+    pub width: u32,
+    /// In logical pixels; 0 fills the height between the anchors.
+    pub height: u32,
+    /// The room left under it.
+    pub margin_bottom: i32,
+    pub exclusive_zone: i32,
+    pub keyboard: KeyboardInteractivity,
+}
+
+/// One surface of a part, with all it takes to draw it.
+struct View {
+    screen: Screen,
+    /// The screen it was asked for, or nothing to let the compositor choose.
+    output: Option<wl_output::WlOutput>,
+    // Declared before the surface, so that it goes first.
+    gl: Option<Gl>,
+    layer: LayerSurface,
+    /// What the compositor was last told of the part's shape.
+    shape: Option<Shape>,
+    ui: egui::Context,
+    events: Vec<Event>,
+    size: [u32; 2],
+    scale: u32,
+    /// Something has changed since the last frame.
+    dirty: bool,
+    /// The compositor has a frame of ours it has not shown yet.
+    waiting: bool,
+    /// When the interface asked to be drawn again, for its animations.
+    repaint_at: Option<Instant>,
+}
+
+pub struct Host<A: App> {
+    pub app: A,
+    registry: RegistryState,
+    outputs: OutputState,
+    seats: SeatState,
+    seat: Option<wl_seat::WlSeat>,
+    pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    loop_handle: LoopHandle<'static, Host<A>>,
+
+    // Declared before the connection, so that they go first.
+    views: Vec<View>,
+    connection: Connection,
+    compositor: CompositorState,
+    shell: LayerShell,
+
+    surface: Surface,
+    /// Whether every screen gets a surface of its own.
+    everywhere: bool,
+    palette: Palette,
+    font: Option<Vec<u8>>,
+    modifiers: Modifiers,
+    started: Instant,
+    /// The surface the keyboard is writing to.
+    focus: Option<Screen>,
+    next_screen: Screen,
+    done: bool,
+}
+
+/// The keys the interface acts on by name. The rest arrives as text.
+fn key(keysym: Keysym) -> Option<Key> {
+    Some(match keysym {
+        Keysym::Return | Keysym::KP_Enter => Key::Enter,
+        Keysym::Escape => Key::Escape,
+        Keysym::BackSpace => Key::Backspace,
+        Keysym::Delete => Key::Delete,
+        Keysym::Tab => Key::Tab,
+        Keysym::Left => Key::ArrowLeft,
+        Keysym::Right => Key::ArrowRight,
+        Keysym::Up => Key::ArrowUp,
+        Keysym::Down => Key::ArrowDown,
+        Keysym::Home => Key::Home,
+        Keysym::End => Key::End,
+        _ => return None,
+    })
+}
+
+/// What a key press writes, if it writes anything.
+pub fn text(utf8: Option<String>, modifiers: Modifiers) -> Option<String> {
+    utf8.filter(|text| {
+        !modifiers.ctrl && !modifiers.alt && !text.is_empty() && !text.chars().any(char::is_control)
+    })
+}
+
+impl View {
+    fn pixels(&self) -> [u32; 2] {
+        [self.size[0] * self.scale, self.size[1] * self.scale]
+    }
+
+    /// Whether there is a frame to draw and the compositor will take it.
+    fn ready(&self) -> bool {
+        self.dirty && !self.waiting && !self.size.contains(&0)
+    }
+
+    /// Tells the compositor when the part's size or the place it answers to has changed. It
+    /// goes with the next frame.
+    fn reshape(&mut self, shape: Option<Shape>, compositor: &CompositorState) {
+        let Some(shape) = shape else {
+            return;
+        };
+        if self.shape == Some(shape) {
+            return;
+        }
+        if self.shape.is_none_or(|told| told.size != shape.size) {
+            self.layer.set_size(shape.size.0, shape.size.1);
+        }
+        match Region::new(compositor) {
+            Ok(region) => {
+                for [left, top, width, height] in
+                    [Some(shape.body), shape.extra].into_iter().flatten()
+                {
+                    region.add(left, top, width, height);
+                }
+                self.layer
+                    .wl_surface()
+                    .set_input_region(Some(region.wl_region()));
+            }
+            Err(error) => tracing::warn!(%error, "could not limit where the part answers"),
+        }
+        self.shape = Some(shape);
+    }
+}
+
+impl<A: App> Host<A> {
+    /// Asks for a new frame.
+    pub fn redraw(&mut self) {
+        for view in &mut self.views {
+            view.dirty = true;
+        }
+    }
+
+    /// Puts another surface of the part up, on `output` or wherever the compositor likes.
+    fn add_view(&mut self, queue: &QueueHandle<Self>, output: Option<&wl_output::WlOutput>) {
+        let screen = self.next_screen;
+        self.next_screen += 1;
+        let wayland_surface = self.compositor.create_surface(queue);
+        let layer = self.shell.create_layer_surface(
+            queue,
+            wayland_surface,
+            self.surface.layer,
+            Some(self.surface.namespace),
+            output,
+        );
+        layer.set_anchor(self.surface.anchor);
+        self.app.turn_to(screen);
+        if let Some(name) = output.and_then(|output| self.outputs.info(output)?.name) {
+            self.app.placed(screen, &name);
+        }
+        let [width, height] = self
+            .app
+            .shape()
+            .map_or([self.surface.width, self.surface.height], |shape| {
+                [shape.size.0, shape.size.1]
+            });
+        layer.set_size(width, height);
+        layer.set_margin(0, 0, self.surface.margin_bottom, 0);
+        layer.set_exclusive_zone(self.surface.exclusive_zone);
+        layer.set_keyboard_interactivity(self.surface.keyboard);
+        layer.commit();
+
+        let ui = egui::Context::default();
+        self.palette = theme::install(&ui, theme::mode(), self.font.clone());
+        self.views.push(View {
+            screen,
+            output: output.cloned(),
+            gl: None,
+            layer,
+            shape: None,
+            ui,
+            events: Vec::new(),
+            size: [0, 0],
+            scale: 1,
+            dirty: true,
+            waiting: false,
+            repaint_at: None,
+        });
+    }
+
+    fn remove_view(&mut self, index: usize) {
+        let view = self.views.remove(index);
+        self.app.forget(view.screen);
+    }
+
+    fn view_of(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.views
+            .iter()
+            .position(|view| view.layer.wl_surface() == surface)
+    }
+
+    fn pressed(&mut self, event: KeyEvent) {
+        let focus = self.focus;
+        let index = self
+            .views
+            .iter()
+            .position(|view| Some(view.screen) == focus)
+            .unwrap_or(0);
+        let Some(view) = self.views.get_mut(index) else {
+            return;
+        };
+        let pressed = key(event.keysym);
+        let mut written = text(event.utf8, self.modifiers);
+        self.app.turn_to(view.screen);
+        if self
+            .app
+            .typed(pressed, written.as_deref().unwrap_or_default())
+        {
+            // Not left lying about once whoever wanted it has it.
+            written.zeroize();
+            view.dirty = true;
+            return;
+        }
+        if let Some(key) = pressed {
+            view.events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: self.modifiers,
+            });
+        }
+        if let Some(text) = written {
+            view.events.push(Event::Text(text));
+        }
+        view.dirty = true;
+    }
+
+    fn draw(&mut self, queue: &QueueHandle<Self>) {
+        for index in 0..self.views.len() {
+            self.draw_view(index, queue);
+        }
+    }
+
+    fn draw_view(&mut self, index: usize, queue: &QueueHandle<Self>) {
+        let Some(view) = self.views.get_mut(index) else {
+            return;
+        };
+        if !view.ready() || view.gl.is_none() {
+            return;
+        }
+        let size = view.pixels();
+        view.dirty = false;
+
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                vec2(view.size[0] as f32, view.size[1] as f32),
+            )),
+            time: Some(self.started.elapsed().as_secs_f64()),
+            events: std::mem::take(&mut view.events),
+            ..RawInput::default()
+        };
+        input
+            .viewports
+            .entry(ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(view.scale as f32);
+
+        let mut open = true;
+        self.app.turn_to(view.screen);
+        let (app, palette, seat) = (&mut self.app, &self.palette, self.seat.as_ref());
+        let frame = view.ui.run_ui(input, |ui| {
+            open = app.ui(ui, palette, seat);
+        });
+        view.repaint_at = frame
+            .viewport_output
+            .get(&ViewportId::ROOT)
+            .and_then(|port| Instant::now().checked_add(port.repaint_delay));
+        self.done |= !open;
+        view.reshape(self.app.shape(), &self.compositor);
+
+        let surface = view.layer.wl_surface();
+        surface.frame(queue, FrameCallbackData(surface.clone()));
+        view.waiting = true;
+        let Some(gl) = view.gl.as_mut() else {
+            return;
+        };
+        if let Err(error) = gl.paint(&view.ui, size, frame) {
+            tracing::error!(%error, "could not draw");
+            self.done = true;
+        }
+    }
+}
+
+/// Takes on the desktop's light or dark whenever it changes.
+fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> {
+    let arguments = ["monitor", "org.gnome.desktop.interface", "color-scheme"];
+    let (watching, changes) = watch::lines("gsettings", &arguments)?;
+    let added = handle.insert_source(changes, |event, (), host: &mut Host<A>| {
+        if let channel::Event::Msg(()) = event {
+            let mode = theme::mode();
+            for view in &host.views {
+                host.palette = theme::install(&view.ui, mode, None);
+            }
+            host.redraw();
+        }
+    });
+    added
+        .map_err(|error| tracing::warn!(%error, "the theme is not followed"))
+        .ok()?;
+    Some(watching)
+}
+
+/// Puts the part on the screen and runs it until it closes. `make` asks for whatever else the
+/// part needs from the compositor.
+pub fn run<A: App>(
+    surface: Surface,
+    make: impl FnOnce(&GlobalList, &QueueHandle<Host<A>>) -> A,
+) -> Result<(), Box<dyn Error>> {
+    serve(surface, false, make)
+}
+
+/// The same for a part that is on every screen, as the bar is, and follows them as they come
+/// and go.
+pub fn run_everywhere<A: App>(
+    surface: Surface,
+    make: impl FnOnce(&GlobalList, &QueueHandle<Host<A>>) -> A,
+) -> Result<(), Box<dyn Error>> {
+    serve(surface, true, make)
+}
+
+fn serve<A: App>(
+    surface: Surface,
+    everywhere: bool,
+    make: impl FnOnce(&GlobalList, &QueueHandle<Host<A>>) -> A,
+) -> Result<(), Box<dyn Error>> {
+    let connection = Connection::connect_to_env()?;
+    let (globals, queue) = registry_queue_init::<Host<A>>(&connection)?;
+    let handle = queue.handle();
+
+    let compositor = CompositorState::bind(&globals, &handle)?;
+    let shell = LayerShell::bind(&globals, &handle)?;
+    let mut app = make(&globals, &handle);
+    let mut event_loop: EventLoop<'static, Host<A>> = EventLoop::try_new()?;
+    app.watch(&event_loop.handle());
+    let _theme = A::LASTS
+        .then(|| follow_theme(&event_loop.handle()))
+        .flatten();
+    let font = theme::font();
+    // Read here for a part that has no screen yet; each surface takes it again.
+    let palette = theme::install(&egui::Context::default(), theme::mode(), None);
+    let mut host = Host {
+        app,
+        registry: RegistryState::new(&globals),
+        outputs: OutputState::new(&globals, &handle),
+        seats: SeatState::new(&globals, &handle),
+        seat: None,
+        pointer: None,
+        keyboard: None,
+        loop_handle: event_loop.handle(),
+        views: Vec::new(),
+        connection: connection.clone(),
+        compositor,
+        shell,
+        surface,
+        everywhere,
+        palette,
+        font,
+        modifiers: Modifiers::NONE,
+        started: Instant::now(),
+        focus: None,
+        next_screen: 0,
+        done: false,
+    };
+    // On every screen, the surfaces come up as the screens are announced.
+    if !everywhere {
+        host.add_view(&handle, None);
+    }
+    WaylandSource::new(connection, queue).insert(event_loop.handle())?;
+
+    while !host.done {
+        let change = host
+            .app
+            .next_change()
+            .and_then(|wait| Instant::now().checked_add(wait));
+        let deadline = host
+            .views
+            .iter()
+            .filter_map(|view| view.repaint_at)
+            .chain(change)
+            .min();
+        let wait = if host.views.iter().any(View::ready) {
+            Some(Duration::ZERO)
+        } else {
+            deadline.map(|at| at.saturating_duration_since(Instant::now()))
+        };
+        event_loop.dispatch(wait, &mut host)?;
+        let now = Instant::now();
+        if change.is_some_and(|at| at <= now) {
+            host.redraw();
+        }
+        for view in &mut host.views {
+            if view.repaint_at.is_some_and(|at| at <= now) {
+                view.repaint_at = None;
+                view.dirty = true;
+            }
+        }
+        host.draw(&handle);
+    }
+    Ok(())
+}
+
+impl<A: App> CompositorHandler for Host<A> {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
+        let Some(view) = self.view_of(surface).map(|index| &mut self.views[index]) else {
+            return;
+        };
+        view.scale = u32::try_from(factor).unwrap_or(1).max(1);
+        surface.set_buffer_scale(factor.max(1));
+        if let Some(gl) = &view.gl {
+            gl.resize(view.pixels());
+        }
+        view.dirty = true;
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if let Some(index) = self.view_of(surface) {
+            self.views[index].waiting = false;
+        }
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl<A: App> LayerShellHandler for Host<A> {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if let Some(index) = self.view_of(layer.wl_surface()) {
+            self.remove_view(index);
+        }
+        self.done |= !self.everywhere;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let Some(index) = self.view_of(layer.wl_surface()) else {
+            return;
+        };
+        let view = &mut self.views[index];
+        view.size = [configure.new_size.0, configure.new_size.1];
+        view.dirty = true;
+        if let Some(gl) = &view.gl {
+            gl.resize(view.pixels());
+            return;
+        }
+        match Gl::new(&self.connection, layer.wl_surface(), view.pixels()) {
+            Ok(gl) => view.gl = Some(gl),
+            Err(error) => {
+                tracing::error!(%error, "could not start drawing");
+                self.done = true;
+            }
+        }
+    }
+}
+
+impl<A: App> SeatHandler for Host<A> {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seats.get_pointer(queue, &seat).ok();
+            self.seat = Some(seat.clone());
+        }
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            let repeat = self.seats.get_keyboard_with_repeat(
+                queue,
+                &seat,
+                None,
+                self.loop_handle.clone(),
+                Box::new(|host: &mut Self, _, event| host.pressed(event)),
+            );
+            self.keyboard = repeat.ok();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
+        }
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl<A: App> KeyboardHandler for Host<A> {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+        if let Some(index) = self.view_of(surface) {
+            let view = &mut self.views[index];
+            self.focus = Some(view.screen);
+            view.events.push(Event::WindowFocused(true));
+            view.dirty = true;
+        }
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if let Some(index) = self.view_of(surface) {
+            self.views[index].events.push(Event::WindowFocused(false));
+            self.views[index].dirty = true;
+        }
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.pressed(event);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.pressed(event);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        held: Held,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.modifiers = Modifiers {
+            alt: held.alt,
+            ctrl: held.ctrl,
+            shift: held.shift,
+            mac_cmd: false,
+            command: held.ctrl,
+        };
+        for view in &mut self.views {
+            view.events.push(Event::ModifiersChanged(self.modifiers));
+        }
+    }
+}
+
+impl<A: App> PointerHandler for Host<A> {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            let Some(index) = self.view_of(&event.surface) else {
+                continue;
+            };
+            let view = &mut self.views[index];
+            let at = pos2(event.position.0 as f32, event.position.1 as f32);
+            let pressed_button = |code| match code {
+                BTN_LEFT => Some(PointerButton::Primary),
+                BTN_RIGHT => Some(PointerButton::Secondary),
+                BTN_MIDDLE => Some(PointerButton::Middle),
+                _ => None,
+            };
+            let button = |button, pressed| Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            match event.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    view.events.push(Event::PointerMoved(at));
+                }
+                PointerEventKind::Leave { .. } => view.events.push(Event::PointerGone),
+                PointerEventKind::Press { button: code, .. } => {
+                    let Some(pressed) = pressed_button(code) else {
+                        continue;
+                    };
+                    view.events.push(button(pressed, true));
+                }
+                PointerEventKind::Release { button: code, .. } => {
+                    let Some(released) = pressed_button(code) else {
+                        continue;
+                    };
+                    view.events.push(button(released, false));
+                }
+                PointerEventKind::Axis {
+                    horizontal,
+                    vertical,
+                    ..
+                } => view.events.push(Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(-horizontal.absolute as f32, -vertical.absolute as f32),
+                    modifiers: self.modifiers,
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                }),
+            }
+            view.dirty = true;
+        }
+    }
+}
+
+impl<A: App> OutputHandler for Host<A> {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+
+    fn new_output(
+        &mut self,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        if self.everywhere
+            && !self
+                .views
+                .iter()
+                .any(|view| view.output.as_ref() == Some(&output))
+        {
+            self.add_view(queue, Some(&output));
+        }
+    }
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        while let Some(index) = self
+            .views
+            .iter()
+            .position(|view| view.output.as_ref() == Some(&output))
+        {
+            self.remove_view(index);
+        }
+    }
+}
+
+impl<A: App> ProvidesRegistryState for Host<A> {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_registry!(@<A: App> Host<A>);
+smithay_client_toolkit::delegate_dispatch2!(@<A: App> Host<A>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_and_control_characters_write_nothing() {
+        let plain = Modifiers::NONE;
+        assert_eq!(text(Some("ñ".into()), plain), Some("ñ".into()));
+        assert_eq!(text(Some("\r".into()), plain), None);
+        assert_eq!(
+            text(
+                Some("a".into()),
+                Modifiers {
+                    ctrl: true,
+                    ..plain
+                }
+            ),
+            None
+        );
+        assert_eq!(text(None, plain), None);
+    }
+}
