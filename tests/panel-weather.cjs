@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
-const body = require('node:fs').readFileSync('panel.js', 'utf8')
-    .replace(/^import .*$/gm, '').replaceAll('export ', '');
+const {register} = require('node:module');
+const {pathToFileURL} = require('node:url');
+register('./shell-loader.mjs', pathToFileURL(__filename));
 
 class Actor {
     constructor(props) { Object.assign(this, props); }
@@ -52,75 +53,82 @@ const Gio = {
 const Shell = {AppSystem: {get_default: () => ({
     lookup_app: id => ({activate: () => clicks.push(id)}),
 })}};
-const {clockWeather, forecasts, feed} = new Function(
-    'St', 'Clutter', 'GLib', 'Gio', 'Shell', '_', body + ';return {clockWeather, forecasts, feed};'
-)(St, Clutter, GLib, Gio, Shell, text => text);
-const row = {time: '12:00', temperature: '-3°', description: 'Snow', icon: 'weather-snow-symbolic'};
-const valid = {name: 'City', note: 'Saved forecast', hours: [row], status: 'ok', credit: 'MET Norway'};
-for (const hours of [[], Array(6).fill(row), [null], [{...row, icon: '/tmp/icon'}],
-    [{...row, temperature: 7}], [{...row, time: 'tonight'}]])
-    assert.equal(forecasts({...valid, hours}), null);
-const make = () => clockWeather(session, () => clicks.push('close'), () => 'legacy');
-session.isGreeter = true;
-assert.equal(make().visible, false);
-session.isGreeter = false;
-legacy = true;
-assert.equal(make(), 'legacy');
-legacy = false;
-installed = false;
-assert.equal(make(), 'legacy');
-installed = true;
-const a = make(), b = make();
-hasFile = false;
-a.map(true);
-assert.match(a.accessible_name, /Select Weather/);
-a.map(false);
-hasFile = true;
-assert.equal(children.length, 0);
-a.map(true);
-b.map(true);
-assert.equal(children.length, 1);
-assert.deepEqual(children[0].args, ['/usr/lib/nodalix/weather-panel', '--clock']);
-a.map(false);
-assert(!children[0].killed);
-session.isLocked = true;
-updated.forEach(cb => cb());
-assert(children[0].killed);
-assert(!b.visible);
-b.events.clicked();
-assert.deepEqual(clicks, []);
-session.isLocked = false;
-updated.forEach(cb => cb());
-children[0].deliver(JSON.stringify(valid));
-assert(!b.accessible_name.includes('City'));
-children[1].deliver(JSON.stringify(valid));
-assert.match(b.accessible_name, /City.*Saved forecast.*12:00 Snow -3°/);
-a.map(true);
-assert.equal(children.length, 2);
-assert.equal(a.accessible_name, b.accessible_name);
-a.events.clicked();
-assert.deepEqual(clicks, ['close', 'os.nodalix.Weather.desktop']);
-enabled = false;
-changes.forEach(cb => cb());
-assert(!a.visible && !b.visible);
-assert.equal(feed.watchers.size, 0);
-assert(!a.accessible_name.includes('City'));
-enabled = true;
-changes.forEach(cb => cb());
-children.at(-1).deliver('bad json');
-assert.match(a.accessible_name, /Unavailable/);
-b.events.destroy();
-for (let i = 0; i < 100; i++) {
-    a.map(false);
+async function main() {
+    globalThis.shellMocks = new Map(Object.entries({St, Clutter, GLib, Gio, Shell}));
+    globalThis._ = text => text;
+    const {clockWeather, forecasts, feed} = await import('../gnome/nodalix-shell/panel.js');
+    const row = {time: '12:00', temperature: '-3°', description: 'Snow', icon: 'weather-snow-symbolic'};
+    const valid = {name: 'City', note: 'Saved forecast', hours: [row], status: 'ok', credit: 'MET Norway'};
+    for (const hours of [[], Array(6).fill(row), [null], [{...row, icon: '/invalid/absolute-icon'}],
+        [{...row, temperature: 7}], [{...row, time: 'tonight'}]])
+        assert.equal(forecasts({...valid, hours}), null);
+    const make = () => clockWeather(session, () => clicks.push('close'), () => 'legacy');
+    session.isGreeter = true;
+    assert.equal(make().visible, false);
+    session.isGreeter = false;
+    legacy = true;
+    assert.equal(make(), 'legacy');
+    legacy = false;
+    installed = false;
+    assert.equal(make(), 'legacy');
+    installed = true;
+    const a = make(), b = make();
+    hasFile = false;
     a.map(true);
-    assert.equal(timers.size, 1);
-    assert.equal(feed.watchers.size, 1);
+    assert.match(a.accessible_name, /Select Weather/);
+    a.map(false);
+    hasFile = true;
+    assert.equal(children.length, 0);
+    a.map(true);
+    b.map(true);
+    assert.equal(children.length, 1);
+    assert.deepEqual(children[0].args, ['/usr/lib/nodalix/weather-panel', '--clock']);
+    a.map(false);
+    assert(!children[0].killed);
+    session.isLocked = true;
+    updated.forEach(cb => cb());
+    assert(children[0].killed);
+    assert(!b.visible);
+    b.events.clicked();
+    assert.deepEqual(clicks, []);
+    session.isLocked = false;
+    updated.forEach(cb => cb());
+    children[0].deliver(JSON.stringify(valid));
+    assert(!b.accessible_name.includes('City'));
+    children[1].deliver(JSON.stringify(valid));
+    assert.match(b.accessible_name, /City.*Saved forecast.*12:00 Snow -3°/);
+    a.map(true);
+    assert.equal(children.length, 2);
+    assert.equal(a.accessible_name, b.accessible_name);
+    a.events.clicked();
+    assert.deepEqual(clicks, ['close', 'os.nodalix.Weather.desktop']);
+    enabled = false;
+    changes.forEach(cb => cb());
+    assert(!a.visible && !b.visible);
+    assert.equal(feed.watchers.size, 0);
+    assert(!a.accessible_name.includes('City'));
+    enabled = true;
+    changes.forEach(cb => cb());
+    children.at(-1).deliver('bad json');
+    assert.match(a.accessible_name, /Unavailable/);
+    b.events.destroy();
+    for (let i = 0; i < 100; i++) {
+        a.map(false);
+        a.map(true);
+        assert.equal(timers.size, 1);
+        assert.equal(feed.watchers.size, 1);
+    }
+    const [timeout] = timers;
+    timers.delete(timeout);
+    timeout();
+    assert(children.at(-1).killed);
+    assert.match(a.accessible_name, /Unavailable/);
+    a.events.destroy();
+    assert.equal(feed.watchers.size, 0);
+    assert.equal(timers.size, 0);
 }
-const [timeout] = timers;
-timers.delete(timeout);
-timeout();
-assert(children.at(-1).killed);
-assert.match(a.accessible_name, /Unavailable/);
-a.events.destroy();
-assert.equal(feed.watchers.size, 0);
-assert.equal(timers.size, 0);
+
+main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});
