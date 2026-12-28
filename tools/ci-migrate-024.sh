@@ -4,6 +4,8 @@ set -euo pipefail
 [[ ${NODALIX_CI_CONTAINER:-} == 1 ]] || { echo 'Disposable CI container required'; exit 1; }
 mkdir -p dist/migration-evidence dist/baseline-024
 pacman -Syu --noconfirm
+# The Arch container has public keys but may lack pacman's local signing key.
+pacman-key --init
 pacman -S --needed --noconfirm python libarchive curl diffutils glibc-locales git glib2-devel
 python - <<'PY'
 import hashlib,json,subprocess
@@ -69,12 +71,7 @@ grep -qx "VERSION_ID=\"$version\"" /etc/nodalix-release
 [[ $(cat /run/nodalix-updater/reboot-required) == "$version" ]]
 [[ $(readlink /etc/systemd/system/display-manager.service) == /usr/lib/systemd/system/gdm.service ]]
 pacman -Q nodalix-gnome nodalix-settings nodalix-ajustes nodalix-archivador nodalix-brujula nodalix-integrations nodalix-video-wallpapers nodalix-ofono
-! pacman -Qq | grep -E '^(hypr|quickshell|greetd|nodalix-shell$|nodalix-greeter-theme$|nodalix-hymission$|nodalix-wallpaper-engine$|xdg-desktop-portal-hyprland$)'
-! [[ -e /usr/share/wayland-sessions/hyprland.desktop ]]
-! [[ -e /etc/xdg/quickshell ]]
-! [[ -e /etc/greetd ]]
-! [[ -e /etc/xdg/nodalix/hyprland.lua ]]
-! [[ -e /etc/skel/.config/hypr ]]
+python /src/tools/ci-verify-install.py migrated
 [[ $(readlink /usr/local/bin/nodalix-session) == /usr/lib/nodalix/nodalix-gnome-session ]]
 cmp /var/lib/nodalix-updater/migrations/gnome-0.3.0/files/usr/share/wayland-sessions/nodalix.desktop <(git show 0.2.4:iso/overlay/usr/share/wayland-sessions/nodalix.desktop)
 pacman -Qo /usr/lib/systemd/user/nodalix-icloud-drive.service | grep nodalix-integrations
@@ -82,7 +79,6 @@ cmp dist/migration-evidence/greetd.before /var/lib/nodalix-updater/migrations/gn
 sha256sum /var/lib/nodalix-updater/migrations/gnome-0.3.0/files/home/migration-test/.config/hypr/hyprland.conf > dist/migration-evidence/hyprland.backup
 [[ $(cut -d' ' -f1 dist/migration-evidence/hyprland.backup) == $(head -1 dist/migration-evidence/personal.before | cut -d' ' -f1) ]]
 tail -1 dist/migration-evidence/personal.before | sha256sum -c
-! [[ -e /home/migration-test/.config/hypr ]]
 nodalix-updater status --json > dist/migration-evidence/status.json
 python - <<'PY'
 import json
@@ -94,7 +90,7 @@ assert Path('/etc/systemd/system/sockets.target.wants/cups.socket').exists()
 assert len(list(Path('/usr/share/backgrounds/nodalix/Animados').glob('*.mp4')))==16
 profile=json.loads(Path('/usr/share/nodalix/gnome-extensions.json').read_text())
 for uuid in profile:assert Path('/usr/share/gnome-shell/extensions',uuid,'extension.js').is_file(),uuid
-print('0.2.4 → 0.3.0 verified; user files preserved; GDM and mandatory restart ready')
+print('Migration from 0.2.4 verified; user files preserved; GDM and mandatory restart ready')
 PY
 if nodalix-updater update --assets /src/dist/packages --json > dist/migration-evidence/reboot-block.json; then
   echo 'Expected pending mandatory restart to block updates'; exit 1

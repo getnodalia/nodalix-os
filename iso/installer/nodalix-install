@@ -93,14 +93,14 @@ config = {
 }
 
 
-# Settings supplies three non-secret defaults. Never accept a path, extra
+# Settings supplies non-secret defaults. Never accept a path, extra
 # Archinstall switches or a free-form profile from the unprivileged session.
 def regional(args):
     if not args:
         return {}
-    if len(args) != 4 or args[0] != "--regional":
+    if len(args) not in (4, 6) or args[0] != "--regional":
         raise SystemExit("Opciones de instalación no válidas.")
-    lang, keyboard, zone = args[1:]
+    lang, keyboard, zone = args[1:4]
     if (lang not in {"es_ES", "es_MX", "en_US", "en_GB", "fr_FR", "de_DE", "pt_BR"}
             or keyboard not in {"es", "la-latin1", "us", "uk", "fr", "de", "br-abnt2"}
             or zone not in {"Europe/Madrid", "Atlantic/Canary", "America/Mexico_City",
@@ -108,10 +108,17 @@ def regional(args):
                             "America/New_York", "Europe/Paris", "Europe/Berlin",
                             "America/Sao_Paulo", "UTC"}):
         raise SystemExit("Configuración regional no válida.")
-    return {
+    settings = {
         "locale_config": {"kb_layout": keyboard, "sys_lang": lang, "sys_enc": "UTF-8"},
         "timezone": zone,
     }
+    if len(args) == 6:
+        flag, name = args[4:]
+        if (flag != "--hostname" or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", name)
+                or name.endswith("-")):
+            raise SystemExit("Nombre de equipo no válido.")
+        settings["hostname"] = name
+    return settings
 
 
 config.update(regional(sys.argv[1:]))

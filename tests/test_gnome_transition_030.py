@@ -178,7 +178,10 @@ class UserMigrationTests(unittest.TestCase):
 import os,sys
 from pathlib import Path
 with Path(os.environ['COMMAND_LOG']).open('a') as f:f.write(' '.join(sys.argv[1:])+'\\n')
-if 'is-enabled' in sys.argv:print('enabled')
+if 'is-enabled' in sys.argv:
+    if 'nodalix-wallpaper.service' in sys.argv:sys.exit(1)
+    print('enabled')
+if 'daemon-reload' in sys.argv and os.environ.get('SIMULATE_FAILED_RELOAD'):sys.exit(1)
 if 'mask' in sys.argv:
     assert '--force' in sys.argv
     p=Path(os.environ['HOME'])/'.config/systemd/user/nodalix-shell.service'
@@ -188,11 +191,33 @@ if 'mask' in sys.argv:
             log=root/'commands.log'
             env={**os.environ,'PATH':str(commands)+':'+os.environ['PATH'],'HOME':str(home),'XDG_CONFIG_HOME':str(home/'.config'),'XDG_STATE_HOME':str(root/'state'),'XDG_CURRENT_DESKTOP':'GNOME','GSETTINGS_BACKEND':'memory','COMMAND_LOG':str(log),'NODALIX_PREFERENCES_DIR':str(ROOT/'gnome/migration')}
             helper=ROOT/'gnome/migration/user-030.sh'
+            failed = subprocess.run(['sh', str(helper)], capture_output=True,
+                                    env={**env, 'SIMULATE_FAILED_RELOAD': '1'})
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('--user daemon-reload', log.read_text())
+            self.assertFalse(list((root/'state/nodalix/migrations').glob('*.done')))
+            log.write_text('')
             subprocess.run(['sh',str(helper)],env=env,check=True,capture_output=True)
             self.assertEqual(unit.readlink(),Path('/dev/null'))
             saved=list((root/'state/nodalix/migrations').glob('gnome-first-*/user/nodalix-shell.service'))
             self.assertEqual(saved[0].read_text(),'[Service]\nExecStart=personal-shell\n')
             before=log.read_text()
+            calls = before.splitlines()
+            self.assertEqual(calls.count('--user daemon-reload'), 1)
+            for call in calls:
+                if set(call.split()).intersection({'disable', 'mask'}):
+                    self.assertIn('--no-reload', call.split())
+                    self.assertLess(calls.index(call), calls.index('--user daemon-reload'))
+            stopped = next(call.split() for call in calls if 'stop' in call.split())
+            for name in ('nodalix-shell.service', 'nodalix-wallpaper.service',
+                         'nodalix-localsend.service', 'nodalix-app-accent.path'):
+                self.assertIn(name, stopped)
+            record = saved[0].parents[1] / 'unit-states'
+            self.assertEqual(record.read_text().splitlines(), [
+                'nodalix-shell.service enabled',
+                'nodalix-wallpaper.service unknown',
+                'nodalix-app-accent.path enabled',
+            ])
             subprocess.run(['sh',str(helper)],env=env,check=True,capture_output=True)
             self.assertEqual(log.read_text(),before)
 
