@@ -144,6 +144,7 @@ pub fn leaving(done: f64) -> Look {
 /// A workspace on its way in.
 #[derive(Clone, Copy)]
 struct Slide {
+    previous: u64,
     since: Instant,
     /// 1 when it comes from the right, -1 from the left.
     from: f64,
@@ -198,11 +199,24 @@ impl Animations {
         Some(now)
     }
 
-    pub fn slide(&mut self, forward: bool) {
+    pub fn slide(&mut self, forward: bool, previous: u64) {
         self.slide = self.begin(motion::PANEL).map(|since| Slide {
+            previous,
             since,
             from: if forward { 1.0 } else { -1.0 },
         });
+    }
+
+    /// The outgoing workspace moves in the same direction as the arriving one.
+    pub fn departing(&self) -> Option<(u64, Look)> {
+        let slide = self.slide?;
+        let done = progress(slide.since, Instant::now(), motion::PANEL)?;
+        let look = Look {
+            shift: -slide.from * SLIDE_FROM * done,
+            opacity: 1.0 - done as f32,
+            scale: 1.0,
+        };
+        Some((slide.previous, look))
     }
 
     /// Whether another frame is due.
@@ -325,7 +339,8 @@ mod tests {
     fn nothing_moves_when_animations_are_off() {
         let mut still = Animations::enabled(false);
         assert_eq!(still.begin(motion::ENTER), None);
-        still.slide(true);
+        still.slide(true, 0);
+        assert!(still.departing().is_none());
         assert!(!still.moving());
         assert_eq!(still.window(None), Look::STILL);
     }

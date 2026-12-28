@@ -80,6 +80,24 @@ fn row(ui: &mut Ui, palette: &Palette, area: Rect, marked: bool, words: &str, hi
     response.clicked()
 }
 
+struct Folder {
+    name: &'static str,
+    entries: Vec<usize>,
+}
+
+fn organize(list: &[Entry]) -> Vec<Folder> {
+    let mut groups = std::collections::BTreeMap::new();
+    for (index, entry) in list.iter().enumerate() {
+        groups.entry(entry.folder).or_insert_with(Vec::new).push(index);
+    }
+    let mut folders: Vec<_> = groups
+        .into_iter()
+        .map(|(name, entries)| Folder { name, entries })
+        .collect();
+    folders.sort_by_key(|folder| folder.name == "Otras");
+    folders
+}
+
 #[derive(Default)]
 pub struct Grid {
     pub query: String,
@@ -88,6 +106,10 @@ pub struct Grid {
     /// Searching the web is offered.
     pub web: bool,
     selected: usize,
+    grouped: bool,
+    folder: Option<usize>,
+    folders: Vec<Folder>,
+    preference: Option<std::path::PathBuf>,
     icons: HashMap<usize, Option<TextureHandle>>,
     scale: u32,
     opened: Option<f64>,
@@ -134,6 +156,138 @@ impl Grid {
         }
     }
 
+    pub fn remember_layout(&mut self) {
+        use std::{env, path::PathBuf};
+        let root = env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")));
+        let Some(root) = root else { return };
+        let path = root.join("nodalix/launcher-view");
+        self.grouped = std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == "folders");
+        self.preference = Some(path);
+    }
+
+    fn switch(&mut self, grouped: bool, folder: Option<usize>) {
+        if self.grouped != grouped
+            && let Some(path) = &self.preference
+            && let Some(dir) = path.parent()
+        {
+            let value = if grouped { "folders" } else { "grid" };
+            let saved = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(path, value));
+            if let Err(error) = saved {
+                tracing::warn!(%error, "could not remember launcher layout");
+            }
+        }
+        self.selected = if grouped && folder.is_none() {
+            self.folder.unwrap_or_default()
+        } else {
+            0
+        };
+        self.folder = folder;
+        self.grouped = grouped;
+        self.opened = None;
+    }
+
+    fn selector(&mut self, ui: &Ui, palette: &Palette, bar: Rect) {
+        let shortcut = ui.input_mut(|input| {
+            if input.consume_key(Modifiers::CTRL, Key::Num1) {
+                Some(false)
+            } else if input.consume_key(Modifiers::CTRL, Key::Num2) {
+                Some(true)
+            } else {
+                None
+            }
+        });
+        if let Some(grouped) = shortcut {
+            self.switch(grouped, None);
+        }
+        let painter = ui.painter();
+        if let Some(index) = self.folder {
+            let button = ui.interact(bar, ui.scope_id().with("back"), Sense::click());
+            let name = self.folders[index].name;
+            let label = format!("‹   Carpetas    /    {name}");
+            let back = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace));
+            if button.hovered() {
+                painter.rect_filled(bar, 16.0, color(palette.control_bg_hover));
+            }
+            painter.text(
+                bar.center(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(14.0),
+                color(palette.text_primary),
+            );
+            if button.clicked() || back {
+                self.switch(true, None);
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        let track = bar.shrink(2.0);
+        let half = vec2(track.width() * 0.5, track.height());
+        painter.rect_filled(bar, 16.0, color(palette.control_bg));
+        let id = ui.scope_id().with("folders");
+        let slide = nodalix_shell::theme::emphasis(ui.ctx(), id, self.grouped);
+        let start = track.min + vec2(half.x * slide, 0.0);
+        let thumb = Rect::from_min_size(start, half);
+        painter.rect_filled(thumb, 14.0, color(palette.surface_raised));
+        for (grouped, label) in [(false, "Cuadrícula"), (true, "Carpetas")] {
+            let offset = if grouped { half.x } else { 0.0 };
+            let rect = Rect::from_min_size(track.min + vec2(offset, 0.0), half);
+            let button = ui.interact(rect, id.with(grouped), Sense::click());
+            let ink = if self.grouped == grouped || button.hovered() {
+                palette.text_primary
+            } else {
+                palette.text_secondary
+            };
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(13.0),
+                color(ink),
+            );
+            if button.clicked() {
+                self.switch(grouped, None);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    fn preview(
+        &mut self,
+        ui: &Ui,
+        area: Rect,
+        index: usize,
+        list: &[Entry],
+        draw: &mut Draw<'_>,
+        ink: Color32,
+    ) {
+        let side = area.width() * 0.395;
+        for place in 0..self.folders[index].entries.len().min(4) {
+            let position = self.folders[index].entries[place];
+            let column = place % 2;
+            let row = place / 2;
+            let stride = area.width() * 0.44;
+            let offset = vec2(column as f32 - 0.5, row as f32 - 0.5) * stride;
+            let tile = Rect::from_center_size(area.center() + offset, vec2(side, side));
+            let entry = &list[position];
+            if let Some(texture) = self.icon(ui, position, entry, draw) {
+                egui::Image::new(texture).paint_at(ui, tile);
+            } else {
+                let initial = entry.name.chars().next().unwrap_or('?');
+                ui.painter().text(
+                    tile.center(),
+                    Align2::CENTER_CENTER,
+                    initial,
+                    FontId::proportional(side * 0.65),
+                    ink,
+                );
+            }
+        }
+    }
+
     pub fn icon(
         &mut self,
         ui: &Ui,
@@ -169,11 +323,14 @@ impl Grid {
             self.scale = scale;
         }
         let whole = ui.max_rect();
-        ui.painter().rect_filled(
+        ui.painter().add(nodalix_shell::theme::material(
+            ui.ctx(),
             whole,
-            0.0,
-            nodalix_shell::theme::glass(palette.surface_window, 0.57),
-        );
+            0,
+            palette.surface_window,
+            nodalix_shell::theme::Finish::Grid,
+            1.0,
+        ));
         let background = ui.interact(whole, ui.scope_id().with("background"), Sense::click());
 
         let room = (whole.width() - 64.0).clamp(CELL.x, CELL.x * 8.0);
@@ -198,7 +355,7 @@ impl Grid {
         });
 
         let search = Rect::from_center_size(
-            pos2(whole.center().x, whole.top() + 56.0),
+            pos2(whole.center().x, whole.top() + 35.0),
             vec2((whole.width() - 32.0).clamp(1.0, 440.0), 40.0),
         );
         ui.painter()
@@ -225,21 +382,47 @@ impl Grid {
             self.selected = 0;
         }
 
+        if self.folders.is_empty() && !list.is_empty() {
+            self.folders = organize(list);
+        }
+        let browsing = self.query.trim().is_empty();
+        let selector = Rect::from_center_size(
+            pos2(whole.center().x, search.bottom() + 27.0),
+            vec2(search.width().min(272.0), 32.0),
+        );
+        if browsing {
+            self.selector(ui, palette, selector);
+        }
+        let folders = self.grouped && self.folder.is_none() && browsing;
         let now = ui.input(|input| input.time);
         let elapsed = (now - *self.opened.get_or_insert(now)) as f32;
         let duration = ui.ctx().global_style().animation_time;
-        let found = apps::matching(list, &self.query);
+        let found = if !browsing {
+            apps::matching(list, &self.query)
+        } else if folders {
+            (0..self.folders.len()).collect()
+        } else if let Some(index) = self.folder {
+            self.folders[index].entries.clone()
+        } else {
+            (0..list.len()).collect()
+        };
+        self.selected = self.selected.min(found.len().saturating_sub(1));
         if step != 0 && !found.is_empty() {
             let last = found.len() as isize - 1;
             self.selected = (self.selected as isize + step).clamp(0, last) as usize;
         }
 
+        let columns = columns.min(found.len().max(1));
         let width = columns as f32 * CELL.x;
         let mut outcome = Outcome::Stay;
         // What was typed may be a sum, and may be looked for on the web.
         let typed = self.query.trim().to_owned();
         let result = answer(&typed, self.comma);
-        let mut top = search.bottom() + 12.0;
+        let mut top = if browsing {
+            selector.bottom() + 3.0
+        } else {
+            search.bottom() + 12.0
+        };
         let mut under = |height: f32| {
             let area = Rect::from_center_size(
                 pos2(whole.center().x, top + height / 2.0),
@@ -276,7 +459,9 @@ impl Grid {
             );
         }
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-            ScrollArea::vertical().show(ui, |ui| {
+            let scope = (self.grouped, self.folder, browsing);
+            let scroll = ScrollArea::vertical().id_salt(scope);
+            scroll.show(ui, |ui| {
                 let rows = found.len().div_ceil(columns);
                 let (grid, _) =
                     ui.allocate_exact_size(vec2(width, rows as f32 * CELL.y), Sense::hover());
@@ -292,8 +477,8 @@ impl Grid {
                     if !ui.is_rect_visible(cell) {
                         continue;
                     }
-                    let entry = &list[position];
-                    let response = ui.interact(cell, ui.scope_id().with(position), Sense::click());
+                    let id = ui.scope_id().with((scope, position));
+                    let response = ui.interact(cell, id, Sense::click());
                     let selected = place == self.selected && result.is_none();
                     let lit = nodalix_shell::theme::emphasis(
                         ui.ctx(),
@@ -314,7 +499,7 @@ impl Grid {
                         ui.ctx().request_repaint();
                     }
                     let rise = if duration > 0.0 { lit } else { 0.0 };
-                    let side = ICON * (1.0 + 0.06 * rise);
+                    let side = ICON * (1.0 + 0.06 * rise - offset * 0.008);
                     let picture = Rect::from_center_size(
                         pos2(
                             cell.center().x,
@@ -322,14 +507,19 @@ impl Grid {
                         ),
                         vec2(side, side),
                     );
-                    match self.icon(ui, position, entry, draw) {
-                        Some(texture) => {
+                    let label = if folders {
+                        let ink = color(palette.surface_raised).gamma_multiply(0.78);
+                        ui.painter().rect_filled(picture, 16.0, ink);
+                        self.preview(ui, picture, position, list, draw, color(palette.text_primary));
+                        let folder = &self.folders[position];
+                        format!("{} · {}", folder.name, folder.entries.len())
+                    } else {
+                        let entry = &list[position];
+                        if let Some(texture) = self.icon(ui, position, entry, draw) {
                             egui::Image::new(texture).paint_at(ui, picture);
-                        }
-                        None => {
-                            // No icon to show: its first letter on a tile.
-                            ui.painter()
-                                .rect_filled(picture, 16.0, color(palette.accent_subtle));
+                        } else {
+                            let ink = color(palette.accent_subtle);
+                            ui.painter().rect_filled(picture, 16.0, ink);
                             ui.painter().text(
                                 picture.center(),
                                 Align2::CENTER_CENTER,
@@ -338,9 +528,10 @@ impl Grid {
                                 color(palette.accent_text),
                             );
                         }
-                    }
+                        entry.name.clone()
+                    };
                     let mut name = LayoutJob::simple_singleline(
-                        entry.name.clone(),
+                        label,
                         FontId::proportional(13.0),
                         color(palette.text_primary),
                     );
@@ -360,6 +551,13 @@ impl Grid {
             });
         });
 
+        if let Outcome::Launch(index) = outcome
+            && folders
+        {
+            self.switch(true, Some(index));
+            ui.ctx().request_repaint();
+            return Outcome::Stay;
+        }
         if outcome != Outcome::Stay {
             return outcome;
         }
@@ -371,6 +569,11 @@ impl Grid {
                 return Outcome::Copy(result);
             }
             if let Some(&position) = found.get(self.selected) {
+                if folders {
+                    self.switch(true, Some(position));
+                    ui.ctx().request_repaint();
+                    return Outcome::Stay;
+                }
                 return Outcome::Launch(position);
             }
             if self.web && !typed.is_empty() {
@@ -379,6 +582,11 @@ impl Grid {
         }
         if escape {
             if self.query.is_empty() {
+                if self.folder.is_some() {
+                    self.switch(true, None);
+                    ui.ctx().request_repaint();
+                    return Outcome::Stay;
+                }
                 return Outcome::Close;
             }
             self.query.clear();
@@ -479,6 +687,35 @@ mod tests {
         assert!(screen.grid.icons.is_empty());
         assert_eq!(screen.grid.query, "a");
         assert_eq!(screen.grid.selected, selected);
+    }
+
+    #[test]
+    fn folders_keep_original_launch_indices_and_search_is_global() {
+        let mut screen = Screen::new();
+        screen.grid.switch(true, None);
+        assert_eq!(screen.press(Key::Enter), Outcome::Stay);
+        assert_eq!(screen.grid.folder, Some(0));
+        assert_eq!(screen.press(Key::ArrowRight), Outcome::Stay);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(1));
+        assert_eq!(screen.press(Key::Escape), Outcome::Stay);
+        assert_eq!(screen.grid.folder, None);
+        screen.frame(vec![Event::Text("ter".into())]);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(2));
+        screen.press(Key::Escape);
+        assert!(screen.grid.grouped);
+        assert_eq!(screen.press(Key::Escape), Outcome::Close);
+    }
+
+    #[test]
+    fn folders_keep_an_app_only_once_even_with_many_categories() {
+        let mut items = list();
+        items[0].folder = "Utilidades";
+        items[1].folder = "Organización";
+        let groups = organize(&items);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].entries, [1]);
+        assert_eq!(groups[1].entries, [0]);
+        assert_eq!(groups[2].entries, [2]);
     }
 
     #[test]

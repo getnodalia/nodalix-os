@@ -7,6 +7,7 @@ mod bus;
 mod cmd;
 mod gs;
 mod i18n;
+mod installer;
 mod kit;
 mod nm;
 mod pages;
@@ -60,6 +61,12 @@ fn size(text: &str) -> Option<[f32; 2]> {
 
 fn main() -> ExitCode {
     keep_panics();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--install")
+    {
+        return installer::run();
+    }
     // The Shell's search of Settings: a small process with no window.
     if std::env::args().nth(1).as_deref() == Some("--search-provider") {
         return search_provider::run();

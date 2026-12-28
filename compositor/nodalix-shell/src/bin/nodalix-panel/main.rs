@@ -33,6 +33,7 @@ type Host = host::Host<Panel>;
 
 struct Panel {
     spanish: bool,
+    strip: Option<[u8; 64]>,
     status: Status,
     /// When the clock's menu was last opened: what has come since is news.
     seen: i64,
@@ -47,6 +48,7 @@ struct Panel {
 impl Panel {
     fn bind(globals: &GlobalList, queue: &QueueHandle<Host>) -> Self {
         Self {
+            strip: None,
             spanish: clock::spanish(|name| std::env::var(name).ok()),
             status: Status::default(),
             seen: chrono::Utc::now().timestamp(),
@@ -81,6 +83,7 @@ impl App for Panel {
             .collect();
         let battery = battery::battery(Path::new(battery::SUPPLIES));
         let contents = bar::Contents {
+            strip: self.strip,
             workspaces: &self.workspaces.active(),
             windows: &windows,
             time: &time,
@@ -113,6 +116,9 @@ impl App for Panel {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        if std::env::var("NODALIX_PANEL_STRIP").as_deref() == Ok("1") {
+            follow_wallpaper(handle);
+        }
         let (sender, told) = channel::channel();
         let added = handle.insert_source(told, |event, (), host: &mut Host| {
             if let Event::Msg(status) = event {
@@ -158,6 +164,32 @@ impl App for Panel {
             }
         }
     }
+}
+
+/// A complete range map fits in one datagram. The original, always-readable
+/// fallback remains available when this panel runs on another compositor.
+fn follow_wallpaper(handle: &LoopHandle<'static, Host>) {
+    use std::io::Read;
+    let (sender, changes) = channel::channel();
+    let added = handle.insert_source(changes, |event, (), host: &mut Host| {
+        if let Event::Msg(strip) = event {
+            host.app.strip = Some(strip);
+            host.redraw();
+        }
+    });
+    if let Err(error) = added {
+        tracing::warn!(%error, "wallpaper changes are not heard");
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut strip = [0; 64];
+        while input.read_exact(&mut strip).is_ok() {
+            if sender.send(strip).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

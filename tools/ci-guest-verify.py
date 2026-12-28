@@ -124,7 +124,9 @@ if os.environ.get('NODALIX_CI_FRESH')=='1':
     assert default.is_file() and default.read_bytes()==default.parent.parent.joinpath('login/nodalix-login-fallback.jpg').read_bytes()
     assert player not in shell_preferences.get_strv('enabled-extensions')
     for schema,key in [('background','picture-uri'),('background','picture-uri-dark'),('screensaver','picture-uri')]:
-        assert Gio.Settings.new('org.gnome.desktop.'+schema).get_string(key)==default.as_uri(),(schema,key)
+        prefs=Gio.Settings.new('org.gnome.desktop.'+schema)
+        actual=prefs.get_string(key)
+        assert actual==default.as_uri(),(schema,key,actual,prefs.get_default_value(key),prefs.get_user_value(key))
     print('Pliegue visible by default without an automatic video renderer')
 assert Gio.Settings.new('io.github.jeffshee.hanabi-extension').get_string('video-path').endswith('nodalix-aurora-forest-4k.mp4')
 # TCG and llvmpipe emulate the GPU on two CPU cores. Exercise the actual

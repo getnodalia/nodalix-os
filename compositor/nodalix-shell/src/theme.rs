@@ -52,8 +52,67 @@ pub fn glass(ink: nodalia_theme::Rgba, opacity: f32) -> egui::Color32 {
     }
 }
 
+/// The opacity range keeps labels legible while the dock can reveal more of the picture.
+#[derive(Clone, Copy, Debug, Hash)]
+pub enum Finish {
+    Panel,
+    Dock,
+    Notice,
+    Grid,
+}
+
+fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
+    use egui::Color32;
+    let light = ink.r() > 128;
+    let (top, bottom) = match finish {
+        Finish::Panel => (0.86, 0.62),
+        Finish::Dock => (0.72, 0.36),
+        Finish::Notice => (0.94, 0.78),
+        Finish::Grid => (0.68, 0.44),
+    };
+    let (sky, base) = if light {
+        (Color32::WHITE, Color32::from_rgb(211, 221, 234))
+    } else {
+        (Color32::from_rgb(52, 59, 72), Color32::from_rgb(10, 13, 20))
+    };
+    let top_ink = ink.lerp_to_gamma(sky, 0.70);
+    let base_ink = ink.lerp_to_gamma(base, 0.54);
+    let amount = top + (bottom - top) * t;
+    top_ink.lerp_to_gamma(base_ink, t).gamma_multiply(amount)
+}
+
+/// Reuse a one-pixel-wide ramp per surface style. NodUI clips the texture to the
+/// original rounded rectangle, including the antialiased edge, in one draw.
+pub fn material(
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    radius: u8,
+    ink: nodalia_theme::Rgba,
+    finish: Finish,
+    opacity: f32,
+) -> egui::Shape {
+    use egui::{Color32, ColorImage, Id, Rect, TextureHandle, TextureOptions, epaint::RectShape};
+    let ink = for_egui::color(ink);
+    if !blur_enabled() {
+        return egui::Shape::rect_filled(rect, radius, ink.gamma_multiply(opacity));
+    }
+    let key = Id::unique(("nodalix-glass", ink.to_array(), finish));
+    let texture = ctx.data(|data| data.get_temp::<TextureHandle>(key));
+    let texture = texture.unwrap_or_else(|| {
+        let colors = (0..64).map(|i| tint(ink, finish, i as f32 / 63.0));
+        let image = ColorImage::new([1, 64], colors.collect());
+        let texture = ctx.load_texture("glass", image, TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(key, texture.clone()));
+        texture
+    });
+    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    let fill = Color32::WHITE.gamma_multiply(opacity);
+    let body = RectShape::filled(rect, radius, fill);
+    egui::Shape::Rect(body.with_texture(texture.id(), uv))
+}
+
 /// Shared material for menus, search, authentication and the session lock.
-pub fn card(rect: egui::Rect, palette: &Palette) -> egui::Shape {
+pub fn card(ctx: &egui::Context, rect: egui::Rect, palette: &Palette) -> egui::Shape {
     use egui::{Color32, Shape, epaint::Shadow};
     let shadow = Shadow {
         offset: [0, 4],
@@ -63,7 +122,7 @@ pub fn card(rect: egui::Rect, palette: &Palette) -> egui::Shape {
     };
     Shape::Vec(vec![
         Shape::Rect(shadow.as_shape(rect, 20)),
-        Shape::rect_filled(rect, 20, glass(palette.surface_panel, 0.72)),
+        material(ctx, rect, 20, palette.surface_panel, Finish::Panel, 1.0),
     ])
 }
 
@@ -175,11 +234,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_surface_has_a_gradual_tint_in_both_modes() {
+        use Finish::{Dock, Grid, Notice, Panel};
+        for mode in [Mode::Light, Mode::Dark] {
+            let ink = for_egui::color(mode.palette_with(Accent::Nodalix).surface_panel);
+            for kind in [Panel, Dock, Notice, Grid] {
+                let top = tint(ink, kind, 0.0);
+                let middle = tint(ink, kind, 0.5);
+                let bottom = tint(ink, kind, 1.0);
+                assert!(top.a() > middle.a() && middle.a() > bottom.a());
+                assert!(bottom.a() > 0 && top.a() < 255);
+                assert!(top.r() > bottom.r());
+            }
+        }
+    }
+
+    #[test]
     fn cards_have_no_outline_in_either_theme() {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 180.0));
         for mode in [Mode::Light, Mode::Dark] {
             let palette = mode.palette_with(Accent::Nodalix);
-            let egui::Shape::Vec(layers) = card(rect, &palette) else {
+            let ctx = egui::Context::default();
+            let egui::Shape::Vec(layers) = card(&ctx, rect, &palette) else {
                 panic!("missing card layers");
             };
             let Some(egui::Shape::Rect(panel)) = layers.last() else {

@@ -37,7 +37,10 @@ impl Launcher {
             .into_iter()
             .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
             .unwrap_or_default();
-        let grid = Grid::new(language.starts_with("es"), web_offered());
+        let mut grid = Grid::new(language.starts_with("es"), web_offered());
+        if full {
+            grid.remember_layout();
+        }
         Self {
             list: apps::scan(&data_dirs, &language),
             grid,

@@ -568,7 +568,8 @@ impl Spotlight {
         let bottom = top + 35.0;
         let card = Rect::from_min_max(pos2(x, y), pos2(x + width, bottom));
         self.card = Some((card, whole));
-        ui.painter().set(background, theme::card(card, p));
+        ui.painter()
+            .set(background, theme::card(ui.ctx(), card, p));
         let painter = ui.painter().with_clip_rect(card.shrink(8.0));
         painter.text(
             pos2(x + 22.0, top + 14.0),

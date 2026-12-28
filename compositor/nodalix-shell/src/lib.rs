@@ -32,7 +32,13 @@ pub fn open_view(name: &str) {
 
 pub fn open_view_with(name: &str, args: &[&str]) {
     let beside = std::env::current_exe().map(|own| own.with_file_name(name));
-    let child = beside.and_then(|program| std::process::Command::new(program).args(args).spawn());
+    let child = beside.and_then(|program| {
+        std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .env_remove("NODALIX_PANEL_STRIP")
+            .spawn()
+    });
     match child {
         // Waiting on a thread keeps closed views from lingering as zombies.
         Ok(mut child) => {

@@ -52,6 +52,11 @@ connected, the sound or that it is silenced, "do not disturb", and the battery
 with its number. A dot beside the time says that a notification has come since
 the clock's menu was last opened. A sign with nothing to tell is left out.
 
+The grid remembers the view in the user state directory. Ctrl+1 shows all apps and
+Ctrl+2 groups them by desktop categories. Enter opens a folder, Backspace goes back
+and typing searches across folders. Super+M minimises the focused window. Activate it
+from the dock or Alt+Tab to restore it on the current workspace.
+
 Super+Space or "Buscar" opens Spotlight. The dock grid button alone opens
 the full application grid (`nodalix-launcher --grid`). Both use installed
 desktop entries and the same icon cache and calculator. The engine looks
@@ -236,6 +241,10 @@ the last used first; a quick tap goes straight to the previous one. The arrows
 and the pointer also move the mark.
 
 ## Overview
+
+Drag a thumbnail across monitors to move its window. Dropping on the other screen’s
+workspace strip also changes its workspace. The × on a thumbnail asks the client to
+close normally, so it can still offer to save edits.
 
 The Super key alone, or Super+W, shows the windows of the workspace side by side
 and every workspace above them. Click a window to go to it, a workspace to show

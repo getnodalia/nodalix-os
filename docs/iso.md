@@ -7,7 +7,11 @@ el actualizador de Nodalix. El tag, `VERSION`, el manifiesto, los paquetes y la
 ISO deben pertenecer a la misma versión.
 
 La imagen ofrece arranque BIOS y UEFI, sesión live de GNOME Wayland con GDM y el instalador
-basado en Archinstall.
+basado en Archinstall. Al entrar en el entorno de prueba, el asistente de Ajustes
+permite elegir el idioma del sistema, el teclado y la zona horaria, o probar Nodalix.
+El resumen abre la fase interactiva de Archinstall en Terminal. Allí se eligen el disco,
+el cifrado y la cuenta y se confirman los cambios. También se puede abrir directamente
+desde la acción de Terminal del icono de instalación.
 
 La instalación requiere Internet para descargar las dependencias oficiales de
 Arch Linux. Nautilus es el gestor de archivos y Sushi proporciona las previsualizaciones. Los paquetes propios de Nodalix se incluyen dentro de la ISO y se

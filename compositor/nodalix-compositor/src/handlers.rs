@@ -140,6 +140,7 @@ impl State {
             (None, false) => {
                 self.space.unmap_elem(window);
                 self.workspaces.retain(|(parked, _)| parked != window);
+                self.minimized.retain(|(parked, _)| parked != window);
                 self.pending.push(window.clone());
                 self.focus_topmost();
             }
@@ -306,6 +307,7 @@ impl XdgShellHandler for State {
         self.pending.retain(|pending| *pending != window);
         self.space.unmap_elem(&window);
         self.workspaces.retain(|(parked, _)| *parked != window);
+        self.minimized.retain(|(parked, _)| *parked != window);
         self.focus_topmost();
     }
 
@@ -411,6 +413,12 @@ impl XdgShellHandler for State {
                 right: matches!(edge, E::Right | E::TopRight | E::BottomRight),
             };
             self.drag_resize(window, edges, start);
+        }
+    }
+
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for(surface.wl_surface()) {
+            self.minimize(&window);
         }
     }
 

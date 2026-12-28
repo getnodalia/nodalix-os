@@ -146,11 +146,14 @@ impl View {
             // It comes down a little as it fades in; its buttons are already in place.
             let fade = |ink| color(ink).gamma_multiply(arrived);
             let lift = vec2(0.0, -12.0 * (1.0 - arrived));
-            ui.painter().rect_filled(
+            ui.painter().add(nodalix_shell::theme::material(
+                ui.ctx(),
                 area.translate(lift),
-                16.0,
-                nodalix_shell::theme::glass(palette.surface_raised, 0.92).gamma_multiply(arrived),
-            );
+                16,
+                palette.surface_raised,
+                nodalix_shell::theme::Finish::Notice,
+                arrived,
+            ));
             let response = ui.interact(area, ui.scope_id().with(notice.id), Sense::click());
             self.hovered |= ui.rect_contains_pointer(area);
             if response.clicked() {

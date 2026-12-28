@@ -184,6 +184,14 @@ fn indicator(area: Area) -> Area {
     Area::new((x, y).into(), (width, 3.0).into())
 }
 
+/// Keep the entire close target inside its thumbnail and away from adjacent windows.
+fn close_button(area: Area) -> Option<Area> {
+    (area.size.w >= 56.0 && area.size.h >= 56.0).then(|| {
+        let at = (area.loc.x + area.size.w - 36.0, area.loc.y + 8.0);
+        Area::new(at.into(), (28.0, 28.0).into())
+    })
+}
+
 /// Where everything of one screen's overview is, once open.
 struct Layout {
     /// Each window on the screen: where it really is, and where the overview shows it.
@@ -319,7 +327,7 @@ impl State {
 
     /// A button going down: on a window takes hold of it, on a workspace shows it, and
     /// anywhere else leaves.
-    pub fn overview_down(&mut self, at: Point<f64, Logical>) {
+    pub fn overview_down(&mut self, at: Point<f64, Logical>, primary: bool) {
         let Some(layout) = self.layout_at(at) else {
             return;
         };
@@ -337,6 +345,13 @@ impl State {
             .find(|(_, _, target)| target.contains(at))
         {
             Some((window, _, target)) => {
+                if primary
+                    && self.overview_amount().is_some_and(|amount| amount >= 0.99)
+                    && close_button(target).is_some_and(|button| button.contains(at))
+                {
+                    self.close(&window);
+                    return;
+                }
                 self.overview.selected = Some(window.clone());
                 self.overview.carried = Some(Carried {
                     window,
@@ -367,6 +382,9 @@ impl State {
                 .iter()
                 .position(|space| space.contains(carried.at))
         });
+        if let Some(output) = self.space.output_under(carried.at).next().cloned() {
+            self.move_to_output(&carried.window, &output);
+        }
         if let Some(to) = onto {
             self.send_to_workspace(&carried.window, to);
         }
@@ -509,7 +527,31 @@ impl State {
             if carried.is_some_and(|c| c.window == *window) {
                 continue;
             }
-            let at = between(*real, *target, amount);
+            let mut at = between(*real, *target, amount);
+            let mut alpha = 1.0;
+            if self.animations.departing().is_some() {
+                let look = self.animations.window(None);
+                at.loc.x += look.shift * screen.size.w;
+                alpha = f64::from(look.opacity);
+            }
+            let shown = amount * alpha;
+            if let Some(button) = close_button(at) {
+                let hot = self
+                    .seat
+                    .get_pointer()
+                    .is_some_and(|pointer| button.contains(pointer.current_location()));
+                let mut fill = palette.surface_panel;
+                fill.a = if hot { 255 } else { 205 };
+                elements.extend(self.name_picture(
+                    renderer,
+                    output,
+                    "×",
+                    button,
+                    palette.text_primary,
+                    shown,
+                ));
+                elements.extend(self.card_picture(renderer, output, button, 14.0, fill, shown));
+            }
             // Its name, on a chip over its lower edge.
             elements.extend(self.chip(
                 renderer,
@@ -517,10 +559,10 @@ impl State {
                 &self.title_of(window),
                 (at.loc.x + at.size.w / 2.0, at.loc.y + at.size.h - 10.0).into(),
                 (at.size.w - 16.0).min(320.0),
-                amount,
+                shown,
             ));
             elements.extend(
-                self.placed(renderer, output, window, *real, at, 1.0)
+                self.placed(renderer, output, window, *real, at, alpha)
                     .into_iter()
                     .map(Frame::Moving),
             );
@@ -530,7 +572,7 @@ impl State {
                     paint::SELECTED,
                     indicator(at),
                     palette.accent_default,
-                    amount,
+                    shown,
                 ));
             }
         }
@@ -593,7 +635,7 @@ impl State {
         };
         elements.push(self.solid(output, paint::SCRIM, screen, black, amount * 0.35));
         if self.wallpaper.is_some() {
-            elements.push(self.blurred(renderer, output, amount as f32));
+            elements.extend(self.blurred(renderer, output, amount as f32));
         }
         Some(elements)
     }
@@ -668,6 +710,16 @@ mod tests {
             && b.loc.x < a.loc.x + a.size.w
             && a.loc.y < b.loc.y + b.size.h
             && b.loc.y < a.loc.y + a.size.h
+    }
+
+    #[test]
+    fn close_is_inside_the_thumbnail_even_on_a_monitor_left_of_the_origin() {
+        let thumb = area(-200.0, 30.0, 140.0, 160.0);
+        let button = close_button(thumb).unwrap();
+        assert!(thumb.contains(button.loc));
+        assert!(thumb.contains(button.loc + button.size.to_point()));
+        assert!(!button.contains(thumb.loc));
+        assert!(close_button(area(0.0, 0.0, 40.0, 90.0)).is_none());
     }
 
     #[test]

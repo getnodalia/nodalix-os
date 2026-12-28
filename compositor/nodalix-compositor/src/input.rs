@@ -243,6 +243,7 @@ impl State {
             (Action::MoveToNextWorkspace, Some(window)) => {
                 self.move_to_workspace(&window, self.workspaces.active() + 1);
             }
+            (Action::Minimize, Some(window)) => self.minimize(&window),
             (Action::Close, Some(window)) => self.close(&window),
             (Action::Maximize, Some(window)) => self.snap(&window, Snap::Maximized),
             (Action::SnapLeft, Some(window)) => self.snap(&window, Snap::Left),
@@ -456,7 +457,7 @@ impl State {
             }
             if self.overview_open() && self.surface_under(at).is_none() {
                 self.taken_button = Some(button);
-                self.overview_down(at);
+                self.overview_down(at, button == BUTTON_LEFT);
                 return;
             }
         } else if self

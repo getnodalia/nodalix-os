@@ -27,6 +27,7 @@ pub struct Details {
     app_id: String,
     maximized: bool,
     fullscreen: bool,
+    minimized: bool,
     activated: bool,
 }
 
@@ -36,6 +37,7 @@ impl Details {
         [
             (self.maximized, handle::State::Maximized),
             (self.activated, handle::State::Activated),
+            (self.minimized, handle::State::Minimized),
             (self.fullscreen, handle::State::Fullscreen),
         ]
         .into_iter()
@@ -102,6 +104,7 @@ fn details(window: &Window) -> Details {
         app_id: app_id.unwrap_or_default(),
         maximized,
         fullscreen,
+        minimized: false,
         activated: toplevel.with_pending_state(|s| s.states.contains(Toplevel::Activated)),
     }
 }
@@ -136,6 +139,7 @@ impl State {
     pub fn open_windows(&self) -> impl Iterator<Item = &Window> {
         self.space
             .elements()
+            .chain(self.minimized.iter().map(|(window, _)| window))
             .chain(self.workspaces.parked().map(|(window, _)| window))
     }
 
@@ -152,7 +156,8 @@ impl State {
             open
         });
         for window in &windows {
-            let now = details(window);
+            let mut now = details(window);
+            now.minimized = self.minimized.iter().any(|(w, _)| w == window);
             let known = self
                 .toplevels
                 .listed
@@ -251,13 +256,16 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
                 state.focus(Some(window));
             }
             handle::Request::Close => state.close(window),
+            handle::Request::UnsetMinimized if state.minimized.iter().any(|(w, _)| w == window) => {
+                state.focus(Some(window));
+            }
             // The rest changes where a window is, which needs it on screen.
             _ if !on_screen => {}
             handle::Request::SetMaximized => state.snap(window, Snap::Maximized),
             handle::Request::SetFullscreen { .. } => state.set_fullscreen(window, true),
             handle::Request::UnsetFullscreen => state.set_fullscreen(window, false),
             handle::Request::UnsetMaximized => state.restore(window),
-            // Windows cannot be minimised yet.
+            handle::Request::SetMinimized => state.minimize(window),
             _ => {}
         }
     }
@@ -277,6 +285,15 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_minimized_window_is_still_listed() {
+        let details = Details {
+            minimized: true,
+            ..Details::default()
+        };
+        assert_eq!(details.states(), 1u32.to_ne_bytes());
+    }
 
     #[test]
     fn the_state_list_holds_only_what_is_on() {

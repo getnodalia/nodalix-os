@@ -43,6 +43,14 @@ impl<T> Workspaces<T> {
         self.keys[self.active]
     }
 
+    /// Workspace indices may change while a slide is in flight.
+    pub fn by_key(&self, key: u64) -> &[T] {
+        self.keys
+            .iter()
+            .position(|&id| id == key)
+            .map_or(&[], |index| self.get(index))
+    }
+
     fn add(&mut self) {
         self.named += 1;
         self.list.push(Vec::new());
@@ -170,7 +178,8 @@ impl State {
 
     pub fn switch_workspace(&mut self, to: usize) {
         if to != self.workspaces.active() && to < self.workspaces.count() {
-            self.animations.slide(to > self.workspaces.active());
+            self.animations
+                .slide(to > self.workspaces.active(), self.workspaces.key());
             self.show_workspace(to, None);
         }
     }
@@ -183,6 +192,8 @@ impl State {
         let Some(at) = self.space.element_location(window) else {
             return;
         };
+        self.animations
+            .slide(to > self.workspaces.active(), self.workspaces.key());
         self.space.unmap_elem(window);
         self.show_workspace(to, Some((window.clone(), at)));
     }
@@ -287,6 +298,9 @@ mod tests {
         spaces.retain(|item| *item != 1);
         spaces.tidy(true);
         assert_eq!((spaces.active(), spaces.key()), (0, second));
+        assert!(spaces.by_key(0).is_empty());
+        spaces.switch(1, vec![2]);
+        assert_eq!(spaces.by_key(second), &[2]);
     }
 
     #[test]

@@ -24,11 +24,14 @@ pub struct Shown {
 
 pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
     let card = ui.max_rect();
-    ui.painter().rect_filled(
+    ui.painter().add(nodalix_shell::theme::material(
+        ui.ctx(),
         card,
-        card.height() / 2.0,
-        nodalix_shell::theme::glass(palette.surface_panel, 0.75),
-    );
+        (card.height() / 2.0) as u8,
+        palette.surface_panel,
+        nodalix_shell::theme::Finish::Panel,
+        1.0,
+    ));
     let sign = Rect::from_min_size(card.min + vec2(14.0, 8.0), vec2(36.0, 36.0));
     let percent = signs::percent(shown.level);
     let symbol = match shown.sign {

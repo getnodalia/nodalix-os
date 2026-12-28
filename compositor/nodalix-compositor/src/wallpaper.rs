@@ -3,7 +3,9 @@
 //! Both are made once, off the main thread; drawing them costs no more than any picture.
 
 use std::{
+    cell::RefCell,
     io::{BufRead, BufReader},
+    os::{fd::OwnedFd, unix::net::UnixDatagram},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -35,12 +37,14 @@ pub struct Picture {
 pub struct Wallpaper {
     pub sharp: Picture,
     pub soft: Picture,
+    pub strip: [u8; 64],
 }
 
 /// Decoded pixels on their way to the main thread.
 struct Loaded {
     sharp: RgbaImage,
     soft: RgbaImage,
+    strip: [u8; 64],
 }
 
 /// The loader, and the program that says when the desktop's picture changes.
@@ -48,6 +52,7 @@ struct Loaded {
 pub struct Source {
     wanted: Option<mpsc::Sender<(u32, u32)>>,
     watch: Option<Child>,
+    panel: RefCell<Option<UnixDatagram>>,
 }
 
 impl Drop for Source {
@@ -192,6 +197,37 @@ fn decode(path: &std::path::Path) -> Result<RgbaImage, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Brightest and darkest blurred pixels in each of 32 columns of the visible
+/// top edge. This runs on the wallpaper worker, never in the render loop.
+fn panel_strip(image: &RgbaImage, screen: (u32, u32)) -> [u8; 64] {
+    let width = i32::try_from(screen.0).unwrap_or(i32::MAX).max(1);
+    let height = i32::try_from(screen.1).unwrap_or(i32::MAX).max(1);
+    let size = (f64::from(image.width()), f64::from(image.height()));
+    let crop = cover(size, (width, height).into());
+    let step = crop.size.w / 32.0;
+    let top = crop.loc.y.floor() as u32;
+    let end = crop.loc.y + crop.size.h * 32.0 / f64::from(height);
+    let mut strip = [0; 64];
+    for (i, pair) in strip.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let start = crop.loc.x + i as f64 * step;
+        *pair = [255, 0];
+        let right = ((start + step).ceil() as u32).min(image.width());
+        for x in start.floor() as u32..right {
+            for y in top..(end.ceil() as u32).min(image.height()) {
+                let [r, g, b, _] = image.get_pixel(x, y).0.map(u32::from);
+                // A saturated red or violet is brighter than its channel
+                // average suggests. Keep both bounds for choosing the ink.
+                let low = (54 * r + 183 * g + 19 * b) / 256;
+                let energy = 54 * r * r + 183 * g * g + 19 * b * b;
+                let high = (energy as f32 / 256.0).sqrt().round();
+                pair[0] = pair[0].min(low as u8);
+                pair[1] = pair[1].max(high as u8);
+            }
+        }
+    }
+    strip
+}
+
 fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
     let builtin = || {
         image::load_from_memory_with_format(PLIEGUE, image::ImageFormat::Jpeg)
@@ -227,7 +263,8 @@ fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
     let (w, h) = sharp.dimensions();
     let small = imageops::thumbnail(&sharp, (w / SHRINK).max(1), (h / SHRINK).max(1));
     let soft = imageops::blur(&small, BLUR);
-    Some(Loaded { sharp, soft })
+    let strip = panel_strip(&soft, screen);
+    Some(Loaded { sharp, soft, strip })
 }
 
 /// Starts loading the wallpaper for a screen of `size` pixels, and keeps watching for another.
@@ -235,10 +272,19 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
     let (ready, receive) = channel::channel::<Option<Loaded>>();
     let inserted = handle.insert_source(receive, |event, (), state| {
         if let channel::Event::Msg(loaded) = event {
+            let old = state.wallpaper.take();
             state.wallpaper = loaded.map(|loaded| Wallpaper {
                 sharp: Picture::new(&loaded.sharp),
                 soft: Picture::new(&loaded.soft),
+                strip: loaded.strip,
             });
+            state.previous_wallpaper = old
+                .filter(|_| state.wallpaper.is_some() && !state.lock.locked)
+                .and_then(|picture| {
+                    let since = state.animations.begin(nodalia_theme::motion::PANEL)?;
+                    Some((picture, since))
+                });
+            state.wallpaper_source.publish(state.wallpaper.as_ref());
             state.queue_redraw();
         }
     });
@@ -302,6 +348,7 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
     let mut source = Source {
         wanted: Some(wanted.clone()),
         watch: None,
+        panel: RefCell::default(),
     };
     if let Ok(mut watch) = watch {
         if let Some(lines) = watch.stdout.take() {
@@ -324,6 +371,27 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
 }
 
 impl Source {
+    /// Only the adjacent panel receives this anonymous socket. No path, window
+    /// contents or screenshot is sent. The compositor must never wait for it.
+    pub fn attach(&self, cmd: &mut Command, image: Option<&Wallpaper>) -> std::io::Result<()> {
+        let (writer, reader) = UnixDatagram::pair()?;
+        writer.set_nonblocking(true)?;
+        cmd.stdin(OwnedFd::from(reader));
+        cmd.env("NODALIX_PANEL_STRIP", "1");
+        self.panel.replace(Some(writer));
+        self.publish(image);
+        Ok(())
+    }
+
+    fn publish(&self, current: Option<&Wallpaper>) {
+        if let Some(writer) = self.panel.borrow().as_ref() {
+            let samples = current.map_or([0; 64], |picture| picture.strip);
+            if let Err(error) = writer.send(&samples) {
+                tracing::debug!(%error, "panel unavailable");
+            }
+        }
+    }
+
     /// Loads it again for screens of another size.
     pub fn resize(&self, size: (u32, u32)) {
         if let Some(wanted) = &self.wanted {
@@ -335,6 +403,23 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_uses_the_cropped_top_edge_and_handles_tiny_pictures() {
+        let mut image = RgbaImage::from_pixel(128, 64, image::Rgba([255; 4]));
+        for y in 0..8 {
+            for x in 32..96 {
+                image.put_pixel(x, y, image::Rgba([45, 45, 45, 255]));
+            }
+        }
+        assert_eq!(panel_strip(&image, (512, 512)), [45; 64]);
+        assert_eq!(panel_strip(&image, (1024, 512))[0], 255);
+        let one = RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]));
+        assert_eq!(panel_strip(&one, (0, 0)), [255; 64]);
+        let pink = RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 255, 255]));
+        let values = panel_strip(&pink, (960, 540));
+        assert!(values[0] < 80 && values[1] > 130);
+    }
 
     #[test]
     fn pliegue_is_the_default_without_a_desktop_service() {

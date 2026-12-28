@@ -19,6 +19,7 @@ pub struct Entry {
     /// The program and its arguments.
     pub exec: Vec<String>,
     pub icon: Option<String>,
+    pub folder: &'static str,
     /// The name and the keywords, ready to be searched.
     words: String,
 }
@@ -76,6 +77,39 @@ pub fn arguments(line: &str) -> Vec<String> {
     all
 }
 
+/// A single, stable home for every launcher. Prefer the actual installed
+/// program to translated names, then the most specific desktop category.
+fn folder(program: &str, categories: &str) -> &'static str {
+    let binary = Path::new(program).file_name().and_then(|n| n.to_str());
+    match binary.unwrap_or_default() {
+        "nodalix-notes" | "nodalix-calendar" | "nodalix-reminders" => "Organización",
+        "nodalix-vista" | "nodalix-screenshot" => "Imagen y vídeo",
+        "nodalix-monitor" | "nodalix-settings" | "nodalix-store" => "Sistema",
+        "nodalix-archivador" | "nodalix-calculator" => "Utilidades",
+        "nodalix-maps" | "nodalix-weather" => "Explorar",
+        "nodalix-editor" | "nodalix-terminal" => "Desarrollo",
+        "brujula" => "Internet",
+        _ => {
+            let has = |tag: &str| categories.split(';').any(|value| value.trim() == tag);
+            let groups: &[(&str, &[&str])] = &[
+                ("Juegos", &["Game"]),
+                ("Desarrollo", &["Development", "IDE", "TerminalEmulator"]),
+                ("Ciencia", &["Science", "Engineering", "Education", "Math"]),
+                ("Internet", &["Network", "WebBrowser", "Email", "Chat"]),
+                ("Imagen y vídeo", &["Graphics", "Video", "Photography"]),
+                ("Música", &["Audio", "AudioVideo", "Music"]),
+                ("Organización", &["Office", "Calendar", "ProjectManagement"]),
+                ("Sistema", &["Settings", "System"]),
+                ("Utilidades", &["Utility", "FileManager", "Calculator"]),
+            ];
+            groups
+                .iter()
+                .find(|(_, tags)| tags.iter().any(|tag| has(tag)))
+                .map_or("Otras", |(name, _)| *name)
+        }
+    }
+}
+
 /// An application that belongs in the list, or nothing for one that does not.
 pub fn parse(text: &str, language: &str) -> Option<Entry> {
     let mut inside = false;
@@ -127,6 +161,7 @@ pub fn parse(text: &str, language: &str) -> Option<Entry> {
             .get("StartupWMClass")
             .map(|class| (*class).to_owned()),
         words: plain(&format!("{name};{keywords}")),
+        folder: folder(&exec[0], values.get("Categories").copied().unwrap_or_default()),
         name,
         exec,
         icon: values.get("Icon").map(|icon| (*icon).to_owned()),
@@ -195,6 +230,16 @@ mod tests {
     const NOTES: &str = "[Desktop Entry]\nType=Application\nName=Notes\nName[es]=Notas\n\
         Keywords[es]=apuntes;libreta;\nExec=nodalix-notes %U\nIcon=os.nodalix.Notas\n\
         [Desktop Action new]\nName=New note\nExec=nodalix-notes --new\n";
+
+    #[test]
+    fn folders_are_stable_across_locales_and_category_order() {
+        assert_eq!(folder("/usr/bin/nodalix-notes", "Utility;"), "Organización");
+        assert_eq!(folder("a", "Utility;Development;"), "Desarrollo");
+        assert_eq!(folder("b", "Development;Utility;"), "Desarrollo");
+        assert_eq!(folder("c", "NotAGame;"), "Otras");
+        assert_eq!(folder("d", ""), "Otras");
+        assert_eq!(parse(NOTES, "en").unwrap().folder, "Organización");
+    }
 
     #[test]
     fn an_application_is_read_in_the_persons_language() {

@@ -135,6 +135,7 @@ fn button_width(room: f32, count: usize) -> f32 {
 
 /// What the bar has to show.
 pub struct Contents<'a> {
+    pub strip: Option<[u8; 64]>,
     /// For each workspace in order, whether it is the one on screen.
     pub workspaces: &'a [bool],
     pub windows: &'a [Entry],
@@ -174,9 +175,61 @@ fn bar_fade(whole: Rect, top: Color32, bottom: Color32) -> egui::Mesh {
     fade
 }
 
+/// Use one ink across the bar. Only the tint changes locally, taking the
+/// strongest correction on either side of each vertex to protect mixed scenes.
+fn adaptive_fade(whole: Rect, strip: &[u8; 64]) -> (&'static Palette, egui::Mesh) {
+    static DAY: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
+    static NIGHT: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
+    let sum = strip.iter().map(|&x| u32::from(x)).sum::<u32>();
+    let light = sum >= 144 * 64;
+    let palette = if light {
+        DAY.get_or_init(|| Mode::Light.palette_with(Accent::Nodalix))
+    } else {
+        NIGHT.get_or_init(|| Mode::Dark.palette_with(Accent::Nodalix))
+    };
+    let shade = color(palette.surface_panel);
+    let need = |index: usize| {
+        let low = f32::from(strip[2 * index]);
+        let high = f32::from(strip[2 * index + 1]);
+        if light {
+            ((163.0 - low) / (250.0 - low).max(1.0)).clamp(0.07, 0.74)
+        } else {
+            ((high - 86.0) / (high - 24.0).max(1.0)).clamp(0.09, 0.76)
+        }
+    };
+    let mut mesh = egui::Mesh::default();
+    for column in 0..=32_usize {
+        let x = whole.left() + whole.width() * column as f32 / 32.0;
+        let strength = need(column.saturating_sub(1)).max(need(column.min(31)));
+        let stops = [
+            (0.0, strength + 0.16),
+            (0.52, strength + 0.04),
+            (0.70, strength),
+            (0.81, strength * 0.67),
+            (0.92, strength * 0.18),
+            (1.0, 0.0),
+        ];
+        let base = mesh.vertices.len() as u32;
+        for (t, alpha) in stops {
+            let point = pos2(x, whole.top() + whole.height() * t);
+            mesh.colored_vertex(point, shade.gamma_multiply(alpha));
+        }
+        if column > 0 {
+            let stride = stops.len() as u32;
+            for row in 0..stride - 1 {
+                let i = base + row;
+                mesh.add_triangle(i - stride, i, i + 1);
+                mesh.add_triangle(i - stride, i + 1, i + 1 - stride);
+            }
+        }
+    }
+    (palette, mesh)
+}
+
 /// Draws the bar and returns what the person clicked, if anything.
 pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<Click> {
     let &Contents {
+        strip,
         workspaces,
         windows,
         time,
@@ -187,8 +240,15 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     let whole = ui.max_rect();
     let painter = ui.painter().clone();
     // Lets the blurred wallpaper through, which the engine draws behind the bar.
-    let (palette, top, bottom) = bar_style(palette, nodalix_shell::theme::blur_enabled());
-    painter.add(egui::Shape::mesh(bar_fade(whole, top, bottom)));
+    let glass = nodalix_shell::theme::blur_enabled();
+    let (palette, fade) = match strip {
+        Some(samples) if glass => adaptive_fade(whole, &samples),
+        _ => {
+            let (ink, top, bottom) = bar_style(palette, glass);
+            (ink, bar_fade(whole, top, bottom))
+        }
+    };
+    painter.add(egui::Shape::mesh(fade));
 
     let font = FontId::proportional(13.0);
     let clock = painter.layout_no_wrap(time.to_owned(), font.clone(), color(palette.text_primary));
@@ -335,6 +395,28 @@ mod tests {
     use nodalix_shell::theme::install;
 
     #[test]
+    fn adaptive_ink_reverses_on_white_and_only_shades_bright_columns_at_night() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, HEIGHT as f32));
+        let (day, white) = adaptive_fade(area, &[255; 64]);
+        let (night, black) = adaptive_fade(area, &[0; 64]);
+        assert!(color(day.text_primary).r() < color(night.text_primary).r());
+        assert!(white.vertices[2].color.a() < 40);
+        assert!(black.vertices[2].color.a() < 40);
+        let mut mixed = [0; 64];
+        mixed[1] = 255;
+        let (_, mesh) = adaptive_fade(area, &mixed);
+        assert!(mesh.vertices[2].color.a() >= 180);
+        assert!(mesh.vertices[14].color.a() < 40);
+        assert_eq!(mesh.vertices.len(), 33 * 6);
+        for column in mesh.vertices.as_chunks::<6>().0 {
+            assert_eq!(column[5].color, Color32::TRANSPARENT);
+            for [upper, lower] in column.array_windows() {
+                assert!(upper.color.a() >= lower.color.a());
+            }
+        }
+    }
+
+    #[test]
     fn shade_covers_the_text_but_clears_the_bottom_row() {
         let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, HEIGHT as f32));
         let mesh = bar_fade(area, Color32::BLACK, Color32::TRANSPARENT);
@@ -392,6 +474,7 @@ mod tests {
                 ui,
                 &palette,
                 &Contents {
+                    strip: None,
                     workspaces: &[true, false],
                     windows: &windows,
                     time: "jue 24 dic  07:05",

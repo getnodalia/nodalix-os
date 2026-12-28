@@ -834,7 +834,8 @@ impl View {
             pos2(left + width + PAD, top),
         );
         self.card = Some((card, whole));
-        ui.painter().set(background, theme::card(card, palette));
+        ui.painter()
+            .set(background, theme::card(ui.ctx(), card, palette));
         let past = |at: egui::Pos2| !card.contains(at);
         if outside.clicked() && outside.interact_pointer_pos().is_some_and(past) {
             return Outcome::Close;

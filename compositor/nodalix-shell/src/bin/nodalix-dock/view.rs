@@ -220,11 +220,14 @@ impl View {
             self.refresh_icons();
             self.scale = scale;
         }
-        ui.painter().rect_filled(
+        ui.painter().add(nodalix_shell::theme::material(
+            ui.ctx(),
             pill,
-            18.0,
-            nodalix_shell::theme::glass(palette.surface_panel, 0.56),
-        );
+            18,
+            palette.surface_panel,
+            nodalix_shell::theme::Finish::Dock,
+            1.0,
+        ));
         if let Some(first) = layout.arrows(ui, palette) {
             self.first = first;
             self.menu = None;
@@ -467,8 +470,14 @@ fn label(ui: &Ui, palette: &Palette, middle: f32, text: &str) -> Rect {
     let inside = ui.max_rect();
     let shift = (inside.left() - chip.left()).max(0.0) - (chip.right() - inside.right()).max(0.0);
     let chip = chip.translate(vec2(shift, 0.0));
-    ui.painter()
-        .rect_filled(chip, 8.0, color(palette.surface_raised));
+    ui.painter().add(nodalix_shell::theme::material(
+        ui.ctx(),
+        chip,
+        8,
+        palette.surface_raised,
+        nodalix_shell::theme::Finish::Notice,
+        1.0,
+    ));
     ui.painter()
         .galley(chip.min + vec2(10.0, 5.0), galley, Color32::PLACEHOLDER);
     chip

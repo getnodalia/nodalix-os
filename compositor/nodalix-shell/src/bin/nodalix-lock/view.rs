@@ -47,7 +47,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
     let middle = whole.top() + (height * 0.68).min(height - 82.0);
     let width = (whole.width() - 32.0).clamp(90.0, 352.0);
     let card = Rect::from_center_size(pos2(centre, middle - 20.0), vec2(width, 184.0));
-    painter.add(nodalix_shell::theme::card(card, palette));
+    painter.add(nodalix_shell::theme::card(ui.ctx(), card, palette));
     painter.circle_filled(
         pos2(centre, middle - 94.0),
         36.0,

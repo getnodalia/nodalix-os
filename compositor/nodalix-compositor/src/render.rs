@@ -70,6 +70,12 @@ pub mod paint {
     pub const SPACES: usize = 6;
 }
 
+fn coverage(alpha: f32, done: f32) -> (f32, f32) {
+    let front = alpha * done.clamp(0.0, 1.0);
+    let back = (alpha - front) / (1.0 - front).max(f32::EPSILON);
+    (front, back)
+}
+
 /// How tall the letters of a name are.
 const NAME_HEIGHT: f64 = 13.0;
 /// The height of a chip with a name, and the room at its ends.
@@ -383,12 +389,16 @@ impl State {
                     let mut line = place;
                     line.loc.y += y;
                     line.size.h = 1;
-                    elements.extend(self.wallpaper_element(
+                    // Keep the text over the measured, low-frequency backdrop.
+                    // Ease only the blur out at the edge, with no last-row seam.
+                    let t = (y as f32 / last as f32 - 0.68).max(0.0) / 0.32;
+                    let fade = 1.0 - t * t * (3.0 - 2.0 * t);
+                    elements.extend(self.wallpaper_layers(
                         renderer,
                         output,
                         Some(line),
                         true,
-                        opacity * (1.0 - y as f32 / last as f32),
+                        opacity * fade,
                     ));
                 }
                 continue;
@@ -446,6 +456,13 @@ impl State {
     /// Start the clock only after a view has a buffer to show.
     pub fn view_shown(&mut self, output: &Output) {
         self.drop_ghosts();
+        if self.lock.locked
+            || self.previous_wallpaper.as_ref().is_some_and(|(_, since)| {
+                anim::progress(*since, Instant::now(), motion::PANEL).is_none()
+            })
+        {
+            self.previous_wallpaper = None;
+        }
         let map = layer_map_for_output(output);
         for layer in map.layers().filter(|l| {
             matches!(
@@ -530,13 +547,14 @@ impl State {
             overview
         } else if let Some(window) = self.fullscreen_on(output)
             && memory(&window, |m| m.morph).is_none()
+            && self.animations.departing().is_none()
         {
             // Only overlays remain above a settled fullscreen window.
             return self.window_elements(renderer, &window, output);
         } else {
             let mut windows = Vec::new();
             if let Some(shown) = self.launcher_opacity(output) {
-                windows.push(self.blurred(renderer, output, shown));
+                windows.extend(self.blurred(renderer, output, shown));
             }
             let area = self.space.output_geometry(output).unwrap_or_default();
             windows.extend(self.ghost_elements(output));
@@ -552,14 +570,53 @@ impl State {
                     }
                 }
             }
+            // Reuse parked surfaces for the outgoing half, without another screen texture.
+            if let Some((key, look)) = self.animations.departing() {
+                for (window, at) in self.workspaces.by_key(key).iter().rev() {
+                    let real = Rectangle::new(*at, window.geometry().size);
+                    if !area.overlaps(real) {
+                        continue;
+                    }
+                    let mut to = real.to_f64();
+                    to.loc.x += look.shift * f64::from(area.size.w);
+                    let alpha = f64::from(look.opacity);
+                    windows.extend(
+                        self.placed(renderer, output, window, real.to_f64(), to, alpha)
+                            .into_iter()
+                            .map(Frame::Moving),
+                    );
+                }
+            }
             windows
         };
         scene.extend(self.layer_elements(renderer, output, Layer::Bottom, &[]));
         scene.extend(self.layer_elements(renderer, output, Layer::Background, &[]));
-        scene.extend(self.wallpaper_element(renderer, output, None, false, 1.0));
+        scene.extend(self.wallpaper_layers(renderer, output, None, false, 1.0));
         let mut top = self.layer_elements(renderer, output, Layer::Top, &scene);
         top.extend(scene);
         top
+    }
+
+    /// Front to back. Preserve the requested coverage even on translucent blur strips.
+    fn wallpaper_layers(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        region: Option<Rectangle<i32, Logical>>,
+        soft: bool,
+        alpha: f32,
+    ) -> impl Iterator<Item = Frame> + use<> {
+        let old = self.previous_wallpaper.as_ref().and_then(|(old, since)| {
+            let done = anim::progress(*since, Instant::now(), motion::PANEL)?;
+            Some((old, done as f32))
+        });
+        let (front, back) = coverage(alpha, old.map_or(1.0, |(_, done)| done));
+        let current = self.wallpaper_element(renderer, output, region, soft, front);
+        let previous = old.and_then(|(old, _)| {
+            let picture = if soft { &old.soft } else { &old.sharp };
+            self.wallpaper_picture(renderer, output, region, picture, back)
+        });
+        [current, previous].into_iter().flatten()
     }
 
     /// The wallpaper, or its blurred copy, behind a region of a screen or behind all of it.
@@ -577,6 +634,17 @@ impl State {
         } else {
             &wallpaper.sharp
         };
+        self.wallpaper_picture(renderer, output, region, picture, alpha)
+    }
+
+    fn wallpaper_picture(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        region: Option<Rectangle<i32, Logical>>,
+        picture: &wallpaper::Picture,
+        alpha: f32,
+    ) -> Option<Frame> {
         let screen = self.space.output_geometry(output)?.size;
         let region = region.unwrap_or_else(|| Rectangle::from_size(screen));
         let part = wallpaper::behind(wallpaper::cover(picture.size, screen), screen, region);
@@ -619,9 +687,10 @@ impl State {
     }
 
     /// The blurred wallpaper over a whole screen, or the plain colour without one.
-    pub fn blurred(&self, renderer: &mut GlesRenderer, output: &Output, alpha: f32) -> Frame {
-        if let Some(element) = self.wallpaper_element(renderer, output, None, true, alpha) {
-            return element;
+    pub fn blurred(&self, renderer: &mut GlesRenderer, output: &Output, alpha: f32) -> Vec<Frame> {
+        let layers: Vec<_> = self.wallpaper_layers(renderer, output, None, true, alpha).collect();
+        if !layers.is_empty() {
+            return layers;
         }
         let area = self
             .space
@@ -636,7 +705,7 @@ impl State {
             b: part(b),
             a: 255,
         };
-        self.solid(output, paint::COVER, area, color, f64::from(alpha))
+        vec![self.solid(output, paint::COVER, area, color, f64::from(alpha))]
     }
 
     /// The blurred wallpaper in a region with round corners: one picture of the whole region,
@@ -652,14 +721,15 @@ impl State {
         let body = region.body;
         dock::rounded(body, region.radius)
             .into_iter()
-            .filter_map(|strip| {
-                let Some(Frame::Picture(whole)) =
-                    self.wallpaper_element(renderer, output, Some(body), true, opacity)
-                else {
-                    return None;
-                };
+            .flat_map(|strip| {
                 let strip = strip.to_physical_precise_round(scale);
-                CropRenderElement::from_element(whole, scale, strip).map(Frame::Window)
+                self.wallpaper_layers(renderer, output, Some(body), true, opacity)
+                    .filter_map(move |element| {
+                        let Frame::Picture(whole) = element else {
+                            return None;
+                        };
+                        CropRenderElement::from_element(whole, scale, strip).map(Frame::Window)
+                    })
             })
             .collect()
     }
@@ -696,6 +766,20 @@ impl State {
             send_frames_surface_tree(surface, output, time, Some(Duration::ZERO), |_, _| {
                 Some(output.clone())
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod wallpaper_tests {
+    #[test]
+    fn transitions_preserve_the_opacity_of_each_blur_strip() {
+        for alpha in [0.0, 0.1, 0.56, 1.0] {
+            for step in 0..=100 {
+                let (front, back) = super::coverage(alpha, step as f32 / 100.0);
+                assert!((front + back * (1.0 - front) - alpha).abs() < 0.00001);
+                assert!((0.0..=1.0).contains(&back));
+            }
         }
     }
 }

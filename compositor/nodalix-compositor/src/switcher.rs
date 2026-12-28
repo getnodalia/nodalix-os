@@ -171,6 +171,7 @@ impl State {
         (0..self.workspaces.count())
             .flat_map(|index| self.windows_of(index).into_iter().rev())
             .map(|(window, _)| window)
+            .chain(self.minimized.iter().map(|(window, _)| window.clone()))
             .filter(IsAlive::alive)
             .collect()
     }

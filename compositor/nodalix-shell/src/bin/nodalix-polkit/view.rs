@@ -198,7 +198,8 @@ impl View {
             + PAD;
         let card = Rect::from_center_size(whole.center(), vec2(width, height));
         self.card = Some((card, whole));
-        ui.painter().add(nodalix_shell::theme::card(card, palette));
+        ui.painter()
+            .add(nodalix_shell::theme::card(ui.ctx(), card, palette));
         let left = card.left() + PAD;
         let mut top = card.top() + PAD;
         for (galley, after) in [(title, 12.0), (message, 18.0), (asks, 6.0)] {

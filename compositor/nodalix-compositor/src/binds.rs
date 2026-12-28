@@ -8,6 +8,7 @@ use crate::{overview::Press, switcher};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Close,
+    Minimize,
     /// Another text console, by its number.
     Console(i32),
     Terminal,
@@ -162,6 +163,7 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
         };
     }
     match keysym {
+        Keysym::m | Keysym::M => Some(Action::Minimize),
         Keysym::q | Keysym::Q => Some(Action::Close),
         Keysym::f | Keysym::F => Some(Action::Fullscreen),
         Keysym::t | Keysym::T => Some(Action::Mosaic),
@@ -193,6 +195,14 @@ mod tests {
             alt,
             shift,
             ..ModifiersState::default()
+        }
+    }
+
+    #[test]
+    fn overview_and_minimize_leave_plain_typing_alone() {
+        for (key, expected) in [(Keysym::w, Action::Overview), (Keysym::m, Action::Minimize)] {
+            assert_eq!(action(Modifier::Super, &mods(true, false, false), key), Some(expected));
+            assert_eq!(action(Modifier::Super, &mods(false, false, false), key), None);
         }
     }
 

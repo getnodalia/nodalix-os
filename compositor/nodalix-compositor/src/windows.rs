@@ -72,6 +72,7 @@ impl State {
         self.space
             .elements()
             .chain(self.pending.iter())
+            .chain(self.minimized.iter().map(|(window, _)| window))
             .chain(self.workspaces.parked().map(|(window, _)| window))
             .find(|window| window.wl_surface().is_some_and(|own| *own == *surface))
             .cloned()
@@ -156,10 +157,50 @@ impl State {
         self.focus(Some(window));
     }
 
+    pub fn minimize(&mut self, window: &Window) {
+        if self.lock.locked || self.carried.as_ref() == Some(window) {
+            return;
+        }
+        let Some(at) = self.space.element_location(window) else {
+            return;
+        };
+        let focused = self.focused_window().as_ref() == Some(window);
+        self.fold_ghost(window);
+        memory(window, |m| m.morph = None);
+        window.set_activated(false);
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.send_pending_configure();
+        }
+        self.space.unmap_elem(window);
+        self.minimized.push((window.clone(), at));
+        if focused {
+            self.focus_topmost();
+        }
+        self.queue_redraw();
+    }
+
     pub fn focus(&mut self, window: Option<&Window>) {
         // Behind the lock nothing takes the keyboard.
         if self.lock.locked {
             return;
+        }
+        // Restore into the current workspace, including after a monitor went away.
+        if let Some(window) = window
+            && let Some(slot) = self.minimized.iter().position(|(w, _)| w == window)
+        {
+            let (_, mut at) = self.minimized.remove(slot);
+            let size = window.geometry().size;
+            let bounds = Rectangle::new(at, size);
+            if !self.space.outputs().any(|output| {
+                self.space
+                    .output_geometry(output)
+                    .is_some_and(|screen| screen.overlaps(bounds))
+            }) && let Some(output) = self.space.outputs().next()
+            {
+                at = geometry::placement(self.usable_area(output), size.w, size.h, 0).into();
+            }
+            self.space.map_element(window.clone(), at, false);
+            self.unfold(window);
         }
         // Focusing a window on another workspace goes there first.
         if let Some(window) = window
@@ -271,6 +312,37 @@ impl State {
             return;
         };
         self.snap_on(window, snap, &output);
+    }
+
+    /// Move to another output without dropping a snap or losing the floating restore point.
+    pub fn move_to_output(&mut self, window: &Window, output: &Output) {
+        if self.space.element_location(window).is_none()
+            || self.output_of(window).as_ref() == Some(output)
+        {
+            return;
+        }
+        let usable = self.usable_area(output);
+        let centred = |mut rect: Rectangle<i32, Logical>| {
+            rect.size.w = rect.size.w.min(usable.width.max(1));
+            rect.size.h = rect.size.h.min(usable.height.max(1));
+            rect.loc = geometry::placement(usable, rect.size.w, rect.size.h, 0).into();
+            rect
+        };
+        let (snap, fullscreen) = memory(window, |m| {
+            m.floating = m.floating.map(centred);
+            (m.snap, m.fullscreen)
+        });
+        let to = if fullscreen {
+            let Some(screen) = self.space.output_geometry(output) else {
+                return;
+            };
+            screen
+        } else if let Some(snap) = snap {
+            rectangle(geometry::snapped(usable, snap))
+        } else {
+            centred(window.geometry())
+        };
+        self.configure(window, to, snap, fullscreen);
     }
 
     /// The pointer can be over a different screen while most of the window remains behind.

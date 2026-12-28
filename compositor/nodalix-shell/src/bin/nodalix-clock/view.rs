@@ -80,7 +80,8 @@ impl View {
             vec2(WIDTH, HEIGHT.min(whole.height() - 2.0 * MARGIN)),
         );
         self.card = Some((card, whole));
-        ui.painter().add(nodalix_shell::theme::card(card, palette));
+        ui.painter()
+            .add(nodalix_shell::theme::card(ui.ctx(), card, palette));
         let split = card.left() + LIST;
         ui.painter().vline(
             split,

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 PAYLOAD = Path(
@@ -47,27 +48,9 @@ print(
     f"\nNODALIX {version} — Instalación\n"
 )
 
-print(
-    "Conecta el equipo a Internet. "
-    "El asistente permite elegir "
-    "idioma, teclado,"
-)
-
-print(
-    "disco, cifrado y cuenta. "
-    "Revisa el resumen antes de confirmar "
-    "cambios en el disco.\n"
-)
-
-print(
-    "El kernel de Arch se conserva para "
-    "recuperación; el perfil de hardware "
-    "se aplica al final.\n"
-)
-
-input(
-    "Pulsa Intro para abrir el asistente… "
-)
+if len(sys.argv) == 1:
+    print("Conecta el equipo a Internet y revisa el disco antes de confirmar.")
+    input("Pulsa Intro para abrir el asistente… ")
 
 
 config = {
@@ -108,6 +91,30 @@ config = {
         "greeter": None,
     },
 }
+
+
+# Settings supplies three non-secret defaults. Never accept a path, extra
+# Archinstall switches or a free-form profile from the unprivileged session.
+def regional(args):
+    if not args:
+        return {}
+    if len(args) != 4 or args[0] != "--regional":
+        raise SystemExit("Opciones de instalación no válidas.")
+    lang, keyboard, zone = args[1:]
+    if (lang not in {"es_ES", "es_MX", "en_US", "en_GB", "fr_FR", "de_DE", "pt_BR"}
+            or keyboard not in {"es", "la-latin1", "us", "uk", "fr", "de", "br-abnt2"}
+            or zone not in {"Europe/Madrid", "Atlantic/Canary", "America/Mexico_City",
+                            "America/Argentina/Buenos_Aires", "America/Bogota", "Europe/London",
+                            "America/New_York", "Europe/Paris", "Europe/Berlin",
+                            "America/Sao_Paulo", "UTC"}):
+        raise SystemExit("Configuración regional no válida.")
+    return {
+        "locale_config": {"kb_layout": keyboard, "sys_lang": lang, "sys_enc": "UTF-8"},
+        "timezone": zone,
+    }
+
+
+config.update(regional(sys.argv[1:]))
 
 
 pci = subprocess.run(

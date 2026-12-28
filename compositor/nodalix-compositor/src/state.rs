@@ -103,6 +103,8 @@ pub struct State {
     pub space: Space<Window>,
     /// Windows that exist but have not drawn yet, so they have no size to be placed by.
     pub pending: Vec<Window>,
+    /// Still listed and focusable, but outside the mapped scene.
+    pub minimized: Vec<Parked>,
     pub popups: PopupManager,
     pub workspaces: Workspaces<Parked>,
     pub workspace_list: WorkspaceList,
@@ -147,6 +149,7 @@ pub struct State {
     /// A button whose press the overview took, so its release is taken too.
     pub taken_button: Option<u32>,
     pub wallpaper: Option<Wallpaper>,
+    pub previous_wallpaper: Option<(Wallpaper, Instant)>,
     pub frost: crate::frost::Frost,
     pub wallpaper_source: wallpaper::Source,
     pub mosaic: Mosaic,
@@ -260,6 +263,7 @@ impl State {
             loop_signal: event_loop.get_signal(),
             space: Space::default(),
             pending: Vec::new(),
+            minimized: Vec::new(),
             popups: PopupManager::default(),
             workspaces: Workspaces::default(),
             workspace_list: WorkspaceList::default(),
@@ -294,6 +298,7 @@ impl State {
             tap: None,
             taken_button: None,
             wallpaper: None,
+            previous_wallpaper: None,
             frost: crate::frost::Frost::default(),
             wallpaper_source: wallpaper::Source::default(),
             mosaic: Mosaic::new(),
@@ -339,6 +344,14 @@ impl State {
             // X11 programs must not open on the desktop outside.
             None => command.env_remove("DISPLAY"),
         };
+        command.env_remove("NODALIX_PANEL_STRIP");
+        if crate::beside("nodalix-panel").as_deref() == Some(program)
+            && let Err(error) = self
+                .wallpaper_source
+                .attach(&mut command, self.wallpaper.as_ref())
+        {
+            tracing::warn!(%error, "panel will use its fallback shade");
+        }
         let child = command.spawn();
         match child {
             // Waiting on a thread keeps closed programs from lingering as zombies.

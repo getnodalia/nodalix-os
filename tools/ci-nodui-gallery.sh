@@ -56,7 +56,7 @@ shot() {
 shot desktop
 for panel in quick clock spotlight; do
     case "$panel" in
-        quick) xdotool mousemove --window "$win" "$((w - 26))" 16 sleep 0.25 click 1 ;;
+        quick) xdotool mousemove --window "$win" "$((w - 16))" 16 sleep 0.25 click 1 ;;
         clock) xdotool mousemove --window "$win" "$((w / 2))" 16 sleep 0.25 click 1 ;;
         spotlight) xdotool key --delay 80 alt+space ;;
     esac
@@ -65,20 +65,44 @@ for panel in quick clock spotlight; do
     xdotool key Escape
     sleep 0.5
 done
+xdotool mousemove --window "$win" "$((w / 2 + 84))" "$((h - 32))" sleep 0.4 click 1
+sleep 1.5
+shot grid
+xdotool key --delay 80 ctrl+2
+sleep 1
+shot folders
+xdotool key Return
+sleep 1
+shot folder
+xdotool key Escape sleep 0.4 key Escape
+sleep 0.6
 xdotool mousemove --window "$win" "$((w - 18))" "$((h - 92))"
 failed=0
-for app in settings monitor archivador terminal vista calculator editor screenshot calendar reminders notes weather maps store; do
+for app in installer settings monitor archivador terminal vista calculator editor screenshot calendar reminders notes weather maps store; do
     args=()
+    program=nodalix-$app
     case "$app" in
+        installer) program=nodalix-settings; args=(--install) ;;
         settings) args=(--page appearance) ;;
         vista) args=("$HOME/Imágenes/nodalix-caliza.jpg") ;;
         editor) args=("$HOME/Documentos/Fondos.txt") ;;
     esac
     echo "Opening nodalix-$app on the private Wayland display"
-    env -u DISPLAY WAYLAND_DISPLAY="${socket##*/}" XDG_SESSION_TYPE=wayland "nodalix-$app" "${args[@]}" &
+    env -u DISPLAY WAYLAND_DISPLAY="${socket##*/}" XDG_SESSION_TYPE=wayland "$program" "${args[@]}" &
     pid=$!
     sleep 4
     shot "$app"
+    if [[ $app == editor ]]; then
+        xdotool key alt+Up sleep 1
+        shot expanded
+        xdotool key alt+Down sleep 1 key alt+m sleep 1
+        shot minimized
+        xdotool key alt+Tab sleep 1
+        shot restored
+        xdotool key alt+w sleep 1
+        shot overview
+        xdotool key Escape sleep 0.5
+    fi
     result=0
     if kill -0 "$pid" 2>/dev/null; then
         kill -TERM "$pid"
