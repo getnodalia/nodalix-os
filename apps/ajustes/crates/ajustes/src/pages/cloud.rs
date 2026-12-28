@@ -547,6 +547,9 @@ impl Cloud {
                             self.apple_id.clear();
                             self.password.clear();
                             self.server.clear();
+                            if Provider::ALL.get(at) == Some(&Provider::Nodalia) {
+                                self.server = "https://cuenta.getnodalia.com/dav/".into();
+                            }
                             self.provider = at;
                         }
                     }
@@ -564,18 +567,21 @@ impl Cloud {
                             kit::entry(ui, look_of, &mut self.server, "https://…/dav/", false);
                         });
                     });
-                    rows.row("", "Nodalia", "", |ui| {
-                        if kit::button(ui, look_of, tr("Create account")).clicked() {
-                            glib::MainContext::default().spawn_local(async {
-                                run(&[
-                                    "gio",
-                                    "open",
-                                    "https://cuenta.getnodalia.com/cuenta/#crear",
-                                ])
-                                .await;
-                            });
-                        }
-                    });
+                    if let Some(base) = cloud::nodalia_origin(&self.server) {
+                        rows.row("", "Nodalia", "", |ui| {
+                            for (label, suffix) in [
+                                (tr("Sign in"), ""),
+                                (tr("Create account"), "#crear"),
+                            ] {
+                                if kit::button(ui, look_of, label).clicked() {
+                                    let url = format!("{base}/cuenta/{suffix}");
+                                    glib::MainContext::default().spawn_local(async move {
+                                        run(&["gio", "open", &url]).await;
+                                    });
+                                }
+                            }
+                        });
+                    }
                 }
                 let login = if provider == Provider::Nodalia {
                     tr("User name")
@@ -587,9 +593,14 @@ impl Cloud {
                         kit::entry(ui, look_of, &mut self.apple_id, login, false);
                     });
                 });
-                rows.row("lock", tr("Password"), "", |ui| {
+                let secret = if provider == Provider::Nodalia {
+                    tr("Device key")
+                } else {
+                    tr("Password")
+                };
+                rows.row("lock", secret, "", |ui| {
                     ui.add_enabled_ui(free, |ui| {
-                        kit::entry(ui, look_of, &mut self.password, tr("Password"), true);
+                        kit::entry(ui, look_of, &mut self.password, secret, true);
                     });
                 });
             }

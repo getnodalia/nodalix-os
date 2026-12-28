@@ -616,6 +616,8 @@ const ES: &[(&str, &str)] = &[
     ("The code has six digits", "El código tiene seis cifras"),
     ("Allow access on your Apple device and enter the six-digit code it shows", "Permite el acceso en tu dispositivo Apple y escribe el código de seis cifras que muestra"),
     ("Enter your Apple ID and password", "Escribe tu ID de Apple y tu contraseña"),
+    ("Sign in", "Iniciar sesión"),
+    ("Device key", "Clave de dispositivo"),
     ("Create account", "Crear cuenta"),
     ("Checking rclone…", "Comprobando rclone…"),
     ("rclone is not installed", "rclone no está instalado"),

@@ -248,6 +248,25 @@ pub fn is_valid_code(code: &str) -> bool {
     code.len() == 6 && code.chars().all(|c| c.is_ascii_digit())
 }
 
+/// Share one validation path between account links and the actual mount.
+pub fn nodalia_origin(origin: &str) -> Option<&str> {
+    let origin = origin.trim().trim_end_matches('/');
+    let origin = origin.strip_suffix("/dav").unwrap_or(origin);
+    let (scheme, host) = origin.split_once("://")?;
+    let (domain, port) = host.split_once(':').unwrap_or((host, "443"));
+    if !(scheme == "https" || scheme == "http" && matches!(domain, "localhost" | "127.0.0.1"))
+        || domain.split('.').any(str::is_empty)
+        || !port.bytes().all(|c| c.is_ascii_digit())
+        || !domain
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+        || !matches!(port.parse::<u16>(), Ok(1..))
+    {
+        return None;
+    }
+    Some(origin)
+}
+
 /// A dedicated config for this mount. Never pass device keys on a command line.
 pub fn nodalia_config(
     account: &Account,
@@ -255,17 +274,8 @@ pub fn nodalia_config(
     user: &str,
     obscured: &str,
 ) -> Option<String> {
-    let origin = origin.trim().trim_end_matches('/');
-    let origin = origin.strip_suffix("/dav").unwrap_or(origin);
-    let (scheme, host) = origin.split_once("://")?;
-    let (domain, port) = host.split_once(':').unwrap_or((host, "443"));
-    if !(scheme == "https" || scheme == "http" && matches!(domain, "localhost" | "127.0.0.1"))
-        || !is_valid_id(&account.id)
-        || domain.is_empty()
-        || !domain
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
-        || !matches!(port.parse::<u16>(), Ok(1..))
+    let origin = nodalia_origin(origin)?;
+    if !is_valid_id(&account.id)
         || user.len() > 63
         || user.is_empty()
         || !user
@@ -294,14 +304,23 @@ fn self_hosted_account_has_no_central_service_dependency() {
     assert_eq!(parse(&to_json(std::slice::from_ref(&a))), vec![a.clone()]);
     assert!(!a.provider.uses_browser());
     assert_eq!(a.mount_dir("/home/a"), "/home/a/Nube/Nodalia Cloud");
+    let nas = "https://nas.test:8443";
+    assert_eq!(nodalia_origin(&format!("{nas}/dav/")), Some(nas));
+    assert_eq!(nodalia_origin("http://127.0.0.1:8787"), Some("http://127.0.0.1:8787"));
     let cfg = nodalia_config(&a, "https://nas.test:8443/dav/", "d_ana", "test");
     assert!(cfg.is_some_and(|s| s.contains("url = https://nas.test:8443/dav/\n")));
     for bad in [
+        "",
+        "https://a/path",
+        "https://a:0",
+        "https://a:99999",
+        "https://a#b",
         "http://nas.test",
         "https://a@b",
         "https://a\npass=x",
         "https://a?x",
     ] {
+        assert!(nodalia_origin(bad).is_none());
         assert!(nodalia_config(&a, bad, "ana", "test").is_none());
     }
 }
