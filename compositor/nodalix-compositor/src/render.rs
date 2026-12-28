@@ -32,7 +32,9 @@ use crate::{
     State, anim,
     anim::{Animations, Look},
     cursor::Cursors,
-    dock, launcher,
+    dock,
+    geometry::Backdrop,
+    launcher,
     overview::Area,
     wallpaper,
     windows::memory,
@@ -50,6 +52,7 @@ smithay::backend::renderer::element::render_elements! {
     Window=CropRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     Solid=SolidColorRenderElement,
     Ghost=RescaleRenderElement<TextureRenderElement<GlesTexture>>,
+    Glass=CropRenderElement<TextureRenderElement<GlesTexture>>,
 }
 
 /// The rectangles the engine draws itself, each with a name of its own.
@@ -324,46 +327,103 @@ impl State {
             .collect()
     }
 
-    /// The bars, views and the like on one layer of a screen, front first.
+    /// Shell layers are assembled from the back so the blur only sees what is
+    /// underneath. Each returned list is still in Smithay front-to-back order.
     fn layer_elements(
         &self,
         renderer: &mut GlesRenderer,
         output: &Output,
         layer: Layer,
+        below: &[Frame],
     ) -> Vec<Frame> {
         let scale = output.current_scale().fractional_scale();
-        // Asked first: it looks at the layers itself, and they cannot be held twice.
+        let screen = self.space.output_geometry(output).unwrap_or_default().size;
+        // The dock also borrows the layer map. Read its animation before the loop.
         let (dock_drop, dock_gone) = self.dock_drop(output);
         let map = layer_map_for_output(output);
         let mut elements = Vec::new();
         for surface in map.layers_on(layer).rev() {
-            let Some(place) = map.layer_geometry(surface) else {
+            let Some(mut place) = map.layer_geometry(surface) else {
                 continue;
             };
-            let mut place = place.loc;
-            if surface.namespace() == dock::NAMESPACE {
+            let name = surface.namespace();
+            if name == dock::NAMESPACE {
                 if dock_gone {
                     continue;
                 }
-                place.y += dock_drop;
+                place.loc.y += dock_drop;
             }
-            let place = place.to_physical_precise_round(scale);
             let since = surface
                 .user_data()
                 .get::<RefCell<Appeared>>()
                 .and_then(|appeared| appeared.borrow().0);
-            let opacity = Animations::view(since).opacity;
-            elements.extend(
-                surface
-                    .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                        renderer,
-                        place,
-                        scale.into(),
-                        opacity,
-                    )
-                    .into_iter()
-                    .map(Frame::Surface),
+            let card = launcher::CARDS.contains(&name) || name == "polkit";
+            let opacity = if card || name == "osd" {
+                let (opacity, offset) = anim::sheet(since, Instant::now(), name == "osd");
+                place.loc.y += offset;
+                opacity
+            } else {
+                Animations::view(since).opacity
+            };
+            let surfaces = surface.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                place.loc.to_physical_precise_round(scale),
+                scale.into(),
+                opacity,
             );
+            if surfaces.is_empty() {
+                continue;
+            }
+            elements.extend(surfaces.into_iter().map(Frame::Surface));
+            if name == dock::BAR {
+                // Keep the wallpaper in output coordinates. One logical row per
+                // step, no additional textures or frame-sized GPU passes.
+                let last = (place.size.h - 1).max(1);
+                for y in 0..last {
+                    let mut line = place;
+                    line.loc.y += y;
+                    line.size.h = 1;
+                    elements.extend(self.wallpaper_element(
+                        renderer,
+                        output,
+                        Some(line),
+                        true,
+                        opacity * (1.0 - y as f32 / last as f32),
+                    ));
+                }
+                continue;
+            }
+            let (body, radius, live) = if name == dock::NAMESPACE {
+                (
+                    dock::places(surface, place).0,
+                    dock::RADIUS,
+                    self.dock_covered(output),
+                )
+            } else if card {
+                let body = dock::places(surface, place).0;
+                // An older shell has no body hint. Never obscure the entire desktop.
+                if body == place {
+                    continue;
+                }
+                (body, 20, true)
+            } else if name == "osd" {
+                (place, place.size.h / 2, true)
+            } else {
+                continue;
+            };
+            let Some(region) = Backdrop::new(body, screen, radius) else {
+                continue;
+            };
+            if live
+                && !below.is_empty()
+                && let Some(glass) = self
+                    .frost
+                    .draw(renderer, surface, region, scale, below, opacity)
+            {
+                elements.extend(glass);
+            } else {
+                elements.extend(self.rounded_wallpaper(renderer, output, region, opacity));
+            }
         }
         elements
     }
@@ -401,20 +461,32 @@ impl State {
         elements
     }
 
-    /// Notes when the application view first draws, so that it can fade in.
+    /// Start the clock only after a view has a buffer to show.
     pub fn view_shown(&mut self, output: &Output) {
         self.drop_ghosts();
         let map = layer_map_for_output(output);
-        for layer in map
-            .layers()
-            .filter(|l| l.namespace() == launcher::NAMESPACE)
-        {
+        for layer in map.layers().filter(|l| {
+            matches!(
+                l.namespace(),
+                launcher::NAMESPACE
+                    | launcher::QUICK
+                    | launcher::CLOCK
+                    | launcher::SEARCH
+                    | "polkit"
+                    | "osd"
+            )
+        }) {
             if layer.bbox().size.is_empty() {
                 continue;
             }
+            let transition = if layer.namespace() == launcher::NAMESPACE {
+                motion::STATE
+            } else {
+                motion::ENTER
+            };
             layer
                 .user_data()
-                .insert_if_missing(|| RefCell::new(Appeared(self.animations.begin(motion::STATE))));
+                .insert_if_missing(|| RefCell::new(Appeared(self.animations.begin(transition))));
         }
     }
 
@@ -464,51 +536,48 @@ impl State {
             elements.extend(self.wallpaper_element(renderer, output, None, true, 1.0));
             return elements;
         }
-        let mut elements = self.layer_elements(renderer, output, Layer::Overlay);
-        elements.extend(self.switcher_elements(renderer, output));
-        // The overview keeps the bar, and shows the windows its own way.
-        if let Some(overview) = self.overview_elements(renderer, output) {
-            elements.extend(self.layer_elements(renderer, output, Layer::Top));
-            elements.extend(self.behind_bars(renderer, output));
-            elements.extend(overview);
-            elements.extend(self.layer_elements(renderer, output, Layer::Bottom));
-            elements.extend(self.layer_elements(renderer, output, Layer::Background));
-            elements.extend(self.wallpaper_element(renderer, output, None, false, 1.0));
-            return elements;
-        }
-        // Only a full screen window has nothing but the overlay layer over it.
-        // While it is still growing into it, the rest is still to be seen.
-        if let Some(window) = self.fullscreen_on(output)
+        let mut desktop = self.switcher_elements(renderer, output);
+        desktop.extend(self.desktop_elements(renderer, output));
+        let mut elements = self.layer_elements(renderer, output, Layer::Overlay, &desktop);
+        elements.extend(desktop);
+        elements
+    }
+
+    fn desktop_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
+        let mut scene = if let Some(overview) = self.overview_elements(renderer, output) {
+            overview
+        } else if let Some(window) = self.fullscreen_on(output)
             && memory(&window, |m| m.morph).is_none()
         {
-            elements.extend(self.window_elements(renderer, &window, output));
-            return elements;
-        }
-        elements.extend(self.layer_elements(renderer, output, Layer::Top));
-        elements.extend(self.behind_bars(renderer, output));
-        // The application view sits on the blurred wallpaper, not on the windows.
-        if let Some(shown) = self.launcher_opacity(output) {
-            elements.push(self.blurred(renderer, output, shown));
-        }
-        let area = self.space.output_geometry(output).unwrap_or_default();
-        elements.extend(self.ghost_elements(output));
-        for window in self.space.elements().rev() {
-            if self
-                .space
-                .element_bbox(window)
-                .is_some_and(|bbox| bbox.overlaps(area))
-            {
-                elements.extend(self.window_elements(renderer, window, output));
-                // Under the window being carried, over all the rest.
-                if self.carried.as_ref() == Some(window) {
-                    elements.extend(self.preview_elements(output));
+            // Only overlays remain above a settled fullscreen window.
+            return self.window_elements(renderer, &window, output);
+        } else {
+            let mut windows = Vec::new();
+            if let Some(shown) = self.launcher_opacity(output) {
+                windows.push(self.blurred(renderer, output, shown));
+            }
+            let area = self.space.output_geometry(output).unwrap_or_default();
+            windows.extend(self.ghost_elements(output));
+            for window in self.space.elements().rev() {
+                if self
+                    .space
+                    .element_bbox(window)
+                    .is_some_and(|bbox| bbox.overlaps(area))
+                {
+                    windows.extend(self.window_elements(renderer, window, output));
+                    if self.carried.as_ref() == Some(window) {
+                        windows.extend(self.preview_elements(output));
+                    }
                 }
             }
-        }
-        elements.extend(self.layer_elements(renderer, output, Layer::Bottom));
-        elements.extend(self.layer_elements(renderer, output, Layer::Background));
-        elements.extend(self.wallpaper_element(renderer, output, None, false, 1.0));
-        elements
+            windows
+        };
+        scene.extend(self.layer_elements(renderer, output, Layer::Bottom, &[]));
+        scene.extend(self.layer_elements(renderer, output, Layer::Background, &[]));
+        scene.extend(self.wallpaper_element(renderer, output, None, false, 1.0));
+        let mut top = self.layer_elements(renderer, output, Layer::Top, &scene);
+        top.extend(scene);
+        top
     }
 
     /// The wallpaper, or its blurred copy, behind a region of a screen or behind all of it.
@@ -588,46 +657,22 @@ impl State {
         self.solid(output, paint::COVER, area, color, f64::from(alpha))
     }
 
-    /// The blurred wallpaper under each bar, which lets it through.
-    fn behind_bars(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
-        // Both ask the layers themselves, and they cannot be held twice.
-        let places = self.dock_places(output);
-        let (dock_drop, dock_gone) = self.dock_drop(output);
-        let map = layer_map_for_output(output);
-        let behind: Vec<Rectangle<i32, Logical>> = map
-            .layers_on(Layer::Top)
-            .filter(|layer| layer.namespace() == dock::BAR)
-            .filter_map(|layer| map.layer_geometry(layer))
-            .collect();
-        drop(map);
-        let mut behind: Vec<Frame> = behind
-            .into_iter()
-            .filter_map(|area| self.wallpaper_element(renderer, output, Some(area), true, 1.0))
-            .collect();
-        // The dock is a pill that floats: its blur has its round corners and leaves with it.
-        // Called over a window it lets the window through instead, without a blur.
-        let covered = self.dock_covered(output);
-        if let (Some((mut body, _)), false, false) = (places, dock_gone, covered) {
-            body.loc.y += dock_drop;
-            behind.extend(self.rounded_wallpaper(renderer, output, body));
-        }
-        behind
-    }
-
     /// The blurred wallpaper in a region with round corners: one picture of the whole region,
     /// seen through upright strips.
     fn rounded_wallpaper(
         &self,
         renderer: &mut GlesRenderer,
         output: &Output,
-        body: Rectangle<i32, Logical>,
+        region: Backdrop,
+        opacity: f32,
     ) -> Vec<Frame> {
         let scale = output.current_scale().fractional_scale();
-        dock::rounded(body, dock::RADIUS)
+        let body = region.body;
+        dock::rounded(body, region.radius)
             .into_iter()
             .filter_map(|strip| {
                 let Some(Frame::Picture(whole)) =
-                    self.wallpaper_element(renderer, output, Some(body), true, 1.0)
+                    self.wallpaper_element(renderer, output, Some(body), true, opacity)
                 else {
                     return None;
                 };

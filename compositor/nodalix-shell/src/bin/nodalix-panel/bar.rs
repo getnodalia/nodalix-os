@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the bar looks like: the open windows on the left, the date and time in the middle.
 
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 use nodalia_theme::{Palette, for_egui::color};
 use nodalix_shell::{
     signs,
@@ -16,7 +16,7 @@ const GAP: f32 = 4.0;
 const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
 const ACTIVE_MARK: f32 = 24.0;
-const APPS_WIDTH: f32 = 100.0;
+const APPS_WIDTH: f32 = 74.0;
 /// The room of each sign at the right end, and of the battery's number.
 const SIGN: f32 = 26.0;
 const PERCENT: f32 = 40.0;
@@ -64,7 +64,7 @@ fn apps_button(ui: &Ui, palette: &Palette, font: FontId) -> bool {
     ui.painter().text(
         area.center(),
         Align2::CENTER_CENTER,
-        "Aplicaciones",
+        "Buscar",
         font,
         color(palette.text_primary),
     );
@@ -158,16 +158,20 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     let whole = ui.max_rect();
     let painter = ui.painter().clone();
     // Lets the blurred wallpaper through, which the engine draws behind the bar.
-    painter.rect_filled(
-        whole,
-        0.0,
-        color(palette.surface_panel).gamma_multiply(0.78),
-    );
-    painter.hline(
-        whole.x_range(),
-        whole.bottom() - 0.5,
-        Stroke::new(1.0, color(palette.border_subtle)),
-    );
+    let mut fade = egui::Mesh::default();
+    let top = color(palette.surface_panel);
+    let bottom = nodalix_shell::theme::glass(palette.surface_panel, 0.0);
+    for (point, ink) in [
+        (whole.left_top(), top),
+        (whole.right_top(), top),
+        (whole.right_bottom(), bottom),
+        (whole.left_bottom(), bottom),
+    ] {
+        fade.colored_vertex(point, ink);
+    }
+    fade.add_triangle(0, 1, 2);
+    fade.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(fade));
 
     let font = FontId::proportional(13.0);
     let clock = painter.layout_no_wrap(time.to_owned(), font.clone(), color(palette.text_primary));

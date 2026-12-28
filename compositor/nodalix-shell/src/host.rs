@@ -110,6 +110,26 @@ pub struct Shape {
     pub extra: Option<[i32; 4]>,
 }
 
+impl Shape {
+    /// Keep a full-size layer for outside clicks, but give the compositor
+    /// the actual menu as the first rectangle, like the dock.
+    pub fn card(body: Rect, whole: Rect) -> Self {
+        let bounds = |r: Rect| {
+            [
+                r.left().round() as i32,
+                r.top().round() as i32,
+                r.width().round() as i32,
+                r.height().round() as i32,
+            ]
+        };
+        Self {
+            size: (0, 0),
+            body: bounds(body.intersect(whole)),
+            extra: Some(bounds(whole)),
+        }
+    }
+}
+
 /// Where the part sits on the screen.
 pub struct Surface {
     pub namespace: &'static str,

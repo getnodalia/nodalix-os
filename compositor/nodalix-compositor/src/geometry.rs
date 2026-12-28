@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where windows go. Plain arithmetic, kept apart from the compositor so it can be tested.
 
-use smithay::utils::{Logical, Point, Rectangle};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 
 /// A rectangle in logical pixels: the unit windows are placed in, whatever the screen's scale.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10,6 +10,45 @@ pub struct Area {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+
+/// The display-local sampling bounds for a floating surface. Neighbouring
+/// windows contribute up to 48 points beyond the edge. Never sample another output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backdrop {
+    pub body: Rectangle<i32, Logical>,
+    pub input: Rectangle<i32, Logical>,
+    pub radius: i32,
+}
+
+impl Backdrop {
+    pub fn new(
+        body: Rectangle<i32, Logical>,
+        screen: Size<i32, Logical>,
+        radius: i32,
+    ) -> Option<Self> {
+        let bounds = Rectangle::from_size(screen);
+        let body = body.intersection(bounds)?;
+        if body.size.is_empty() {
+            return None;
+        }
+        let left = (body.loc.x - 52).max(0);
+        let top = (body.loc.y - 52).max(0);
+        let right = (body.loc.x + body.size.w).saturating_add(52).min(screen.w);
+        let bottom = (body.loc.y + body.size.h).saturating_add(52).min(screen.h);
+        let input = Rectangle::new((left, top).into(), (right - left, bottom - top).into());
+        Some(Self {
+            body,
+            input,
+            radius,
+        })
+    }
+
+    /// Quarter resolution in logical points, bounded even on very large displays.
+    pub fn working_size(size: Size<i32, Logical>) -> Size<i32, Physical> {
+        let side = |n: i32| (n.saturating_add(3) / 4).clamp(1, 1024);
+        (side(size.w), side(size.h)).into()
+    }
 }
 
 /// The gap Nodalix leaves around and between tiled windows.
@@ -140,6 +179,36 @@ pub fn clamp(at: Point<f64, Logical>, screens: &[Rectangle<i32, Logical>]) -> Po
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backdrop_is_padded_inside_one_output_and_uses_bounded_textures() {
+        let screen = (1920, 1080).into();
+        let menu = Rectangle::new((1552, 40).into(), (360, 344).into());
+        let frost = Backdrop::new(menu, screen, 20).unwrap();
+        assert_eq!(frost.body, menu);
+        assert_eq!(
+            frost.input,
+            Rectangle::new((1500, 0).into(), (420, 436).into())
+        );
+        assert_eq!(Backdrop::working_size(frost.input.size), (105, 109).into());
+        assert_eq!(Backdrop::working_size((1, 16384).into()), (1, 1024).into());
+        assert!(
+            Backdrop::new(
+                Rectangle::new((0, 1080).into(), (350, 60).into()),
+                screen,
+                18
+            )
+            .is_none()
+        );
+        let partial = Backdrop::new(
+            Rectangle::new((0, 1079).into(), (350, 60).into()),
+            screen,
+            18,
+        )
+        .unwrap();
+        assert_eq!(partial.body.size.h, 1);
+        assert_eq!(partial.input.size.h, 53);
+    }
 
     const SCREEN: Area = Area {
         x: 0,

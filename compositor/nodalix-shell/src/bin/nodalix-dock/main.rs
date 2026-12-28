@@ -164,7 +164,7 @@ impl App for Dock {
                     ui.ctx().request_repaint();
                 }
             }
-            Some(Click::Apps) => nodalix_shell::open_view("nodalix-launcher"),
+            Some(Click::Apps) => nodalix_shell::open_view_with("nodalix-launcher", &["--grid"]),
             None => {}
         }
         // The area that answers grows with the menu, which takes another frame to be told.

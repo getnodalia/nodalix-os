@@ -38,13 +38,24 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
             color(ink),
         );
     };
-    let top = whole.top() + whole.height() * 0.22;
-    words(top, picture.time, 88.0, palette.text_primary);
-    words(top + 68.0, picture.day, 18.0, palette.text_primary);
-
-    let middle = whole.top() + whole.height() * 0.58;
+    let height = whole.height();
+    let top = whole.top() + height * 0.19;
+    let size = (height * 0.14).clamp(42.0, 116.0);
+    if height >= 420.0 {
+        words(top, picture.time, size, palette.text_primary);
+        words(top + size * 0.73, picture.day, 17.0, palette.text_primary);
+    }
+    let middle = whole.top() + (height * 0.68).min(height - 82.0);
+    let width = (whole.width() - 32.0).clamp(90.0, 352.0);
+    let card = Rect::from_center_size(pos2(centre, middle - 20.0), vec2(width, 184.0));
+    painter.add(nodalix_shell::theme::card(card, palette));
     painter.circle_filled(
-        pos2(centre, middle - 92.0),
+        pos2(centre, middle - 94.0),
+        40.0,
+        color(palette.surface_panel),
+    );
+    painter.circle_filled(
+        pos2(centre, middle - 94.0),
         36.0,
         color(palette.accent_default),
     );
@@ -54,14 +65,31 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
         .take(1)
         .flat_map(char::to_uppercase)
         .collect();
-    words(middle - 92.0, &initial, 32.0, palette.text_on_accent);
-    words(middle - 36.0, picture.name, 18.0, palette.text_primary);
+    words(middle - 94.0, &initial, 32.0, palette.text_on_accent);
+    let mut name = egui::text::LayoutJob::simple_singleline(
+        picture.name.into(),
+        FontId::proportional(18.0),
+        color(palette.text_primary),
+    );
+    name.wrap = egui::text::TextWrapping::truncate_at_width(width - 32.0);
+    let label = painter.layout_job(name);
+    painter.galley(
+        pos2(
+            centre - label.size().x / 2.0,
+            middle - 36.0 - label.size().y / 2.0,
+        ),
+        label,
+        color(palette.text_primary),
+    );
 
-    let field = Rect::from_center_size(pos2(centre, middle + 8.0), FIELD);
+    let field = Rect::from_center_size(
+        pos2(centre, middle + 8.0),
+        vec2(FIELD.x.min(width - 36.0), FIELD.y),
+    );
     let edge = if picture.wrong {
         palette.status_danger_fg
     } else {
-        palette.border_strong
+        palette.accent_default
     };
     painter.rect(
         field,
@@ -70,7 +98,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
         Stroke::new(1.0, color(edge)),
         StrokeKind::Inside,
     );
-    if picture.length == 0 {
+    if picture.length == 0 || picture.checking {
         let says = if picture.checking {
             "Comprobando…"
         } else {
@@ -79,7 +107,9 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
         words(field.center().y, says, 15.0, palette.text_tertiary);
     } else {
         // As many dots as fit; a longer password just fills the field.
-        let shown = picture.length.min((FIELD.x / DOT) as usize - 2);
+        let shown = picture
+            .length
+            .min(((field.width() / DOT) as usize).saturating_sub(2));
         let left = field.center().x - (shown as f32 - 1.0) * DOT / 2.0;
         for place in 0..shown {
             painter.circle_filled(
@@ -94,6 +124,13 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
         words(below, "Contraseña incorrecta", 14.0, palette.text_primary);
     } else if picture.caps {
         words(below, "Bloq Mayús activado", 14.0, palette.text_primary);
+    } else if !picture.checking {
+        words(
+            below,
+            "Pulsa Intro para desbloquear",
+            13.0,
+            palette.text_secondary,
+        );
     }
 }
 

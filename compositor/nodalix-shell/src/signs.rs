@@ -34,6 +34,10 @@ pub const QUIET: Symbol = symbol("status/notifications-disabled", "DND");
 pub const DARK: Symbol = symbol("status/night-light", "Luna");
 pub const BRIGHTNESS: Symbol = symbol("status/display-brightness", "Sol");
 pub const SETTINGS: Symbol = symbol("categories/preferences-system", "Ajust.");
+pub const CHAT: Symbol = symbol("actions/chat-message-new", "?");
+pub const DOCUMENT: Symbol = symbol("mimetypes/text-x-generic", "Doc");
+pub const SEARCH: Symbol = symbol("actions/system-search", "↗");
+pub const SHARE: Symbol = symbol("actions/send-to", "Enviar");
 pub const POWER: Symbol = symbol("actions/system-shutdown", "Apag.");
 pub const MORE: Symbol = symbol("ui/pan-end", "›");
 pub const EXPANDED: Symbol = symbol("ui/pan-down", "⌄");
@@ -235,6 +239,10 @@ mod tests {
             DARK,
             BRIGHTNESS,
             SETTINGS,
+            SHARE,
+            CHAT,
+            DOCUMENT,
+            SEARCH,
             POWER,
             MORE,
             EXPANDED,
@@ -252,7 +260,7 @@ mod tests {
             symbols.push(battery_symbol(level, true));
         }
         let paths: std::collections::BTreeSet<_> = symbols.iter().map(Symbol::path).collect();
-        assert_eq!(paths.len(), 53);
+        assert_eq!(paths.len(), 57);
         // The native package check runs with its actual icon dependency installed.
         // Plain cargo tests also exercise the name mapping on machines without a desktop.
         if let Some(root) = std::env::var_os("NODALIX_TEST_ICON_DATA") {

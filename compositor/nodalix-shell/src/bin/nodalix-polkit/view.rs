@@ -23,6 +23,7 @@ pub enum Outcome {
 }
 
 pub struct View {
+    pub card: Option<(Rect, Rect)>,
     /// What the program that wants permission says of itself, as polkit words it.
     message: String,
     user: String,
@@ -39,6 +40,7 @@ pub struct View {
 impl View {
     pub fn new(message: String, user: String) -> Self {
         Self {
+            card: None,
             message,
             user,
             question: None,
@@ -175,13 +177,8 @@ impl View {
             + ROW
             + PAD;
         let card = Rect::from_center_size(whole.center(), vec2(WIDTH, height));
-        ui.painter().rect(
-            card,
-            22.0,
-            color(palette.surface_panel),
-            Stroke::new(1.0, color(palette.border_default)),
-            StrokeKind::Inside,
-        );
+        self.card = Some((card, whole));
+        ui.painter().add(nodalix_shell::theme::card(card, palette));
         let left = card.left() + PAD;
         let mut top = card.top() + PAD;
         for (galley, after) in [(title, 12.0), (message, 18.0), (asks, 6.0)] {

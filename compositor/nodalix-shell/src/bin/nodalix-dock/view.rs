@@ -223,7 +223,7 @@ impl View {
         ui.painter().rect(
             pill,
             18.0,
-            color(palette.surface_panel).gamma_multiply(0.73),
+            nodalix_shell::theme::glass(palette.surface_panel, 0.56),
             Stroke::new(1.0, color(palette.border_default).gamma_multiply(0.88)),
             StrokeKind::Inside,
         );

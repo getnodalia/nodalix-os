@@ -19,6 +19,7 @@ bash packaging/stage.sh "$CARGO_TARGET_DIR/debug" "$NODALIX_TEST_STAGE"
 session="$NODALIX_TEST_STAGE/usr/share/wayland-sessions/nodalix-native.desktop"
 grep -Fxq 'Exec=/usr/lib/nodalix/shell/nodalix-compositor --session' "$session"
 test -f "$NODALIX_TEST_STAGE/etc/pam.d/nodalix-lock"
+grep -Fxq 'ExecStart=/usr/lib/nodalix/shell/nodalix-quick --local-send-service' "$NODALIX_TEST_STAGE/usr/lib/systemd/user/nodalix-share.service"
 test -f "$NODALIX_TEST_STAGE/usr/share/xdg-desktop-portal/portals/nodalix.portal"
 test ! -e "$NODALIX_TEST_STAGE/usr/share/wayland-sessions/nodalix.desktop"
 # Compile the staged settings in a private directory, including real desktop schemas.
@@ -35,9 +36,11 @@ export XDG_DATA_HOME="$scratch/data" XDG_CACHE_HOME="$scratch/cache" LIBGL_ALWAY
 mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 timeout 70s dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' bash -eu -o pipefail <<'CHECK'
 dir="$NODALIX_TEST_STAGE/usr/lib/nodalix/shell"
-"$dir/nodalix-compositor" --nested --spawn "$dir/nodalix-panel" --spawn "$dir/nodalix-dock" &
+export GSETTINGS_BACKEND=memory
+log="$XDG_RUNTIME_DIR/engine.log"
+RUST_LOG=info,nodalix_compositor::frost=debug "$dir/nodalix-compositor" --nested --spawn "$dir/nodalix-panel" --spawn "$dir/nodalix-dock" >"$log" 2>&1 &
 engine=$!
-trap 'if kill -0 "$engine" 2>/dev/null; then kill "$engine"; fi' EXIT
+trap 'cat "$log"; if kill -0 "$engine" 2>/dev/null; then kill "$engine"; fi' EXIT
 has_part() {
     local child
     for child in $(cat "/proc/$engine/task/$engine/children"); do
@@ -71,6 +74,81 @@ done
 if has_part nodalix-launcher; then echo 'Launcher did not dismiss' >&2; exit 1; fi
 has_part nodalix-panel
 has_part nodalix-dock
+# The only socket in this private runtime belongs to the engine under test.
+# Use an ordinary Wayland client and check configured dimensions, not just PIDs.
+socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -print -quit)
+test -S "$socket"
+export WAYLAND_DISPLAY="${socket##*/}"
+GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none python3 - <<'PYCLIENT' &
+import gi, os
+from pathlib import Path
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, GLib
+Gtk.init()
+window = Gtk.Window(title="Prueba de ventanas")
+window.set_decorated(False)
+window.set_default_size(360, 240)
+size = Path(os.environ["XDG_RUNTIME_DIR"]) / "configured"
+def record():
+    w, h = window.get_width(), window.get_height()
+    if w and h:
+        tmp = size.with_suffix(".tmp")
+        tmp.write_text(f"{w} {h}\n")
+        tmp.replace(size)
+    return True
+GLib.timeout_add(60, record)
+window.present()
+GLib.MainLoop().run()
+PYCLIENT
+client=$!
+read -r width height < <(xdotool getwindowgeometry --shell "$window" | awk -F= '/^WIDTH=/ {w=$2} /^HEIGHT=/ {print w,$2}')
+await_size() {
+    local i
+    for i in {1..100}; do
+        kill -0 "$engine" "$client"
+        if grep -Fqx "$1 $2" "$XDG_RUNTIME_DIR/configured" 2>/dev/null; then return; fi
+        sleep 0.06
+    done
+    echo "Expected $1 x $2, got $(cat "$XDG_RUNTIME_DIR/configured")" >&2
+    exit 1
+}
+await_size 360 240
+xdotool key --delay 80 alt+Left
+await_size "$(((width - 24) / 2))" "$((height - 32 - 16))"
+xdotool key --delay 80 alt+shift+Up
+await_size "$(((width - 24) / 2))" "$(((height - 32 - 24) / 2))"
+xdotool key --delay 80 alt+Up
+await_size "$width" "$((height - 32))"
+xdotool key --delay 80 alt+f
+await_size "$width" "$height"
+xdotool key --delay 80 alt+f
+await_size "$width" "$((height - 32))"
+xdotool key --delay 80 alt+Down
+await_size 360 240
+sleep 0.4
+# A menu must reach the GPU blur path on llvmpipe. A wallpaper fallback alone
+# is not sufficient. Open the two real panel buttons and dismiss each view.
+for name in quick clock spotlight; do
+    x=$((width - 26))
+    if [[ $name == clock ]]; then x=$((width / 2)); fi
+    xdotool mousemove --window "$window" "$x" 16
+    sleep 0.2
+    if [[ $name == spotlight ]]; then
+        xdotool key --delay 80 alt+space
+    else
+        xdotool click 1
+    fi
+    for i in {1..100}; do
+        if grep -Fq "filtered $name backdrop" "$log"; then break; fi
+        sleep 0.1
+    done
+    grep -Fq "filtered $name backdrop" "$log"
+    xdotool key Escape
+    sleep 0.4
+done
+kill "$client"
+wait "$client" || [[ $? == 143 ]]
+echo 'Verified native Wayland geometry, fullscreen restore, menu blur and panel input.'
 xdotool key --delay 80 alt+shift+e
 wait "$engine"
 trap - EXIT

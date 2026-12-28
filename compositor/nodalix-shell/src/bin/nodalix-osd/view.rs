@@ -2,7 +2,7 @@
 //! The pill that says how loud or how bright it now is.
 
 use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
-use nodalia_theme::{Palette, for_egui::color};
+use nodalia_theme::{Palette, for_egui::color, slider::Capsule};
 use nodalix_shell::signs;
 
 pub const WIDTH: u32 = 280;
@@ -27,7 +27,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
     ui.painter().rect(
         card,
         card.height() / 2.0,
-        color(palette.surface_panel),
+        nodalix_shell::theme::glass(palette.surface_panel, 0.75),
         Stroke::new(1.0, color(palette.border_default)),
         StrokeKind::Inside,
     );
@@ -39,12 +39,6 @@ pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
         Sign::Light => signs::BRIGHTNESS,
     };
     symbol.paint(ui, sign, palette.text_primary);
-    let track = Rect::from_min_max(
-        pos2(sign.right() + 12.0, card.center().y - 3.0),
-        pos2(card.right() - 24.0, card.center().y + 3.0),
-    );
-    ui.painter()
-        .rect_filled(track, 3.0, color(palette.control_track));
     let silent = matches!(
         shown.sign,
         Sign::Sound { muted: true } | Sign::Microphone { muted: true }
@@ -54,10 +48,15 @@ pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
     } else {
         shown.level.clamp(0.0, 1.0)
     };
-    let filled = track.left() + track.width() * level;
-    ui.painter().rect_filled(
-        Rect::from_min_max(track.min, pos2(filled, track.bottom())),
-        3.0,
-        color(palette.accent_default),
+    // A read-only view of the same control. Never consume a click or take focus.
+    const HEIGHT: f32 = 22.0;
+    let track = Rect::from_min_max(
+        pos2(sign.right() + 8.0, card.center().y - HEIGHT / 2.0),
+        pos2(card.right() - 16.0, card.center().y + HEIGHT / 2.0),
     );
+    let response = ui.interact(track, ui.scope_id().with("level"), egui::Sense::hover());
+    let travel = track.shrink2(vec2(Capsule::overhang(HEIGHT), 0.0));
+    Capsule::new(travel, level)
+        .height(HEIGHT)
+        .paint(ui, &response);
 }

@@ -26,6 +26,9 @@ pub struct Status {
     /// The connection in use: its name, and whether it goes by cable.
     pub network: Option<(String, bool)>,
     pub bluetooth: Option<bool>,
+    pub sharing: Option<bool>,
+    pub share_error: bool,
+    pub share_pending: bool,
     /// Percent, and whether it is charging.
     pub battery: Option<(u8, bool)>,
     pub profile: Option<String>,
@@ -51,6 +54,7 @@ pub enum News {
     /// Where the sound can go, and how loud it is where it goes now.
     Sound(Devices, Option<(f32, bool)>),
     Networks(Vec<wifi::Network>),
+    Sharing(Option<bool>, bool),
     /// A network has let us in or not, and what is used now.
     Joined {
         refused: Option<String>,
@@ -75,6 +79,8 @@ pub enum Action {
     Brightness(String, u32),
     Wifi(bool),
     Bluetooth(bool),
+    Sharing(bool),
+    Send,
     Dark(bool),
     Quiet(bool),
     Profile(String),
@@ -101,6 +107,11 @@ pub enum Power {
 impl Status {
     pub fn hear(&mut self, news: News) {
         match news {
+            News::Sharing(state, failed) => {
+                self.sharing = state;
+                self.share_error = failed;
+                self.share_pending = false;
+            }
             News::Status(status) => *self = *status,
             News::Sound(sound, volume) => {
                 self.sound = sound;
@@ -141,6 +152,8 @@ impl Status {
                     self.network = None;
                 }
             }
+            Action::Sharing(_) => self.share_pending = true,
+            Action::Send => {}
             Action::Bluetooth(on) => self.bluetooth = Some(*on),
             Action::Dark(on) => self.dark = *on,
             Action::Quiet(on) => self.quiet = *on,
@@ -259,7 +272,12 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
             session?.to_owned(),
         ],
         // Asked over the bus or of the machine, not by running one program.
-        Action::Brightness(..) | Action::Look(_) | Action::Join(..) | Action::Connect(..) => {
+        Action::Sharing(_)
+        | Action::Send
+        | Action::Brightness(..)
+        | Action::Look(_)
+        | Action::Join(..)
+        | Action::Connect(..) => {
             return None;
         }
     };

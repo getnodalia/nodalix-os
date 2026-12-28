@@ -3,6 +3,7 @@
 //! also answers sums and offers to search the web.
 
 mod grid;
+mod spotlight;
 
 use std::path::PathBuf;
 
@@ -24,12 +25,13 @@ use crate::grid::{Grid, Outcome};
 struct Launcher {
     list: Vec<Entry>,
     grid: Grid,
+    spotlight: Option<spotlight::Spotlight>,
     data_dirs: Vec<PathBuf>,
     themes: Vec<String>,
 }
 
 impl Launcher {
-    fn new() -> Self {
+    fn new(full: bool, share: bool) -> Self {
         let data_dirs = apps::data_dirs(|name| std::env::var(name).ok());
         let language = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
@@ -39,6 +41,7 @@ impl Launcher {
         Self {
             list: apps::scan(&data_dirs, &language),
             grid,
+            spotlight: (!full).then(|| spotlight::Spotlight::new(share)),
             themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
         }
@@ -47,6 +50,13 @@ impl Launcher {
 
 impl App for Launcher {
     const LASTS: bool = true;
+
+    fn shape(&self) -> Option<host::Shape> {
+        self.spotlight
+            .as_ref()?
+            .card
+            .map(|(body, whole)| host::Shape::card(body, whole))
+    }
 
     fn icons_changed(&mut self) {
         let themes = icons::themes(theme::icon_theme(), &self.data_dirs);
@@ -61,7 +71,27 @@ impl App for Launcher {
             let file = icons::find(entry.icon.as_deref()?, data_dirs, themes)?;
             icons::render(&file, side)
         };
-        match self.grid.show(ui, palette, &self.list, &mut draw) {
+        let action = match &mut self.spotlight {
+            Some(view) => view.show(ui, palette, &mut self.grid, &self.list, &mut draw),
+            None => self.grid.show(ui, palette, &self.list, &mut draw),
+        };
+        match action {
+            Outcome::Open(file) => {
+                if file.is_absolute() && file.is_file() {
+                    let _ = std::process::Command::new("xdg-open").arg(file).spawn();
+                }
+                false
+            }
+            Outcome::Send(file) => {
+                if let Err(error) = nodalix_shell::share::send(&file) {
+                    tracing::warn!(%error,"LocalSend unavailable");
+                    if let Some(view) = &mut self.spotlight {
+                        view.send_failed();
+                    }
+                    return true;
+                }
+                false
+            }
             Outcome::Stay => true,
             Outcome::Close => false,
             Outcome::Launch(position) => {
@@ -128,9 +158,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return clipboard::hold(clipboard::TEXT, text.clone().into_bytes());
     }
 
+    let full = arguments == ["--grid"];
+    let share = arguments == ["--share"];
     let surface = Surface {
         // The engine knows the view by this name: there is only ever one.
-        namespace: "launcher",
+        namespace: if full { "launcher" } else { "spotlight" },
         layer: Layer::Overlay,
         anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
         width: 0,
@@ -140,5 +172,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exclusive_zone: 0,
         keyboard: KeyboardInteractivity::Exclusive,
     };
-    host::run(surface, |_, _| Launcher::new())
+    host::run(surface, |_, _| Launcher::new(full, share))
 }

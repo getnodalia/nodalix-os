@@ -67,6 +67,7 @@ fn network() -> (bool, Option<(String, bool)>) {
 fn read() -> Status {
     let (has_wifi, network) = network();
     Status {
+        sharing: nodalix_shell::share::active(),
         volume: volume(),
         brightness: system::backlight(Path::new("/sys/class/backlight")),
         wifi: has_wifi
@@ -197,6 +198,11 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<Action>, JoinHandle<()>) {
                         let told = told.clone();
                         slow.push(thread::spawn(move || take_time(&action, &told)));
                     }
+                    Action::Sharing(on) => {
+                        let (state, failed) = nodalix_shell::share::switch(on);
+                        let _ = told.send(News::Sharing(state, failed));
+                    }
+                    Action::Send => nodalix_shell::open_view_with("nodalix-launcher", &["--share"]),
                     Action::Output(_) | Action::Input(_) => {
                         carry_out(&action);
                         let _ = told.send(sound());
@@ -227,7 +233,9 @@ impl App for Quick {
                 self.status.take(&action);
                 let leaves = matches!(
                     action,
-                    Action::Settings | Action::Power(Power::Lock | Power::Suspend | Power::LogOut)
+                    Action::Settings
+                        | Action::Send
+                        | Action::Power(Power::Lock | Power::Suspend | Power::LogOut)
                 );
                 if self.doer.send(action).is_err() {
                     tracing::warn!("nothing is doing what is asked");
@@ -236,6 +244,12 @@ impl App for Quick {
                 !leaves
             }
         }
+    }
+
+    fn shape(&self) -> Option<host::Shape> {
+        self.view
+            .card
+            .map(|(body, whole)| host::Shape::card(body, whole))
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
@@ -255,6 +269,12 @@ impl App for Quick {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--local-send-service")
+    {
+        return Err(nodalix_shell::share::service().into());
+    }
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();

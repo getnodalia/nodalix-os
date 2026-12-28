@@ -35,6 +35,42 @@ pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palett
     mode.palette_with(Accent::Nodalix)
 }
 
+/// The compositor provides the filtered backdrop. Keep text and controls at
+/// full opacity, and let users of reduced transparency opt out for the session.
+pub fn glass(ink: nodalia_theme::Rgba, opacity: f32) -> egui::Color32 {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ink = for_egui::color(ink);
+    if *ENABLED.get_or_init(|| std::env::var("NODALIX_BLUR").as_deref() != Ok("0")) {
+        ink.gamma_multiply(opacity)
+    } else {
+        ink
+    }
+}
+
+/// Shared material for menus, search, authentication and the session lock.
+pub fn card(rect: egui::Rect, palette: &Palette) -> egui::Shape {
+    use egui::{
+        Color32, Shape, Stroke, StrokeKind,
+        epaint::{RectShape, Shadow},
+    };
+    let shadow = Shadow {
+        offset: [0, 4],
+        blur: 20,
+        spread: 0,
+        color: Color32::from_black_alpha(42),
+    };
+    Shape::Vec(vec![
+        Shape::Rect(shadow.as_shape(rect, 20)),
+        Shape::Rect(RectShape::new(
+            rect,
+            20,
+            glass(palette.surface_panel, 0.72),
+            Stroke::new(1.0, Color32::from_white_alpha(48)),
+            StrokeKind::Inside,
+        )),
+    ])
+}
+
 /// What `gsettings` says a key of the desktop's interface is, without its quotes.
 pub fn setting(key: &str) -> Option<String> {
     let answer = Command::new("gsettings")

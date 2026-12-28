@@ -98,6 +98,12 @@ impl App for Clock {
         !matches!(outcome, Outcome::Activate(_))
     }
 
+    fn shape(&self) -> Option<host::Shape> {
+        self.view
+            .card
+            .map(|(body, whole)| host::Shape::card(body, whole))
+    }
+
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
         let Some(read) = self.read.take() else {
             return;

@@ -26,6 +26,8 @@ pub enum Outcome {
     Copy(String),
     /// Look on the web for what was typed.
     Search(String),
+    Open(std::path::PathBuf),
+    Send(std::path::PathBuf),
 }
 
 /// Draws an application's icon to the given side, in pixels.
@@ -132,7 +134,7 @@ impl Grid {
         }
     }
 
-    fn icon(
+    pub fn icon(
         &mut self,
         ui: &Ui,
         position: usize,
@@ -170,7 +172,7 @@ impl Grid {
         ui.painter().rect_filled(
             whole,
             0.0,
-            color(palette.surface_window).gamma_multiply(0.72),
+            nodalix_shell::theme::glass(palette.surface_window, 0.57),
         );
         let background = ui.interact(whole, ui.scope_id().with("background"), Sense::click());
 

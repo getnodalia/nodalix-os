@@ -147,6 +147,7 @@ pub struct State {
     /// A button whose press the overview took, so its release is taken too.
     pub taken_button: Option<u32>,
     pub wallpaper: Option<Wallpaper>,
+    pub frost: crate::frost::Frost,
     pub wallpaper_source: wallpaper::Source,
     pub mosaic: Mosaic,
     /// A window being dragged by the pointer.
@@ -293,6 +294,7 @@ impl State {
             tap: None,
             taken_button: None,
             wallpaper: None,
+            frost: crate::frost::Frost::default(),
             wallpaper_source: wallpaper::Source::default(),
             mosaic: Mosaic::new(),
             carried: None,

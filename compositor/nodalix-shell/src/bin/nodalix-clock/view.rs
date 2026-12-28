@@ -3,8 +3,8 @@
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use egui::{
-    Align2, CursorIcon, FontId, Key, Modifiers, Rect, Response, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, pos2,
+    Align2, CursorIcon, FontId, Key, Modifiers, Rect, Response, ScrollArea, Sense, Stroke, Ui,
+    UiBuilder, pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
@@ -53,6 +53,8 @@ const NOTICE: f32 = 68.0;
 
 #[derive(Default)]
 pub struct View {
+    /// Painted menu and the full area that dismisses it on an outside click.
+    pub card: Option<(Rect, Rect)>,
     /// How many months away from today's the calendar is.
     month: i32,
     /// Where each thing was on the last frame.
@@ -77,13 +79,8 @@ impl View {
             pos2(whole.center().x - WIDTH / 2.0, whole.top() + MARGIN),
             vec2(WIDTH, HEIGHT.min(whole.height() - 2.0 * MARGIN)),
         );
-        ui.painter().rect(
-            card,
-            20.0,
-            color(palette.surface_panel),
-            Stroke::new(1.0, color(palette.border_default)),
-            StrokeKind::Inside,
-        );
+        self.card = Some((card, whole));
+        ui.painter().add(nodalix_shell::theme::card(card, palette));
         let split = card.left() + LIST;
         ui.painter().vline(
             split,

@@ -28,8 +28,7 @@ The design and the phases up to 0.8.0 are in the project's design document.
 From the repository root on Linux, `bash tools/preview-nodalix.sh` builds the
 pinned workspace and starts the engine, bar, dock and notifications on a
 private session bus. It never requests the real seat or starts a policy agent.
-Alt+Space opens the application view. Page Up and Page Down move by a screen
-of results. Alt+Shift+E leaves the nested desktop.
+Alt+Space opens Spotlight. The grid button on the dock opens the application view. Alt+Shift+E leaves the nested desktop.
 
 ## Run it
 
@@ -45,7 +44,7 @@ cargo build --release
 ./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel --spawn foot
 ```
 
-The bar shows the "Aplicaciones" button, the workspaces, the open windows, which
+The bar shows the "Buscar" button, the workspaces, the open windows, which
 you can click to bring forward, the date and time (which opens the clock's menu)
 and the button of quick settings. That button shows how the computer stands: the
 network (the Wi-Fi's strength, a cable or none), Bluetooth when something is
@@ -53,15 +52,26 @@ connected, the sound or that it is silenced, "do not disturb", and the battery
 with its number. A dot beside the time says that a notification has come since
 the clock's menu was last opened. A sign with nothing to tell is left out.
 
-The application view (`nodalix-launcher`) opens with that button or with the
-keys below. Type to search, move with the arrows, open with Return and leave
-with Escape. It lists what is installed, with the icons of your icon theme. The
-engine looks for it next to its own program; `NODALIX_LAUNCHER` points elsewhere.
-Build the whole workspace (`cargo build --release`) so both are there.
+Super+Space or "Buscar" opens Spotlight. The dock grid button alone opens
+the full application grid (`nodalix-launcher --grid`). Both use installed
+desktop entries and the same icon cache and calculator. The engine looks
+for the launcher beside its own program. Set `NODALIX_LAUNCHER` to override it.
 
-It also answers sums ("129,90*3+10"), with the calculator app's own arithmetic:
-Return copies the result. Whatever is typed can be searched on the web, with
-Return when no application is called that, or with Ctrl+Return.
+Use the arrows, Return and Escape in Spotlight. It matches applications and
+local file names. On demand, a worker inspects at most 12,000 entries under
+home, descending four directory levels and skipping hidden entries, build
+trees and symlinks. It keeps names in memory only for this invocation.
+Selecting a document opens it with xdg-open. Return on a calculation copies
+the result. Choose the web action or press Ctrl+Return to search the web
+when enabled. Prefix a question with `?` and press Return, or select Lumbre,
+to submit it to the local Lumbre service on 127.0.0.1:47110. The service and
+its API token must already exist. Typing alone never submits a query.
+
+With the LocalSend client installed (native or Flatpak), Quick Settings
+offers a LocalSend tile. Its main button starts or stops the Nodalix user
+unit. Its arrow opens the file picker. Select a file, then choose the device
+and confirm in LocalSend. The unit is off by default. It does not own any
+independently started copy. Stop other instances first when testing reception.
 
 Apps that only run once per session (most Nodalix apps) reopen on the outer
 desktop. Give the engine its own session bus to avoid that:
@@ -242,9 +252,12 @@ The panel, overview and lock use a softened copy of the active picture.
 
 The engine draws the desktop's wallpaper (JPEG, PNG or WebP;
 `NODALIX_WALLPAPER` names another file) and makes a blurred copy of it once, off
-the main thread. The bar, the application view and the overview sit on that
-copy, so the blur costs nothing while you work. Windows are not blurred, and
-animated wallpapers do not play yet.
+the main thread. Both panel tint and wallpaper blur fade down to zero. The
+lock always uses the wallpaper and never samples windows. For search, menus,
+authorization, the on-screen display and an overlapping dock, the compositor
+filters the underlying area in two passes at quarter resolution and reuses
+it until the scene changes. The soft picture is the fallback. Set
+`NODALIX_BLUR=0` for opaque controls and no live filter.
 
 ## Snapping and automatic tiling
 
@@ -277,7 +290,7 @@ shows that case.
 
 | Keys | Action |
 |------|--------|
-| Alt+Space | Open or close the application view |
+| Alt+Space | Open or close Spotlight |
 | Alt+W, or Super alone on the real screens | Open or close the overview |
 | Alt+Return | Open a terminal (`NODALIX_TERMINAL` chooses which) |
 | Alt+Left, Alt+Right | Tile to half of the screen |

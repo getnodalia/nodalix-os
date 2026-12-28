@@ -55,6 +55,11 @@ impl Window {
 }
 
 impl App for Window {
+    fn shape(&self) -> Option<host::Shape> {
+        self.view
+            .card
+            .map(|(body, whole)| host::Shape::card(body, whole))
+    }
     fn typed(&mut self, key: Option<egui::Key>, text: &str) -> bool {
         let outcome = self.view.key(key, text);
         self.obey(outcome);

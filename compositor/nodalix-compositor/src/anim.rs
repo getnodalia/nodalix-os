@@ -66,6 +66,19 @@ impl Look {
     }
 }
 
+/// A short movement from the edge. The panel and its blur share a single
+/// sample of the clock. Input stays in the final position throughout.
+pub fn sheet(since: Option<Instant>, now: Instant, bottom: bool) -> (f32, i32) {
+    let fraction = since
+        .and_then(|start| progress(start, now, motion::ENTER))
+        .unwrap_or(1.0);
+    let distance = if bottom { 7.0 } else { -7.0 };
+    (
+        fraction as f32,
+        (distance * (1.0 - fraction)).round() as i32,
+    )
+}
+
 /// Where a rectangle on its way from one place to another is, `done` being from 0 to 1.
 pub fn between(
     from: Rectangle<i32, Logical>,
@@ -232,6 +245,23 @@ impl Animations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sheets_arrive_from_the_nearest_edge_and_stop() {
+        let start = Instant::now();
+        for bottom in [false, true] {
+            let at = |ms| sheet(Some(start), start + Duration::from_millis(ms), bottom);
+            assert_eq!(at(0).1, if bottom { 7 } else { -7 });
+            let mut last = at(0);
+            for ms in 1..=500 {
+                let frame = at(ms);
+                assert!(frame.0 >= last.0 && frame.1.abs() <= last.1.abs());
+                last = frame;
+            }
+            assert_eq!(last, (1.0, 0));
+            assert_eq!(sheet(None, start, bottom), last);
+        }
+    }
 
     #[test]
     fn curves_start_and_end_where_they_should() {

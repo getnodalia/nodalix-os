@@ -6,14 +6,15 @@ pkgdesc='Nodalix Wayland compositor and NodUI session for test machines'
 arch=('x86_64')
 url='https://github.com/getnodalia/nodalix-os'
 license=('GPL-3.0-or-later')
-depends=('wayland' 'libxkbcommon' 'mesa' 'libglvnd' 'libinput' 'seatd' 'systemd-libs'
+depends=('wayland' 'libxkbcommon' 'mesa' 'libglvnd' 'libinput' 'seatd' 'systemd-libs' 'systemd' 'curl' 'xdg-utils'
          'pam' 'polkit' 'dbus' 'glib2' 'dconf' 'gsettings-desktop-schemas' 'fontconfig'
          'xdg-desktop-portal' 'xdg-desktop-portal-gtk' 'xdg-desktop-portal-wlr'
          'nodalix-fonts>=1.2.50' 'nodalix-cursor-theme>=0.5.1-8'
          'nodalix-colloid-icons>=0.5.1-14' 'nodalix-wallpapers>=0.8.0-2'
          'nodalix-terminal' 'nodalix-archivador')
 makedepends=('git' 'rust' 'pkgconf')
-optdepends=('nodalix-ajustes: system settings' 'xwayland-satellite: X11 applications' 'wireplumber: audio controls'
+optdepends=('localsend: file sharing from Quick Settings' 'flatpak: alternative LocalSend installation' 'lumbre: local assistant in Spotlight'
+            'nodalix-ajustes: system settings' 'xwayland-satellite: X11 applications' 'wireplumber: audio controls'
             'networkmanager: network controls' 'bluez: Bluetooth controls')
 backup=('etc/pam.d/nodalix-lock' 'etc/xdg/xdg-desktop-portal-wlr/Nodalix')
 source=("$pkgname-$pkgver.tar.zst")

@@ -149,7 +149,7 @@ impl View {
             ui.painter().rect(
                 area.translate(lift),
                 16.0,
-                fade(palette.surface_raised),
+                nodalix_shell::theme::glass(palette.surface_raised, 0.92).gamma_multiply(arrived),
                 Stroke::new(1.0, fade(palette.border_default)),
                 StrokeKind::Inside,
             );

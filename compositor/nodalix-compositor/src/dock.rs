@@ -114,7 +114,7 @@ pub fn rounded(area: Area, radius: i32) -> Vec<Area> {
 
 /// The dock's visible body and everywhere it takes the pointer, measured from the screen's
 /// corner. The first rectangle of its input region is the body; without a region all of it is.
-fn places(surface: &LayerSurface, whole: Area) -> (Area, Area) {
+pub fn places(surface: &LayerSurface, whole: Area) -> (Area, Area) {
     let region = compositor::with_states(surface.wl_surface(), |states| {
         states
             .cached_state

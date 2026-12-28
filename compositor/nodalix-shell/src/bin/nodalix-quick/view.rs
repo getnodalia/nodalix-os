@@ -7,7 +7,11 @@ use egui::{
     text::{LayoutJob, TextWrapping},
     vec2,
 };
-use nodalia_theme::{Palette, for_egui::color};
+use nodalia_theme::{
+    Palette,
+    for_egui::color,
+    slider::{Capsule, Slider},
+};
 
 use nodalix_shell::{secret::Entry, signs, theme};
 
@@ -41,6 +45,8 @@ pub enum Spot {
     Light,
     Wifi,
     Bluetooth,
+    Sharing,
+    Send,
     Dark,
     Quiet,
     Profile,
@@ -65,6 +71,8 @@ pub enum Outcome {
 
 #[derive(Default)]
 pub struct View {
+    /// Painted menu and the full area that dismisses it on an outside click.
+    pub card: Option<(Rect, Rect)>,
     /// The list of ways to stop is open.
     stopping: bool,
     /// Which of them has had its first press.
@@ -97,34 +105,30 @@ impl View {
         response.clicked()
     }
 
-    /// A bar that fills up to `level`. Returns where it is pressed or dragged to.
-    fn slider(
-        &mut self,
-        ui: &Ui,
-        palette: &Palette,
-        spot: Spot,
-        area: Rect,
-        level: f32,
-    ) -> Option<f32> {
-        let response = self.spot(ui, spot, area, Sense::click_and_drag());
-        let track = Rect::from_center_size(area.center(), vec2(area.width(), 6.0));
-        ui.painter()
-            .rect_filled(track, 3.0, color(palette.control_track));
-        let x = track.left() + track.width() * level.clamp(0.0, 1.0);
-        ui.painter().rect_filled(
-            Rect::from_min_max(track.min, pos2(x, track.bottom())),
-            3.0,
-            color(palette.accent_default),
+    /// Use the same capsule and input handling as NodUI applications. Keep the
+    /// identity tied to the device control even when another device disappears.
+    fn slider(&mut self, ui: &mut Ui, spot: Spot, area: Rect, level: f32) -> Option<f32> {
+        const HEIGHT: f32 = 26.0;
+        let mut value = level.clamp(0.0, 1.0);
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(format!("slider-{spot:?}"))
+                .max_rect(area)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        ui.painter().circle(
-            pos2(x, track.center().y),
-            9.0,
-            color(palette.surface_raised),
-            Stroke::new(1.0, color(palette.border_strong)),
+        let response = row.add(
+            Slider::new(&mut value, 0.0..=1.0)
+                .width(area.width())
+                .height(HEIGHT)
+                .step_by(0.01)
+                .show_value(false),
         );
-        let pressed = response.is_pointer_button_down_on() || response.clicked();
-        let at = response.interact_pointer_pos().filter(|_| pressed)?;
-        Some(((at.x - track.left()) / track.width()).clamp(0.0, 1.0))
+        // These are the endpoints of the thumb, inside the rounded caps.
+        self.spots.push((
+            spot,
+            response.rect.shrink2(vec2(Capsule::overhang(HEIGHT), 0.0)),
+        ));
+        response.changed().then_some(value)
     }
 
     /// A switch of the grid: what it is and how it stands.
@@ -158,7 +162,7 @@ impl View {
         icon.paint(ui, mark, ink);
         let mut text = area.shrink(8.0);
         text.min.x = area.left() + 36.0;
-        if on && matches!(spot, Spot::Wifi | Spot::Bluetooth) {
+        if on && matches!(spot, Spot::Wifi | Spot::Bluetooth | Spot::Sharing) {
             // Long network names must not run underneath the disclosure button.
             text.max.x = area.right() - ARROW;
         }
@@ -612,7 +616,7 @@ impl View {
         let row = |top: f32| {
             (
                 Rect::from_min_size(pos2(left, top), vec2(ROW, ROW)),
-                Rect::from_min_size(pos2(left + ROW + 12.0, top), vec2(width - ROW - 22.0, ROW)),
+                Rect::from_min_size(pos2(left + ROW + GAP, top), vec2(width - ROW - GAP, ROW)),
             )
         };
         if let Some((level, muted)) = status.volume {
@@ -623,7 +627,7 @@ impl View {
             }
             signs::speaker(signs::percent(level), muted).paint(ui, button, palette.text_primary);
             let shown = if muted { 0.0 } else { level };
-            if let Some(level) = self.slider(ui, palette, Spot::Volume, bar, shown)
+            if let Some(level) = self.slider(ui, Spot::Volume, bar, shown)
                 // Programs are told in hundredths, and only of a change.
                 && (level * 100.0).round() != (shown * 100.0).round()
             {
@@ -648,7 +652,7 @@ impl View {
             let (mark, bar) = row(top);
             signs::BRIGHTNESS.paint(ui, mark, palette.text_primary);
             let level = *light as f32 / *most as f32;
-            if let Some(level) = self.slider(ui, palette, Spot::Light, bar, level) {
+            if let Some(level) = self.slider(ui, Spot::Light, bar, level) {
                 let value = (level.max(DARKEST) * *most as f32).round() as u32;
                 if value != *light {
                     outcome = act(Action::Brightness(device.clone(), value));
@@ -660,7 +664,9 @@ impl View {
         let tile_width = (width - GAP) / 2.0;
         // Dark mode and notifications are always available. Let a final
         // unpaired tile span both columns, even on desktops without radios.
+        let show_share = status.sharing.is_some();
         let count = 2
+            + usize::from(show_share)
             + usize::from(status.wifi.is_some())
             + usize::from(status.bluetooth.is_some())
             + usize::from(status.profile.is_some());
@@ -766,6 +772,50 @@ impl View {
                 outcome = act(Action::Profile(next_profile(profile).to_owned()));
             }
         }
+        if let Some(on) = status.sharing {
+            let area = next();
+            let state = if status.share_pending {
+                "Cambiando…"
+            } else if status.share_error {
+                "Reintentar"
+            } else if on {
+                "Enviar…"
+            } else {
+                "Desactivado"
+            };
+            if self.tile(
+                ui,
+                palette,
+                Spot::Sharing,
+                area,
+                on,
+                signs::SHARE,
+                "LocalSend",
+                state,
+            ) && !status.share_pending
+            {
+                outcome = act(Action::Sharing(!on));
+            }
+            if on && !status.share_pending {
+                let button = Rect::from_min_max(pos2(area.right() - ARROW, area.top()), area.max);
+                let response = self
+                    .spot(ui, Spot::Send, button, Sense::click())
+                    .on_hover_text("Enviar un archivo");
+                ui.painter().vline(
+                    button.left(),
+                    button.shrink(14.0).y_range(),
+                    Stroke::new(1.0, egui::Color32::from_white_alpha(68)),
+                );
+                if response.hovered() {
+                    ui.painter()
+                        .circle_filled(button.center(), 14.0, color(palette.accent_hover));
+                }
+                chevron(ui, button.center(), false, palette.text_on_accent);
+                if response.clicked() {
+                    outcome = act(Action::Send);
+                }
+            }
+        }
         let rows = placed.div_ceil(2) as f32;
         top += rows * (TILE + GAP);
         let listed = match self.open {
@@ -782,16 +832,8 @@ impl View {
             pos2(left - PAD, whole.top() + MARGIN),
             pos2(left + width + PAD, top),
         );
-        ui.painter().set(
-            background,
-            egui::Shape::Rect(egui::epaint::RectShape::new(
-                card,
-                20.0,
-                color(palette.surface_panel),
-                Stroke::new(1.0, color(palette.border_default)),
-                StrokeKind::Inside,
-            )),
-        );
+        self.card = Some((card, whole));
+        ui.painter().set(background, theme::card(card, palette));
         let past = |at: egui::Pos2| !card.contains(at);
         if outside.clicked() && outside.interact_pointer_pos().is_some_and(past) {
             return Outcome::Close;
@@ -930,6 +972,29 @@ mod tests {
             let at = self.at(spot).center();
             self.click_at(at)
         }
+    }
+
+    #[test]
+    fn sharing_waits_for_the_service_and_sending_is_separate() {
+        let mut screen = Screen::new();
+        screen.status.sharing = Some(false);
+        screen.frame(vec![]);
+        assert_eq!(
+            screen.click(Spot::Sharing),
+            Outcome::Act(Action::Sharing(true))
+        );
+        screen.status.take(&Action::Sharing(true));
+        assert_eq!(screen.status.sharing, Some(false));
+        screen
+            .status
+            .hear(crate::system::News::Sharing(Some(true), false));
+        screen.frame(vec![]);
+        screen.frame(vec![]);
+        assert_eq!(screen.click(Spot::Send), Outcome::Act(Action::Send));
+        assert_eq!(
+            screen.click(Spot::Sharing),
+            Outcome::Act(Action::Sharing(false))
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub mod gl;
 pub mod host;
 pub mod icons;
 pub mod secret;
+pub mod share;
 pub mod shot;
 pub mod signs;
 pub mod status;
@@ -26,8 +27,12 @@ pub use smithay_client_toolkit as toolkit;
 /// Starts a view of the shell, built next to this program. The engine closes it if one is
 /// already open.
 pub fn open_view(name: &str) {
+    open_view_with(name, &[]);
+}
+
+pub fn open_view_with(name: &str, args: &[&str]) {
     let beside = std::env::current_exe().map(|own| own.with_file_name(name));
-    let child = beside.and_then(|program| std::process::Command::new(program).spawn());
+    let child = beside.and_then(|program| std::process::Command::new(program).args(args).spawn());
     match child {
         // Waiting on a thread keeps closed views from lingering as zombies.
         Ok(mut child) => {
