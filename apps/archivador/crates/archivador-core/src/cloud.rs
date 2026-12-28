@@ -260,6 +260,16 @@ fn unescape(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[test]
+fn nodalia_workspace_in_sidebar() {
+    let accounts = parse(r#"[{"id":"lab","provider":"nodalia","name":"Aula"}]"#);
+    let path = Path::new("/home/u/Nube/Aula/informe.docx");
+    assert_eq!(
+        provider_of(&accounts, Path::new("/home/u"), path),
+        Some(Provider::Nodalia)
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,14 +396,4 @@ mod tests {
         assert!(!is_mounted(info, Path::new("/home/u/Nube")));
         assert!(!is_mounted("", Path::new("/")));
     }
-}
-
-#[test]
-fn nodalia_workspace_in_sidebar() {
-    let accounts = parse(r#"[{"id":"lab","provider":"nodalia","name":"Aula"}]"#);
-    let path = Path::new("/home/u/Nube/Aula/informe.docx");
-    assert_eq!(
-        provider_of(&accounts, Path::new("/home/u"), path),
-        Some(Provider::Nodalia)
-    );
 }
