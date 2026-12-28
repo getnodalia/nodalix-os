@@ -382,24 +382,28 @@ impl State {
             }
             elements.extend(surfaces.into_iter().map(Frame::Surface));
             if name == dock::BAR {
-                // Keep the wallpaper in output coordinates. One logical row per
-                // step, no additional textures or frame-sized GPU passes.
-                let last = (place.size.h - 1).max(1);
-                for y in 0..last {
-                    let mut line = place;
-                    line.loc.y += y;
-                    line.size.h = 1;
-                    // Keep the text over the measured, low-frequency backdrop.
-                    // Ease only the blur out at the edge, with no last-row seam.
-                    let t = (y as f32 / last as f32 - 0.68).max(0.0) / 0.32;
-                    let fade = 1.0 - t * t * (3.0 - 2.0 * t);
-                    elements.extend(self.wallpaper_layers(
+                let at = place.loc.to_f64().to_physical(scale);
+                let mut draw = |picture: &wallpaper::Wallpaper, alpha: f32| {
+                    let band = MemoryRenderBufferRenderElement::from_buffer(
                         renderer,
-                        output,
-                        Some(line),
-                        true,
-                        opacity * fade,
-                    ));
+                        at,
+                        &picture.panel,
+                        Some(alpha * opacity),
+                        None,
+                        Some(place.size),
+                        Kind::Unspecified,
+                    );
+                    elements.extend(band.ok().map(Frame::Picture));
+                };
+                if let Some(current) = &self.wallpaper {
+                    let old = self.previous_wallpaper.as_ref().and_then(|(old, since)| {
+                        let t = anim::progress(*since, Instant::now(), motion::PANEL)?;
+                        Some((old, t as f32))
+                    });
+                    draw(current, old.map_or(1.0, |(_, t)| t));
+                    if let Some((old, _)) = old {
+                        draw(old, 1.0);
+                    }
                 }
                 continue;
             }

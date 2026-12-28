@@ -197,7 +197,7 @@ pub struct Host<A: App> {
 }
 
 /// The keys the interface acts on by name. The rest arrives as text.
-fn key(keysym: Keysym) -> Option<Key> {
+fn key(keysym: Keysym, ctrl: bool) -> Option<Key> {
     Some(match keysym {
         Keysym::Return | Keysym::KP_Enter => Key::Enter,
         Keysym::Escape => Key::Escape,
@@ -208,6 +208,10 @@ fn key(keysym: Keysym) -> Option<Key> {
         Keysym::Right => Key::ArrowRight,
         Keysym::Up => Key::ArrowUp,
         Keysym::Down => Key::ArrowDown,
+        Keysym::_1 | Keysym::KP_1 if ctrl => Key::Num1,
+        Keysym::_2 | Keysym::KP_2 if ctrl => Key::Num2,
+        Keysym::Page_Up => Key::PageUp,
+        Keysym::Page_Down => Key::PageDown,
         Keysym::Home => Key::Home,
         Keysym::End => Key::End,
         _ => return None,
@@ -358,7 +362,7 @@ impl<A: App> Host<A> {
         let Some(view) = self.views.get_mut(index) else {
             return;
         };
-        let pressed = key(event.keysym);
+        let pressed = key(event.keysym, self.modifiers.ctrl);
         let mut written = text(event.utf8, self.modifiers);
         self.app.turn_to(view.screen);
         if self
@@ -924,6 +928,16 @@ smithay_client_toolkit::delegate_dispatch2!(@<A: App> Host<A>);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_shortcuts_reach_the_launcher_over_wayland() {
+        assert_eq!(key(Keysym::_1, false), None);
+        assert_eq!(key(Keysym::_2, false), None);
+        assert_eq!(key(Keysym::_1, true), Some(Key::Num1));
+        assert_eq!(key(Keysym::_2, true), Some(Key::Num2));
+        assert_eq!(key(Keysym::KP_2, true), Some(Key::Num2));
+        assert_eq!(key(Keysym::Page_Down, true), Some(Key::PageDown));
+    }
 
     #[test]
     fn shortcuts_and_control_characters_write_nothing() {

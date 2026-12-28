@@ -190,18 +190,6 @@ impl Grid {
     }
 
     fn selector(&mut self, ui: &Ui, palette: &Palette, bar: Rect) {
-        let shortcut = ui.input_mut(|input| {
-            if input.consume_key(Modifiers::CTRL, Key::Num1) {
-                Some(false)
-            } else if input.consume_key(Modifiers::CTRL, Key::Num2) {
-                Some(true)
-            } else {
-                None
-            }
-        });
-        if let Some(grouped) = shortcut {
-            self.switch(grouped, None);
-        }
         let painter = ui.painter();
         if let Some(index) = self.folder {
             let button = ui.interact(bar, ui.scope_id().with("back"), Sense::click());
@@ -231,12 +219,14 @@ impl Grid {
         let slide = nodalix_shell::theme::emphasis(ui.ctx(), id, self.grouped);
         let start = track.min + vec2(half.x * slide, 0.0);
         let thumb = Rect::from_min_size(start, half);
-        painter.rect_filled(thumb, 14.0, color(palette.surface_raised));
+        painter.rect_filled(thumb, 14.0, color(palette.accent_subtle));
         for (grouped, label) in [(false, "Cuadrícula"), (true, "Carpetas")] {
             let offset = if grouped { half.x } else { 0.0 };
             let rect = Rect::from_min_size(track.min + vec2(offset, 0.0), half);
             let button = ui.interact(rect, id.with(grouped), Sense::click());
-            let ink = if self.grouped == grouped || button.hovered() {
+            let ink = if self.grouped == grouped {
+                palette.accent_text
+            } else if button.hovered() {
                 palette.text_primary
             } else {
                 palette.text_secondary
@@ -336,6 +326,18 @@ impl Grid {
         let room = (whole.width() - 64.0).clamp(CELL.x, CELL.x * 8.0);
         let columns = (room / CELL.x).floor() as usize;
         // Keys are read before the search field, which would otherwise keep them.
+        let shortcut = ui.input_mut(|input| {
+            if input.consume_key(Modifiers::CTRL, Key::Num1) {
+                Some(false)
+            } else if input.consume_key(Modifiers::CTRL, Key::Num2) {
+                Some(true)
+            } else {
+                None
+            }
+        });
+        if let Some(grouped) = shortcut {
+            self.switch(grouped, None);
+        }
         let mut step = arrows(ui, columns);
         let page = ((whole.height() - 112.0) / CELL.y).floor().max(1.0) as isize * columns as isize;
         ui.input_mut(|input| {
@@ -360,20 +362,16 @@ impl Grid {
         );
         ui.painter()
             .rect_filled(search, 20.0, color(palette.control_bg));
+        let start = search.min + vec2(40.0, 11.0);
+        let input = Rect::from_min_max(start, search.max - vec2(16.0, 10.0));
         let field = TextEdit::singleline(&mut self.query)
             .frame(egui::Frame::NONE)
+            .font(FontId::proportional(14.0))
             .hint_text("Buscar aplicaciones")
-            .desired_width(search.width())
-            .margin(egui::Margin {
-                left: 40,
-                right: 16,
-                top: 12,
-                bottom: 12,
-            });
-        let response = ui.put(search, field);
+            .desired_width(input.width());
+        let response = ui.put(input, field);
         response.request_focus();
-        let bounds = response.rect;
-        let lens = pos2(bounds.left() + 21.0, bounds.center().y - 1.0);
+        let lens = pos2(search.left() + 21.0, search.center().y - 1.0);
         let stroke = Stroke::new(1.6, color(palette.text_secondary));
         ui.painter().circle_stroke(lens, 5.25, stroke);
         ui.painter()
@@ -694,6 +692,27 @@ mod tests {
         assert!(screen.grid.icons.is_empty());
         assert_eq!(screen.grid.query, "a");
         assert_eq!(screen.grid.selected, selected);
+    }
+
+    #[test]
+    fn wayland_control_and_number_switch_the_focused_grid() {
+        let mut screen = Screen::new();
+        let shortcut = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                command: true,
+                ..Modifiers::NONE
+            },
+        };
+        screen.frame(vec![shortcut(Key::Num2)]);
+        assert!(screen.grid.grouped);
+        screen.frame(vec![shortcut(Key::Num1)]);
+        assert!(!screen.grid.grouped);
+        assert!(screen.grid.query.is_empty());
     }
 
     #[test]

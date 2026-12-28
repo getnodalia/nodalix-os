@@ -74,6 +74,7 @@ pub fn init(
                 output.set_preferred(mode);
                 layer_map_for_output(&output).arrange();
                 state.fit_snapped(&output);
+                state.wallpaper_source.resize(state.largest_screen());
                 state.queue_redraw();
             }
             WinitEvent::Input(event) => state.handle_input(event),

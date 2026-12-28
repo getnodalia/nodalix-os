@@ -37,6 +37,7 @@ pub struct Picture {
 pub struct Wallpaper {
     pub sharp: Picture,
     pub soft: Picture,
+    pub panel: MemoryRenderBuffer,
     pub strip: [u8; 64],
 }
 
@@ -44,6 +45,7 @@ pub struct Wallpaper {
 struct Loaded {
     sharp: RgbaImage,
     soft: RgbaImage,
+    panel: RgbaImage,
     strip: [u8; 64],
 }
 
@@ -228,6 +230,30 @@ fn panel_strip(image: &RgbaImage, screen: (u32, u32)) -> [u8; 64] {
     strip
 }
 
+/// One premultiplied strip, computed on the wallpaper worker. Separate one-pixel
+/// render elements can round to empty source regions on the low-resolution blur.
+fn panel_backdrop(soft: &RgbaImage, screen: (u32, u32)) -> RgbaImage {
+    let width = screen.0.clamp(1, LARGEST) as i32;
+    let height = screen.1.clamp(1, LARGEST) as i32;
+    let size = (f64::from(soft.width()), f64::from(soft.height()));
+    let crop = cover(size, (width, height).into());
+    let left = crop.loc.x.floor() as u32;
+    let top = crop.loc.y.floor() as u32;
+    let w = (crop.size.w.ceil() as u32).clamp(1, soft.width() - left);
+    let span = crop.size.h * 32.0 / f64::from(height);
+    let h = (span.ceil() as u32).clamp(1, soft.height() - top);
+    let band = imageops::crop_imm(soft, left, top, w, h).to_image();
+    let mut image = imageops::resize(&band, w, 32, imageops::FilterType::Triangle);
+    for (_, y, pixel) in image.enumerate_pixels_mut() {
+        let t = (y as f32 / 31.0 - 0.68).max(0.0) / 0.32;
+        let fade = 1.0 - t * t * (3.0 - 2.0 * t);
+        for channel in &mut pixel.0 {
+            *channel = (f32::from(*channel) * fade).round() as u8;
+        }
+    }
+    image
+}
+
 fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
     let builtin = || {
         image::load_from_memory_with_format(PLIEGUE, image::ImageFormat::Jpeg)
@@ -264,7 +290,13 @@ fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
     let small = imageops::thumbnail(&sharp, (w / SHRINK).max(1), (h / SHRINK).max(1));
     let soft = imageops::blur(&small, BLUR);
     let strip = panel_strip(&soft, screen);
-    Some(Loaded { sharp, soft, strip })
+    let panel = panel_backdrop(&soft, screen);
+    Some(Loaded {
+        sharp,
+        soft,
+        panel,
+        strip,
+    })
 }
 
 /// Starts loading the wallpaper for a screen of `size` pixels, and keeps watching for another.
@@ -276,6 +308,14 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
             state.wallpaper = loaded.map(|loaded| Wallpaper {
                 sharp: Picture::new(&loaded.sharp),
                 soft: Picture::new(&loaded.soft),
+                panel: MemoryRenderBuffer::from_slice(
+                    loaded.panel.as_raw(),
+                    Fourcc::Abgr8888,
+                    (loaded.panel.width() as i32, 32).into(),
+                    1,
+                    Transform::Normal,
+                    None,
+                ),
                 strip: loaded.strip,
             });
             state.previous_wallpaper = old
@@ -419,6 +459,20 @@ mod tests {
         let pink = RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 255, 255]));
         let values = panel_strip(&pink, (960, 540));
         assert!(values[0] < 80 && values[1] > 130);
+    }
+
+    #[test]
+    fn panel_is_a_continuous_strip_that_fades_to_clear() {
+        let image = RgbaImage::from_pixel(120, 84, image::Rgba([90, 110, 150, 255]));
+        for size in [(0, 0), (1440, 900), (3840, 2160), (900, 1600)] {
+            let band = panel_backdrop(&image, size);
+            assert_eq!(band.height(), 32);
+            assert_eq!(band.get_pixel(0, 21).0, [90, 110, 150, 255]);
+            assert_eq!(band.get_pixel(0, 31).0, [0; 4]);
+            for y in 1..32 {
+                assert!(band.get_pixel(0, y)[3] <= band.get_pixel(0, y - 1)[3]);
+            }
+        }
     }
 
     #[test]

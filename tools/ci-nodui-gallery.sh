@@ -54,13 +54,14 @@ shot() {
     test -s "$QA/shots/$1.jpg"
 }
 shot desktop
-for panel in quick clock spotlight; do
+for panel in clock spotlight quick; do
     case "$panel" in
-        quick) xdotool mousemove --window "$win" "$((w - 16))" 16 sleep 0.25 click 1 ;;
+        quick) xdotool mousemove --window "$win" "$((w - 26))" 16 sleep 0.4 click 1 ;;
         clock) xdotool mousemove --window "$win" "$((w / 2))" 16 sleep 0.25 click 1 ;;
         spotlight) xdotool key --delay 80 alt+space ;;
     esac
     sleep 1.5
+    if [[ $panel == quick ]]; then sleep 3; fi
     shot "$panel"
     xdotool key Escape
     sleep 0.5
@@ -71,10 +72,19 @@ shot grid
 xdotool key --delay 80 ctrl+2
 sleep 1
 shot folders
+# The clock can change in either capture. Compare the body and check the
+# preference before sending Return so a regression never launches an app.
+test "$(cat "$HOME/.local/state/nodalix/launcher-view")" = folders
+body_digest() {
+    ffmpeg -nostdin -loglevel error -i "$QA/shots/$1.jpg" -vf 'crop=iw:ih-160:0:160' -f hash -
+}
+test "$(body_digest grid)" != "$(body_digest folders)"
 xdotool key Return
 sleep 1
 shot folder
-xdotool key Escape sleep 0.4 key Escape
+test "$(body_digest folder)" != "$(body_digest folders)"
+xdotool key Escape sleep 0.4 key --delay 80 ctrl+1 sleep 0.4 key Escape
+test "$(cat "$HOME/.local/state/nodalix/launcher-view")" = grid
 sleep 0.6
 xdotool mousemove --window "$win" "$((w - 18))" "$((h - 92))"
 failed=0
@@ -92,6 +102,13 @@ for app in installer settings monitor archivador terminal vista calculator edito
     pid=$!
     sleep 4
     shot "$app"
+    if [[ $app == installer ]]; then
+        # The installed system is in preview mode. No live medium or disk access.
+        xdotool mousemove --window "$win" "$((w / 2 - 150))" "$((h / 2 + 184))" sleep 0.4 click 1
+        sleep 1
+        shot review
+        xdotool mousemove --window "$win" "$((w - 18))" "$((h - 92))"
+    fi
     if [[ $app == editor ]]; then
         xdotool key alt+Up sleep 1
         shot expanded
@@ -99,9 +116,24 @@ for app in installer settings monitor archivador terminal vista calculator edito
         shot minimized
         xdotool key alt+Tab sleep 1
         shot restored
-        xdotool key alt+w sleep 1
+        env -u DISPLAY WAYLAND_DISPLAY="${socket##*/}" XDG_SESSION_TYPE=wayland \
+            nodalix-vista "$HOME/Imágenes/nodalix-caliza.jpg" &
+        buddy=$!
+        sleep 3
+        xdotool key --delay 80 alt+w sleep 1
         shot overview
-        xdotool key Escape sleep 0.5
+        # Carry the right-hand window to the next workspace in the strip.
+        xdotool mousemove --window "$win" "$((3 * w / 4))" "$((h / 2))" sleep 0.3 mousedown 1
+        xdotool mousemove --window "$win" "$((w / 2 + 152))" 225 sleep 0.4
+        xdotool mousemove --window "$win" "$((w / 2 + 95))" 95 sleep 0.4 mouseup 1
+        sleep 1
+        shot organized
+        xdotool key Escape sleep 0.6 key --delay 80 alt+Page_Down sleep 1
+        shot workspace
+        xdotool key --delay 80 alt+Page_Up sleep 1
+        shot first
+        kill -TERM "$buddy"
+        wait "$buddy" || [[ $? == 143 ]]
     fi
     result=0
     if kill -0 "$pid" 2>/dev/null; then
