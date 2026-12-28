@@ -44,7 +44,7 @@ const ARROW_SIDE: u32 = 24;
 fn arrow() -> Vec<u8> {
     let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x <= y * 7 / 10 && y < 18;
     let mut pixels = vec![0; (ARROW_SIDE * ARROW_SIDE * 4) as usize];
-    for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+    for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let index = i32::try_from(index).unwrap_or_default();
         let side = i32::try_from(ARROW_SIDE).unwrap_or_default();
         let (x, y) = (index % side - 1, index / side - 1);

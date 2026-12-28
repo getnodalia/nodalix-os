@@ -71,16 +71,16 @@ PipeWire 'pipewire-0' [1.4.0, a@b, cookie:1]
 Audio
  ├─ Devices:
  │      40. Audio interno                        [alsa]
- │  
+ │\x20\x20
  ├─ Sinks:
  │  *   47. Altavoces                            [vol: 0.45]
  │      52. HDMI / DisplayPort                   [vol: 1.00 MUTED]
- │  
+ │\x20\x20
  ├─ Sources:
  │  *   48. Micrófono interno                    [vol: 1.00]
- │  
+ │\x20\x20
  ├─ Filters:
- │  
+ │\x20\x20
  └─ Streams:
         70. Firefox
              71. output_FL       > Altavoces:playback_FL\t[active]
@@ -88,12 +88,12 @@ Audio
 Video
  ├─ Devices:
  │      60. Cámara                               [v4l2]
- │  
+ │\x20\x20
  ├─ Sinks:
- │  
+ │\x20\x20
  ├─ Sources:
  │  *   61. Cámara (V4L2)
- │  
+ │\x20\x20
  └─ Streams:
 ";
 
