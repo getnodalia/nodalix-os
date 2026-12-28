@@ -27,6 +27,7 @@ pub struct View {
     /// What is being asked and whether the answer is kept out of sight.
     question: Option<(String, bool)>,
     note: Option<String>,
+    refused: bool,
     entry: Entry,
     /// What has been written, to show it when it need not be hidden.
     shown: String,
@@ -42,6 +43,7 @@ impl View {
             user,
             question: None,
             note: None,
+            refused: false,
             entry: Entry::default(),
             shown: String::new(),
             buttons: [Rect::NOTHING; 2],
@@ -60,10 +62,14 @@ impl View {
                 self.question = Some((question.to_owned(), hidden));
                 self.forget();
             }
-            Said::Note(note) => self.note = Some(note),
+            Said::Note(note) => {
+                self.refused = false;
+                self.note = Some(note);
+            }
             Said::Verdict(right) => {
                 self.question = None;
                 self.forget();
+                self.refused = !right;
                 if !right {
                     self.note = Some("La contraseña no es correcta. Prueba otra vez.".to_owned());
                 }
@@ -76,8 +82,12 @@ impl View {
         self.shown.clear();
     }
 
+    fn ready(&self) -> bool {
+        self.question.is_some() && !self.entry.checking && self.entry.length() > 0
+    }
+
     fn send(&mut self) -> Outcome {
-        if self.question.is_none() {
+        if !self.ready() {
             return Outcome::Stay;
         }
         self.shown.clear();
@@ -98,6 +108,10 @@ impl View {
                 self.shown.pop();
             }
             _ if !text.is_empty() => {
+                if self.refused {
+                    self.refused = false;
+                    self.note = None;
+                }
                 self.entry.write(text);
                 if matches!(self.question, Some((_, false))) {
                     self.shown.push_str(text);
@@ -109,15 +123,23 @@ impl View {
     }
 
     fn button(&mut self, ui: &Ui, palette: &Palette, area: Rect, label: &str, main: bool) -> bool {
-        let response = ui
-            .interact(area, ui.scope_id().with(label), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let (fill, ink) = match (main, response.hovered()) {
-            (true, false) => (palette.accent_default, palette.text_on_accent),
-            (true, true) => (palette.accent_hover, palette.text_on_accent),
-            (false, false) => (palette.control_bg, palette.text_primary),
-            (false, true) => (palette.control_bg_hover, palette.text_primary),
+        let enabled = !main || self.ready();
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
         };
+        let response = ui.interact(area, ui.scope_id().with(label), sense);
+        let (fill, ink) = match (enabled, main, response.hovered()) {
+            (false, _, _) => (palette.control_bg, palette.text_tertiary),
+            (true, true, false) => (palette.accent_default, palette.text_on_accent),
+            (true, true, true) => (palette.accent_hover, palette.text_on_accent),
+            (true, false, false) => (palette.control_bg, palette.text_primary),
+            (true, false, true) => (palette.control_bg_hover, palette.text_primary),
+        };
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         ui.painter().rect_filled(area, 10.0, color(fill));
         ui.painter().text(
             area.center(),
@@ -126,7 +148,7 @@ impl View {
             FontId::proportional(14.0),
             color(ink),
         );
-        response.clicked()
+        enabled && response.clicked()
     }
 
     pub fn show(&mut self, ui: &mut Ui, palette: &Palette) -> Outcome {
@@ -134,7 +156,8 @@ impl View {
         // Everything behind waits.
         ui.painter()
             .rect_filled(whole, 0.0, egui::Color32::from_black_alpha(140));
-        let inner = WIDTH - 2.0 * PAD;
+        let width = (whole.width() - 32.0).clamp(2.0 * PAD + 12.0, WIDTH);
+        let inner = width - 2.0 * PAD;
         let words = |text: &str, size: f32, ink| {
             let job = LayoutJob::simple(
                 text.to_owned(),
@@ -173,7 +196,7 @@ impl View {
             + 8.0
             + ROW
             + PAD;
-        let card = Rect::from_center_size(whole.center(), vec2(WIDTH, height));
+        let card = Rect::from_center_size(whole.center(), vec2(width, height));
         self.card = Some((card, whole));
         ui.painter().add(nodalix_shell::theme::card(card, palette));
         let left = card.left() + PAD;
@@ -185,16 +208,10 @@ impl View {
             top += tall + after;
         }
         let field = Rect::from_min_size(pos2(left, top), vec2(inner, ROW));
-        nodalix_shell::theme::password_field(ui, field, palette, false);
+        nodalix_shell::theme::password_field(ui, field, palette, self.refused);
         let at = field.left_center() + vec2(14.0, 0.0);
         if self.shown.is_empty() {
-            for dot in 0..self.entry.length().min(38) {
-                ui.painter().circle_filled(
-                    at + vec2(4.0 + dot as f32 * 9.0, 0.0),
-                    3.0,
-                    color(palette.text_primary),
-                );
-            }
+            nodalix_shell::theme::password_dots(ui, field, palette, self.entry.length(), false);
         } else {
             ui.painter().with_clip_rect(field.shrink(8.0)).text(
                 at,
@@ -218,7 +235,12 @@ impl View {
         if self.button(ui, palette, cancel, "Cancelar", false) {
             return Outcome::Cancel;
         }
-        if self.button(ui, palette, accept, "Autorizar", true) {
+        let action = if self.entry.checking {
+            "Comprobando…"
+        } else {
+            "Autorizar"
+        };
+        if self.button(ui, palette, accept, action, true) {
             return self.send();
         }
         Outcome::Stay
@@ -278,8 +300,26 @@ mod tests {
                 .is_some_and(|note| note.contains("no es"))
         );
         asked(&mut view);
+        assert!(view.refused);
+        assert!(!view.ready());
         write(&mut view, "buena");
+        assert!(!view.refused);
+        assert!(view.note.is_none());
+        assert!(view.ready());
         assert_eq!(view.key(Some(Key::Enter), ""), secret("buena"));
+    }
+
+    #[test]
+    fn a_blank_or_pending_request_cannot_be_submitted() {
+        let mut view = view();
+        asked(&mut view);
+        assert!(!view.ready());
+        assert_eq!(view.send(), Outcome::Stay);
+        write(&mut view, "a");
+        assert!(view.ready());
+        assert_eq!(view.send(), secret("a"));
+        assert!(!view.ready());
+        assert_eq!(view.send(), Outcome::Stay);
     }
 
     #[test]

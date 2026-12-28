@@ -2698,6 +2698,7 @@ dependencies = [
  "gdk-pixbuf",
  "gio",
  "glib",
+ "image",
  "monitor-core",
  "nodalix-base",
  "nodalix-icons",

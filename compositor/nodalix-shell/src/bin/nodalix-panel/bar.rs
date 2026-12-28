@@ -157,6 +157,23 @@ fn bar_style(theme: &Palette, glass: bool) -> (&Palette, Color32, Color32) {
     (ink, color(ink.surface_panel), Color32::TRANSPARENT)
 }
 
+/// Keep enough shade under the lower edge of the glyphs even on a white picture.
+/// The last few rows still taper all the way to the wallpaper.
+fn bar_fade(whole: Rect, top: Color32, bottom: Color32) -> egui::Mesh {
+    let mut fade = egui::Mesh::default();
+    let knee = whole.top() + whole.height() * 0.72;
+    let middle = top.lerp_to_gamma(bottom, 0.32);
+    for (y, ink) in [(whole.top(), top), (knee, middle), (whole.bottom(), bottom)] {
+        fade.colored_vertex(pos2(whole.left(), y), ink);
+        fade.colored_vertex(pos2(whole.right(), y), ink);
+    }
+    for i in [0, 2] {
+        fade.add_triangle(i, i + 1, i + 3);
+        fade.add_triangle(i, i + 3, i + 2);
+    }
+    fade
+}
+
 /// Draws the bar and returns what the person clicked, if anything.
 pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<Click> {
     let &Contents {
@@ -170,19 +187,8 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     let whole = ui.max_rect();
     let painter = ui.painter().clone();
     // Lets the blurred wallpaper through, which the engine draws behind the bar.
-    let mut fade = egui::Mesh::default();
     let (palette, top, bottom) = bar_style(palette, nodalix_shell::theme::blur_enabled());
-    for (point, ink) in [
-        (whole.left_top(), top),
-        (whole.right_top(), top),
-        (whole.right_bottom(), bottom),
-        (whole.left_bottom(), bottom),
-    ] {
-        fade.colored_vertex(point, ink);
-    }
-    fade.add_triangle(0, 1, 2);
-    fade.add_triangle(0, 2, 3);
-    painter.add(egui::Shape::mesh(fade));
+    painter.add(egui::Shape::mesh(bar_fade(whole, top, bottom)));
 
     let font = FontId::proportional(13.0);
     let clock = painter.layout_no_wrap(time.to_owned(), font.clone(), color(palette.text_primary));
@@ -327,6 +333,21 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
     use nodalix_shell::theme::install;
+
+    #[test]
+    fn shade_covers_the_text_but_clears_the_bottom_row() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, HEIGHT as f32));
+        let mesh = bar_fade(area, Color32::BLACK, Color32::TRANSPARENT);
+        assert_eq!(mesh.vertices[0].color, Color32::BLACK);
+        assert!(mesh.vertices[2].pos.y >= 23.0);
+        assert!(mesh.vertices[2].color.a() >= 170);
+        assert_eq!(mesh.vertices[5].color, Color32::TRANSPARENT);
+        for pair in mesh.vertices.chunks_exact(2) {
+            assert_eq!(pair[0].color, pair[1].color);
+        }
+        let solid = bar_fade(area, Color32::WHITE, Color32::WHITE);
+        assert!(solid.vertices.iter().all(|v| v.color == Color32::WHITE));
+    }
 
     #[test]
     fn glass_fades_to_the_wallpaper_without_a_white_band() {

@@ -16,7 +16,6 @@ pub struct Picture<'a> {
 }
 
 const FIELD: egui::Vec2 = vec2(300.0, 44.0);
-const DOT: f32 = 12.0;
 
 /// What is laid over the desktop's picture, which the engine draws blurred behind the lock:
 /// enough of it for the words to be read over any picture.
@@ -90,18 +89,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
         };
         words(field.center().y, says, 15.0, palette.text_tertiary);
     } else {
-        // As many dots as fit; a longer password just fills the field.
-        let shown = picture
-            .length
-            .min(((field.width() / DOT) as usize).saturating_sub(2));
-        let left = field.center().x - (shown as f32 - 1.0) * DOT / 2.0;
-        for place in 0..shown {
-            painter.circle_filled(
-                pos2(left + place as f32 * DOT, field.center().y),
-                3.5,
-                color(palette.text_primary),
-            );
-        }
+        nodalix_shell::theme::password_dots(ui, field, palette, picture.length, true);
     }
     let below = field.bottom() + 24.0;
     if picture.wrong {

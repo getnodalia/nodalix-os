@@ -361,6 +361,15 @@ passwd -d nodalix
 install -d /etc/dconf/db/local.d /etc/dconf/profile
 printf 'user-db:user\\n system-db:local\\n' | sed 's/^ //' > /etc/dconf/profile/user
 printf '[org/gnome/desktop/session]\\nidle-delay=uint32 0\\n[org/gnome/desktop/screensaver]\\nlock-enabled=false\\n' > /etc/dconf/db/local.d/00-live
+# Live defaults have to survive the extra schemas installed by archiso.
+# The writable per-user database stays first in the profile.
+cat > /etc/dconf/db/local.d/10-nodalix-wallpaper <<'WALLPAPER'
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'
+[org/gnome/desktop/screensaver]
+picture-uri='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'
+WALLPAPER
 dconf update
 chown -R nodalix:nodalix /home/nodalix
 

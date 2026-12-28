@@ -8,6 +8,16 @@ with Lanczos to 3840×2160 for this UHD edition and encoded as JPEG. Its
 fold, cobalt and turquoise follow the Nodalix mark. This
 artwork is separate from the Unsplash collection below.
 
+## Caliza, Umbría and Páramo
+
+Created for Nodalix with OpenAI ImageGen. Each 1672×941 source was resampled
+with Lanczos and centre-cropped to 3840×2160, then encoded as a 4:4:4 JPEG.
+These are optional stills, separate from the photographs below.
+
+- `nodalix-caliza.jpg` — folded limestone in warm, high-key light.
+- `nodalix-umbria.jpg` — deep green folds with a luminous edge.
+- `nodalix-paramo.jpg` — fields and a distant horizon at dusk.
+
 ## Optional photographs
 
 The original-resolution photographs in this package were selected from

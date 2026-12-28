@@ -105,6 +105,34 @@ impl Thumbs {
 
 /// The picture scaled to cover `tile_w` by `tile_h` pixels, cropped from the middle.
 pub fn cover(path: &Path, tile_w: i32, tile_h: i32) -> Option<ColorImage> {
+    if tile_w <= 0 || tile_h <= 0 || tile_w > 4096 || tile_h > 4096 {
+        return None;
+    }
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if matches!(extension.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif") {
+        let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        reader.limits(limits);
+        let source = reader.decode().ok()?;
+        let (w, h) = (source.width(), source.height());
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let (tw, th) = (tile_w as u32, tile_h as u32);
+        let (cw, ch) = crop(w, h, tw, th);
+        let rgba = source
+            .crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch)
+            .resize_exact(tw, th, image::imageops::FilterType::Triangle)
+            .into_rgba8();
+        return Some(ColorImage::from_rgba_unmultiplied(
+            [tw as usize, th as usize],
+            rgba.as_raw(),
+        ));
+    }
+    // Keep platform loaders for SVG and JPEG XL.
     let (_, w, h) = Pixbuf::file_info(path)?;
     if w <= 0 || h <= 0 {
         return None;
@@ -137,6 +165,19 @@ pub fn cover(path: &Path, tile_w: i32, tile_h: i32) -> Option<ColorImage> {
         }
     }
     Some(ColorImage::from_rgba_unmultiplied([width, height], &rgba))
+}
+
+/// Crop before scaling, so a panoramic picture cannot request a very wide intermediate.
+fn crop(w: u32, h: u32, tw: u32, th: u32) -> (u32, u32) {
+    ((h * tw / th).clamp(1, w), (w * th / tw).clamp(1, h))
+}
+
+#[test]
+fn crop_covers_landscapes_portraits_and_single_pixel_strips() {
+    assert_eq!(crop(3840, 2160, 288, 216), (2880, 2160));
+    assert_eq!(crop(1080, 1920, 288, 216), (1080, 810));
+    assert_eq!(crop(16384, 1, 288, 216), (1, 1));
+    assert_eq!(crop(1, 16384, 288, 216), (1, 1));
 }
 
 /// Where the picture of a video this app made itself is kept.

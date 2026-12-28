@@ -82,6 +82,30 @@ pub fn password_field(ui: &egui::Ui, rect: egui::Rect, palette: &Palette, wrong:
     ui.painter().rect_filled(mark, 1.0, ink);
 }
 
+/// The lock centres its dots. Network and permission prompts start at the left.
+/// Only the character count reaches the painter, never the secret.
+pub fn password_dots(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    palette: &Palette,
+    length: usize,
+    centered: bool,
+) {
+    let pitch = if centered { 12.0 } else { 9.0 };
+    let shown = length.min(((rect.width() - 28.0).max(0.0) / pitch) as usize);
+    let first = if centered {
+        rect.center().x - shown.saturating_sub(1) as f32 * pitch * 0.5
+    } else {
+        rect.left() + 18.0
+    };
+    let ink = for_egui::color(palette.text_primary);
+    let radius = if centered { 3.5 } else { 3.0 };
+    for index in 0..shown {
+        let at = egui::pos2(first + index as f32 * pitch, rect.center().y);
+        ui.painter().circle_filled(at, radius, ink);
+    }
+}
+
 /// What `gsettings` says a key of the desktop's interface is, without its quotes.
 pub fn setting(key: &str) -> Option<String> {
     let answer = Command::new("gsettings")

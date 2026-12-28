@@ -236,7 +236,9 @@ impl View {
                 .any(|network| network.name == *name && network.lock == wifi::Lock::Password)
         };
         if let Some(name) = status.failed.clone().filter(asks) {
-            self.writing = Some((name, Entry::default()));
+            let mut entry = Entry::default();
+            entry.refused();
+            self.writing = Some((name, entry));
         }
     }
 
@@ -868,24 +870,25 @@ fn said_alone(ui: &Ui, palette: &Palette, top: &mut f32, left: f32, text: &str) 
 
 /// The box the password is written in: a dot for each character, never the character.
 fn field(ui: &Ui, palette: &Palette, area: Rect, entry: &Entry) {
-    theme::password_field(ui, area, palette, false);
-    let at = area.left_center() + vec2(14.0, 0.0);
-    if entry.length() == 0 {
-        ui.painter().text(
-            at,
-            Align2::LEFT_CENTER,
-            "Contraseña, y pulsa Intro",
-            FontId::proportional(13.0),
-            color(palette.text_secondary),
-        );
+    theme::password_field(ui, area, palette, entry.wrong);
+    if entry.length() > 0 {
+        theme::password_dots(ui, area, palette, entry.length(), false);
+        return;
     }
-    for dot in 0..entry.length().min(32) {
-        ui.painter().circle_filled(
-            at + vec2(4.0 + dot as f32 * 9.0, 0.0),
-            3.0,
-            color(palette.text_primary),
-        );
-    }
+    let text = if entry.checking {
+        "Conectando…"
+    } else if entry.wrong {
+        "No se pudo conectar. Inténtalo de nuevo."
+    } else {
+        "Contraseña · Intro para conectar"
+    };
+    ui.painter().with_clip_rect(area.shrink(4.0)).text(
+        area.left_center() + vec2(14.0, 0.0),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(13.0),
+        color(palette.text_secondary),
+    );
 }
 
 #[cfg(test)]
@@ -1186,7 +1189,9 @@ mod tests {
         screen.status.failed = Some("Casa".into());
         screen.status.networks = Some(vec![network("Casa", wifi::Lock::Password, false, true)]);
         screen.frame(Vec::new());
+        assert!(screen.view.writing.as_ref().unwrap().1.wrong);
         screen.frame(vec![typed("otra")]);
+        assert!(!screen.view.writing.as_ref().unwrap().1.wrong);
         assert_eq!(
             screen.frame(vec![key(Key::Enter)]),
             Outcome::Act(Action::Join(
