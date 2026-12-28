@@ -299,6 +299,7 @@ mod tests {
             exec: vec!["x".into()],
             icon: None,
             words: plain(name),
+            folder: "Otras",
         };
         let apps = [app("Álbum de notas"), app("Notas"), app("Terminal")];
         assert_eq!(matching(&apps, "nota"), [1, 0]);

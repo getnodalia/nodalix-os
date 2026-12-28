@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use nodalix_nui::ui::{self, RichText, Ui, UiBuilder, ViewportCommand};
+use nodalix_nui::ui::{RichText, Ui, UiBuilder, ViewportCommand};
 use nodalix_nui::{window, Screen, Shell, Spec};
 
 use crate::kit;
@@ -230,6 +230,29 @@ impl Screen for Installer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_live_pages_render_without_an_installation_medium() {
+        use egui_kittest::kittest::Queryable;
+        use egui_kittest::Harness;
+
+        let mut screen = Harness::builder()
+            .with_size([800.0, 720.0])
+            .build_ui_state(
+                |ui: &mut Ui, state: &mut (Installer, Option<Shell>)| {
+                    let ctx = ui.ctx().clone();
+                    let shell = state.1.get_or_insert_with(|| Shell::detached(ctx));
+                    state.0.ui(ui, shell);
+                },
+                (Installer::default(), None),
+            );
+        screen.run_steps(3);
+        screen.get_by_label("Bienvenido a Nodalix");
+        screen.state_mut().0.review = true;
+        screen.run_steps(3);
+        screen.get_by_label("Revisa tu configuración");
+        assert!(!screen.state_mut().0.live);
+    }
 
     #[test]
     fn selections_are_independent_and_survive_review() {

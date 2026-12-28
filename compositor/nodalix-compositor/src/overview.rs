@@ -36,6 +36,10 @@ pub struct Overview {
     open: bool,
     /// When it last started to open or to close, while that is recent enough to animate.
     since: Option<Instant>,
+    /// A fast second shortcut reverses from the visible state.
+    start: f64,
+    /// Closing is committed only on release over the very same button.
+    closing: Option<Window>,
     /// The window the keyboard or the pointer is on.
     selected: Option<Window>,
     /// A window being carried to another workspace.
@@ -221,6 +225,7 @@ impl State {
         }
         self.close_launcher();
         self.close_cards();
+        self.overview.start = self.overview_amount().unwrap_or(0.0);
         self.overview.open = true;
         self.overview.since = self.animations.begin(motion::PANEL);
         self.overview.selected = self.focused_window();
@@ -233,7 +238,9 @@ impl State {
         if !self.overview.open {
             return;
         }
+        self.overview.start = self.overview_amount().unwrap_or(1.0);
         self.overview.open = false;
+        self.overview.closing = None;
         self.overview.carried = None;
         self.overview.since = self.animations.begin(motion::PANEL);
         self.refresh_pointer();
@@ -246,9 +253,11 @@ impl State {
             .overview
             .since
             .and_then(|since| anim::progress(since, Instant::now(), motion::PANEL));
+        let start = self.overview.start;
         match (self.overview.open, moving) {
-            (true, moving) => Some(moving.unwrap_or(1.0)),
-            (false, Some(done)) => Some(1.0 - done),
+            (true, Some(done)) => Some(start + (1.0 - start) * done),
+            (true, None) => Some(1.0),
+            (false, Some(done)) => Some(start * (1.0 - done)),
             (false, None) => None,
         }
     }
@@ -306,6 +315,10 @@ impl State {
 
     /// Marks the window the pointer is over, or carries the one it holds.
     pub fn overview_hover(&mut self, at: Point<f64, Logical>) {
+        if self.overview.closing.is_some() {
+            self.queue_redraw();
+            return;
+        }
         if let Some(carried) = &mut self.overview.carried {
             carried.at = at;
             carried.moved |= (at.x - carried.from.x).hypot(at.y - carried.from.y) > DRAG;
@@ -328,6 +341,9 @@ impl State {
     /// A button going down: on a window takes hold of it, on a workspace shows it, and
     /// anywhere else leaves.
     pub fn overview_down(&mut self, at: Point<f64, Logical>, primary: bool) {
+        if !primary || self.overview.carried.is_some() || self.overview.closing.is_some() {
+            return;
+        }
         let Some(layout) = self.layout_at(at) else {
             return;
         };
@@ -345,11 +361,13 @@ impl State {
             .find(|(_, _, target)| target.contains(at))
         {
             Some((window, _, target)) => {
-                if primary
-                    && self.overview_amount().is_some_and(|amount| amount >= 0.99)
-                    && close_button(target).is_some_and(|button| button.contains(at))
-                {
-                    self.close(&window);
+                if close_button(target).is_some_and(|button| button.contains(at)) {
+                    if self.overview_amount().is_some_and(|amount| amount >= 0.99)
+                        && self.animations.departing().is_none()
+                    {
+                        self.overview.closing = Some(window);
+                        self.queue_redraw();
+                    }
                     return;
                 }
                 self.overview.selected = Some(window.clone());
@@ -368,6 +386,18 @@ impl State {
 
     /// The button coming up: a window that was not carried anywhere is the one picked.
     pub fn overview_up(&mut self) {
+        if let Some(window) = self.overview.closing.take() {
+            if let Some(pointer) = self.seat.get_pointer()
+                && let Some((_, _, target)) = self.carried_place(&window)
+                && let Some(button) = close_button(target)
+                && button.contains(pointer.current_location())
+                && self.animations.departing().is_none()
+            {
+                self.close(&window);
+            }
+            self.queue_redraw();
+            return;
+        }
         let Some(carried) = self.overview.carried.take() else {
             return;
         };
@@ -542,6 +572,9 @@ impl State {
                     .get_pointer()
                     .is_some_and(|pointer| button.contains(pointer.current_location()));
                 let mut fill = palette.surface_panel;
+                if hot && self.overview.closing.as_ref() == Some(window) {
+                    fill = palette.accent_default;
+                }
                 fill.a = if hot { 255 } else { 205 };
                 elements.extend(self.name_picture(
                     renderer,

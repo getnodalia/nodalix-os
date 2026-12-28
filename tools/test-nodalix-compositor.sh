@@ -95,6 +95,9 @@ def record():
         tmp = size.with_suffix(".tmp")
         tmp.write_text(f"{w} {h}\n")
         tmp.replace(size)
+        focus = size.with_name("activated")
+        tmp.write_text("active" if window.is_active() else "inactive")
+        tmp.replace(focus)
     return True
 GLib.timeout_add(60, record)
 window.present()
@@ -112,6 +115,22 @@ await_size() {
     echo "Expected $1 x $2, got $(cat "$XDG_RUNTIME_DIR/configured")" >&2
     exit 1
 }
+await_activation() {
+    local i
+    for i in {1..100}; do
+        kill -0 "$engine" "$client"
+        if grep -Fqx "$1" "$XDG_RUNTIME_DIR/activated" 2>/dev/null; then return; fi
+        sleep 0.06
+    done
+    echo "Expected client activation: $1" >&2
+    exit 1
+}
+await_size 360 240
+await_activation active
+xdotool key --delay 80 alt+m
+await_activation inactive
+xdotool key --delay 80 alt+Tab
+await_activation active
 await_size 360 240
 xdotool key --delay 80 alt+Left
 await_size "$(((width - 24) / 2))" "$((height - 32 - 16))"

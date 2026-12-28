@@ -456,6 +456,9 @@ impl State {
                 return;
             }
             if self.overview_open() && self.surface_under(at).is_none() {
+                if self.taken_button.is_some() {
+                    return;
+                }
                 self.taken_button = Some(button);
                 self.overview_down(at, button == BUTTON_LEFT);
                 return;
