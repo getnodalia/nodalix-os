@@ -21,6 +21,8 @@ pub struct Status {
     pub volume: Option<(f32, bool)>,
     /// The device, its light and the most it takes.
     pub brightness: Option<(String, u32, u32)>,
+    /// The keyboard LED is independent and can be turned off.
+    pub keyboard: Option<(String, u32, u32)>,
     /// Whether Wi-Fi is on, where there is Wi-Fi.
     pub wifi: Option<bool>,
     /// The connection in use: its name, and whether it goes by cable.
@@ -51,6 +53,11 @@ pub struct Status {
 pub enum News {
     /// How the whole machine stands.
     Status(Box<Status>),
+    KeyboardFailed {
+        device: String,
+        value: u32,
+        current: Option<(String, u32, u32)>,
+    },
     /// Where the sound can go, and how loud it is where it goes now.
     Sound(Devices, Option<(f32, bool)>),
     Networks(Vec<wifi::Network>),
@@ -77,6 +84,7 @@ pub enum Action {
     Volume(f32),
     Mute(bool),
     Brightness(String, u32),
+    KeyboardLight(String, u32),
     Wifi(bool),
     Bluetooth(bool),
     Sharing(bool),
@@ -113,6 +121,19 @@ impl Status {
                 self.share_pending = false;
             }
             News::Status(status) => *self = *status,
+            News::KeyboardFailed {
+                device,
+                value,
+                current,
+            } => {
+                // A failed request must not jump over a more recent drag.
+                if let Some((name, level, _)) = &self.keyboard
+                    && *name == device
+                    && *level == value
+                {
+                    self.keyboard = current;
+                }
+            }
             News::Sound(sound, volume) => {
                 self.sound = sound;
                 self.volume = volume.or(self.volume);
@@ -143,6 +164,13 @@ impl Status {
             Action::Brightness(_, value) => {
                 if let Some((_, light, _)) = &mut self.brightness {
                     *light = *value;
+                }
+            }
+            Action::KeyboardLight(device, value) => {
+                if let Some((name, light, most)) = &mut self.keyboard
+                    && name == device
+                {
+                    *light = (*value).min(*most);
                 }
             }
             Action::Wifi(on) => {
@@ -179,10 +207,11 @@ fn choose(devices: &mut [crate::sound::Device], id: u32) {
 /// Adds an action to those waiting, over an earlier one of the same kind.
 pub fn queue(waiting: &mut Vec<Action>, action: Action) {
     let kind = std::mem::discriminant(&action);
-    match waiting
-        .iter_mut()
-        .find(|known| std::mem::discriminant(*known) == kind)
-    {
+    match waiting.iter_mut().find(|known| match (&**known, &action) {
+        (Action::KeyboardLight(a, _), Action::KeyboardLight(b, _))
+        | (Action::Brightness(a, _), Action::Brightness(b, _)) => a == b,
+        _ => std::mem::discriminant(*known) == kind,
+    }) {
         Some(known) => *known = action,
         None => waiting.push(action),
     }
@@ -275,6 +304,7 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
         Action::Sharing(_)
         | Action::Send
         | Action::Brightness(..)
+        | Action::KeyboardLight(..)
         | Action::Look(_)
         | Action::Join(..)
         | Action::Connect(..) => {
@@ -287,6 +317,35 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_keyboard_only_keeps_its_latest_request() {
+        let keyboard = |level| Action::KeyboardLight("kbd_backlight".into(), level);
+        let other = Action::KeyboardLight("usb::kbd_backlight".into(), 2);
+        let display = Action::Brightness("panel".into(), 1);
+        let mut waiting = vec![keyboard(1), display.clone()];
+        queue(&mut waiting, other.clone());
+        queue(&mut waiting, keyboard(0));
+        assert_eq!(waiting, [keyboard(0), display, other]);
+        let mut status = Status {
+            keyboard: Some(("kbd_backlight".into(), 2, 3)),
+            ..Status::default()
+        };
+        status.take(&keyboard(1));
+        status.take(&keyboard(0));
+        let failed = |value, current| News::KeyboardFailed {
+            device: "kbd_backlight".into(),
+            value,
+            current,
+        };
+        status.hear(failed(1, None));
+        assert_eq!(status.keyboard, Some(("kbd_backlight".into(), 0, 3)));
+        status.hear(failed(0, Some(("kbd_backlight".into(), 2, 3))));
+        assert_eq!(status.keyboard, Some(("kbd_backlight".into(), 2, 3)));
+        status.take(&keyboard(3));
+        status.hear(failed(3, None));
+        assert_eq!(status.keyboard, None);
+    }
 
     #[test]
     fn a_cable_goes_before_wifi_and_names_keep_their_colons() {
@@ -437,5 +496,6 @@ mod tests {
         assert_eq!(command(&Action::Power(Power::LogOut), None), None);
         // The light is asked of logind over the bus, not of a program.
         assert_eq!(run(Action::Brightness("panel".into(), 3)), None);
+        assert_eq!(run(Action::KeyboardLight("kbd_backlight".into(), 0)), None);
     }
 }

@@ -101,6 +101,20 @@ fn turn(word: &str) -> Option<Shown> {
     match word {
         "light-up" => light(true),
         "light-down" => light(false),
+        "keyboard-up" | "keyboard-down" | "keyboard-toggle" => {
+            let (device, now, most) = devices::keyboard_backlight(Path::new(devices::LEDS))?;
+            let next = model::keyboard_step(word, now, most)?;
+            if next != now
+                && let Err(error) = devices::set_keyboard_light(&device, next)
+            {
+                tracing::warn!(%error, "could not change the keyboard light");
+                return None;
+            }
+            Some(Shown {
+                sign: Sign::Keyboard,
+                level: next as f32 / most as f32,
+            })
+        }
         _ => sound(word),
     }
 }

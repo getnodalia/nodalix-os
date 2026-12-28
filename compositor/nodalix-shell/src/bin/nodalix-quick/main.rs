@@ -70,6 +70,7 @@ fn read() -> Status {
         sharing: nodalix_shell::share::active(),
         volume: volume(),
         brightness: system::backlight(Path::new("/sys/class/backlight")),
+        keyboard: devices::keyboard_backlight(Path::new(devices::LEDS)),
         wifi: has_wifi
             .then(|| answer("nmcli", &["radio", "wifi"]))
             .flatten()
@@ -197,6 +198,17 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<Action>, JoinHandle<()>) {
                     Action::Look(_) | Action::Join(..) | Action::Connect(..) => {
                         let told = told.clone();
                         slow.push(thread::spawn(move || take_time(&action, &told)));
+                    }
+                    Action::KeyboardLight(device, value) => {
+                        if let Err(error) = devices::set_keyboard_light(&device, value) {
+                            tracing::warn!(%error, "could not change the keyboard light");
+                            let current = devices::keyboard_backlight(Path::new(devices::LEDS));
+                            let _ = told.send(News::KeyboardFailed {
+                                device,
+                                value,
+                                current,
+                            });
+                        }
                     }
                     Action::Sharing(on) => {
                         let (state, failed) = nodalix_shell::share::switch(on);

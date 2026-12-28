@@ -42,6 +42,8 @@ pub enum Spot {
     Mute,
     Volume,
     Light,
+    KeyboardToggle,
+    KeyboardLight,
     Wifi,
     Bluetooth,
     Sharing,
@@ -96,6 +98,15 @@ impl View {
     /// A round button of the top row.
     fn round(&mut self, ui: &Ui, palette: &Palette, spot: Spot, area: Rect, on: bool) -> bool {
         let response = self.spot(ui, spot, area, Sense::click());
+        let response = if spot == Spot::KeyboardToggle {
+            response.on_hover_text(if on {
+                "Apagar luz del teclado"
+            } else {
+                "Encender luz del teclado"
+            })
+        } else {
+            response
+        };
         let emphasis = theme::emphasis(ui.ctx(), response.id, on || response.hovered());
         let fill =
             color(palette.control_bg).lerp_to_gamma(color(palette.control_bg_hover), emphasis);
@@ -654,9 +665,30 @@ impl View {
             signs::BRIGHTNESS.paint(ui, mark, palette.text_primary);
             let level = *light as f32 / *most as f32;
             if let Some(level) = self.slider(ui, Spot::Light, bar, level) {
-                let value = (level.max(DARKEST) * *most as f32).round() as u32;
+                let value = ((level.max(DARKEST) * *most as f32).round() as u32)
+                    .max(1)
+                    .min(*most);
                 if value != *light {
                     outcome = act(Action::Brightness(device.clone(), value));
+                }
+            }
+            top += ROW + GAP;
+        }
+
+        if let Some((device, light, most)) = &status.keyboard
+            && *most > 0
+        {
+            let (button, bar) = row(top);
+            if self.round(ui, palette, Spot::KeyboardToggle, button, *light != 0) {
+                let next = if *light == 0 { *most } else { 0 };
+                outcome = act(Action::KeyboardLight(device.clone(), next));
+            }
+            signs::keyboard(ui, button, palette.text_primary);
+            let level = *light as f32 / *most as f32;
+            if let Some(level) = self.slider(ui, Spot::KeyboardLight, bar, level) {
+                let value = ((level * *most as f32).round() as u32).min(*most);
+                if value != *light {
+                    outcome = act(Action::KeyboardLight(device.clone(), value));
                 }
             }
             top += ROW + GAP;
@@ -1026,6 +1058,35 @@ mod tests {
             screen.click_at(start),
             Outcome::Act(Action::Brightness("panel".into(), 50))
         );
+    }
+
+    #[test]
+    fn only_the_keyboard_slider_can_go_dark_even_on_a_three_step_panel() {
+        let mut screen = Screen::new();
+        assert!(
+            !screen
+                .view
+                .spots
+                .iter()
+                .any(|(s, _)| *s == Spot::KeyboardLight)
+        );
+        screen.status.brightness = Some(("panel".into(), 2, 3));
+        screen.status.keyboard = Some(("kbd_backlight".into(), 2, 3));
+        screen.frame(Vec::new());
+        let display = screen.at(Spot::Light);
+        let keyboard = screen.at(Spot::KeyboardLight);
+        assert!(keyboard.top() > display.bottom());
+        assert_eq!(
+            screen.click_at(display.left_center()),
+            Outcome::Act(Action::Brightness("panel".into(), 1))
+        );
+        let keyboard_action =
+            |value| Outcome::Act(Action::KeyboardLight("kbd_backlight".into(), value));
+        assert_eq!(screen.click_at(keyboard.left_center()), keyboard_action(0));
+        assert_eq!(screen.click_at(keyboard.right_center()), keyboard_action(3));
+        assert_eq!(screen.click(Spot::KeyboardToggle), keyboard_action(0));
+        screen.status.keyboard = Some(("kbd_backlight".into(), 0, 3));
+        assert_eq!(screen.click(Spot::KeyboardToggle), keyboard_action(3));
     }
 
     #[test]

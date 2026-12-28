@@ -13,6 +13,7 @@ pub enum Sign {
     Sound { muted: bool },
     Microphone { muted: bool },
     Light,
+    Keyboard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,12 +35,13 @@ pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
     ));
     let sign = Rect::from_min_size(card.min + vec2(14.0, 8.0), vec2(36.0, 36.0));
     let percent = signs::percent(shown.level);
-    let symbol = match shown.sign {
-        Sign::Sound { muted } => signs::speaker(percent, muted),
-        Sign::Microphone { muted } => signs::microphone(percent, muted),
-        Sign::Light => signs::BRIGHTNESS,
-    };
-    symbol.paint(ui, sign, palette.text_primary);
+    let ink = palette.text_primary;
+    match shown.sign {
+        Sign::Sound { muted } => signs::speaker(percent, muted).paint(ui, sign, ink),
+        Sign::Microphone { muted } => signs::microphone(percent, muted).paint(ui, sign, ink),
+        Sign::Light => signs::BRIGHTNESS.paint(ui, sign, ink),
+        Sign::Keyboard => signs::keyboard(ui, sign, ink),
+    }
     let silent = matches!(
         shown.sign,
         Sign::Sound { muted: true } | Sign::Microphone { muted: true }

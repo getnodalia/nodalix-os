@@ -203,10 +203,18 @@ Changing months or closing the menu stops the reader. No service is kept alive.
 
 ## Media keys
 
-The keys of volume, microphone, screen light and playback are taken by the
+The keys of volume, microphone, screen and keyboard light, and playback are taken by the
 engine, which starts `nodalix-osd` with what was asked. It turns the sound with
 `wpctl`, the light through logind and the player over MPRIS, and shows a pill
 with the new level for a moment. Holding volume or light goes on stepping.
+
+The keyboard light also has a quick settings slider and an on/off button.
+Only a readable `kbd_backlight` or `*:kbd_backlight` LED with a positive maximum
+enables it. If several qualify, the first by name wins. The two brightness keys
+step through hardware levels and the switch toggles once between off and full.
+The keyboard can go all the way to zero. On the display, quick settings always
+keep at least one hardware step. Both go through the active session's logind
+interface. No direct writes to sysfs or additional privileges are needed.
 
 ## The lock screen
 
@@ -352,7 +360,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, the keys of the keyboard's light, animated wallpapers and the global menu.
+suspend, animated wallpapers and the global menu.
 
 ## What only the shell may do
 
