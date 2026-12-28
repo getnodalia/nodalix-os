@@ -81,6 +81,27 @@ assert.deepEqual(events.splice(0), [
     ['add', 'A', -1, -1], ['add', 'B', -1, -1], ['view-loaded'],
 ]);
 
+// Removing all the launchers on earlier pages must not leave an invalid
+// destination. Reinstating them should reveal the original saved positions.
+const saved = Object.freeze([
+    Object.freeze({gone: {position: 0}}), Object.freeze({}),
+    Object.freeze({[old]: {position: 0}}), Object.freeze({hidden: {position: 0}}),
+    Object.freeze({Map: {position: 0}}),
+]);
+view._pageManager.pages = saved;
+view._grid.nPages = 0;
+view._loadApps = () => [map, fileIcon];
+assert.equal(redisplay(view, system), true);
+assert.deepEqual(events.splice(0), [
+    ['add', files, 0, 0], ['add', 'Map', 1, 0], ['view-loaded'],
+]);
+view._loadApps = () => [map, icon('hidden'), icon('gone'), fileIcon];
+assert.equal(redisplay(view, system), true);
+assert.deepEqual(events.splice(0), [
+    ['add', 'gone', 0, 0], ['add', files, 1, 0],
+    ['add', 'hidden', 2, 0], ['add', 'Map', 3, 0], ['view-loaded'],
+]);
+
 delete view._pageManager;
 view._apps = [];
 view._grid.itemsPerPage = 2;

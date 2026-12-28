@@ -70,9 +70,9 @@ fn parse(index: &str) -> Theme {
         let scale = number(&name, "Scale").unwrap_or(1).max(1);
         folders.push(Folder {
             path: name,
-            size: size * scale,
-            min: min * scale,
-            max: max * scale,
+            size: size.saturating_mul(scale),
+            min: min.saturating_mul(scale),
+            max: max.saturating_mul(scale),
         });
     }
     Theme {
@@ -165,17 +165,25 @@ impl Lookup {
     }
 }
 
-/// The icon theme chosen for the desktop. Without the schema it is `hicolor`.
-pub fn chosen() -> String {
+pub(crate) fn settings() -> Option<gio::Settings> {
     const SCHEMA: &str = "org.gnome.desktop.interface";
     gio::SettingsSchemaSource::default()
         .and_then(|s| s.lookup(SCHEMA, true))
-        .map(|_| {
-            use gio::prelude::SettingsExt;
-            gio::Settings::new(SCHEMA).string("icon-theme").to_string()
-        })
+        .filter(|schema| schema.has_key("icon-theme"))
+        .map(|_| gio::Settings::new(SCHEMA))
+}
+
+pub(crate) fn name(settings: Option<&gio::Settings>) -> String {
+    use gio::prelude::SettingsExt;
+    settings
+        .map(|s| s.string("icon-theme").to_string())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "hicolor".to_string())
+}
+
+/// The icon theme chosen for the desktop. Without the schema it is hicolor.
+pub fn chosen() -> String {
+    name(settings().as_ref())
 }
 
 /// `true` for a name that is a file of its own, as desktop entries may give.
@@ -191,6 +199,13 @@ mod tests {
         let path = root.join(file);
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
         std::fs::write(path, text).expect("written");
+    }
+
+    #[test]
+    fn a_large_scale_does_not_wrap_or_stop_the_icon_thread() {
+        let theme = parse("[Icon Theme]\nDirectories=apps\n[apps]\nSize=65536\nScale=65537\n");
+        assert_eq!(theme.folders[0].size, u32::MAX);
+        assert_eq!(theme.folders[0].max, u32::MAX);
     }
 
     #[test]

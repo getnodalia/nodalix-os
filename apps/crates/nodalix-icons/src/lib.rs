@@ -4,7 +4,10 @@
 mod theme;
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+
+use gio::prelude::SettingsExt;
 
 use egui::{pos2, Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions, Ui};
 
@@ -19,39 +22,118 @@ enum Slot {
     Missing,
 }
 
+// A generation separates UI textures, pending decodes and cached misses.
+// Explicit file paths (including both style previews) are independent of it.
+type Request = (usize, Key);
+type Reply = (Request, Option<ColorImage>);
+
 pub struct Icons {
     slots: HashMap<Key, Slot>,
-    ask: mpsc::Sender<Key>,
-    heard: mpsc::Receiver<(Key, Option<ColorImage>)>,
+    ask: mpsc::Sender<Option<Request>>,
+    heard: mpsc::Receiver<Reply>,
+    context: glib::MainContext,
+    generation: Arc<AtomicUsize>,
+    displayed: usize,
+}
+
+impl Drop for Icons {
+    fn drop(&mut self) {
+        let _ = self.ask.send(None);
+        self.context.wakeup();
+    }
+}
+
+fn watch(settings: &gio::Settings, generation: Arc<AtomicUsize>, ctx: Context) {
+    settings.connect_changed(Some("icon-theme"), move |_, _| {
+        generation.fetch_add(1, Ordering::Release);
+        ctx.request_repaint();
+    });
+    // GSettings only promises notifications for keys read after connecting.
+    let _ = settings.string("icon-theme");
+}
+
+fn worker(
+    ctx: Context,
+    context: &glib::MainContext,
+    generation: Arc<AtomicUsize>,
+    jobs: mpsc::Receiver<Option<Request>>,
+    tell: mpsc::Sender<Reply>,
+) {
+    let settings = theme::settings();
+    if let Some(settings) = &settings {
+        watch(settings, generation.clone(), ctx.clone());
+    }
+    let mut lookup = None;
+    let mut indexed = 0;
+    loop {
+        // Both a GSettings signal and a new request wake the same thread.
+        // Dispatch changes even while a long list of icons is being decoded.
+        let request = match jobs.try_recv() {
+            Ok(Some(request)) => request,
+            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                context.iteration(true);
+                continue;
+            }
+        };
+        context.iteration(false);
+        let (version, (name, size)) = &request;
+        let image = if theme::is_path(name) {
+            load(std::path::Path::new(name), *size)
+        } else {
+            if *version != generation.load(Ordering::Acquire) {
+                continue;
+            }
+            if indexed != *version {
+                lookup = None;
+                indexed = *version;
+            }
+            let theme =
+                lookup.get_or_insert_with(|| Lookup::new(&theme::name(settings.as_ref()), roots()));
+            theme.find(name, *size).and_then(|path| load(&path, *size))
+        };
+        if tell.send((request, image)).is_err() {
+            return;
+        }
+        ctx.request_repaint();
+    }
 }
 
 impl Icons {
     /// Icons of the theme chosen for the desktop.
     pub fn new(ctx: Context) -> Self {
-        let (ask, jobs) = mpsc::channel::<Key>();
+        let (ask, jobs) = mpsc::channel();
         let (tell, heard) = mpsc::channel();
+        let context = glib::MainContext::new();
+        let generation = Arc::new(AtomicUsize::new(0));
+        let run = context.clone();
+        let revision = generation.clone();
         std::thread::spawn(move || {
-            let mut lookup: Option<Lookup> = None;
-            while let Ok(key) = jobs.recv() {
-                let lookup = lookup.get_or_insert_with(|| Lookup::new(&chosen(), roots()));
-                let image = load(lookup, &key.0, key.1);
-                if tell.send((key, image)).is_err() {
-                    break;
-                }
-                ctx.request_repaint();
+            if let Err(error) = run.with_thread_default(|| worker(ctx, &run, revision, jobs, tell))
+            {
+                eprintln!("Icon loader: {error}");
             }
         });
         Self {
             slots: HashMap::new(),
             ask,
             heard,
+            context,
+            generation,
+            displayed: 0,
         }
     }
 
-    /// The icon called `name` (or in the file `name`) at `size` points; `None` until it is read,
-    /// and for good when there is none.
-    pub fn get(&mut self, ctx: &Context, name: &str, size: f32) -> Option<&TextureHandle> {
-        while let Ok((key, image)) = self.heard.try_recv() {
+    fn receive(&mut self, ctx: &Context) {
+        let current = self.generation.load(Ordering::Acquire);
+        if self.displayed != current {
+            self.slots.retain(|(name, _), _| theme::is_path(name));
+            self.displayed = current;
+        }
+        while let Ok(((version, key), image)) = self.heard.try_recv() {
+            if version != current && !theme::is_path(&key.0) {
+                continue;
+            }
             let slot = match image {
                 Some(image) => Slot::Ready(ctx.load_texture(
                     format!("icon:{}:{}", key.0, key.1),
@@ -62,11 +144,18 @@ impl Icons {
             };
             self.slots.insert(key, slot);
         }
+    }
+
+    /// The icon called `name` (or in the file `name`) at `size` points; `None` until it is read,
+    /// and for good when there is none.
+    pub fn get(&mut self, ctx: &Context, name: &str, size: f32) -> Option<&TextureHandle> {
+        self.receive(ctx);
         let pixels = (size * ctx.pixels_per_point()).round().clamp(1.0, 1024.0) as u32;
         let key = (name.to_string(), pixels);
         if !self.slots.contains_key(&key) {
             // With the thread gone there is nothing to wait for.
-            let asked = self.ask.send(key.clone()).is_ok();
+            let asked = self.ask.send(Some((self.displayed, key.clone()))).is_ok();
+            self.context.wakeup();
             let slot = if asked { Slot::Asked } else { Slot::Missing };
             self.slots.insert(key.clone(), slot);
         }
@@ -90,12 +179,7 @@ impl Icons {
     }
 }
 
-fn load(lookup: &Lookup, name: &str, size: u32) -> Option<ColorImage> {
-    let path = if theme::is_path(name) {
-        std::path::PathBuf::from(name)
-    } else {
-        lookup.find(name, size)?
-    };
+fn load(path: &std::path::Path, size: u32) -> Option<ColorImage> {
     let side = i32::try_from(size).ok()?;
     let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_size(path, side, side).ok()?;
     image(
@@ -135,6 +219,102 @@ fn image(bytes: &[u8], width: i32, height: i32, stride: i32, channels: i32) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_arrive_without_changing_the_desktop() {
+        let run = glib::MainContext::new();
+        run.with_thread_default(|| {
+            let schema = gio::SettingsSchemaSource::default()
+                .and_then(|s| s.lookup("org.gnome.desktop.interface", true))
+                .expect("desktop settings schema");
+            let backend = gio::memory_settings_backend_new();
+            let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+            settings.set_string("icon-theme", "Nodalix-Icons").unwrap();
+            let generation = Arc::new(AtomicUsize::new(0));
+            watch(&settings, generation.clone(), Context::default());
+            settings
+                .set_string("icon-theme", "Nodalix-Icons-Flat")
+                .unwrap();
+            while run.iteration(false) {}
+            assert_eq!(generation.load(Ordering::Acquire), 1);
+            assert_eq!(theme::name(Some(&settings)), "Nodalix-Icons-Flat");
+            assert_eq!(theme::name(None), "hicolor");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn switching_styles_discards_old_replies_and_misses_but_keeps_both_previews() {
+        let ctx = Context::default();
+        let (ask, jobs) = mpsc::channel();
+        let (tell, heard) = mpsc::channel();
+        let mut icons = Icons {
+            slots: HashMap::new(),
+            ask,
+            heard,
+            context: glib::MainContext::new(),
+            generation: Arc::new(AtomicUsize::new(0)),
+            displayed: 0,
+        };
+        let key = ("os.nodalix.Weather".to_string(), 32);
+        let preview = ("/icons/flat/icon.svg".to_string(), 48);
+        let missed = ("no-longer-missing".to_string(), 32);
+        assert!(icons.get(&ctx, &key.0, 32.0).is_none());
+        assert_eq!(jobs.try_recv().unwrap(), Some((0, key.clone())));
+        icons.slots.insert(missed.clone(), Slot::Missing);
+        icons
+            .slots
+            .insert(("/icons/glass/icon.svg".into(), 48), Slot::Asked);
+        icons.generation.store(2, Ordering::Release);
+        tell.send(((0, key.clone()), None)).unwrap();
+        tell.send(((1, preview.clone()), None)).unwrap();
+        assert!(icons.get(&ctx, &key.0, 32.0).is_none());
+        assert_eq!(jobs.try_recv().unwrap(), Some((2, key.clone())));
+        assert!(!icons.slots.contains_key(&missed));
+        assert!(matches!(icons.slots.get(&preview), Some(Slot::Missing)));
+        assert_eq!(icons.slots.len(), 3);
+        tell.send(((1, key.clone()), None)).unwrap();
+        icons.receive(&ctx);
+        assert!(matches!(icons.slots.get(&key), Some(Slot::Asked)));
+        drop(icons);
+        assert_eq!(jobs.try_recv().unwrap(), None);
+    }
+
+    #[test]
+    fn the_worker_wakes_for_an_icon_and_stops_when_the_window_closes() {
+        let (ask, jobs) = mpsc::channel();
+        let (tell, heard) = mpsc::channel();
+        let run = glib::MainContext::new();
+        let context = run.clone();
+        let handle = std::thread::spawn(move || {
+            run.with_thread_default(|| {
+                worker(
+                    Context::default(),
+                    &run,
+                    Arc::new(AtomicUsize::new(0)),
+                    jobs,
+                    tell,
+                )
+            })
+            .unwrap();
+        });
+        let wait = std::time::Duration::from_secs(5);
+        for i in 0..12 {
+            let key = (format!("/nonexistent/nodalix-{i}.png"), 24);
+            ask.send(Some((0, key.clone()))).unwrap();
+            context.wakeup();
+            let (request, result) = heard.recv_timeout(wait).unwrap();
+            assert_eq!(request, (0, key));
+            assert!(result.is_none());
+        }
+        ask.send(None).unwrap();
+        context.wakeup();
+        assert!(matches!(
+            heard.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        handle.join().unwrap();
+    }
 
     #[test]
     fn a_narrow_picture_is_centred_on_a_square() {
