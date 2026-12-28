@@ -97,8 +97,24 @@ export function redisplay(view, system) {
         icon,
         slot: folder ? [Math.floor(i / size), i % size] : positions.get(icon.id),
     }));
-    if (!folder)
+    if (!folder) {
         entries.sort(compare);
+        // Favourites, parental controls and retired packages can leave entire
+        // saved pages empty. IconGrid only accepts the next page, never a gap.
+        // Compact visible pages only, without modifying the saved layout.
+        let savedPage = -1;
+        let visiblePage = -1;
+        for (const entry of entries) {
+            if (!entry.slot)
+                break;
+            const [page, position] = entry.slot;
+            if (page !== savedPage) {
+                savedPage = page;
+                visiblePage++;
+            }
+            entry.slot = [visiblePage, position];
+        }
+    }
 
     const remaining = new Set(icons.map(icon => icon.id));
     for (const [id, icon] of before) {
