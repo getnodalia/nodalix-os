@@ -185,6 +185,19 @@ on its banner would have done, the cross takes it away and "Borrar" takes them
 all. `nodalix-notifications` keeps the last fifty while the session lasts;
 nothing is written to disk. One that its program marks as passing is not kept.
 
+A dot marks days with events. Pick a date to see its agenda, or use the arrow
+keys for days and weeks, Page Up/Down for months, Home for today and Enter to
+visit that day in Calendar. On narrow screens the month, agenda and notices
+share a single column. Opening a day leaves the saved calendar view unchanged.
+
+The optional reader installed by the Calendar package at `/usr/lib/nodalix/agenda`
+takes the first visible date as YYYYMMDD. It reads visible Evolution calendars
+as the session user. The pipe carries six weeks of local time slots and titles,
+with no notes, locations or account IDs. Private series are shown as busy.
+A missing reader or a six-second timeout leaves the month and notices usable.
+A partial result (including over 32 events in a day) is marked as incomplete.
+Changing months or closing the menu stops the reader. No service is kept alive.
+
 ## Media keys
 
 The keys of volume, microphone, screen light and playback are taken by the
@@ -336,7 +349,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, the keys of the keyboard's light, animated wallpapers, the global menu and the events of the calendar.
+suspend, the keys of the keyboard's light, animated wallpapers and the global menu.
 
 ## What only the shell may do
 
