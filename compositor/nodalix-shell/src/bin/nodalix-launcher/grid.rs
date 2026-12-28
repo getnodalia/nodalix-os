@@ -175,14 +175,31 @@ impl Grid {
 
         let search = Rect::from_center_size(
             pos2(whole.center().x, whole.top() + 56.0),
-            vec2((whole.width() - 32.0).min(440.0), 32.0),
+            vec2((whole.width() - 32.0).clamp(1.0, 440.0), 40.0),
         );
         let field = TextEdit::singleline(&mut self.query)
             .hint_text("Buscar aplicaciones")
             .desired_width(search.width())
-            .margin(vec2(12.0, 8.0));
+            .margin(egui::Margin {
+                left: 40,
+                right: 16,
+                top: 12,
+                bottom: 12,
+            });
         let response = ui.put(search, field);
         response.request_focus();
+        let bounds = response.rect;
+        let lens = pos2(bounds.left() + 21.0, bounds.center().y - 1.0);
+        let stroke = Stroke::new(1.6, color(palette.text_secondary));
+        ui.painter().circle_stroke(lens, 5.25, stroke);
+        ui.painter()
+            .line_segment([lens + vec2(3.75, 3.75), lens + vec2(7.5, 7.5)], stroke);
+        ui.painter().rect_stroke(
+            bounds,
+            bounds.height() / 2.0,
+            Stroke::new(1.0, color(palette.border_default)),
+            StrokeKind::Inside,
+        );
         if response.changed() {
             self.selected = 0;
         }
@@ -272,7 +289,7 @@ impl Grid {
                         ui.painter().rect_stroke(
                             cell,
                             18.0,
-                            Stroke::new(1.5, color(palette.accent_default)),
+                            Stroke::new(1.0, color(palette.accent_default).gamma_multiply(0.65)),
                             StrokeKind::Inside,
                         );
                     }
