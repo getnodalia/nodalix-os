@@ -569,10 +569,9 @@ impl Cloud {
                     });
                     if let Some(base) = cloud::nodalia_origin(&self.server) {
                         rows.row("", "Nodalia", "", |ui| {
-                            for (label, suffix) in [
-                                (tr("Sign in"), ""),
-                                (tr("Create account"), "#crear"),
-                            ] {
+                            for (label, suffix) in
+                                [(tr("Sign in"), ""), (tr("Create account"), "#crear")]
+                            {
                                 if kit::button(ui, look_of, label).clicked() {
                                     let url = format!("{base}/cuenta/{suffix}");
                                     glib::MainContext::default().spawn_local(async move {

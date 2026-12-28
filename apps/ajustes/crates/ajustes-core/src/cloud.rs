@@ -306,7 +306,10 @@ fn self_hosted_account_has_no_central_service_dependency() {
     assert_eq!(a.mount_dir("/home/a"), "/home/a/Nube/Nodalia Cloud");
     let nas = "https://nas.test:8443";
     assert_eq!(nodalia_origin(&format!("{nas}/dav/")), Some(nas));
-    assert_eq!(nodalia_origin("http://127.0.0.1:8787"), Some("http://127.0.0.1:8787"));
+    assert_eq!(
+        nodalia_origin("http://127.0.0.1:8787"),
+        Some("http://127.0.0.1:8787")
+    );
     let cfg = nodalia_config(&a, "https://nas.test:8443/dav/", "d_ana", "test");
     assert!(cfg.is_some_and(|s| s.contains("url = https://nas.test:8443/dav/\n")));
     for bad in [
