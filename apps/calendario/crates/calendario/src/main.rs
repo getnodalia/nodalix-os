@@ -26,19 +26,21 @@ fn main() -> ExitCode {
     // The desktop hands a second launch to the first as URIs. A naked flag
     // and date would both become local file names before reaching the window.
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|flag| flag == "--day") {
-        let Some(day) = args.next().and_then(|s| s.into_string().ok()) else {
-            return ExitCode::FAILURE;
-        };
-        if args.next().is_some() || app::day_argument(&day).is_none() {
-            return ExitCode::FAILURE;
-        }
-        return nodalix_nui::run_with(
-            spec,
-            nodalix_nui::Start::default(),
-            vec![format!("{}{day}", app::DAY_URI)],
-            app::Calendar::new,
-        );
+    let action = match args.next().as_deref().and_then(|flag| flag.to_str()) {
+        Some("--day") => app::DAY_URI,
+        Some("--new-event") => app::NEW_URI,
+        _ => return nodalix_nui::run(spec, app::Calendar::new),
+    };
+    let Some(day) = args.next().and_then(|s| s.into_string().ok()) else {
+        return ExitCode::FAILURE;
+    };
+    if args.next().is_some() || app::day_argument(&day).is_none() {
+        return ExitCode::FAILURE;
     }
-    nodalix_nui::run(spec, app::Calendar::new)
+    nodalix_nui::run_with(
+        spec,
+        nodalix_nui::Start::default(),
+        vec![format!("{action}{day}")],
+        app::Calendar::new,
+    )
 }

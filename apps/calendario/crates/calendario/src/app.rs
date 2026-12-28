@@ -31,6 +31,7 @@ use crate::week;
 const SIDEBAR: f32 = 236.0;
 
 pub const DAY_URI: &str = "nodalix-calendar:day/";
+pub const NEW_URI: &str = "nodalix-calendar:new/";
 
 pub fn day_argument(value: &str) -> Option<Date> {
     if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_digit()) {
@@ -133,6 +134,8 @@ pub struct Calendar {
     card: Option<(Option<Source>, NameColor)>,
     /// A change to a repeating event, waiting to know which occurrences it is for.
     repeats: Option<(Entry, Occurrence, Answer)>,
+    /// One clock request at most, until we know the writable calendars.
+    pending_draft: Option<Date>,
     /// Files named before the calendars had been read.
     waiting: Vec<String>,
     /// The events of files read, to be offered one file at a time.
@@ -193,6 +196,7 @@ impl Calendar {
             editor: None,
             card: None,
             repeats: None,
+            pending_draft: None,
             waiting: Vec::new(),
             found: Vec::new(),
             importing: None,
@@ -218,11 +222,15 @@ impl Calendar {
                 self.calendars = *snapshot;
                 self.loaded = true;
                 self.read_error = None;
+                self.start_pending_draft();
                 for argument in std::mem::take(&mut self.waiting) {
                     (self.send)(Job::ReadFile(argument));
                 }
             }
-            Event::ReadFailed(error) => self.read_error = Some(error),
+            Event::ReadFailed(error) => {
+                self.pending_draft = None;
+                self.read_error = Some(error);
+            }
             Event::WriteFailed(error) => {
                 self.dialogs.notice(tr("Can't save the change"), error);
             }
@@ -418,6 +426,37 @@ impl Calendar {
             tr("Can't add an event"),
             tr("There is no calendar here that can be written to."),
         );
+    }
+
+    fn busy(&self) -> bool {
+        self.dialogs.is_open()
+            || self.editor.is_some()
+            || self.card.is_some()
+            || self.repeats.is_some()
+    }
+
+    fn visit_from_clock(&mut self, day: Date, create: bool) {
+        // Raising an existing window must not retarget an edit or the quick-add line.
+        if self.busy() || !self.adding.trim().is_empty() {
+            return;
+        }
+        self.mode = Mode::Day;
+        self.scroll_hours = true;
+        self.go(day);
+        self.pending_draft = create.then_some(day);
+        self.start_pending_draft();
+    }
+
+    fn start_pending_draft(&mut self) {
+        if !self.loaded {
+            return;
+        }
+        let Some(day) = self.pending_draft.take() else {
+            return;
+        };
+        if self.date == day && !self.busy() && self.adding.trim().is_empty() {
+            self.new_event(day, None);
+        }
     }
 
     fn new_event(&mut self, day: Date, minute: Option<u16>) {
@@ -1131,11 +1170,7 @@ impl Screen for Calendar {
             self.handle(event);
         }
         let ctx = ui.ctx().clone();
-        let busy = self.dialogs.is_open()
-            || self.editor.is_some()
-            || self.card.is_some()
-            || self.repeats.is_some();
-        if !busy {
+        if !self.busy() {
             self.offer();
             if let Some(command) = accel::first(&ctx, KEYS) {
                 self.run(&ctx, command);
@@ -1169,12 +1204,11 @@ impl Screen for Calendar {
 
     fn open(&mut self, arguments: &[String], _shell: &mut Shell) {
         for argument in arguments {
-            if let Some(value) = argument.strip_prefix(DAY_URI) {
-                if let Some(day) = day_argument(value) {
-                    // This visit must not change the preferred view on next launch.
-                    self.mode = Mode::Day;
-                    self.scroll_hours = true;
-                    self.go(day);
+            if argument.starts_with("nodalix-calendar:") {
+                if let Some(day) = argument.strip_prefix(DAY_URI).and_then(day_argument) {
+                    self.visit_from_clock(day, false);
+                } else if let Some(day) = argument.strip_prefix(NEW_URI).and_then(day_argument) {
+                    self.visit_from_clock(day, true);
                 }
                 continue;
             }

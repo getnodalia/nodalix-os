@@ -116,6 +116,13 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Coalesce repeated refreshes while waiting for the same six weeks.
+    pub fn refresh(&mut self) {
+        if self.due.is_none() && self.pending.is_none() {
+            self.first = None;
+        }
+    }
+
     pub fn receive(&mut self, reply: Reply, state: &mut State) {
         if self.pending.as_ref().is_some_and(|p| p.id == reply.0) {
             self.pending = None;
@@ -219,6 +226,23 @@ mod tests {
             assert!(decode(first(), data.as_bytes()).is_none());
         }
         assert!(decode(first(), &vec![0; LIMIT as usize + 1]).is_none());
+    }
+
+    #[test]
+    fn refresh_retries_an_idle_page_once_without_postponing_it() {
+        let mut reader = Reader {
+            first: Some(first()),
+            ..Reader::default()
+        };
+        let mut state = State::Unavailable;
+        let ctx = egui::Context::default();
+        reader.refresh();
+        reader.update(&ctx, first(), &mut state, |_| unreachable!());
+        assert!(matches!(state, State::Loading));
+        let due = reader.due.unwrap();
+        reader.refresh();
+        assert_eq!(reader.first, Some(first()));
+        assert_eq!(reader.due, Some(due));
     }
 
     #[test]

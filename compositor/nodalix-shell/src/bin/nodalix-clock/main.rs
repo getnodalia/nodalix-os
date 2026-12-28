@@ -79,7 +79,11 @@ fn carry_out(outcome: Outcome) {
         Outcome::Remove(id) => ask("Remove", &id),
         Outcome::Activate(id) => ask("Activate", &id),
         Outcome::Clear => ask("Clear", &()),
-        Outcome::Stay | Outcome::Close | Outcome::Calendar(_) => return,
+        Outcome::Stay
+        | Outcome::Close
+        | Outcome::Calendar(_)
+        | Outcome::Draft(_)
+        | Outcome::Refresh => return,
     };
     if let Err(error) = done {
         tracing::warn!(%error, "the notifications were not told");
@@ -92,18 +96,17 @@ impl App for Clock {
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let now = Local::now().naive_local();
         let outcome = self.view.show(ui, palette, now, &self.past);
-        let tell = self.tell.clone();
-        let first = self.view.first(now.date());
-        self.reader
-            .update(ui.ctx(), first, &mut self.view.agenda, move |reply| {
-                let _ = tell.send(Update::Agenda(reply));
-            });
         match outcome {
-            Outcome::Calendar(day) => {
+            Outcome::Calendar(day) | Outcome::Draft(day) => {
                 let mut calendar = std::process::Command::new("/usr/bin/nodalix-calendar");
                 // Earlier versions interpret all arguments as files to import.
                 if std::path::Path::new(agenda::HELPER).is_file() {
-                    calendar.arg("--day").arg(day.format("%Y%m%d").to_string());
+                    let flag = if matches!(outcome, Outcome::Draft(_)) {
+                        "--new-event"
+                    } else {
+                        "--day"
+                    };
+                    calendar.arg(flag).arg(day.format("%Y%m%d").to_string());
                 }
                 match calendar.spawn() {
                     Ok(_) => return false,
@@ -114,7 +117,18 @@ impl App for Clock {
                     }
                 }
             }
-            Outcome::Stay => return true,
+            Outcome::Stay | Outcome::Refresh => {
+                if outcome == Outcome::Refresh {
+                    self.reader.refresh();
+                }
+                let tell = self.tell.clone();
+                let first = self.view.first(now.date());
+                self.reader
+                    .update(ui.ctx(), first, &mut self.view.agenda, move |reply| {
+                        let _ = tell.send(Update::Agenda(reply));
+                    });
+                return true;
+            }
             Outcome::Close => return false,
             Outcome::Remove(id) => self.past.retain(|notice| notice.id != id),
             Outcome::Clear => self.past.clear(),

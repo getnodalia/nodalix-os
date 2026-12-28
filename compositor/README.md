@@ -187,8 +187,11 @@ nothing is written to disk. One that its program marks as passing is not kept.
 
 A dot marks days with events. Pick a date to see its agenda, or use the arrow
 keys for days and weeks, Page Up/Down for months, Home for today and Enter to
-visit that day in Calendar. On narrow screens the month, agenda and notices
-share a single column. Opening a day leaves the saved calendar view unchanged.
+visit that day in Calendar. Ctrl+N or "Nuevo evento" opens a draft for the
+selected date. The user must confirm it in Calendar. On narrow screens the month,
+agenda and notices share a single column. Neither action changes the saved view.
+In the agenda, F5 or the refresh button requests the same six weeks again,
+including after a timeout or a partial read. Repeated clicks share one request.
 
 The optional reader installed by the Calendar package at `/usr/lib/nodalix/agenda`
 takes the first visible date as YYYYMMDD. It reads visible Evolution calendars
