@@ -11,6 +11,7 @@ cairo-rs.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui_system_font_provider.workspace = true
+fontique.workspace = true
 gio.workspace = true
 glib.workspace = true
 libc.workspace = true

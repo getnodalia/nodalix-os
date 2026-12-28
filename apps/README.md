@@ -50,7 +50,9 @@ cargo run -p nodalix-store-app   # needs NXPM on the session bus
 ```
 
 The system font is Nodalia Arco (`packaging/nodalix-fonts`), with Arco Mono for Terminal and
-code and Adwaita Sans and Mono as fallbacks. `crates/nodalix-nui/src/theme.rs` follows the system text size. Every
+code and Adwaita Sans and Mono as fallbacks. When installed, Nodalia Emoji is the next
+face after the text family. NodUI can otherwise discover a monochrome last-resort face before
+its generic emoji query. A shared file mapping keeps the colour font outside the binaries. `crates/nodalix-nui/src/theme.rs` follows the system text size. Every
 colour comes from an NDL token; apps never name one.
 
 Strings are English in the source with a Spanish table in each app's `i18n.rs`; a test fails for a
