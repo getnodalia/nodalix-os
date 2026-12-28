@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Stage a complete session under a package root. Never write into a running desktop.
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+bin=${1:?directory of compiled binaries required}
+root=${2:?empty staging directory required}
+[[ -d $root && $(cd "$root" && pwd -P) != / && ! -e $root/usr && ! -e $root/etc ]] || {
+    echo 'Choose an empty staging directory.' >&2
+    exit 1
+}
+parts=(compositor capture clock dock idle launcher lock notifications osd panel polkit quick)
+for part in "${parts[@]}"; do
+    [[ -f $bin/nodalix-$part && -x $bin/nodalix-$part ]] || {
+        echo "Incomplete Nodalix session: missing nodalix-$part" >&2
+        exit 1
+    }
+done
+for part in "${parts[@]}"; do
+    install -Dm755 "$bin/nodalix-$part" "$root/usr/lib/nodalix/shell/nodalix-$part"
+done
+
+data=$here/data
+share=$root/usr/share
+install -Dm644 "$data/nodalix-lock.pam" "$root/etc/pam.d/nodalix-lock"
+install -Dm644 "$data/portal/nodalix.portal" "$share/xdg-desktop-portal/portals/nodalix.portal"
+install -Dm644 "$data/portal/nodalix-portals.conf" "$share/xdg-desktop-portal/nodalix-portals.conf"
+service=org.freedesktop.impl.portal.desktop.nodalix.service
+install -Dm644 "$data/portal/$service" "$share/dbus-1/services/$service"
+install -Dm644 "$data/portal/xdg-desktop-portal-wlr.conf" "$root/etc/xdg/xdg-desktop-portal-wlr/Nodalix"
+
+# Reuse distro defaults from the compatibility image. Only the desktop data
+# schemas are installed here. Shell, Mutter and keybindings are unrelated.
+schemas=$share/glib-2.0/schemas
+install -d "$schemas"
+defaults=$schemas/30-nodalix-native.gschema.override
+awk '/^\[/ { keep=($0 ~ /^\[org\.gnome\.desktop\.(background|screensaver|interface)\]$/) }
+     keep && !/^enable-hot-corners=/' "$here/../gnome/session/90-nodalix.gschema.override" > "$defaults"
+grep -q "^icon-theme='Nodalix-Icons'$" "$defaults"
+grep -q '^picture-uri-dark=.*nodalix-pliegue.jpg' "$defaults"
+
+# A distinct session name leaves the existing login route intact.
+install -Dm644 "$data/nodalix-native.desktop" "$share/wayland-sessions/nodalix-native.desktop"

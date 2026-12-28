@@ -1,9 +1,25 @@
 # Nodalix compositor
 
-Nodalix's own window engine, written in Rust on top of Smithay. It is an early
-prototype: it runs inside a window of the desktop you already use, or takes the
-screens from a text console. It does not replace the current session and nothing
-installs it.
+Nodalix's window engine is written in Rust on top of Smithay. It can run nested,
+take the displays from a console or run as a separate Wayland login. The current
+ISO keeps its existing session until hardware and recovery tests have passed.
+
+## Standalone session package for Arch test machines
+
+Run `bash tools/build-nodalix-session.sh` from a committed checkout as an
+unprivileged Arch builder with the build and runtime dependencies installed.
+The source archive, checked recipe and package go to `dist/native-session/<revision>/`.
+Use `--prepare-only` to prepare just the first two. Both paths use HEAD, including
+the recipe, so uncommitted changes are excluded. This does not install a package.
+
+The optional `nodalix-session-preview` package registers a separate
+**Nodalix (Wayland Preview)** entry. Its executable is the compositor, next to all
+eleven trusted clients. It stages the lock's PAM file, D-Bus service and portals
+for the Nodalix desktop. It reuses the distro's desktop GSettings data for fonts,
+cursor, icons and background. There is no GNOME Shell or Mutter launch step.
+The existing login entry is untouched. Check the separate entry first in a test
+VM with a working recovery session. Test login, locking and unlocking, polkit,
+screen sharing, suspend, output changes and logout before switching defaults.
 
 The design and the phases up to 0.8.0 are in the project's design document.
 
@@ -103,6 +119,12 @@ edge to call it back. Every screen has its own bar and dock, each gives way on
 its own, and the application view and the cards open on the screen the pointer
 is on. On the real screens it starts with the engine; inside a
 window add `--spawn ./target/release/nodalix-dock`.
+
+The panel, dock, launcher and notifications reload theme artwork on a change
+between Glass, Flat or a custom theme. Dock targets stay put during hover and
+press, and the launcher staggers its first rows for at most 266 ms. The active
+workspace mark slides between fixed targets. Reduced motion keeps the labels
+and active indicators without moving the icons.
 
 ## Notifications
 
@@ -213,7 +235,7 @@ wheel work too. Inside a window of another desktop only Alt+W opens it.
 
 ## Wallpaper and blur
 
-**Pliegue** is the default desktop artwork. The executable carries the same JPEG
+**Pliegue** is the 3840×2160 default desktop artwork. The executable carries the same JPEG
 as the system package, so even a standalone build with no settings service or
 an unreadable personal image can draw it. Choosing no picture is respected.
 The panel, overview and lock use a softened copy of the active picture.
@@ -227,7 +249,10 @@ animated wallpapers do not play yet.
 ## Snapping and automatic tiling
 
 Drag a window to a side of the screen for half of it, to the top to maximise, or
-towards an end of a side for a quarter. A tinted frame shows where it will go.
+towards an end of a side for a quarter. The hint follows the new target from
+its current position. Releasing places the window on the previewed output,
+even while most of the window still crosses the boundary. New windows prefer
+the display under the pointer.
 
 Automatic tiling is Nodalix's mosaic: up to four windows share the screen, the
 rest float. Super+T turns it on and off, and it starts on if the desktop already
@@ -259,6 +284,7 @@ shows that case.
 | Alt+T | Automatic tiling on or off |
 | Alt+Shift+Space | The window in use out of the mosaic, or back in |
 | Alt+Up, Alt+Down | Maximise, restore |
+| Alt+Shift+Up, Alt+Shift+Down | Upper or lower quarter on the current side |
 | Alt+F | Full screen |
 | Alt+Tab, Alt+Shift+Tab | The window switcher: let go of Alt to choose, Esc to cancel, Q closes the marked one |
 | Print, Alt+Shift+4 or Alt+Shift+S | Screenshot of what you mark |

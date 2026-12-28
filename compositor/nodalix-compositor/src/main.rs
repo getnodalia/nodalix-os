@@ -48,7 +48,7 @@ const USAGE: &str = "nodalix-compositor [--nested | --session] [--spawn PROGRAM]
   --spawn PROGRAM  start a program inside it (may be repeated)\n\n\
   Shortcuts use Super on the real screens and Alt in a window:\n\
   Return terminal, Space applications, Q close, Left/Right half, Up maximise,\n\
-  Down restore, F full screen, Tab next window, Shift+E leave.\n\
+  Down restore, Shift+Up/Down quarter, F full screen, Tab next window, Shift+E leave.\n\
   Dragging with the key held moves a window, with the right button it resizes it.";
 
 /// The parts of the shell that are always there.
@@ -108,6 +108,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     x11::init(&mut state, &event_loop.handle());
+    // A login manager sets DesktopNames. Only a native graphical login owns
+    // activation for its session. Nested windows and TTY trials leave it alone.
+    if !nested
+        && std::env::var("XDG_CURRENT_DESKTOP")
+            .is_ok_and(|desktop| desktop.split(':').any(|name| name == "Nodalix"))
+    {
+        let display = state.x11.as_ref().map(|x11| x11.name()).unwrap_or_default();
+        let exported = std::process::Command::new("dbus-update-activation-environment")
+            .args([
+                "--systemd",
+                "WAYLAND_DISPLAY",
+                "DISPLAY",
+                "XDG_CURRENT_DESKTOP",
+                "XDG_SESSION_TYPE",
+            ])
+            .env("WAYLAND_DISPLAY", &state.socket_name)
+            .env("DISPLAY", display)
+            .env("XDG_CURRENT_DESKTOP", "Nodalix")
+            .env("XDG_SESSION_TYPE", "wayland")
+            .status();
+        if !exported.is_ok_and(|status| status.success()) {
+            tracing::warn!("could not publish the Wayland display to session services");
+        }
+    }
     let size = state.largest_screen();
     wallpaper::init(&mut state, &event_loop.handle(), size);
 
