@@ -93,7 +93,7 @@ fn filter(
     scale: f64,
     scene: &[Frame],
 ) -> Option<Texture> {
-    let source = input.to_physical_precise_round(scale);
+    let source: Rectangle<i32, Physical> = input.to_physical_precise_round(scale);
     let size = Backdrop::working_size(input.size);
     let factor = smithay::utils::Scale {
         x: f64::from(size.w) / f64::from(source.size.w.max(1)),
@@ -159,7 +159,7 @@ impl Frost {
         data.insert_if_missing(Backing::default);
         let mut cache = data.get::<Backing>()?.0.borrow_mut();
         let input = region.input;
-        let source = input.to_physical_precise_round(scale);
+        let source: Rectangle<i32, Physical> = input.to_physical_precise_round(scale);
         let samples: Vec<_> = scene
             .iter()
             .filter_map(|item| {
