@@ -181,6 +181,67 @@ done
 kill "$client"
 wait "$client" || [[ $? == 143 ]]
 echo 'Verified native Wayland geometry, fullscreen restore, menu blur and panel input.'
+# More clients than even the largest page. Observe the actual GTK activation,
+# including after cancelling, without depending on the order of Wayland commits.
+GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none python3 - <<'PYSWITCH' &
+import gi, os
+from pathlib import Path
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, GLib
+Gtk.init()
+windows = []
+for number in range(26):
+    item = Gtk.Window(title=f"Ventana {number}")
+    item.set_decorated(False)
+    item.set_default_size(144, 96)
+    windows.append(item)
+    item.present()
+ready = Path(os.environ["XDG_RUNTIME_DIR"]) / "switcher-focus"
+def record():
+    active = [i for i, win in enumerate(windows) if win.is_active()]
+    if len(active) == 1 and all(win.get_width() > 0 for win in windows):
+        tmp = ready.with_suffix(".tmp")
+        tmp.write_text(str(active[0]))
+        tmp.replace(ready)
+    return True
+GLib.timeout_add(60, record)
+GLib.MainLoop().run()
+PYSWITCH
+many=$!
+focus="$XDG_RUNTIME_DIR/switcher-focus"
+await_choice() {
+    local i current
+    for i in {1..100}; do
+        kill -0 "$engine" "$many"
+        if [[ -s $focus ]]; then
+            current=$(cat "$focus")
+            if [[ $1 == any || ( $1 == same && $current == "$first" ) || ( $1 == other && $current != "$first" ) ]]; then
+                return 0
+            fi
+        fi
+        sleep 0.06
+    done
+    echo "Expected switcher activation $1 after $i checks" >&2
+    exit 1
+}
+first=
+await_choice any
+sleep 0.5
+first=$(cat "$focus")
+xdotool keydown Alt_L key Tab key End
+sleep 0.4
+xdotool key Escape keyup Alt_L
+sleep 0.3
+await_choice same
+xdotool keydown Alt_L key Tab key End
+sleep 0.4
+xdotool keyup Alt_L
+await_choice other
+xdotool key --delay 80 alt+Tab
+await_choice same
+kill "$many"
+wait "$many" || [[ $? == 143 ]]
+echo 'Verified cancellation, last page and recent order with 26 native Wayland windows.'
 xdotool key --delay 80 alt+shift+e
 wait "$engine"
 trap - EXIT

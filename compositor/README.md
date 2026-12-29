@@ -270,8 +270,14 @@ The files that tie this together are in `data/portal/`: `nodalix.portal` goes to
 ## Switching windows
 
 Alt+Tab (and Super+Tab) shows every window of every workspace small and named,
-the last used first; a quick tap goes straight to the previous one. The arrows
-and the pointer also move the mark.
+the last used first. A quick tap goes straight to the previous one. The
+card fits its output, with up to six columns and four rows. When more windows
+are open, only the selected page draws previews. A counter shows the position
+in the full list. The arrow keys follow the rows. Home, End, Page Up and Page
+Down move through the list. The wheel or a vertical trackpad gesture changes
+the selection without scrolling the application underneath. Releasing Alt
+or Super accepts the choice. Escape, a click outside the card, locking the
+session or unplugging its display dismisses the switcher.
 
 ## Overview
 

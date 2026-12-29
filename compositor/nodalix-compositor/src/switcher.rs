@@ -15,6 +15,9 @@ use smithay::{
 
 use crate::{State, binds::Modifier, render::Frame};
 
+mod layout;
+use layout::{Layout, Wheel, after_removal};
+
 type Area = Rectangle<f64, Logical>;
 
 /// A quick tap goes to the last window without anything showing.
@@ -40,6 +43,12 @@ const ROOM: f64 = 0.86;
 pub enum Press {
     Next,
     Previous,
+    Up,
+    Down,
+    First,
+    Last,
+    PageUp,
+    PageDown,
     Pick,
     Cancel,
     CloseWindow,
@@ -49,8 +58,14 @@ impl Press {
     pub fn of(keysym: Keysym, shift: bool) -> Option<Self> {
         match keysym {
             Keysym::Tab | Keysym::ISO_Left_Tab if shift => Some(Press::Previous),
-            Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Right | Keysym::Down => Some(Press::Next),
-            Keysym::Left | Keysym::Up => Some(Press::Previous),
+            Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Right => Some(Press::Next),
+            Keysym::Left => Some(Press::Previous),
+            Keysym::Up => Some(Press::Up),
+            Keysym::Down => Some(Press::Down),
+            Keysym::Page_Up => Some(Press::PageUp),
+            Keysym::Page_Down => Some(Press::PageDown),
+            Keysym::Home => Some(Press::First),
+            Keysym::End => Some(Press::Last),
             Keysym::Return | Keysym::KP_Enter | Keysym::space => Some(Press::Pick),
             Keysym::Escape => Some(Press::Cancel),
             Keysym::q | Keysym::Q => Some(Press::CloseWindow),
@@ -63,6 +78,8 @@ struct Open {
     windows: Vec<Window>,
     selected: usize,
     output: Output,
+    layout: Layout,
+    wheel: Wheel,
     /// The key that brought it up, which keeps it there while held.
     held: Modifier,
     since: Instant,
@@ -83,10 +100,14 @@ fn touch<T: PartialEq>(recent: &mut Vec<T>, item: T) {
 }
 
 /// What there is to choose from: the used ones in their order, and then the rest as given.
-fn order<T: PartialEq + Clone>(recent: &[T], there: &[T]) -> Vec<T> {
-    let used = recent.iter().filter(|item| there.contains(item));
-    let rest = there.iter().filter(|item| !recent.contains(item));
-    used.chain(rest).cloned().collect()
+fn order<T: Eq + std::hash::Hash + Clone>(recent: &[T], there: &[T]) -> Vec<T> {
+    let mut available: std::collections::HashSet<&T> = there.iter().collect();
+    recent
+        .iter()
+        .chain(there)
+        .filter(|item| available.remove(*item))
+        .cloned()
+        .collect()
 }
 
 /// The next or the previous of `count`, going round.
@@ -141,18 +162,26 @@ fn arrange(shapes: &[f64], room: f64) -> (Vec<Area>, (f64, f64)) {
 /// A window of `size` shrunk into the upper part of its place.
 fn thumbnail(place: Area, size: (f64, f64)) -> Area {
     let (width, height) = (size.0.max(1.0), size.1.max(1.0));
+    let available = (place.size.h - NAME - CELL * 3.0).clamp(1.0, THUMB);
     let factor = ((place.size.w - CELL * 2.0) / width)
-        .min(THUMB / height)
+        .min(available / height)
         .min(1.0);
     let small = (width * factor, height * factor);
     Area::new(
         (
             place.loc.x + (place.size.w - small.0) / 2.0,
-            place.loc.y + CELL + (THUMB - small.1) / 2.0,
+            place.loc.y + CELL + (available - small.1) / 2.0,
         )
             .into(),
         small.into(),
     )
+}
+
+fn layout_for(screen: Area, windows: &[Window]) -> Option<Layout> {
+    Layout::new(screen, windows.len(), |index| {
+        let size = windows[index].geometry().size.to_f64();
+        size.w / size.h.max(1.0)
+    })
 }
 
 impl State {
@@ -168,11 +197,14 @@ impl State {
 
     /// Every window there is, on any workspace, those on top first.
     pub fn all_windows(&self) -> Vec<Window> {
-        (0..self.workspaces.count())
-            .flat_map(|index| self.windows_of(index).into_iter().rev())
-            .map(|(window, _)| window)
-            .chain(self.minimized.iter().map(|(window, _)| window.clone()))
-            .filter(IsAlive::alive)
+        let parked =
+            (0..self.workspaces.count()).flat_map(|index| self.workspaces.get(index).iter().rev());
+        self.space
+            .elements()
+            .rev()
+            .chain(parked.chain(&self.minimized).map(|(window, _)| window))
+            .filter(|window| window.alive())
+            .cloned()
             .collect()
     }
 
@@ -183,10 +215,7 @@ impl State {
             self.queue_redraw();
             return;
         }
-        let mut there = self.all_windows();
-        // The workspace on screen before the others.
-        let shown: Vec<Window> = self.space.elements().rev().cloned().collect();
-        there.sort_by_key(|window| !shown.contains(window));
+        let there = self.all_windows();
         let windows = order(&self.switcher.recent, &there);
         let output = self
             .focused_window()
@@ -194,6 +223,13 @@ impl State {
             .or_else(|| self.pointer_output())
             .or_else(|| self.space.outputs().next().cloned());
         let Some(output) = output.filter(|_| !windows.is_empty()) else {
+            return;
+        };
+        let Some(layout) = self
+            .space
+            .output_geometry(&output)
+            .and_then(|screen| layout_for(screen.to_f64(), &windows))
+        else {
             return;
         };
         self.close_launcher();
@@ -218,11 +254,60 @@ impl State {
             windows,
             selected,
             output,
+            layout,
+            wheel: Wheel::default(),
             held,
             since: Instant::now(),
             animated,
         });
+        self.refresh_pointer();
         self.queue_redraw();
+    }
+
+    /// Forget a closing or hidden window without moving the mark to a different client.
+    pub fn switcher_remove(&mut self, window: &Window) {
+        self.switcher.recent.retain(|other| other != window);
+        let Some(open) = &mut self.switcher.open else {
+            return;
+        };
+        let Some(at) = open.windows.iter().position(|other| other == window) else {
+            return;
+        };
+        open.windows.remove(at);
+        open.selected = after_removal(open.selected, at, open.windows.len());
+        if let Some(layout) = layout_for(open.layout.screen, &open.windows) {
+            open.layout = layout;
+            self.queue_redraw();
+        } else {
+            self.close_switcher();
+        }
+    }
+
+    /// Keep a resize or unplug from stranding an invisible modal selector.
+    pub fn refresh_switcher(&mut self) {
+        let Some(open) = &mut self.switcher.open else {
+            return;
+        };
+        let screen = self
+            .space
+            .output_geometry(&open.output)
+            .map(|area| area.to_f64());
+        if screen == Some(open.layout.screen) {
+            return;
+        }
+        if let Some(layout) = screen.and_then(|area| layout_for(area, &open.windows)) {
+            open.layout = layout;
+            self.queue_redraw();
+        } else {
+            self.close_switcher();
+        }
+    }
+
+    pub fn close_switcher(&mut self) {
+        if self.switcher.open.take().is_some() {
+            self.refresh_pointer();
+            self.queue_redraw();
+        }
     }
 
     pub fn switcher_press(&mut self, press: Press) {
@@ -230,22 +315,37 @@ impl State {
             return;
         };
         match press {
-            Press::Next => open.selected = step(open.selected, open.windows.len(), true),
-            Press::Previous => open.selected = step(open.selected, open.windows.len(), false),
-            Press::Pick => return self.switcher_pick(),
-            Press::Cancel => self.switcher.open = None,
+            Press::Pick => self.switcher_pick(),
+            Press::Cancel => self.close_switcher(),
             Press::CloseWindow => {
-                if open.selected < open.windows.len() {
-                    let window = open.windows.remove(open.selected);
-                    open.selected = open.selected.min(open.windows.len().saturating_sub(1));
-                    if open.windows.is_empty() {
-                        self.switcher.open = None;
-                    }
+                if let Some(window) = open.windows.get(open.selected).cloned() {
+                    self.switcher_remove(&window);
                     self.close(&window);
                 }
             }
+            _ => {
+                let next = open.layout.navigate(open.selected, press);
+                if next != open.selected {
+                    open.selected = next;
+                    self.queue_redraw();
+                }
+            }
         }
-        self.queue_redraw();
+    }
+
+    pub fn switcher_scroll(&mut self, ticks: Option<f64>, pixels: Option<f64>) {
+        let Some(open) = &mut self.switcher.open else {
+            return;
+        };
+        let steps = open.wheel.advance(ticks, pixels);
+        if steps != 0 {
+            let count = open.windows.len() as isize;
+            let next = (open.selected as isize + steps).rem_euclid(count) as usize;
+            if next != open.selected {
+                open.selected = next;
+                self.queue_redraw();
+            }
+        }
     }
 
     fn switcher_pick(&mut self) {
@@ -255,6 +355,7 @@ impl State {
         if let Some(window) = open.windows.get(open.selected).filter(|w| w.alive()) {
             self.focus(Some(window));
         }
+        self.refresh_pointer();
         self.queue_redraw();
     }
 
@@ -270,33 +371,9 @@ impl State {
         }
     }
 
-    /// The places of the switcher's windows on its screen, and the card's.
-    fn switcher_layout(&self) -> Option<(Vec<Area>, Area)> {
-        let open = self.switcher.open.as_ref()?;
-        let screen = self.space.output_geometry(&open.output)?.to_f64();
-        let shapes: Vec<f64> = open
-            .windows
-            .iter()
-            .map(|window| {
-                let size = window.geometry().size.to_f64();
-                size.w / size.h.max(1.0)
-            })
-            .collect();
-        let (places, card) = arrange(&shapes, screen.size.w * ROOM);
-        let corner = Point::from((
-            screen.loc.x + ((screen.size.w - card.0) / 2.0).round(),
-            screen.loc.y + ((screen.size.h - card.1) / 2.0).round(),
-        ));
-        let places = places
-            .into_iter()
-            .map(|place| Area::new(place.loc + corner, place.size))
-            .collect();
-        Some((places, Area::new(corner, card.into())))
-    }
-
     fn switcher_window_at(&self, at: Point<f64, Logical>) -> Option<usize> {
-        let (places, _) = self.switcher_layout()?;
-        places.iter().position(|place| place.contains(at))
+        let open = self.switcher.open.as_ref()?;
+        open.layout.hit(open.selected, at)
     }
 
     /// Marks the window the pointer is over.
@@ -318,11 +395,12 @@ impl State {
             }
             self.switcher_pick();
         } else if self
-            .switcher_layout()
-            .is_none_or(|(_, card)| !card.contains(at))
+            .switcher
+            .open
+            .as_ref()
+            .is_some_and(|open| !open.layout.card.contains(at))
         {
-            self.switcher.open = None;
-            self.queue_redraw();
+            self.close_switcher();
         }
     }
 
@@ -340,22 +418,34 @@ impl State {
         if opacity <= 0.0 {
             return Vec::new();
         }
-        let Some((places, card)) = self.switcher_layout() else {
-            return Vec::new();
-        };
+        let layout = &open.layout;
+        let card = layout.card;
+        let start = layout.start(open.selected);
         let palette = Mode::Dark.palette_with(Accent::Nodalix);
         let mut names = Vec::new();
         let mut windows = Vec::new();
         let mut marks = Vec::new();
-        for (index, (window, place)) in open.windows.iter().zip(places).enumerate() {
-            let selected = index == open.selected;
+        if let Some(area) = layout.footer {
+            let caption = format!("{} / {}", open.selected + 1, open.windows.len());
+            names.extend(self.name_picture(
+                renderer,
+                output,
+                &caption,
+                area,
+                palette.text_secondary,
+                opacity,
+            ));
+        }
+        let visible = open.windows.iter().skip(start).zip(&layout.places);
+        for (slot, (window, &place)) in visible.enumerate() {
+            let selected = start + slot == open.selected;
             let ink = if selected {
                 palette.accent_default
             } else {
                 palette.text_secondary
             };
             let line = Area::new(
-                (place.loc.x + CELL, place.loc.y + CELL * 2.0 + THUMB).into(),
+                (place.loc.x + CELL, place.loc.y + place.size.h - CELL - NAME).into(),
                 (place.size.w - CELL * 2.0, NAME).into(),
             );
             names.extend(self.name_picture(
@@ -406,6 +496,19 @@ mod tests {
     fn the_choice_is_of_what_is_there_in_the_order_it_was_used() {
         assert_eq!(order(&[3, 9, 1], &[1, 2, 3]), [3, 1, 2]);
         assert_eq!(order::<i32>(&[], &[2, 1]), [2, 1]);
+    }
+
+    #[test]
+    fn ordering_ignores_stale_and_duplicate_entries() {
+        assert_eq!(order(&[9, 3, 3, 1, 25], &[1, 2, 1, 3, 4]), [3, 1, 2, 4]);
+        let there: Vec<_> = (0..10_000).collect();
+        let recent: Vec<_> = (0..15_000).rev().step_by(2).collect();
+        let expected: Vec<_> = (0..10_000)
+            .rev()
+            .step_by(2)
+            .chain((0..10_000).step_by(2))
+            .collect();
+        assert_eq!(order(&recent, &there), expected);
     }
 
     #[test]
