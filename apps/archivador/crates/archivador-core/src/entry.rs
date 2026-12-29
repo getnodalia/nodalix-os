@@ -113,6 +113,23 @@ pub fn matches(entry: &Entry, show_hidden: bool, search: &str) -> bool {
     search.is_empty() || entry.name.to_lowercase().contains(&search.to_lowercase())
 }
 
+/// The part of a list that changed: at `at`, `removed` entries went and `added` came. A folder
+/// that is read again usually changed in one place, and showing only that leaves the rest of the
+/// view, and its scroll position, alone.
+pub fn difference(old: &[Entry], new: &[Entry]) -> Option<(usize, usize, usize)> {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if start == old.len() && start == new.len() {
+        return None;
+    }
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some((start, old.len() - start - end, new.len() - start - end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +223,27 @@ mod tests {
         assert!(matches(&hidden, true, ""));
         assert!(matches(&shown, false, "report"));
         assert!(!matches(&shown, false, "xyz"));
+    }
+
+    #[test]
+    fn only_the_part_of_a_list_that_changed_is_reported() {
+        let (a, b, c, d) = (
+            entry("a", false, 1, 1),
+            entry("b", false, 1, 1),
+            entry("c", false, 1, 1),
+            entry("d", false, 1, 1),
+        );
+        let list = [a.clone(), b.clone(), c.clone()];
+        assert_eq!(difference(&list, &list), None);
+        assert_eq!(difference(&list, &[a.clone(), c.clone()]), Some((1, 1, 0)));
+        assert_eq!(
+            difference(&list, &[a.clone(), b.clone(), c.clone(), d.clone()]),
+            Some((3, 0, 1))
+        );
+        let mut grown = b.clone();
+        grown.size = 9;
+        assert_eq!(difference(&list, &[a, grown, c]), Some((1, 1, 1)));
+        assert_eq!(difference(&[], &[d]), Some((0, 0, 1)));
     }
 
     #[test]

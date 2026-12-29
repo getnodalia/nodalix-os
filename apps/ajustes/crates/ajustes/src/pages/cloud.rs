@@ -2,23 +2,20 @@
 //! mounted under `~/Nube` so every program, the file manager first, sees them as folders. The
 //! list of accounts is a file the file manager reads; a mount is a user service per account.
 
-use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
 
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
-
 use ajustes_core::cloud::{self, Account, Provider, Step};
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::Ui;
 
-use super::cmd::{capture, run};
-use super::{column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Every, Live};
+use crate::cmd::{capture, run};
 use crate::i18n::tr;
+use crate::kit;
 
-const POLL_SECONDS: u32 = 5;
+const POLL_SECONDS: f64 = 5.0;
 
 fn home() -> String {
     glib::home_dir().to_string_lossy().into_owned()
@@ -104,8 +101,8 @@ fn status_text(status: Status) -> &'static str {
 
 fn provider_icon(provider: Provider) -> &'static str {
     match provider {
-        Provider::ICloudDrive => "weather-overcast-symbolic",
-        _ => "folder-remote-symbolic",
+        Provider::ICloudDrive => "cloud",
+        _ => "folder",
     }
 }
 
@@ -120,391 +117,129 @@ fn first_line(text: &str) -> String {
         .collect()
 }
 
-struct Form {
-    provider: ndl::ComboRow,
-    name: ndl::EntryRow,
-    apple_id: ndl::EntryRow,
-    password: ndl::PasswordEntryRow,
-    code: ndl::EntryRow,
-    go: gtk::Button,
-    cancel: gtk::Button,
-    progress: ndl::ActionRow,
-    /// The browser sign-in that is running, so Cancel can end it.
-    running: RefCell<Option<gio::Subprocess>>,
-    cancelled: Cell<bool>,
+/// What is going on while an account is added.
+#[derive(Clone, Default)]
+struct Adding {
+    /// What is being done, or why it could not be.
+    note: String,
+    busy: bool,
+    /// The verification code is being waited for.
+    wants_code: bool,
+}
+
+#[derive(Default)]
+struct State {
+    /// `None` until it is known.
+    rclone: Option<bool>,
+    /// `None` until the list was read.
+    accounts: Option<Vec<(Account, Status)>>,
+    /// The account being connected, disconnected or removed.
+    changing: Option<String>,
+    adding: Adding,
     /// The answer to a question for the person: `Some(None)` is a cancel.
-    answer: RefCell<Option<Option<String>>>,
+    answer: Option<Option<String>>,
+    cancelled: bool,
+    /// Accounts added so far, so the form is emptied after each.
+    added: u64,
 }
 
-impl Form {
-    fn provider(&self) -> Provider {
-        Provider::ALL
-            .get(self.provider.selected() as usize)
-            .copied()
-            .unwrap_or(Provider::Drive)
+async fn reload(live: &Live<State>) {
+    // Looked for until it is found, so a page that polls does not start `rclone` each time.
+    if live.get().rclone != Some(true) {
+        let found = run(&["rclone", "version"]).await.is_some();
+        live.set(|s| s.rclone = Some(found));
     }
-
-    fn say(&self, text: &str) {
-        self.progress.set_subtitle(text);
+    let mut shown = Vec::new();
+    for account in read_accounts() {
+        let state = status(&account).await;
+        shown.push((account, state));
     }
-
-    fn set_busy(&self, busy: bool) {
-        for row in [
-            self.provider.clone().upcast::<gtk::Widget>(),
-            self.name.clone().upcast(),
-            self.apple_id.clone().upcast(),
-            self.password.clone().upcast(),
-        ] {
-            row.set_sensitive(!busy);
-        }
-        self.go.set_sensitive(!busy);
-        self.cancel.set_visible(busy);
-        if !busy {
-            self.code.set_visible(false);
-            self.code.set_text("");
-        }
-    }
-
-    fn show_provider(&self) {
-        let icloud = !self.provider().uses_browser();
-        self.apple_id.set_visible(icloud);
-        self.password.set_visible(icloud);
-    }
-
-    /// Waits for the person to give the code, or to cancel.
-    async fn ask_code(&self) -> Option<String> {
-        *self.answer.borrow_mut() = None;
-        self.code.set_visible(true);
-        self.code.grab_focus();
-        self.say(tr(
-            "Allow access on your Apple device and enter the six-digit code it shows",
-        ));
-        self.go.set_label(tr("Continue"));
-        self.go.set_sensitive(true);
-        loop {
-            if let Some(answer) = self.answer.borrow_mut().take() {
-                self.go.set_label(tr("Sign in and add"));
-                self.go.set_sensitive(false);
-                self.code.set_visible(false);
-                return answer;
-            }
-            glib::timeout_future(Duration::from_millis(200)).await;
-        }
-    }
+    live.set(|s| s.accounts = Some(shown));
 }
 
-struct Page {
-    toasts: ndl::ToastOverlay,
-    banner: ndl::PreferencesGroup,
-    list: ndl::PreferencesGroup,
-    rows: RefCell<Vec<ndl::ActionRow>>,
-    reloading: Cell<bool>,
-    /// Looked for until it is found, so a page that polls does not start `rclone` each time.
-    has_rclone: Cell<bool>,
-    widget: gtk::ScrolledWindow,
-}
-
-impl Page {
-    fn toast(&self, text: &str) {
-        self.toasts.add_toast(ndl::Toast::new(text));
-    }
-
-    async fn reload(self: &Rc<Self>) {
-        if self.reloading.replace(true) {
+/// Connects or disconnects. A connected account is also set to connect when the person signs in,
+/// which is what `enable` does.
+async fn set_mounted(live: &Live<State>, account: &Account, on: bool) {
+    match install(account) {
+        Ok(true) => {
+            capture(&["systemctl", "--user", "daemon-reload"], None).await;
+        }
+        Ok(false) => {}
+        Err(_) => {
+            live.bg.toast(tr("Could not prepare the connection"));
             return;
         }
-        if !self.has_rclone.get() {
-            self.has_rclone
-                .set(run(&["rclone", "version"]).await.is_some());
-            self.banner.set_visible(!self.has_rclone.get());
-        }
-        let accounts = read_accounts();
-        let mut shown = Vec::new();
-        for account in accounts {
-            let state = status(&account).await;
-            shown.push((account, state));
-        }
-        for old in self.rows.borrow_mut().drain(..) {
-            self.list.remove(&old);
-        }
-        let mut rows = Vec::new();
-        if shown.is_empty() {
-            let row = ndl::ActionRow::builder()
-                .title(tr("No cloud storage yet"))
-                .subtitle(tr("Add one below and it shows up in the file manager"))
-                .build();
-            row.add_prefix(&gtk::Image::from_icon_name("folder-remote-symbolic"));
-            self.list.add(&row);
-            rows.push(row);
-        }
-        for (account, state) in shown {
-            let row = self.account_row(account, state);
-            self.list.add(&row);
-            rows.push(row);
-        }
-        *self.rows.borrow_mut() = rows;
-        self.reloading.set(false);
     }
-
-    fn account_row(self: &Rc<Self>, account: Account, state: Status) -> ndl::ActionRow {
-        let row = ndl::ActionRow::builder()
-            .title(&account.name)
-            .subtitle(format!(
-                "{} · {}",
-                account.provider.title(),
-                tr(status_text(state))
-            ))
-            .build();
-        if account.name.trim().is_empty() {
-            row.set_title(account.provider.title());
-        }
-        row.add_prefix(&gtk::Image::from_icon_name(provider_icon(account.provider)));
-        let on = matches!(state, Status::Mounted | Status::Mounting);
-        let toggle = gtk::Button::with_label(tr(if on { "Disconnect" } else { "Connect" }));
-        toggle.set_valign(gtk::Align::Center);
-        let remove = gtk::Button::from_icon_name("user-trash-symbolic");
-        remove.set_valign(gtk::Align::Center);
-        remove.set_tooltip_text(Some(tr("Remove")));
-        remove.add_css_class("flat");
-        row.add_suffix(&toggle);
-        row.add_suffix(&remove);
-        {
-            let (page, account) = (self.clone(), account.clone());
-            toggle.connect_clicked(move |button| {
-                button.set_sensitive(false);
-                let (page, account) = (page.clone(), account.clone());
-                glib::spawn_future_local(async move {
-                    page.set_mounted(&account, !on).await;
-                });
-            });
-        }
-        {
-            let page = self.clone();
-            remove.connect_clicked(move |button| {
-                let (page, account) = (page.clone(), account.clone());
-                let window = button.root().and_downcast::<gtk::Window>();
-                glib::spawn_future_local(async move {
-                    let dialog = gtk::AlertDialog::builder()
-                        .message(tr("Remove this storage?"))
-                        .detail(tr(
-                            "It is disconnected and forgotten here. Your files in the cloud stay where they are.",
-                        ))
-                        .buttons([tr("Cancel"), tr("Remove")])
-                        .cancel_button(0)
-                        .default_button(0)
-                        .modal(true)
-                        .build();
-                    if dialog.choose_future(window.as_ref()).await == Ok(1) {
-                        page.remove(&account).await;
-                    }
-                });
-            });
-        }
-        row
-    }
-
-    /// Connects or disconnects. A connected account is also set to connect when the person signs
-    /// in, which is what `enable` does.
-    async fn set_mounted(self: &Rc<Self>, account: &Account, on: bool) {
-        match install(account) {
-            Ok(true) => {
-                capture(&["systemctl", "--user", "daemon-reload"], None).await;
-            }
-            Ok(false) => {}
-            Err(_) => {
-                self.toast(tr("Could not prepare the connection"));
-                self.reload().await;
-                return;
-            }
-        }
-        let verb = if on { "enable" } else { "disable" };
-        let output = capture(
-            &["systemctl", "--user", verb, "--now", &account.unit()],
-            None,
-        )
-        .await;
-        if !output.ok {
-            let detail = first_line(&output.err);
-            self.toast(&if detail.is_empty() {
-                tr("Could not change the connection").to_owned()
-            } else {
-                format!("{}: {detail}", tr("Could not change the connection"))
-            });
-        }
-        self.reload().await;
-    }
-
-    async fn remove(self: &Rc<Self>, account: &Account) {
-        capture(
-            &["systemctl", "--user", "disable", "--now", &account.unit()],
-            None,
-        )
-        .await;
-        capture(&["rclone", "config", "delete", &account.remote()], None).await;
-        let id = account.id.clone();
-        let saved = gio::spawn_blocking(move || {
-            let _ = std::fs::remove_file(env_file(&id));
-            let rest: Vec<Account> = read_accounts().into_iter().filter(|a| a.id != id).collect();
-            write_accounts(&rest).is_ok()
-        })
-        .await
-        .unwrap_or(false);
-        if !saved {
-            self.toast(tr("Could not save the list"));
-        }
-        self.reload().await;
-    }
-
-    /// The whole of adding: sign in, make the `rclone` remote, record the account.
-    async fn add(self: &Rc<Self>, form: &Rc<Form>) {
-        form.cancelled.set(false);
-        form.set_busy(true);
-        let result = self.add_inner(form).await;
-        form.set_busy(false);
-        match result {
-            Ok(()) => {
-                form.say("");
-                form.name.set_text("");
-                form.apple_id.set_text("");
-                form.password.set_text("");
-                self.toast(tr("Cloud storage added"));
-            }
-            Err(message) => form.say(&message),
-        }
-        self.reload().await;
-    }
-
-    async fn add_inner(self: &Rc<Self>, form: &Rc<Form>) -> Result<(), String> {
-        let provider = form.provider();
-        let name = form.name.text().trim().to_owned();
-        let apple_id = form.apple_id.text().trim().to_owned();
-        let password = form.password.text().to_string();
-        if !provider.uses_browser() && (apple_id.is_empty() || password.is_empty()) {
-            return Err(tr("Enter your Apple ID and password").to_owned());
-        }
-        form.say(tr("Checking rclone…"));
-        if run(&["rclone", "version"]).await.is_none() {
-            return Err(tr("rclone is not installed").to_owned());
-        }
-        let taken: Vec<String> = read_accounts().into_iter().map(|a| a.id).collect();
-        let account = Account {
-            id: cloud::new_id(provider, &name, &taken),
-            provider,
-            name,
-        };
-        let remote = account.remote();
-
-        let mut create: Vec<String> = ["rclone", "config", "create", &remote, provider.key()]
-            .map(str::to_owned)
-            .to_vec();
-        if provider.uses_browser() {
-            form.say(tr("Sign in in the browser window that opens…"));
-            let token = authorize(form, provider).await?;
-            create.extend(["token".to_owned(), token]);
+    let verb = if on { "enable" } else { "disable" };
+    let output = capture(
+        &["systemctl", "--user", verb, "--now", &account.unit()],
+        None,
+    )
+    .await;
+    if !output.ok {
+        let detail = first_line(&output.err);
+        live.bg.toast(if detail.is_empty() {
+            tr("Could not change the connection").to_owned()
         } else {
-            // The password goes in obscured, as `rclone` stores it, and never on a command line
-            // as it was typed.
-            let obscured = capture(&["rclone", "obscure", "-"], Some(&password)).await;
-            if !obscured.ok {
-                return Err(tr("The password could not be prepared").to_owned());
-            }
-            create.extend([
-                "apple_id".to_owned(),
-                apple_id,
-                "password".to_owned(),
-                obscured.out.trim().to_owned(),
-            ]);
-        }
-        create.push("--non-interactive".to_owned());
-
-        form.say(tr("Setting up the connection…"));
-        let created = self.configure(form, &remote, &create).await;
-        if let Err(message) = created {
-            capture(&["rclone", "config", "delete", &remote], None).await;
-            return Err(message);
-        }
-        let finish = || -> std::io::Result<()> {
-            install(&account)?;
-            let mut accounts = read_accounts();
-            accounts.push(account.clone());
-            write_accounts(&accounts)
-        };
-        if finish().is_err() {
-            capture(&["rclone", "config", "delete", &remote], None).await;
-            return Err(tr("Could not save the list").to_owned());
-        }
-        capture(&["systemctl", "--user", "daemon-reload"], None).await;
-        Ok(())
+            format!("{}: {detail}", tr("Could not change the connection"))
+        });
     }
+}
 
-    /// Runs `rclone config create` and answers what it asks: with its own default, except for a
-    /// verification code, which only the person has.
-    async fn configure(
-        &self,
-        form: &Rc<Form>,
-        remote: &str,
-        create: &[String],
-    ) -> Result<(), String> {
-        let args: Vec<&str> = create.iter().map(String::as_str).collect();
-        let mut output = capture(&args, None).await;
-        for _ in 0..12 {
-            if !output.ok {
-                let detail = first_line(&output.err);
-                return Err(if detail.is_empty() {
-                    tr("The connection could not be set up").to_owned()
-                } else {
-                    detail
-                });
-            }
-            match cloud::parse_step(&output.out) {
-                Step::Done => return Ok(()),
-                Step::Failed(error) => return Err(first_line(&error)),
-                Step::Ask {
-                    state,
-                    name,
-                    default,
-                    ..
-                } => {
-                    let answer = if cloud::asks_for_code(&name) {
-                        // Ask again until it looks like a code, or the person gives up.
-                        loop {
-                            match form.ask_code().await {
-                                Some(code) if cloud::is_valid_code(&code) => {
-                                    break code.trim().to_owned()
-                                }
-                                Some(_) => form.say(tr("The code has six digits")),
-                                None => return Err(tr("Cancelled").to_owned()),
-                            }
-                        }
-                    } else {
-                        default
-                    };
-                    output = capture(
-                        &[
-                            "rclone",
-                            "config",
-                            "update",
-                            remote,
-                            "--continue",
-                            "--state",
-                            &state,
-                            "--result",
-                            &answer,
-                            "--non-interactive",
-                        ],
-                        None,
-                    )
-                    .await;
-                }
-            }
+async fn remove(live: &Live<State>, account: &Account) {
+    capture(
+        &["systemctl", "--user", "disable", "--now", &account.unit()],
+        None,
+    )
+    .await;
+    capture(&["rclone", "config", "delete", &account.remote()], None).await;
+    let id = account.id.clone();
+    let saved = gio::spawn_blocking(move || {
+        let _ = std::fs::remove_file(env_file(&id));
+        let rest: Vec<Account> = read_accounts().into_iter().filter(|a| a.id != id).collect();
+        write_accounts(&rest).is_ok()
+    })
+    .await
+    .unwrap_or(false);
+    if !saved {
+        live.bg.toast(tr("Could not save the list"));
+    }
+}
+
+/// What the person typed in the form.
+struct Request {
+    provider: Provider,
+    name: String,
+    apple_id: String,
+    password: String,
+}
+
+fn say(live: &Live<State>, text: &str) {
+    live.set(|s| s.adding.note = text.to_owned());
+}
+
+/// Waits for the person to give the code, or to cancel.
+async fn ask_code(live: &Live<State>) -> Option<String> {
+    live.set(|s| {
+        s.answer = None;
+        s.adding.wants_code = true;
+        s.adding.note =
+            tr("Allow access on your Apple device and enter the six-digit code it shows")
+                .to_owned();
+    });
+    loop {
+        let answer = live.get().answer.take();
+        if let Some(answer) = answer {
+            live.set(|s| s.adding.wants_code = false);
+            return answer;
         }
-        Err(tr("The connection could not be set up").to_owned())
+        glib::timeout_future(Duration::from_millis(200)).await;
     }
 }
 
 /// The browser sign-in: `rclone authorize` opens the provider's page and prints a token once the
 /// person has agreed.
-async fn authorize(form: &Rc<Form>, provider: Provider) -> Result<String, String> {
+async fn authorize(live: &Live<State>, provider: Provider) -> Result<String, String> {
     let process = gio::Subprocess::newv(
         &[
             std::ffi::OsStr::new("rclone"),
@@ -514,10 +249,19 @@ async fn authorize(form: &Rc<Form>, provider: Provider) -> Result<String, String
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
     )
     .map_err(|_| tr("rclone is not installed").to_owned())?;
-    *form.running.borrow_mut() = Some(process.clone());
+    // Cancel ends the sign-in.
+    let watch = glib::timeout_add_local(Duration::from_millis(200), {
+        let (live, process) = (live.clone(), process.clone());
+        move || {
+            if live.get().cancelled {
+                process.force_exit();
+            }
+            glib::ControlFlow::Continue
+        }
+    });
     let output = process.communicate_utf8_future(None::<String>).await;
-    form.running.borrow_mut().take();
-    if form.cancelled.get() {
+    watch.remove();
+    if live.get().cancelled {
         return Err(tr("Cancelled").to_owned());
     }
     let text = output
@@ -528,145 +272,375 @@ async fn authorize(form: &Rc<Form>, provider: Provider) -> Result<String, String
     cloud::extract_token(&text).ok_or_else(|| tr("The sign-in did not finish").to_owned())
 }
 
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-
-    let banner = ndl::PreferencesGroup::new();
-    let missing = ndl::ActionRow::builder()
-        .title(tr("rclone is not installed"))
-        .subtitle(tr("Install the rclone package to use cloud storage"))
-        .build();
-    missing.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
-    banner.add(&missing);
-    banner.set_visible(false);
-    content.append(&banner);
-
-    let list = ndl::PreferencesGroup::builder()
-        .title(tr("Your storage"))
-        .build();
-    content.append(&list);
-
-    let titles: Vec<&str> = Provider::ALL.iter().map(|p| p.title()).collect();
-    let provider = ndl::ComboRow::builder()
-        .title(tr("Service"))
-        .model(&gtk::StringList::new(&titles))
-        .build();
-    provider.add_prefix(&gtk::Image::from_icon_name("folder-remote-symbolic"));
-    let name = ndl::EntryRow::builder().title(tr("Name")).build();
-    name.add_prefix(&gtk::Image::from_icon_name("document-edit-symbolic"));
-    let apple_id = ndl::EntryRow::builder().title(tr("Apple ID")).build();
-    apple_id.add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
-    apple_id.set_visible(false);
-    let password = ndl::PasswordEntryRow::builder()
-        .title(tr("Password"))
-        .build();
-    password.set_visible(false);
-    let code = ndl::EntryRow::builder()
-        .title(tr("Verification code"))
-        .build();
-    code.set_visible(false);
-
-    let go = gtk::Button::with_label(tr("Sign in and add"));
-    go.add_css_class("suggested-action");
-    go.set_valign(gtk::Align::Center);
-    let cancel = gtk::Button::with_label(tr("Cancel"));
-    cancel.set_valign(gtk::Align::Center);
-    cancel.set_visible(false);
-    let progress = ndl::ActionRow::builder()
-        .title(tr(
-            "It is mounted in the Nube folder of your home and shows up in the file manager",
-        ))
-        .build();
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    actions.append(&cancel);
-    actions.append(&go);
-    progress.add_suffix(&actions);
-
-    let add_group = ndl::PreferencesGroup::builder()
-        .title(tr("Add storage"))
-        .build();
-    for row in [
-        provider.clone().upcast::<gtk::Widget>(),
-        name.clone().upcast(),
-        apple_id.clone().upcast(),
-        password.clone().upcast(),
-        code.clone().upcast(),
-    ] {
-        add_group.add(&row);
-    }
-    let go_group = ndl::PreferencesGroup::new();
-    go_group.add(&progress);
-    content.append(&add_group);
-    content.append(&go_group);
-
-    let form = Rc::new(Form {
+/// The whole of adding: sign in, make the `rclone` remote, record the account.
+async fn add(live: &Live<State>, request: Request) -> Result<(), String> {
+    let Request {
         provider,
         name,
         apple_id,
         password,
-        code,
-        go,
-        cancel,
-        progress,
-        running: RefCell::new(None),
-        cancelled: Cell::new(false),
-        answer: RefCell::new(None),
-    });
-    let widget = scroller(&content);
-    let page = Rc::new(Page {
-        toasts: toasts.clone(),
-        banner,
-        list,
-        rows: RefCell::new(Vec::new()),
-        reloading: Cell::new(false),
-        has_rclone: Cell::new(false),
-        widget: widget.clone(),
-    });
+    } = request;
+    if !provider.uses_browser() && (apple_id.is_empty() || password.is_empty()) {
+        return Err(tr("Enter your Apple ID and password").to_owned());
+    }
+    say(live, tr("Checking rclone…"));
+    if run(&["rclone", "version"]).await.is_none() {
+        return Err(tr("rclone is not installed").to_owned());
+    }
+    let taken: Vec<String> = read_accounts().into_iter().map(|a| a.id).collect();
+    let account = Account {
+        id: cloud::new_id(provider, &name, &taken),
+        provider,
+        name,
+    };
+    let remote = account.remote();
 
-    {
-        let form2 = form.clone();
-        form.provider
-            .connect_selected_notify(move |_| form2.show_provider());
+    let mut create: Vec<String> = ["rclone", "config", "create", &remote, provider.key()]
+        .map(str::to_owned)
+        .to_vec();
+    if provider.uses_browser() {
+        say(live, tr("Sign in in the browser window that opens…"));
+        let token = authorize(live, provider).await?;
+        create.extend(["token".to_owned(), token]);
+    } else {
+        // The password goes in obscured, as `rclone` stores it, and never on a command line
+        // as it was typed.
+        let obscured = capture(&["rclone", "obscure", "-"], Some(&password)).await;
+        if !obscured.ok {
+            return Err(tr("The password could not be prepared").to_owned());
+        }
+        create.extend([
+            "apple_id".to_owned(),
+            apple_id,
+            "password".to_owned(),
+            obscured.out.trim().to_owned(),
+        ]);
     }
-    {
-        let (page, form2) = (page.clone(), form.clone());
-        form.go.connect_clicked(move |_| {
-            // While a verification code is asked for, the button gives it.
-            if form2.code.is_visible() {
-                *form2.answer.borrow_mut() = Some(Some(form2.code.text().to_string()));
-                return;
+    create.push("--non-interactive".to_owned());
+
+    say(live, tr("Setting up the connection…"));
+    if let Err(message) = configure(live, &remote, &create).await {
+        capture(&["rclone", "config", "delete", &remote], None).await;
+        return Err(message);
+    }
+    let finish = || -> std::io::Result<()> {
+        install(&account)?;
+        let mut accounts = read_accounts();
+        accounts.push(account.clone());
+        write_accounts(&accounts)
+    };
+    if finish().is_err() {
+        capture(&["rclone", "config", "delete", &remote], None).await;
+        return Err(tr("Could not save the list").to_owned());
+    }
+    capture(&["systemctl", "--user", "daemon-reload"], None).await;
+    Ok(())
+}
+
+/// Runs `rclone config create` and answers what it asks: with its own default, except for a
+/// verification code, which only the person has.
+async fn configure(live: &Live<State>, remote: &str, create: &[String]) -> Result<(), String> {
+    let args: Vec<&str> = create.iter().map(String::as_str).collect();
+    let mut output = capture(&args, None).await;
+    for _ in 0..12 {
+        if !output.ok {
+            let detail = first_line(&output.err);
+            return Err(if detail.is_empty() {
+                tr("The connection could not be set up").to_owned()
+            } else {
+                detail
+            });
+        }
+        match cloud::parse_step(&output.out) {
+            Step::Done => return Ok(()),
+            Step::Failed(error) => return Err(first_line(&error)),
+            Step::Ask {
+                state,
+                name,
+                default,
+                ..
+            } => {
+                let answer = if cloud::asks_for_code(&name) {
+                    // Ask again until it looks like a code, or the person gives up.
+                    loop {
+                        match ask_code(live).await {
+                            Some(code) if cloud::is_valid_code(&code) => {
+                                break code.trim().to_owned()
+                            }
+                            Some(_) => say(live, tr("The code has six digits")),
+                            None => return Err(tr("Cancelled").to_owned()),
+                        }
+                    }
+                } else {
+                    default
+                };
+                output = capture(
+                    &[
+                        "rclone",
+                        "config",
+                        "update",
+                        remote,
+                        "--continue",
+                        "--state",
+                        &state,
+                        "--result",
+                        &answer,
+                        "--non-interactive",
+                    ],
+                    None,
+                )
+                .await;
             }
-            let (page, form) = (page.clone(), form2.clone());
-            glib::spawn_future_local(async move { page.add(&form).await });
-        });
+        }
     }
-    {
-        let form2 = form.clone();
-        form.cancel.connect_clicked(move |_| {
-            form2.cancelled.set(true);
-            if let Some(process) = form2.running.borrow().as_ref() {
-                process.force_exit();
-            }
-            *form2.answer.borrow_mut() = Some(None);
-        });
-    }
-    // The state of the mounts changes by itself (a network drops), so look again now and then,
-    // but only while the page is on screen.
-    {
-        let weak = Rc::downgrade(&page);
-        glib::timeout_add_seconds_local(POLL_SECONDS, move || {
-            let Some(page) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
+    Err(tr("The connection could not be set up").to_owned())
+}
+
+fn start_adding(live: &Live<State>, request: Request) {
+    live.set(|s| {
+        s.cancelled = false;
+        s.adding = Adding {
+            note: String::new(),
+            busy: true,
+            wants_code: false,
+        };
+    });
+    live.run(move |live| async move {
+        let result = add(&live, request).await;
+        let added = result.is_ok();
+        live.set(|s| {
+            s.adding = Adding {
+                note: result.err().unwrap_or_default(),
+                busy: false,
+                wants_code: false,
             };
-            if page.widget.is_mapped() {
-                glib::spawn_future_local(async move { page.reload().await });
+            if added {
+                s.added += 1;
             }
-            glib::ControlFlow::Continue
         });
+        if added {
+            live.bg.toast(tr("Cloud storage added"));
+        }
+        reload(&live).await;
+    });
+}
+
+fn change(live: &Live<State>, account: Account, on: Option<bool>) {
+    live.set(|s| s.changing = Some(account.id.clone()));
+    live.run(move |live| async move {
+        match on {
+            Some(on) => set_mounted(&live, &account, on).await,
+            None => remove(&live, &account).await,
+        }
+        reload(&live).await;
+        live.set(|s| s.changing = None);
+    });
+}
+
+pub struct Cloud {
+    state: Live<State>,
+    every: Every,
+    provider: usize,
+    name: String,
+    apple_id: String,
+    password: String,
+    code: String,
+    /// The value of `added` the form was last emptied for.
+    seen: u64,
+}
+
+impl Cloud {
+    pub fn new(bg: &Bg) -> Self {
+        Self {
+            state: Live::new(bg, State::default()),
+            every: Every::default(),
+            provider: 0,
+            name: String::new(),
+            apple_id: String::new(),
+            password: String::new(),
+            code: String::new(),
+            seen: 0,
+        }
     }
-    {
-        let page = page.clone();
-        glib::spawn_future_local(async move { page.reload().await });
+
+    fn accounts(&self, ui: &mut Ui, cx: &mut Cx<'_>, accounts: &[(Account, Status)], busy: bool) {
+        let look_of = cx.look;
+        let mut forget = None;
+        kit::group(ui, look_of, tr("Your storage"), "", |rows| {
+            if accounts.is_empty() {
+                rows.row(
+                    "folder",
+                    tr("No cloud storage yet"),
+                    tr("Add one below and it shows up in the file manager"),
+                    |_| {},
+                );
+            }
+            for (account, state) in accounts {
+                let title = if account.name.trim().is_empty() {
+                    account.provider.title()
+                } else {
+                    &account.name
+                };
+                let detail = format!("{} · {}", account.provider.title(), tr(status_text(*state)));
+                let on = matches!(state, Status::Mounted | Status::Mounting);
+                rows.row(provider_icon(account.provider), title, &detail, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        let bin = format!("{}: {title}", tr("Remove"));
+                        if kit::icon_button(ui, look_of, "delete", &bin).clicked() {
+                            forget = Some(account.clone());
+                        }
+                        let words = tr(if on { "Disconnect" } else { "Connect" });
+                        if kit::button(ui, look_of, words).clicked() {
+                            change(&self.state, account.clone(), Some(!on));
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(account) = forget {
+            let live = self.state.clone();
+            cx.confirm(
+                tr("Remove this storage?"),
+                tr("It is disconnected and forgotten here. Your files in the cloud stay where they are."),
+                tr("Remove"),
+                move || change(&live, account, None),
+            );
+        }
     }
-    widget
+
+    fn form(&mut self, ui: &mut Ui, look_of: &Look, adding: &Adding) {
+        let titles: Vec<&str> = Provider::ALL.iter().map(|p| p.title()).collect();
+        let provider = Provider::ALL
+            .get(self.provider)
+            .copied()
+            .unwrap_or(Provider::Drive);
+        let free = !adding.busy;
+        kit::group(ui, look_of, tr("Add storage"), "", |rows| {
+            rows.row("cloud", tr("Service"), "", |ui| {
+                ui.add_enabled_ui(free, |ui| {
+                    if let Some(at) = kit::pick(
+                        ui,
+                        look_of,
+                        "cloud-service",
+                        tr("Service"),
+                        &titles,
+                        Some(self.provider),
+                        220.0,
+                    ) {
+                        self.provider = at;
+                    }
+                });
+            });
+            rows.row("pen", tr("Name"), "", |ui| {
+                ui.add_enabled_ui(free, |ui| {
+                    kit::entry(ui, look_of, &mut self.name, tr("Name"), false);
+                });
+            });
+            if !provider.uses_browser() {
+                rows.row("user", tr("Apple ID"), "", |ui| {
+                    ui.add_enabled_ui(free, |ui| {
+                        kit::entry(ui, look_of, &mut self.apple_id, tr("Apple ID"), false);
+                    });
+                });
+                rows.row("lock", tr("Password"), "", |ui| {
+                    ui.add_enabled_ui(free, |ui| {
+                        kit::entry(ui, look_of, &mut self.password, tr("Password"), true);
+                    });
+                });
+            }
+            if adding.wants_code {
+                rows.row("shield", tr("Verification code"), "", |ui| {
+                    kit::entry(ui, look_of, &mut self.code, tr("Verification code"), false);
+                });
+            }
+        });
+        let note = if adding.note.is_empty() {
+            tr("It is mounted in the Nube folder of your home and shows up in the file manager")
+                .to_owned()
+        } else {
+            adding.note.clone()
+        };
+        let mut go = false;
+        let mut cancel = false;
+        kit::group(ui, look_of, "", "", |rows| {
+            rows.row("", &note, "", |ui| {
+                // While a verification code is asked for, the button gives it.
+                let words = if adding.wants_code {
+                    tr("Continue")
+                } else {
+                    tr("Sign in and add")
+                };
+                ui.add_enabled_ui(free || adding.wants_code, |ui| {
+                    go = kit::primary(ui, look_of, words).clicked();
+                });
+                if adding.busy {
+                    cancel = kit::button(ui, look_of, tr("Cancel")).clicked();
+                    kit::spinner(ui, look_of);
+                }
+            });
+        });
+        if cancel {
+            self.state.set(|s| {
+                s.cancelled = true;
+                s.answer = Some(None);
+            });
+        } else if go && adding.wants_code {
+            let code = std::mem::take(&mut self.code);
+            self.state.set(|s| s.answer = Some(Some(code)));
+        } else if go {
+            start_adding(
+                &self.state,
+                Request {
+                    provider,
+                    name: self.name.trim().to_owned(),
+                    apple_id: self.apple_id.trim().to_owned(),
+                    password: self.password.clone(),
+                },
+            );
+        }
+    }
+}
+
+impl Page for Cloud {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look_of = cx.look;
+        if self.every.due(ui.ctx(), POLL_SECONDS) {
+            self.state
+                .refresh(|live| async move { reload(&live).await });
+        }
+        let (rclone, accounts, changing, adding, added) = {
+            let state = self.state.get();
+            (
+                state.rclone,
+                state.accounts.clone(),
+                state.changing.is_some(),
+                state.adding.clone(),
+                state.added,
+            )
+        };
+        if added != self.seen {
+            self.seen = added;
+            self.name.clear();
+            self.apple_id.clear();
+            self.password.clear();
+        }
+        if !adding.wants_code {
+            self.code.clear();
+        }
+        if rclone == Some(false) {
+            kit::banner(
+                ui,
+                look_of,
+                &format!(
+                    "{}. {}",
+                    tr("rclone is not installed"),
+                    tr("Install the rclone package to use cloud storage")
+                ),
+            );
+        }
+        if let Some(accounts) = &accounts {
+            self.accounts(ui, cx, accounts, changing);
+        }
+        self.form(ui, look_of, &adding);
+    }
 }

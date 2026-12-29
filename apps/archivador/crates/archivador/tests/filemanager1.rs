@@ -1,6 +1,6 @@
 //! Archivador as the desktop's file manager, on a private session bus: D-Bus starts it for a
-//! `org.freedesktop.FileManager1` call, the way browsers and the OpenURI portal reach it, and the
-//! command line Nautilus took reaches the running copy.
+//! `org.freedesktop.FileManager1` call, the way browsers and the OpenURI portal reach it, the
+//! command line Nautilus took opens a window of its own, and `--quit` ends the service.
 //!
 //! It needs a display and the D-Bus tools (`dbus-run-session`, `gdbus`); without them it says so
 //! and passes, as the tests that draw do.
@@ -95,8 +95,10 @@ call ShowFolders "['$OTHER_URI']" || exit 4
 call ShowItemProperties "['$FILE_URI']" || exit 9
 # A bad URI is an error, not a crash.
 call ShowItems "['https://example.org/x']" 2>/dev/null && { echo "bad URI accepted"; exit 5; }
-# The command line reaches the copy that runs.
-"$BIN" --select "$SELECT" || exit 6
+# The command line opens its own window, which lasts until it is closed.
+"$BIN" --select "$SELECT" >/dev/null 2>&1 &
+window=$!
+trap 'kill $window 2>/dev/null' EXIT
 sleep 2
 "$BIN" --quit || exit 7
 for i in 1 2 3 4 5 6 7 8 9 10; do owned | grep -q false && exit 0; sleep 0.5; done

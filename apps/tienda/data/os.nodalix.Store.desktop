@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Store
+Name[es]=Tienda
+GenericName=App Store
+GenericName[es]=Tienda de aplicaciones
+Comment=Find, install and update software on Nodalix OS
+Comment[es]=Busca, instala y actualiza programas en Nodalix OS
+Exec=nodalix-store %U
+Icon=os.nodalix.Store
+Terminal=false
+Categories=System;PackageManager;
+Keywords=package;software;app;store;flatpak;flathub;install;update;tienda;instalar;actualizar;programas;
+StartupNotify=true
+MimeType=x-scheme-handler/appstream;x-scheme-handler/flatpak;x-scheme-handler/flatpak+https;application/vnd.flatpak;application/vnd.flatpak.ref;application/x-freedesktop-appstream-component;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;

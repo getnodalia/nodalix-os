@@ -283,3 +283,5 @@ Before submitting changes, keep modifications scoped to the relevant component a
 <div align="center">
   <sub>Designed and maintained by <a href="https://github.com/danielmigueltejedor">Daniel Miguel Tejedor</a>.</sub>
 </div>
+
+The [Nodalia Development Fund](https://getnodalia.com/sponsor/) supports maintenance, testing and distribution across the suite. Sponsorship is voluntary.

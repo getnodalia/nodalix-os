@@ -2,18 +2,15 @@
 //! so it applies the next time they sign in) and the formats for dates, numbers and currency
 //! (`org.gnome.system.locale`).
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
-
 use ajustes_core::locales::{self, Locale};
+use gio::prelude::*;
+use glib::variant::ToVariant;
+use nodalix_nui::ui::Ui;
 
-use super::{bus, column, gs, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Live};
 use crate::i18n::tr;
+use crate::{bus, gs, kit};
 
 const ACCOUNTS: &str = "org.freedesktop.Accounts";
 const ACCOUNTS_PATH: &str = "/org/freedesktop/Accounts";
@@ -55,141 +52,160 @@ fn session_language() -> String {
     std::env::var("LANG").unwrap_or_default()
 }
 
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
+#[derive(Default)]
+struct State {
+    /// The installed languages; `None` until `locale -a` answered.
+    locales: Option<Vec<Locale>>,
+    /// The language in use.
+    language: String,
+    /// The account's path in AccountsService; empty without the service.
+    user: String,
+}
 
-    let language = ndl::ComboRow::builder().title(tr("Language")).build();
-    language.add_prefix(&gtk::Image::from_icon_name(
-        "preferences-desktop-locale-symbolic",
-    ));
-    language.set_subtitle(tr("Applies the next time you sign in"));
-    language.set_sensitive(false);
-    let formats = ndl::ComboRow::builder().title(tr("Formats")).build();
-    formats.add_prefix(&gtk::Image::from_icon_name("x-office-calendar-symbolic"));
-    formats.set_subtitle(tr("Dates, numbers and currency"));
-    formats.set_sensitive(false);
-
-    let language_group = ndl::PreferencesGroup::new();
-    language_group.add(&language);
-    let formats_group = ndl::PreferencesGroup::new();
-    formats_group.add(&formats);
-    content.append(&language_group);
-    content.append(&formats_group);
-
-    let locale_settings = gs::open("org.gnome.system.locale");
-    if locale_settings.is_none() {
-        formats_group.set_visible(false);
-    }
-
-    let list: Rc<RefCell<Vec<Locale>>> = Rc::default();
-    let loading = Rc::new(Cell::new(true));
-    let user: Rc<RefCell<Option<(gio::DBusConnection, String)>>> = Rc::default();
-
-    {
-        let (language, formats, list, loading, user) = (
-            language.clone(),
-            formats.clone(),
-            list.clone(),
-            loading.clone(),
-            user.clone(),
-        );
-        let settings = locale_settings.clone();
-        glib::spawn_future_local(async move {
-            let found = installed().await;
-            let labels: Vec<&str> = found.iter().map(|l| l.label.as_str()).collect();
-            let none = tr("Same as the language");
-            let mut with_default = vec![none];
-            with_default.extend(labels.iter().copied());
-
-            // The language comes from AccountsService; without it, the session's own.
-            let mut current = session_language();
-            if let Some(connection) = bus::system().await {
-                if let Some(path) = user_path(&connection).await {
-                    if let Some(all) = bus::properties(&connection, ACCOUNTS, &path, USER).await {
-                        if let Some(lang) = all.get("Language").and_then(|v| v.str()) {
-                            if !lang.is_empty() {
-                                current = lang.to_owned();
-                            }
-                        }
+async fn load(live: &Live<State>) {
+    let found = installed().await;
+    // The language comes from AccountsService; without it, the session's own.
+    let mut current = session_language();
+    let mut user = String::new();
+    if let Some(connection) = bus::system().await {
+        if let Some(path) = user_path(&connection).await {
+            if let Some(all) = bus::properties(&connection, ACCOUNTS, &path, USER).await {
+                if let Some(lang) = all.get("Language").and_then(|v| v.str()) {
+                    if !lang.is_empty() {
+                        current = lang.to_owned();
                     }
-                    *user.borrow_mut() = Some((connection, path));
                 }
             }
-
-            loading.set(true);
-            language.set_model(Some(&gtk::StringList::new(&labels)));
-            formats.set_model(Some(&gtk::StringList::new(&with_default)));
-            let normalized = locales::normalize(&current).unwrap_or(current);
-            if let Some(pos) = found.iter().position(|l| l.code == normalized) {
-                language.set_selected(pos as u32);
-            }
-            if let Some(settings) = settings {
-                let region = settings.settings().string("region");
-                let pos = found.iter().position(|l| l.code == region.as_str());
-                formats.set_selected(pos.map_or(0, |p| p as u32 + 1));
-            }
-            language.set_sensitive(!found.is_empty() && user.borrow().is_some());
-            formats.set_sensitive(!found.is_empty());
-            *list.borrow_mut() = found;
-            loading.set(false);
-        });
+            user = path;
+        }
     }
+    live.set(|s| {
+        s.language = locales::normalize(&current).unwrap_or(current);
+        s.locales = Some(found);
+        s.user = user;
+    });
+}
 
-    {
-        let (list, loading, user, toasts) =
-            (list.clone(), loading.clone(), user.clone(), toasts.clone());
-        language.connect_selected_notify(move |row| {
-            if loading.get() {
-                return;
-            }
-            let Some(code) = list
-                .borrow()
-                .get(row.selected() as usize)
-                .map(|l| l.code.clone())
-            else {
-                return;
-            };
-            let Some((connection, path)) = user.borrow().clone() else {
-                return;
-            };
-            let toasts = toasts.clone();
-            glib::spawn_future_local(async move {
-                if let Err(error) = bus::call(
-                    &connection,
-                    ACCOUNTS,
-                    &path,
-                    USER,
-                    "SetLanguage",
-                    Some(&(code.as_str(),).to_variant()),
-                )
-                .await
-                {
-                    toasts.add_toast(ndl::Toast::new(error.message()));
-                }
-            });
-        });
+fn set_language(live: &Live<State>, path: String, code: String) {
+    live.run(move |live| async move {
+        let Some(connection) = bus::system().await else {
+            return;
+        };
+        match bus::call(
+            &connection,
+            ACCOUNTS,
+            &path,
+            USER,
+            "SetLanguage",
+            Some(&(code.as_str(),).to_variant()),
+        )
+        .await
+        {
+            Ok(_) => live.set(|s| s.language = code),
+            Err(error) => live.bg.toast(error.message().to_string()),
+        }
+    });
+}
+
+pub struct Region {
+    state: Live<State>,
+    formats: Option<gs::Gs>,
+}
+
+impl Region {
+    pub fn new(bg: &Bg) -> Self {
+        let state = Live::new(bg, State::default());
+        state.run(|live| async move { load(&live).await });
+        Self {
+            state,
+            formats: gs::open("org.gnome.system.locale"),
+        }
     }
+}
 
-    if let Some(settings) = locale_settings {
-        let (list, loading) = (list, loading);
-        formats.connect_selected_notify(move |row| {
-            if loading.get() {
-                return;
-            }
-            let selected = row.selected() as usize;
-            let region = if selected == 0 {
-                String::new()
-            } else {
-                match list.borrow().get(selected - 1) {
-                    Some(l) => l.code.clone(),
-                    None => return,
-                }
-            };
-            // A refused write (a locked key) is not reported: the row shows the stored value
-            // again the next time the page opens.
-            let _ = settings.settings().set_string("region", &region);
+impl Page for Region {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let (found, language, user) = {
+            let state = self.state.get();
+            (
+                state.locales.clone(),
+                state.language.clone(),
+                state.user.clone(),
+            )
+        };
+        let found = found.unwrap_or_default();
+        let labels: Vec<&str> = found.iter().map(|l| l.label.as_str()).collect();
+        let mut chosen = None;
+        kit::group(ui, look, "", "", |rows| {
+            rows.row(
+                "globe",
+                tr("Language"),
+                tr("Applies the next time you sign in"),
+                |ui| {
+                    ui.add_enabled_ui(!found.is_empty() && !user.is_empty(), |ui| {
+                        chosen = kit::pick(
+                            ui,
+                            look,
+                            "language",
+                            tr("Language"),
+                            &labels,
+                            found.iter().position(|l| l.code == language),
+                            260.0,
+                        );
+                    });
+                },
+            );
         });
+        if let Some(locale) = chosen.and_then(|at| found.get(at)) {
+            set_language(&self.state, user, locale.code.clone());
+        }
+        let Some(formats) = &self.formats else {
+            return;
+        };
+        let settings = formats.settings();
+        let region = settings.string("region");
+        let mut with_default = vec![tr("Same as the language")];
+        with_default.extend(labels.iter().copied());
+        let selected = found
+            .iter()
+            .position(|l| l.code == region.as_str())
+            .map_or(0, |p| p + 1);
+        let mut chosen = None;
+        kit::group(ui, look, "", "", |rows| {
+            rows.row(
+                "calendar",
+                tr("Formats"),
+                tr("Dates, numbers and currency"),
+                |ui| {
+                    let enabled = !found.is_empty() && settings.is_writable("region");
+                    ui.add_enabled_ui(enabled, |ui| {
+                        chosen = kit::pick(
+                            ui,
+                            look,
+                            "formats",
+                            tr("Formats"),
+                            &with_default,
+                            (!found.is_empty()).then_some(selected),
+                            260.0,
+                        );
+                    });
+                },
+            );
+        });
+        let Some(chosen) = chosen else {
+            return;
+        };
+        let region = if chosen == 0 {
+            String::new()
+        } else {
+            match found.get(chosen - 1) {
+                Some(l) => l.code.clone(),
+                None => return,
+            }
+        };
+        // A refused write (a locked key) is not reported: the row shows the stored value
+        // again.
+        let _ = settings.set_string("region", &region);
     }
-
-    scroller(&content)
 }

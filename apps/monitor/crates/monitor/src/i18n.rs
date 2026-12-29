@@ -23,7 +23,6 @@ const ES: &[(&str, &str)] = &[
     ("ID", "ID"),
     ("Threads", "Hilos"),
     ("State", "Estado"),
-    ("Command", "Comando"),
     ("CPU", "CPU"),
     ("Swap", "Intercambio"),
     ("Network", "Red"),
@@ -37,7 +36,6 @@ const ES: &[(&str, &str)] = &[
     ("Used", "Usado"),
     ("Free", "Libre"),
     ("No size limit", "Sin límite de tamaño"),
-    ("About", "Acerca de"),
     ("Running", "En ejecución"),
     ("Sleeping", "Durmiendo"),
     ("Waiting for disk", "Esperando al disco"),
@@ -53,9 +51,20 @@ const ES: &[(&str, &str)] = &[
         "A system monitor for Nodalix.",
         "Un monitor del sistema para Nodalix.",
     ),
+    ("More actions", "Más acciones"),
+    ("Column width", "Ancho de columna"),
 ];
 
 /// The text in the user's language.
 pub fn tr(text: &'static str) -> &'static str {
-    nodalix_ui::translate(text, ES)
+    nodalix_base::translate(text, ES)
 }
+
+nodalix_base::translation_tests!(
+    ES,
+    include_str!("app.rs"),
+    include_str!("disks.rs"),
+    include_str!("processes.rs"),
+    include_str!("resources.rs"),
+    include_str!("main.rs"),
+);

@@ -3,11 +3,11 @@
 //! keys are the ones the running shell watches, so a change shows at once. On another desktop the
 //! schemas are missing and the rows with them.
 
-use nodalia_gtk::gtk;
+use nodalix_nui::ui::Ui;
 
-use super::gs::{self, s};
+use crate::app::{Cx, Page};
+use crate::gs::{self, s, Gs};
 use crate::i18n::tr;
-use crate::rows;
 
 const DOCK_SCHEMA: &str = "org.gnome.shell.extensions.dash-to-dock";
 /// The dock ships its schema next to itself, not system-wide.
@@ -26,76 +26,91 @@ const CLICKS: &[(&str, gs::Val)] = &[
     s("Choose among its windows", "focus-or-previews"),
 ];
 
-pub fn build() -> gtk::ScrolledWindow {
-    let dock = gs::open_in(DOCK_SCHEMAS, DOCK_SCHEMA);
-    let tiling = gs::open("com.nodalix.shell.extensions.autotiling");
-    let shell = gs::open("os.nodalix.shell");
+pub struct Desktop {
+    dock: Option<Gs>,
+    tiling: Option<Gs>,
+    shell: Option<Gs>,
+}
 
-    let dock = dock.as_ref().and_then(|g| {
-        gs::group(
-            tr("Dock"),
-            rows![
-                g.choice("dock-position", tr("Position on screen"), POSITIONS),
-                g.spin("dash-max-icon-size", tr("Icon size"), (16.0, 96.0, 4.0)),
-                g.switch_off(
-                    "dock-fixed",
-                    tr("Hide the dock automatically"),
-                    tr("It comes back when the pointer reaches its edge"),
-                ),
-                g.switch(
-                    "extend-height",
-                    tr("Stretch to the whole edge"),
-                    tr("Like a taskbar"),
-                ),
-                g.switch("show-trash", tr("Show the trash"), ""),
-                g.choice(
-                    "click-action",
-                    tr("Clicking the icon of an open app"),
-                    CLICKS
-                ),
-            ],
-        )
-    });
-
-    let tiling = tiling.as_ref().and_then(|g| {
-        let enabled = g.switch(
-            "enabled",
-            tr("Arrange windows automatically"),
-            tr("New windows share the screen without overlapping"),
-        );
-        // The key is called just "enabled": too generic for the table of icons.
-        if let Some(row) = &enabled {
-            row.add_prefix(&gtk::Image::from_icon_name("view-dual-symbolic"));
+impl Desktop {
+    pub fn new() -> Self {
+        Self {
+            dock: gs::open_in(DOCK_SCHEMAS, DOCK_SCHEMA),
+            tiling: gs::open("com.nodalix.shell.extensions.autotiling"),
+            shell: gs::open("os.nodalix.shell"),
         }
-        gs::group(
-            tr("Automatic tiling"),
-            rows![
-                enabled,
-                g.spin("gap", tr("Space between windows"), (0.0, 64.0, 2.0)),
-                g.spin(
-                    "max-windows",
-                    tr("Windows arranged per screen (0 for no limit)"),
-                    (0.0, 64.0, 1.0),
-                ),
-            ],
-        )
-    });
+    }
+}
 
-    let features = shell.as_ref().and_then(|g| {
-        gs::group(
-            tr("Shell features"),
-            rows![
-                g.switch("auto-tiling", tr("Tiling button in the quick settings"), ""),
-                g.switch("shake-pointer", tr("Shake the pointer to find it"), ""),
-                g.switch("web-search", tr("Search the web from the app view"), ""),
-                g.switch(
-                    "startup-cursor",
-                    tr("Stop the busy pointer when a window appears"),
-                    "",
-                ),
-            ],
-        )
-    });
-
-    gs::page(vec![dock, tiling, features])
+impl Page for Desktop {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let dock = self.dock.as_ref().is_some_and(|g| {
+            gs::group(
+                ui,
+                look,
+                tr("Dock"),
+                vec![
+                    g.choice("dock-position", tr("Position on screen"), POSITIONS),
+                    g.spin("dash-max-icon-size", tr("Icon size"), (16.0, 96.0, 4.0)),
+                    g.switch_off(
+                        "dock-fixed",
+                        tr("Hide the dock automatically"),
+                        tr("It comes back when the pointer reaches its edge"),
+                    ),
+                    g.switch(
+                        "extend-height",
+                        tr("Stretch to the whole edge"),
+                        tr("Like a taskbar"),
+                    ),
+                    g.switch("show-trash", tr("Show the trash"), ""),
+                    g.choice(
+                        "click-action",
+                        tr("Clicking the icon of an open app"),
+                        CLICKS,
+                    ),
+                ],
+            )
+        });
+        let tiling = self.tiling.as_ref().is_some_and(|g| {
+            gs::group(
+                ui,
+                look,
+                tr("Automatic tiling"),
+                vec![
+                    // The key is called just "enabled": too generic for the table of icons.
+                    g.switch(
+                        "enabled",
+                        tr("Arrange windows automatically"),
+                        tr("New windows share the screen without overlapping"),
+                    )
+                    .map(|row| row.icon("columns")),
+                    g.spin("gap", tr("Space between windows"), (0.0, 64.0, 2.0)),
+                    g.spin(
+                        "max-windows",
+                        tr("Windows arranged per screen (0 for no limit)"),
+                        (0.0, 64.0, 1.0),
+                    ),
+                ],
+            )
+        });
+        let features = self.shell.as_ref().is_some_and(|g| {
+            gs::group(
+                ui,
+                look,
+                tr("Shell features"),
+                vec![
+                    g.switch("auto-tiling", tr("Tiling button in the quick settings"), ""),
+                    g.switch("shake-pointer", tr("Shake the pointer to find it"), ""),
+                    g.switch("web-search", tr("Search the web from the app view"), ""),
+                    g.switch(
+                        "startup-cursor",
+                        tr("Stop the busy pointer when a window appears"),
+                        "",
+                    ),
+                ],
+            )
+        });
+        gs::nothing(ui, look, &[dock, tiling, features]);
+    }
 }

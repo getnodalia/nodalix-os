@@ -73,6 +73,31 @@ class NativeAppsPackagingTests(unittest.TestCase):
         self.assertIn("org.freedesktop.FileManager1.service", body)
         self.assertIn("--gapplication-service", body)
 
+    def test_archivador_is_the_file_chooser(self):
+        body = package_function("nodalix-archivador")
+        data = ROOT / "apps/archivador/data"
+        portal = (data / "nodalix.portal").read_text(encoding="utf-8")
+        backend = re.search(r"^DBusName=(.+)$", portal, re.M).group(1)
+        self.assertIn("Interfaces=org.freedesktop.impl.portal.FileChooser\n", portal)
+        self.assertIn('"$pkgdir/usr/share/xdg-desktop-portal/portals/nodalix.portal"', body)
+        # The backend's own name, and Nautilus's, which xdg-desktop-portal-gnome delegates to.
+        source = (ROOT / "apps/archivador/crates/archivador/src/portal.rs").read_text(encoding="utf-8")
+        for name in (backend, "org.gnome.Nautilus"):
+            service = (data / f"{name}.service").read_text(encoding="utf-8")
+            self.assertIn(f"Name={name}\n", service)
+            self.assertIn("Exec=/usr/bin/nodalix-archivador --portal\n", service)
+            self.assertIn(name, body)
+            self.assertIn(f'"{name}"', source)
+        self.assertIn('"$pkgdir/usr/share/dbus-1/services/$service.service"', body)
+
+    def test_the_session_picks_archivador_to_choose_files(self):
+        portals = (ROOT / "gnome/session/gnome-portals.conf").read_text(encoding="utf-8")
+        self.assertIn("org.freedesktop.impl.portal.FileChooser=nodalix;gnome;gtk;\n", portals)
+        environment = (ROOT / "gnome/session/file-chooser.conf").read_text(encoding="utf-8")
+        self.assertIn("\nGTK_USE_PORTAL=1\n", environment)
+        shell = (ROOT / "packaging/nodalix-gnome/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("gnome/session/file-chooser.conf", shell)
+
     def test_archivador_is_the_default_file_manager(self):
         body = package_function("nodalix-archivador")
         self.assertIn("/etc/xdg/mimeapps.list", body)
@@ -126,6 +151,15 @@ class NativeAppsPackagingTests(unittest.TestCase):
         build = (ROOT / "tools/ci-build-gnome.sh").read_text(encoding="utf-8").split()
         for package in ("gstreamer", "gst-plugins-base-libs"):
             self.assertIn(package, build)
+
+    def test_archivador_pulls_in_what_nodalia_ui_loads(self):
+        body = package_function("nodalix-archivador")
+        depends = body.split("depends=(")[1].split(")")[0].split()
+        for package in ("gdk-pixbuf2", "librsvg", "libglvnd", "wayland", "libxkbcommon", "adwaita-fonts"):
+            with self.subTest(package=package):
+                self.assertIn(f'"{package}"', depends)
+        self.assertNotIn('"gtk4"', depends)
+        self.assertIn("_nui_licenses", body)
 
     def test_every_package_ships_the_ndl_license(self):
         for app in ("ajustes", "monitor", "archivador", *NEW_APPS):

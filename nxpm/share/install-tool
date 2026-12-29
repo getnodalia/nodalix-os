@@ -1,0 +1,13 @@
+#!/usr/bin/python -I
+"""Install one tool from the Store's catalogue as root. Polkit authorizes this path."""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/nodalix-nxpm/lib")
+
+from nxpm.cli import main  # noqa: E402
+
+if len(sys.argv) != 2:
+    print("usage: install-tool tool:<id>", file=sys.stderr)
+    raise SystemExit(2)
+raise SystemExit(main(["privileged-install-tool", sys.argv[1]]))

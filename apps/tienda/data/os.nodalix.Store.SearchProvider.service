@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=os.nodalix.Store.SearchProvider
+Exec=/usr/bin/nodalix-store --search-provider

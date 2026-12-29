@@ -40,11 +40,17 @@ No se aplican variables Ozone/GDK globales ni reglas de ventana por aplicación.
 ## Iconos y aplicaciones
 
 El tema predeterminado `Nodalix-Icons` se construye desde el repositorio
-`nodalix-icon-theme`: incluye solo iconos de aplicaciones de Colloid y Nodalix,
-y hereda de Adwaita los símbolos de GNOME Shell, Wi-Fi, Bluetooth, controles
-y paneles de Ajustes. La herencia no copia ni congela los iconos de Adwaita.
-El cursor Capitaine se empaqueta aparte como `nodalix-cursor-theme` y se elige
-con `cursor-theme=Nodalix`. Ambos paquetes usan el mismo commit del repositorio.
+`nodalix-icon-theme`: lleva los iconos propios del sistema (los simbólicos de
+la interfaz, las carpetas, los archivos, los dispositivos y las apps de
+Nodalix) y los de Colloid para las demás aplicaciones. Hereda de Adwaita
+cualquier nombre que Nodalix todavía no dibuje.
+Los cursores, también propios, se empaquetan aparte como `nodalix-cursor-theme`
+y se eligen con `cursor-theme=Nodalix`. Ambos paquetes usan el mismo commit del
+repositorio.
+Las apps de Nodalix llevan de serie los iconos de cristal. El mismo paquete
+instala `Nodalix-Icons-Flat`, que solo cambia esas apps por sus dibujos planos y
+hereda el resto; se elige en Ajustes, en Apariencia. Todo tema que se llame
+`Nodalix-Icons-…` aparece ahí como un estilo más.
 `Nodalix-Adwaita-Symbols` y `nodalix-shell-symbols` quedan disponibles como
 compatibilidad para instalaciones antiguas; el tema nuevo no hereda Colloid
 para los componentes de la interfaz.

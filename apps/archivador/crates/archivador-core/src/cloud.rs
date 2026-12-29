@@ -22,7 +22,7 @@ pub enum Provider {
 }
 
 impl Provider {
-    /// The icon the service is known by, drawn by `nodalix-ui`.
+    /// The name of the icon the service is known by.
     pub fn icon(self) -> &'static str {
         match self {
             Provider::Drive => "nodalix-cloud-drive-symbolic",

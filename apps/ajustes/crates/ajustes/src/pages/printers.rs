@@ -2,20 +2,20 @@
 //! printers on the network, adding one by address and removing one. Setting up goes through
 //! `lpadmin` with a driverless (IPP Everywhere) queue; what needs a driver is told, not hidden.
 
-use std::rc::Rc;
+use std::collections::HashSet;
 
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{glib, prelude::*},
-};
+use ajustes_core::printers::{self, Found, Printer, State as Status};
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::Ui;
 
-use ajustes_core::printers::{self, Printer, State};
-
-use super::cmd::{run, run_full};
-use super::{column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Every, Live};
+use crate::cmd::{run, run_full};
 use crate::i18n::tr;
+use crate::kit;
 
-type Reload = Rc<dyn Fn()>;
+/// The state of a printer changes while the page is open (a job finishes).
+const REFRESH_SECONDS: f64 = 8.0;
 
 /// Changes the print system's setup: as the person first, and through `pkexec` (which asks for
 /// the password) if CUPS says they may not. The error text is what the tool said.
@@ -48,348 +48,264 @@ async fn run_admin(argv: &[&str]) -> Result<(), String> {
     }
 }
 
-fn state_text(state: State) -> &'static str {
+fn state_text(state: Status) -> &'static str {
     match state {
-        State::Idle => "Ready",
-        State::Printing => "Printing",
-        State::Disabled => "Not available",
+        Status::Idle => "Ready",
+        Status::Printing => "Printing",
+        Status::Disabled => "Not available",
     }
 }
 
-fn printer_row(printer: &Printer, toasts: &ndl::ToastOverlay, reload: &Reload) -> ndl::ActionRow {
-    let row = ndl::ActionRow::builder().title(printer.title()).build();
-    let mut subtitle = tr(state_text(printer.state)).to_owned();
-    if printer.is_default {
-        subtitle.push_str(" · ");
-        subtitle.push_str(tr("Default"));
-    }
-    row.set_subtitle(&subtitle);
-    row.add_prefix(&gtk::Image::from_icon_name("printer-symbolic"));
-    if !printers::is_valid_name(&printer.name) {
-        return row;
-    }
-    if !printer.is_default {
-        let button = gtk::Button::with_label(tr("Make default"));
-        button.set_valign(gtk::Align::Center);
-        let (name, reload, toasts) = (printer.name.clone(), reload.clone(), toasts.clone());
-        button.connect_clicked(move |_| {
-            let (name, reload, toasts) = (name.clone(), reload.clone(), toasts.clone());
-            glib::spawn_future_local(async move {
-                if run(&["lpoptions", "-d", &name]).await.is_none() {
-                    toasts.add_toast(ndl::Toast::new(tr("Could not change the default printer")));
-                }
-                reload();
-            });
-        });
-        row.add_suffix(&button);
-    }
-    {
-        let button = gtk::Button::from_icon_name("user-trash-symbolic");
-        button.set_valign(gtk::Align::Center);
-        button.set_tooltip_text(Some(tr("Remove the printer")));
-        button.add_css_class("flat");
-        let (name, title, reload, toasts) = (
-            printer.name.clone(),
-            printer.title(),
-            reload.clone(),
-            toasts.clone(),
-        );
-        button.connect_clicked(move |button| {
-            let (name, title, reload, toasts) =
-                (name.clone(), title.clone(), reload.clone(), toasts.clone());
-            let window = button.root().and_downcast::<gtk::Window>();
-            glib::spawn_future_local(async move {
-                let dialog = gtk::AlertDialog::builder()
-                    .message(tr("Remove this printer?"))
-                    .detail(title)
-                    .buttons([tr("Cancel"), tr("Remove")])
-                    .cancel_button(0)
-                    .default_button(0)
-                    .modal(true)
-                    .build();
-                if dialog.choose_future(window.as_ref()).await != Ok(1) {
-                    return;
-                }
-                if run_admin(&["lpadmin", "-x", &name]).await.is_err() {
-                    toasts.add_toast(ndl::Toast::new(tr("The printer could not be removed")));
-                }
-                reload();
-            });
-        });
-        row.add_suffix(&button);
-    }
-    if printer.state != State::Disabled {
-        let button = gtk::Button::with_label(tr("Test page"));
-        button.set_valign(gtk::Align::Center);
-        let (name, toasts) = (printer.name.clone(), toasts.clone());
-        button.connect_clicked(move |_| {
-            let (name, toasts) = (name.clone(), toasts.clone());
-            glib::spawn_future_local(async move {
-                let ok = run(&["lp", "-d", &name, "/usr/share/cups/data/testprint"])
-                    .await
-                    .is_some();
-                toasts.add_toast(ndl::Toast::new(tr(if ok {
-                    "Test page sent"
-                } else {
-                    "The test page could not be sent"
-                })));
-            });
-        });
-        row.add_suffix(&button);
-    }
-    row
+#[derive(Default)]
+struct State {
+    /// `None` until CUPS was asked.
+    printers: Option<Vec<Printer>>,
+    searching: bool,
+    /// What the search found; `None` before one ran, an error when it cannot run.
+    found: Option<Result<Vec<Found>, ()>>,
+    /// The addresses being set up.
+    adding: HashSet<String>,
+}
+
+async fn load(live: &Live<State>) {
+    // `lpstat` fails when CUPS is not running, and also when there is no printer.
+    let list = run(&["lpstat", "-p"]).await;
+    let found = match list {
+        Some(list) => {
+            let default = run(&["lpstat", "-d"]).await.unwrap_or_default();
+            printers::parse(&list, &default)
+        }
+        None => Vec::new(),
+    };
+    live.set(|s| s.printers = Some(found));
+}
+
+fn make_default(live: &Live<State>, name: String) {
+    live.run(move |live| async move {
+        if run(&["lpoptions", "-d", &name]).await.is_none() {
+            live.bg.toast(tr("Could not change the default printer"));
+        }
+        load(&live).await;
+    });
+}
+
+fn remove(live: &Live<State>, name: String) {
+    live.run(move |live| async move {
+        if run_admin(&["lpadmin", "-x", &name]).await.is_err() {
+            live.bg.toast(tr("The printer could not be removed"));
+        }
+        load(&live).await;
+    });
+}
+
+fn test_page(live: &Live<State>, name: String) {
+    live.run(move |live| async move {
+        let ok = run(&["lp", "-d", &name, "/usr/share/cups/data/testprint"])
+            .await
+            .is_some();
+        live.bg.toast(tr(if ok {
+            "Test page sent"
+        } else {
+            "The test page could not be sent"
+        }));
+    });
 }
 
 /// Sets up a printer at `uri` as a driverless queue and says how it went.
-async fn add_printer(
-    title: &str,
-    uri: &str,
-    names: &Rc<std::cell::RefCell<Vec<String>>>,
-    toasts: &ndl::ToastOverlay,
-    reload: &Reload,
-) {
+fn add_printer(live: &Live<State>, title: &str, uri: String) {
     let title: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
-    let name = printers::queue_name(&title, &names.borrow());
-    let result = run_admin(&[
-        "lpadmin",
-        "-p",
-        &name,
-        "-E",
-        "-v",
-        uri,
-        "-m",
-        "everywhere",
-        "-D",
-        &title,
-    ])
-    .await;
-    toasts.add_toast(ndl::Toast::new(tr(match result {
-        Ok(()) => "Printer added",
-        Err(_) => "The printer could not be set up; it may need a driver",
-    })));
-    reload();
-}
-
-/// Search for printers on the network, and add one by its address.
-fn add_group(
-    toasts: &ndl::ToastOverlay,
-    names: &Rc<std::cell::RefCell<Vec<String>>>,
-    reload: &Reload,
-) -> gtk::Box {
-    let group = ndl::PreferencesGroup::builder()
-        .title(tr("Add a printer"))
-        .build();
-    let search = ndl::ActionRow::builder()
-        .title(tr("Look for printers"))
-        .subtitle(tr(
-            "Printers on your network that can be used without a driver",
-        ))
-        .build();
-    search.add_prefix(&gtk::Image::from_icon_name("system-search-symbolic"));
-    let button = gtk::Button::with_label(tr("Search"));
-    button.set_valign(gtk::Align::Center);
-    search.add_suffix(&button);
-    group.add(&search);
-
-    let found_rows: Rc<std::cell::RefCell<Vec<ndl::ActionRow>>> = Rc::default();
-    {
-        let (group, toasts, names, reload) =
-            (group.clone(), toasts.clone(), names.clone(), reload.clone());
-        let search = search.clone();
-        button.connect_clicked(move |button| {
-            button.set_sensitive(false);
-            let (button, group, toasts, names, reload, found_rows, search) = (
-                button.clone(),
-                group.clone(),
-                toasts.clone(),
-                names.clone(),
-                reload.clone(),
-                found_rows.clone(),
-                search.clone(),
-            );
-            glib::spawn_future_local(async move {
-                for old in found_rows.borrow_mut().drain(..) {
-                    group.remove(&old);
-                }
-                let output = run(&[
-                    "ippfind",
-                    "-T",
-                    "4",
-                    "_ipp._tcp",
-                    "-x",
-                    "echo",
-                    "{service_name}|{}",
-                    ";",
-                ])
-                .await;
-                button.set_sensitive(true);
-                let list = output.map(|o| printers::parse_found(&o));
-                let Some(list) = list else {
-                    search.set_subtitle(tr("Searching is not available on this system"));
-                    return;
-                };
-                search.set_subtitle(tr(if list.is_empty() {
-                    "No printers found"
-                } else {
-                    "Printers on your network that can be used without a driver"
-                }));
-                let mut rows = Vec::new();
-                for printer in list {
-                    let row = ndl::ActionRow::builder().title(&printer.name).build();
-                    row.set_subtitle(&printer.uri);
-                    row.add_prefix(&gtk::Image::from_icon_name("printer-symbolic"));
-                    let add = gtk::Button::with_label(tr("Add"));
-                    add.set_valign(gtk::Align::Center);
-                    add.add_css_class("suggested-action");
-                    let (toasts, names, reload) = (toasts.clone(), names.clone(), reload.clone());
-                    add.connect_clicked(move |add| {
-                        add.set_sensitive(false);
-                        let (add, printer, toasts, names, reload) = (
-                            add.clone(),
-                            printer.clone(),
-                            toasts.clone(),
-                            names.clone(),
-                            reload.clone(),
-                        );
-                        glib::spawn_future_local(async move {
-                            add_printer(&printer.name, &printer.uri, &names, &toasts, &reload)
-                                .await;
-                            add.set_sensitive(true);
-                        });
-                    });
-                    row.add_suffix(&add);
-                    group.add(&row);
-                    rows.push(row);
-                }
-                *found_rows.borrow_mut() = rows;
-            });
-        });
-    }
-
-    let address = ndl::EntryRow::builder()
-        .title(tr("Address (for example 192.168.1.20)"))
-        .build();
-    address.add_prefix(&gtk::Image::from_icon_name("network-wired-symbolic"));
-    let add = gtk::Button::with_label(tr("Add"));
-    add.set_valign(gtk::Align::Center);
-    add.set_sensitive(false);
-    address.add_suffix(&add);
-    {
-        let add = add.clone();
-        address.connect_changed(move |row| {
-            add.set_sensitive(printers::normalize_address(&row.text()).is_some());
-        });
-    }
-    {
-        let (address, toasts, names, reload) = (
-            address.clone(),
-            toasts.clone(),
-            names.clone(),
-            reload.clone(),
-        );
-        add.connect_clicked(move |add| {
-            let Some(uri) = printers::normalize_address(&address.text()) else {
-                return;
-            };
-            add.set_sensitive(false);
-            let (add, address, toasts, names, reload) = (
-                add.clone(),
-                address.clone(),
-                toasts.clone(),
-                names.clone(),
-                reload.clone(),
-            );
-            glib::spawn_future_local(async move {
-                let title = address.text().trim().to_owned();
-                add_printer(&title, &uri, &names, &toasts, &reload).await;
-                add.set_sensitive(true);
-            });
-        });
-    }
-    let by_address = ndl::PreferencesGroup::new();
-    by_address.add(&address);
-    let both = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    both.append(&group);
-    both.append(&by_address);
-    both
-}
-
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-    let group = ndl::PreferencesGroup::builder()
-        .title(tr("Printers"))
-        .build();
-    content.append(&group);
-    let names: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
-
-    let rows_now: Rc<std::cell::RefCell<Vec<gtk::Widget>>> = Rc::default();
-    let reload: Rc<std::cell::RefCell<Option<Reload>>> = Rc::default();
-    let load: Reload = {
-        let (group, rows_now, reload, names) = (
-            group.clone(),
-            rows_now.clone(),
-            reload.clone(),
-            names.clone(),
-        );
-        let toasts = toasts.clone();
-        Rc::new(move || {
-            let (group, rows_now, reload, toasts, names) = (
-                group.clone(),
-                rows_now.clone(),
-                reload.clone(),
-                toasts.clone(),
-                names.clone(),
-            );
-            glib::spawn_future_local(async move {
-                let list = run(&["lpstat", "-p"]).await;
-                let default = run(&["lpstat", "-d"]).await.unwrap_or_default();
-                for old in rows_now.borrow_mut().drain(..) {
-                    group.remove(&old);
-                }
-                let Some(list) = list else {
-                    // `lpstat` fails when CUPS is not running, and also when there is no printer.
-                    let row = ndl::ActionRow::builder()
-                        .title(tr("No printers set up"))
-                        .subtitle(tr("Add one with the button below"))
-                        .build();
-                    group.add(&row);
-                    rows_now.borrow_mut().push(row.upcast());
-                    return;
-                };
-                let found = printers::parse(&list, &default);
-                *names.borrow_mut() = found.iter().map(|p| p.name.clone()).collect();
-                let Some(reload) = reload.borrow().clone() else {
-                    return;
-                };
-                if found.is_empty() {
-                    let row = ndl::ActionRow::builder()
-                        .title(tr("No printers set up"))
-                        .subtitle(tr("Add one with the button below"))
-                        .build();
-                    group.add(&row);
-                    rows_now.borrow_mut().push(row.upcast());
-                }
-                for printer in &found {
-                    let row = printer_row(printer, &toasts, &reload);
-                    group.add(&row);
-                    rows_now.borrow_mut().push(row.upcast());
-                }
-            });
-        })
-    };
-    *reload.borrow_mut() = Some(load.clone());
-    content.append(&add_group(toasts, &names, &load));
-    load();
-    // The state of a printer changes while the page is open (a job finishes): look again.
-    let weak = content.downgrade();
-    glib::timeout_add_seconds_local(8, move || {
-        let Some(content) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        if content.is_mapped() {
-            load();
-        }
-        glib::ControlFlow::Continue
+    let taken: Vec<String> = live
+        .get()
+        .printers
+        .iter()
+        .flatten()
+        .map(|p| p.name.clone())
+        .collect();
+    let name = printers::queue_name(&title, &taken);
+    live.set(|s| {
+        s.adding.insert(uri.clone());
     });
-    scroller(&content)
+    live.run(move |live| async move {
+        let result = run_admin(&[
+            "lpadmin",
+            "-p",
+            &name,
+            "-E",
+            "-v",
+            &uri,
+            "-m",
+            "everywhere",
+            "-D",
+            &title,
+        ])
+        .await;
+        live.bg.toast(tr(match result {
+            Ok(()) => "Printer added",
+            Err(_) => "The printer could not be set up; it may need a driver",
+        }));
+        load(&live).await;
+        live.set(|s| {
+            s.adding.remove(&uri);
+        });
+    });
+}
+
+fn search(live: &Live<State>) {
+    live.set(|s| s.searching = true);
+    live.run(|live| async move {
+        let output = run(&[
+            "ippfind",
+            "-T",
+            "4",
+            "_ipp._tcp",
+            "-x",
+            "echo",
+            "{service_name}|{}",
+            ";",
+        ])
+        .await;
+        let found = output.map(|o| printers::parse_found(&o)).ok_or(());
+        live.set(|s| {
+            s.searching = false;
+            s.found = Some(found);
+        });
+    });
+}
+
+pub struct Printers {
+    state: Live<State>,
+    every: Every,
+    address: String,
+}
+
+impl Printers {
+    pub fn new(bg: &Bg) -> Self {
+        Self {
+            state: Live::new(bg, State::default()),
+            every: Every::default(),
+            address: String::new(),
+        }
+    }
+
+    fn list(&self, ui: &mut Ui, cx: &mut Cx<'_>, printers: &[Printer]) {
+        let look = cx.look;
+        let mut forget = None;
+        kit::group(ui, look, tr("Printers"), "", |rows| {
+            if printers.is_empty() {
+                rows.row(
+                    "print",
+                    tr("No printers set up"),
+                    tr("Add one with the button below"),
+                    |_| {},
+                );
+            }
+            for printer in printers {
+                let title = printer.title();
+                let mut subtitle = tr(state_text(printer.state)).to_owned();
+                if printer.is_default {
+                    subtitle.push_str(" · ");
+                    subtitle.push_str(tr("Default"));
+                }
+                rows.row("print", &title, &subtitle, |ui| {
+                    if !printers::is_valid_name(&printer.name) {
+                        return;
+                    }
+                    if printer.state != Status::Disabled
+                        && kit::button(ui, look, tr("Test page")).clicked()
+                    {
+                        test_page(&self.state, printer.name.clone());
+                    }
+                    let bin = format!("{}: {title}", tr("Remove the printer"));
+                    if kit::icon_button(ui, look, "delete", &bin).clicked() {
+                        forget = Some((printer.name.clone(), title.clone()));
+                    }
+                    if !printer.is_default && kit::button(ui, look, tr("Make default")).clicked() {
+                        make_default(&self.state, printer.name.clone());
+                    }
+                });
+            }
+        });
+        if let Some((name, title)) = forget {
+            let live = self.state.clone();
+            cx.confirm(tr("Remove this printer?"), title, tr("Remove"), move || {
+                remove(&live, name);
+            });
+        }
+    }
+
+    /// Search for printers on the network, and add one by its address.
+    fn add(&mut self, ui: &mut Ui, look: &Look) {
+        let (searching, found, adding) = {
+            let state = self.state.get();
+            (state.searching, state.found.clone(), state.adding.clone())
+        };
+        let note = match &found {
+            Some(Err(())) => tr("Searching is not available on this system"),
+            Some(Ok(list)) if list.is_empty() => tr("No printers found"),
+            _ => tr("Printers on your network that can be used without a driver"),
+        };
+        kit::group(ui, look, tr("Add a printer"), "", |rows| {
+            rows.row("search", tr("Look for printers"), note, |ui| {
+                if searching {
+                    kit::spinner(ui, look);
+                }
+                ui.add_enabled_ui(!searching, |ui| {
+                    if kit::button(ui, look, tr("Search")).clicked() {
+                        search(&self.state);
+                    }
+                });
+            });
+            for printer in found.iter().flatten().flatten() {
+                rows.row("print", &printer.name, &printer.uri, |ui| {
+                    ui.add_enabled_ui(!adding.contains(&printer.uri), |ui| {
+                        let pressed = kit::primary(ui, look, tr("Add"));
+                        let name = format!("{}: {}", tr("Add"), printer.name);
+                        ui.ctx()
+                            .accesskit_node_builder(pressed.id, |node| node.set_label(name));
+                        if pressed.clicked() {
+                            add_printer(&self.state, &printer.name, printer.uri.clone());
+                        }
+                    });
+                });
+            }
+        });
+        let uri = printers::normalize_address(&self.address);
+        let address = &mut self.address;
+        let mut add = false;
+        kit::group(ui, look, "", "", |rows| {
+            rows.row(
+                "globe",
+                tr("Address (for example 192.168.1.20)"),
+                "",
+                |ui| {
+                    let ready = uri.as_ref().is_some_and(|u| !adding.contains(u));
+                    ui.add_enabled_ui(ready, |ui| {
+                        add = kit::button(ui, look, tr("Add")).clicked();
+                    });
+                    let field = kit::entry(ui, look, address, tr("Address"), false);
+                    add |= ready
+                        && field.lost_focus()
+                        && ui.input(|i| i.key_pressed(nodalix_nui::ui::Key::Enter));
+                },
+            );
+        });
+        if let (true, Some(uri)) = (add, uri) {
+            let title = self.address.trim().to_owned();
+            add_printer(&self.state, &title, uri);
+        }
+    }
+}
+
+impl Page for Printers {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        if self.every.due(ui.ctx(), REFRESH_SECONDS) {
+            self.state.refresh(|live| async move { load(&live).await });
+        }
+        let printers = self.state.get().printers.clone();
+        if let Some(printers) = printers {
+            self.list(ui, cx, &printers);
+        }
+        self.add(ui, look);
+    }
 }

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[es]=Archivos
+Comment=Choose files for another program
+Comment[es]=Elige archivos para otro programa
+Exec=nodalix-archivador --portal
+Icon=os.nodalix.Archivador
+NoDisplay=true
+StartupWMClass=os.nodalix.Archivador.Portal

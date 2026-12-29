@@ -1,0 +1,91 @@
+//! The window driven as a person would, without a display. Nothing is asked of the system: the
+//! background is detached, so each page is drawn as it looks before an answer arrives.
+
+use ajustes_core::pages;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use nodalix_icons::Icons;
+use nodalix_nui::{ui, Screen, Shell};
+
+use crate::app::{argument, Settings};
+use crate::bg::Bg;
+use crate::i18n::tr;
+
+struct State {
+    settings: Option<Settings>,
+    shell: Option<Shell>,
+}
+
+fn window() -> Harness<'static, State> {
+    let state = State {
+        settings: None,
+        shell: None,
+    };
+    let mut harness = Harness::builder()
+        .with_size([1000.0, 1400.0])
+        .build_ui_state(
+            |ui: &mut ui::Ui, state: &mut State| {
+                let ctx = ui.ctx().clone();
+                let shell = state
+                    .shell
+                    .get_or_insert_with(|| Shell::detached(ctx.clone()));
+                state
+                    .settings
+                    .get_or_insert_with(|| {
+                        let (bg, toasts) = Bg::detached(ctx.clone());
+                        Settings::with(bg, toasts, Icons::new(ctx.clone()))
+                    })
+                    .ui(ui, shell);
+            },
+            state,
+        );
+    harness.run_steps(3);
+    harness
+}
+
+fn settings<'a>(harness: &'a mut Harness<'static, State>) -> &'a mut Settings {
+    harness.state_mut().settings.as_mut().expect("a window")
+}
+
+#[test]
+fn every_page_is_drawn() {
+    let mut harness = window();
+    for (_, list) in pages::SECTIONS {
+        for page in list.iter() {
+            assert!(
+                nodalix_nui::ndl::icons::get(crate::app::icon(page.id)).is_some(),
+                "{}",
+                page.id
+            );
+            settings(&mut harness).go(page.id);
+            harness.run_steps(3);
+            assert_eq!(settings(&mut harness).current(), page.id);
+        }
+    }
+}
+
+#[test]
+fn a_page_is_chosen_in_the_sidebar() {
+    let mut harness = window();
+    assert_eq!(settings(&mut harness).current(), "appearance");
+    harness.get_by_label(tr("Sound")).click();
+    harness.run_steps(3);
+    assert_eq!(settings(&mut harness).current(), "sound");
+}
+
+#[test]
+fn another_launch_opens_the_page_it_names() {
+    let mut harness = window();
+    let state = harness.state_mut();
+    let (settings, shell) = (
+        state.settings.as_mut().expect("a window"),
+        state.shell.as_mut().expect("a shell"),
+    );
+    settings.open(&[argument("wifi")], shell);
+    assert_eq!(settings.current(), "wifi");
+    // What `gapplication action` sends, with the name a GNOME panel has.
+    settings.open(&["nodalix-action:open-page:datetime".to_owned()], shell);
+    assert_eq!(settings.current(), "datetime");
+    settings.open(&["nodalix-settings:no-such-page".to_owned()], shell);
+    assert_eq!(settings.current(), "datetime");
+}

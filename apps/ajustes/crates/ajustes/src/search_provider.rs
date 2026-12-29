@@ -3,22 +3,19 @@
 //! the Shell's provider file keeps working).
 //!
 //! It runs as its own process, `nodalix-settings --search-provider`, started by D-Bus when the
-//! Shell first asks, and quits when nobody has asked for a while. It does not start GTK: it
+//! Shell first asks, and quits when nobody has asked for a while. It opens no window: it
 //! needs no display, so answering costs a few megabytes. Opening a result starts
 //! `nodalix-settings --page <page>`, which goes to the window that is open or opens one.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+use gio::prelude::*;
+
+use crate::i18n::tr;
 use ajustes_core::{
     pages::{self, Page},
     search,
 };
-use nodalia_gtk::gtk::{
-    gio::{self, prelude::*},
-    glib,
-};
-
-use crate::i18n::tr;
 
 const BUS_NAME: &str = "org.gnome.Settings.SearchProvider";
 const OBJECT_PATH: &str = "/org/gnome/Settings/SearchProvider";
@@ -144,7 +141,7 @@ fn call(method: &str, parameters: &glib::Variant) -> Result<Option<glib::Variant
 }
 
 /// Runs the provider until it has been idle for a while.
-pub fn run() -> glib::ExitCode {
+pub fn run() -> std::process::ExitCode {
     // Not unique: a Settings window that is open is another process, and this one must not hand
     // its command line to it.
     let app = gio::Application::new(
@@ -207,5 +204,9 @@ pub fn run() -> glib::ExitCode {
             move |_, _| quit.quit(),
         );
     });
-    app.run_with_args(&["nodalix-settings"])
+    if app.run_with_args(&["nodalix-settings"]) == glib::ExitCode::SUCCESS {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
 }

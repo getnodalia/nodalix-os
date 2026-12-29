@@ -1,32 +1,34 @@
-//! Backgrounds: still pictures (GSettings `org.gnome.desktop.background`) and animated ones, which
-//! the session service `com.nodalix.Settings` sets up and plays through the animated background
-//! player. Thumbnails are decoded off the main loop and small, so a folder of 4K pictures does
-//! not freeze the window or fill the memory.
+//! Backgrounds: still pictures (GSettings `org.gnome.desktop.background`) and animated ones,
+//! which the session service `com.nodalix.Settings` sets up and plays through the animated
+//! background player. It is the middle of the Appearance page.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gdk, gio, glib, prelude::*},
-};
 
 use ajustes_core::wallpapers::{self, PlayerState, Wallpaper, PAUSE_CHOICES};
+use gio::prelude::*;
+use glib::variant::ToVariant;
+use nodalix_nui::theme::{focus_ring, Look};
+use nodalix_nui::ui::{self, vec2, Color32, CornerRadius, Rect, Response, Sense, Ui, WidgetInfo};
+use nodalix_nui::{widgets, Reply};
 
-use super::column;
-use super::gs::{self, s};
+use crate::app::Cx;
+use crate::bg::{Bg, Every, Live};
+use crate::gs::{self, s, Gs};
 use crate::i18n::tr;
+use crate::kit;
+use crate::thumbs::{Thumbs, HEIGHT, WIDTH};
 
 const BUS: &str = "com.nodalix.Settings";
 const PATH: &str = "/com/nodalix/Settings";
 const INTERFACE: &str = "com.nodalix.Settings1";
 const BACKGROUND: &str = "org.gnome.desktop.background";
+const IMAGES: &[&str] = &["image/*"];
 
-const TILE_W: i32 = 144;
-const TILE_H: i32 = 108;
 const MAX_PICTURES: usize = 60;
 const EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "jxl", "svg"];
+/// How many times, and how far apart, the gallery asks again while pictures are being made.
+const POLLS: u32 = 15;
+const POLL_SECONDS: u32 = 4;
 
 const FIT: [(&str, gs::Val); 5] = [
     s("Fill the screen", "zoom"),
@@ -67,682 +69,413 @@ pub fn pictures(roots: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 fn roots() -> Vec<PathBuf> {
-    let mut roots = vec![PathBuf::from("/usr/share/backgrounds")];
-    roots.push(glib::user_data_dir().join("backgrounds"));
-    roots
-}
-
-/// A picture scaled to the tile, as raw pixels.
-struct Pixels {
-    width: i32,
-    height: i32,
-    stride: usize,
-    alpha: bool,
-    data: Vec<u8>,
-}
-
-/// Where the picture of a video this app made itself is kept.
-fn thumbnail_file(video: &Path) -> Option<PathBuf> {
-    use std::hash::{Hash, Hasher};
-    let meta = std::fs::metadata(video).ok()?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    video.hash(&mut hasher);
-    meta.len().hash(&mut hasher);
-    meta.modified().ok()?.hash(&mut hasher);
-    Some(
-        glib::user_cache_dir()
-            .join("nodalix")
-            .join("settings-thumbnails")
-            .join(format!("{:016x}.jpg", hasher.finish())),
-    )
-}
-
-/// The first frame of a video as a small picture, made with `ffmpeg` when the session service
-/// has not (it may be an older one, or the video may have failed there). `None` if there is no
-/// `ffmpeg` or it cannot read the video.
-async fn make_thumbnail(video: PathBuf) -> Option<PathBuf> {
-    let target = thumbnail_file(&video)?;
-    let temporary = target.with_extension("part.jpg");
-    // Files are touched off the main loop: this runs while the page is being drawn.
-    let already = {
-        let target = target.clone();
-        gio::spawn_blocking(move || {
-            if target.is_file() {
-                return Some(true);
-            }
-            std::fs::create_dir_all(target.parent()?).ok()?;
-            Some(false)
-        })
-        .await
-        .ok()??
-    };
-    if already {
-        return Some(target);
-    }
-    let (input, output) = (
-        video.to_string_lossy().into_owned(),
-        temporary.to_string_lossy().into_owned(),
-    );
-    for position in ["1", "0"] {
-        let result = super::cmd::capture(
-            &[
-                "ffmpeg",
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                position,
-                "-i",
-                &input,
-                "-map",
-                "0:V:0",
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=288:216:force_original_aspect_ratio=increase,crop=288:216",
-                "-q:v",
-                "3",
-                "-y",
-                &output,
-            ],
-            None,
-        )
-        .await;
-        if result.ok {
-            let (from, to) = (temporary.clone(), target.clone());
-            let moved = gio::spawn_blocking(move || {
-                std::fs::metadata(&from).is_ok_and(|m| m.len() > 0)
-                    && std::fs::rename(&from, &to).is_ok()
-            })
-            .await
-            .unwrap_or(false);
-            if moved {
-                return Some(target);
-            }
-        }
-    }
-    let _ = gio::spawn_blocking(move || std::fs::remove_file(&temporary)).await;
-    None
-}
-
-fn decode(path: &Path) -> Option<Pixels> {
-    use gtk::gdk_pixbuf::Pixbuf;
-    // Scaled to cover the tile, then cropped from the middle: a tile's size must be the
-    // picture's own size, or GTK makes the tile as large as the picture.
-    let (_, w, h) = Pixbuf::file_info(path)?;
-    if w <= 0 || h <= 0 {
-        return None;
-    }
-    let scale = f64::max(
-        f64::from(TILE_W) / f64::from(w),
-        f64::from(TILE_H) / f64::from(h),
-    );
-    let (cover_w, cover_h) = (
-        ((f64::from(w) * scale).ceil() as i32).max(TILE_W),
-        ((f64::from(h) * scale).ceil() as i32).max(TILE_H),
-    );
-    let covered = Pixbuf::from_file_at_scale(path, cover_w, cover_h, false).ok()?;
-    let x = ((covered.width() - TILE_W) / 2).max(0);
-    let y = ((covered.height() - TILE_H) / 2).max(0);
-    let cropped = covered
-        .new_subpixbuf(
-            x,
-            y,
-            TILE_W.min(covered.width()),
-            TILE_H.min(covered.height()),
-        )
-        .copy()?;
-    Some(Pixels {
-        width: cropped.width(),
-        height: cropped.height(),
-        stride: cropped.rowstride() as usize,
-        alpha: cropped.has_alpha(),
-        data: cropped.read_pixel_bytes().to_vec(),
-    })
-}
-
-fn texture(pixels: Pixels) -> gdk::Texture {
-    let format = if pixels.alpha {
-        gdk::MemoryFormat::R8g8b8a8
-    } else {
-        gdk::MemoryFormat::R8g8b8
-    };
-    gdk::MemoryTexture::new(
-        pixels.width,
-        pixels.height,
-        format,
-        &glib::Bytes::from_owned(pixels.data),
-        pixels.stride,
-    )
-    .upcast()
-}
-
-/// A gallery of picture tiles. Each tile is a button; the one that is in use shows a check.
-struct Gallery {
-    flow: gtk::FlowBox,
-    tiles: RefCell<Vec<(String, gtk::Image)>>,
-}
-
-impl Gallery {
-    fn new() -> Rc<Self> {
-        let flow = gtk::FlowBox::new();
-        flow.set_selection_mode(gtk::SelectionMode::None);
-        flow.set_homogeneous(true);
-        flow.set_min_children_per_line(1);
-        flow.set_max_children_per_line(8);
-        flow.set_row_spacing(12);
-        flow.set_column_spacing(12);
-        flow.set_halign(gtk::Align::Center);
-        Rc::new(Self {
-            flow,
-            tiles: RefCell::default(),
-        })
-    }
-
-    fn clear(&self) {
-        self.flow.remove_all();
-        self.tiles.borrow_mut().clear();
-    }
-
-    /// Adds a tile identified by `key`; its picture is decoded in the background.
-    fn add(
-        &self,
-        key: &str,
-        picture: PathBuf,
-        video: Option<PathBuf>,
-        tooltip: &str,
-        on_pick: impl Fn() + 'static,
-    ) {
-        let image = gtk::Picture::new();
-        image.set_content_fit(gtk::ContentFit::Cover);
-        image.set_can_shrink(true);
-        image.set_size_request(TILE_W, TILE_H);
-        image.set_halign(gtk::Align::Center);
-        image.set_valign(gtk::Align::Center);
-        image.set_overflow(gtk::Overflow::Hidden);
-        image.add_css_class("settings-tile-picture");
-        let check = gtk::Image::from_icon_name("object-select-symbolic");
-        check.set_halign(gtk::Align::End);
-        check.set_valign(gtk::Align::End);
-        check.set_margin_end(6);
-        check.set_margin_bottom(6);
-        check.add_css_class("settings-tile-check");
-        check.set_visible(false);
-        // A picture that is not there yet (a video whose first frame is still being made) shows
-        // a video icon instead of an empty box.
-        let placeholder = gtk::Image::from_icon_name("video-x-generic-symbolic");
-        placeholder.set_pixel_size(32);
-        placeholder.set_halign(gtk::Align::Center);
-        placeholder.set_valign(gtk::Align::Center);
-        placeholder.set_can_target(false);
-        placeholder.set_opacity(0.6);
-        let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&image));
-        overlay.add_overlay(&placeholder);
-        overlay.add_overlay(&check);
-        let button = gtk::Button::new();
-        button.set_child(Some(&overlay));
-        button.add_css_class("flat");
-        button.add_css_class("settings-tile");
-        button.set_tooltip_text(Some(tooltip));
-        button.connect_clicked(move |_| on_pick());
-        self.flow.append(&button);
-        self.tiles.borrow_mut().push((key.to_owned(), check));
-        glib::spawn_future_local(async move {
-            let mut pixels = gio::spawn_blocking(move || decode(&picture))
-                .await
-                .ok()
-                .flatten();
-            if pixels.is_none() {
-                // No picture from the service: make one from the video itself.
-                if let Some(thumbnail) = match video {
-                    Some(video) => make_thumbnail(video).await,
-                    None => None,
-                } {
-                    pixels = gio::spawn_blocking(move || decode(&thumbnail))
-                        .await
-                        .ok()
-                        .flatten();
-                }
-            }
-            if let Some(pixels) = pixels {
-                image.set_paintable(Some(&texture(pixels)));
-                placeholder.set_visible(false);
-            }
-        });
-    }
-
-    fn mark(&self, active: &str) {
-        for (key, check) in self.tiles.borrow().iter() {
-            check.set_visible(!active.is_empty() && key == active);
-        }
-    }
+    vec![
+        PathBuf::from("/usr/share/backgrounds"),
+        glib::user_data_dir().join("backgrounds"),
+    ]
 }
 
 fn uri_of(path: &Path) -> String {
     gio::File::for_path(path).uri().to_string()
 }
 
+/// What the session service says about animated backgrounds.
+#[derive(Clone, Default)]
+struct Animated {
+    /// The player is installed.
+    available: bool,
+    catalog: Vec<Wallpaper>,
+    player: PlayerState,
+}
+
+async fn service() -> Option<gio::DBusProxy> {
+    gio::DBusProxy::for_bus_future(
+        gio::BusType::Session,
+        gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES,
+        None,
+        BUS,
+        PATH,
+        INTERFACE,
+    )
+    .await
+    .ok()
+}
+
 /// The service's reply as text, or `None` (service not running, call refused).
-async fn ask(proxy: &gio::DBusProxy, method: &str, args: Option<&glib::Variant>) -> Option<String> {
+async fn ask(proxy: &gio::DBusProxy, method: &str) -> Option<String> {
     let reply = proxy
-        .call_future(method, args, gio::DBusCallFlags::NONE, 4_000)
+        .call_future(method, None, gio::DBusCallFlags::NONE, 4_000)
         .await
         .ok()?;
     reply.child_value(0).str().map(str::to_owned)
 }
 
-/// The background sections of the Appearance page: pictures, the lock screen and animated ones.
-pub fn section(toasts: &ndl::ToastOverlay) -> gtk::Box {
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    let settings = gio::Settings::new(BACKGROUND);
-    let proxy: Rc<RefCell<Option<gio::DBusProxy>>> = Rc::default();
-
-    // Still pictures.
-    let stills = Gallery::new();
-    let still_group = ndl::PreferencesGroup::builder()
-        .title(tr("Desktop background"))
-        .build();
-    let current_uri = {
-        let settings = settings.clone();
-        move || settings.string("picture-uri").to_string()
-    };
-    let choose = ndl::ActionRow::builder()
-        .title(tr("Choose a picture…"))
-        .build();
-    choose.set_activatable(true);
-    choose.add_prefix(&gtk::Image::from_icon_name("folder-pictures-symbolic"));
-    still_group.add(&choose);
-    if let Some(g) = gs::open(BACKGROUND) {
-        if let Some(row) = g.choice("picture-options", tr("Fit"), &FIT) {
-            still_group.add(&row);
-        }
-    }
-    content.append(&still_group);
-    let gallery_box = column();
-    gallery_box.set_margin_top(0);
-    gallery_box.set_margin_bottom(0);
-    gallery_box.set_margin_start(0);
-    gallery_box.set_margin_end(0);
-    gallery_box.append(&stills.flow);
-    content.append(&gallery_box);
-
-    let set_still = {
-        let (settings, proxy) = (settings.clone(), proxy.clone());
-        Rc::new(move |path: &Path| {
-            let uri = uri_of(path);
-            let _ = settings.set_string("picture-uri", &uri);
-            let _ = settings.set_string("picture-uri-dark", &uri);
-            // A still picture replaces an animated one.
-            if let Some(proxy) = proxy.borrow().clone() {
-                glib::spawn_future_local(async move {
-                    let _ = proxy
-                        .call_future("StopWallpaper", None, gio::DBusCallFlags::NONE, 4_000)
-                        .await;
-                });
-            }
-        })
-    };
-    for path in pictures(&roots()) {
-        let name = path
-            .file_stem()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let (set, key) = (set_still.clone(), uri_of(&path));
-        let picked = path.clone();
-        let stills2 = stills.clone();
-        let key2 = key.clone();
-        stills.add(&key, path, None, &name, move || {
-            set(&picked);
-            stills2.mark(&key2);
-        });
-    }
-    stills.mark(&current_uri());
-    {
-        let stills = stills.clone();
-        let settings2 = settings.clone();
-        settings.connect_changed(Some("picture-uri"), move |_, _| {
-            stills.mark(&settings2.string("picture-uri"));
-        });
-    }
-    {
-        let (set_still, toasts) = (set_still.clone(), toasts.clone());
-        choose.connect_activated(move |row| {
-            let dialog = gtk::FileDialog::builder()
-                .title(tr("Choose a picture…"))
-                .build();
-            let filter = gtk::FileFilter::new();
-            filter.add_mime_type("image/*");
-            filter.set_name(Some(tr("Pictures")));
-            let filters = gio::ListStore::new::<gtk::FileFilter>();
-            filters.append(&filter);
-            dialog.set_filters(Some(&filters));
-            let window = row.root().and_downcast::<gtk::Window>();
-            let (set_still, toasts) = (set_still.clone(), toasts.clone());
-            glib::spawn_future_local(async move {
-                match dialog.open_future(window.as_ref()).await {
-                    Ok(file) => {
-                        if let Some(path) = file.path() {
-                            set_still(&path);
-                        }
-                    }
-                    Err(error) => {
-                        if !error.matches(gtk::DialogError::Dismissed) {
-                            toasts.add_toast(ndl::Toast::new(error.message()));
-                        }
-                    }
-                }
-            });
-        });
-    }
-
-    // The lock screen picture.
-    if let Some(lock) = gs::open("org.gnome.desktop.screensaver") {
-        if lock.has("picture-uri") {
-            let screensaver = lock.settings().clone();
-            let group = ndl::PreferencesGroup::builder()
-                .title(tr("Lock screen"))
-                .build();
-            let row = ndl::ActionRow::builder()
-                .title(tr("Lock screen picture"))
-                .build();
-            row.add_prefix(&gtk::Image::from_icon_name("system-lock-screen-symbolic"));
-            let name_of = |uri: &str| {
-                if uri.is_empty() {
-                    tr("Same as desktop").to_owned()
-                } else {
-                    gio::File::for_uri(uri)
-                        .basename()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                }
-            };
-            row.set_subtitle(&name_of(&screensaver.string("picture-uri")));
-            let choose_lock = gtk::Button::with_label(tr("Choose…"));
-            choose_lock.set_valign(gtk::Align::Center);
-            let same = gtk::Button::with_label(tr("Same as desktop"));
-            same.set_valign(gtk::Align::Center);
-            row.add_suffix(&same);
-            row.add_suffix(&choose_lock);
-            group.add(&row);
-            content.append(&group);
-            {
-                let (row, screensaver) = (row.clone(), screensaver.clone());
-                screensaver
-                    .clone()
-                    .connect_changed(Some("picture-uri"), move |_, _| {
-                        row.set_subtitle(&name_of(&screensaver.string("picture-uri")));
-                    });
-            }
-            {
-                let screensaver = screensaver.clone();
-                same.connect_clicked(move |_| {
-                    let _ = screensaver.set_string("picture-uri", "");
-                });
-            }
-            let toasts = toasts.clone();
-            choose_lock.connect_clicked(move |button| {
-                let dialog = gtk::FileDialog::builder()
-                    .title(tr("Lock screen picture"))
-                    .build();
-                let filter = gtk::FileFilter::new();
-                filter.add_mime_type("image/*");
-                let filters = gio::ListStore::new::<gtk::FileFilter>();
-                filters.append(&filter);
-                dialog.set_filters(Some(&filters));
-                let window = button.root().and_downcast::<gtk::Window>();
-                let (screensaver, toasts) = (screensaver.clone(), toasts.clone());
-                glib::spawn_future_local(async move {
-                    match dialog.open_future(window.as_ref()).await {
-                        Ok(file) => {
-                            let _ = screensaver.set_string("picture-uri", file.uri().as_str());
-                        }
-                        Err(error) => {
-                            if !error.matches(gtk::DialogError::Dismissed) {
-                                toasts.add_toast(ndl::Toast::new(error.message()));
-                            }
-                        }
-                    }
-                });
-            });
-        }
-    }
-
-    // Animated backgrounds: only when the service says the player is installed.
-    let animated_group = ndl::PreferencesGroup::builder()
-        .title(tr("Animated backgrounds"))
-        .build();
-    animated_group.set_visible(false);
-    let status = ndl::ActionRow::builder().title("").build();
-    let stop = gtk::Button::with_label(tr("Stop"));
-    stop.set_valign(gtk::Align::Center);
-    stop.set_sensitive(false);
-    status.add_suffix(&stop);
-    let pause_labels: Vec<&str> = PAUSE_CHOICES.iter().map(|l| tr(l)).collect();
-    let pause = ndl::ComboRow::builder()
-        .title(tr("Pause automatically"))
-        .model(&gtk::StringList::new(&pause_labels))
-        .build();
-    pause.set_sensitive(false);
-    status.add_prefix(&gtk::Image::from_icon_name("video-x-generic-symbolic"));
-    animated_group.add(&status);
-    animated_group.add(&pause);
-    content.append(&animated_group);
-    let animated = Gallery::new();
-    let animated_box = column();
-    animated_box.set_margin_top(0);
-    animated_box.set_margin_bottom(0);
-    animated_box.set_margin_start(0);
-    animated_box.set_margin_end(0);
-    animated_box.append(&animated.flow);
-    animated_box.set_visible(false);
-    content.append(&animated_box);
-
-    let loading = Rc::new(std::cell::Cell::new(true));
-    let state: Rc<RefCell<PlayerState>> = Rc::default();
-
-    let refresh = {
-        let (proxy, state, status, stop, pause, animated, loading) = (
-            proxy.clone(),
-            state.clone(),
-            status.clone(),
-            stop.clone(),
-            pause.clone(),
-            animated.clone(),
-            loading.clone(),
-        );
-        Rc::new(move || {
-            let Some(service) = proxy.borrow().clone() else {
-                return;
-            };
-            let (state, status, stop, pause, animated, loading) = (
-                state.clone(),
-                status.clone(),
-                stop.clone(),
-                pause.clone(),
-                animated.clone(),
-                loading.clone(),
-            );
-            glib::spawn_future_local(async move {
-                let Some(json) = ask(&service, "GetWallpaperState", None).await else {
-                    return;
-                };
-                let Ok(now) = PlayerState::parse(&json) else {
-                    return;
-                };
-                loading.set(true);
-                status.set_title(&now.message);
-                stop.set_sensitive(now.requested);
-                pause.set_sensitive(now.options.pause.is_some());
-                if let Some(p) = now.options.pause {
-                    pause.set_selected(p);
-                }
-                animated.mark(if now.requested { &now.path } else { "" });
-                loading.set(false);
-                *state.borrow_mut() = now;
-            });
-        })
-    };
-
-    // Connects to the service, then fills the animated gallery.
-    {
-        let (proxy, animated, animated_group, animated_box, refresh, toasts) = (
-            proxy.clone(),
-            animated.clone(),
-            animated_group.clone(),
-            animated_box.clone(),
-            refresh.clone(),
-            toasts.clone(),
-        );
-        glib::spawn_future_local(async move {
-            let Ok(service) = gio::DBusProxy::for_bus_future(
-                gio::BusType::Session,
-                gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES,
-                None,
-                BUS,
-                PATH,
-                INTERFACE,
-            )
-            .await
-            else {
-                return;
-            };
-            *proxy.borrow_mut() = Some(service.clone());
-            let Some(json) = ask(&service, "GetWallpaperState", None).await else {
-                return;
-            };
-            if !PlayerState::parse(&json).is_ok_and(|s| s.available) {
-                return;
-            }
-            animated_group.set_visible(true);
-            animated_box.set_visible(true);
-            // The service makes the first frame of a video you imported a little after it
-            // lists it, so look again until every video has one (or the wait is over).
-            for attempt in 0..POLLS {
-                let pending = fill(&service, &animated, &toasts, &refresh).await;
-                if !pending || attempt + 1 == POLLS {
-                    break;
-                }
-                glib::timeout_future_seconds(POLL_SECONDS).await;
-            }
-        });
-    }
-    {
-        let (proxy, refresh) = (proxy.clone(), refresh.clone());
-        stop.connect_clicked(move |_| {
-            let (proxy, refresh) = (proxy.borrow().clone(), refresh.clone());
-            if let Some(proxy) = proxy {
-                glib::spawn_future_local(async move {
-                    let _ = proxy
-                        .call_future("StopWallpaper", None, gio::DBusCallFlags::NONE, 10_000)
-                        .await;
-                    refresh();
-                });
-            }
-        });
-    }
-    {
-        let (proxy, loading) = (proxy.clone(), loading.clone());
-        pause.connect_selected_notify(move |row| {
-            if loading.get() {
-                return;
-            }
-            let Some(proxy) = proxy.borrow().clone() else {
-                return;
-            };
-            let value = row.selected() as i32;
-            glib::spawn_future_local(async move {
-                let args = ("pause-on-maximize-or-fullscreen", value).to_variant();
-                let _ = proxy
-                    .call_future(
-                        "SetWallpaperOption",
-                        Some(&args),
-                        gio::DBusCallFlags::NONE,
-                        4_000,
-                    )
-                    .await;
-            });
-        });
-    }
-    // The service says when the wallpaper changes from somewhere else.
-    {
-        let (proxy, refresh) = (proxy.clone(), refresh.clone());
-        let weak = content.downgrade();
-        glib::timeout_add_seconds_local(5, move || {
-            let Some(content) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if content.is_mapped() && proxy.borrow().is_some() {
-                refresh();
-            }
-            glib::ControlFlow::Continue
-        });
-    }
-    content
+async fn state(proxy: &gio::DBusProxy) -> Option<PlayerState> {
+    PlayerState::parse(&ask(proxy, "GetWallpaperState").await?).ok()
 }
 
-/// How many times, and how far apart, the gallery asks again while pictures are being made.
-const POLLS: u32 = 15;
-const POLL_SECONDS: u32 = 4;
-
-/// Fills the animated gallery from the service; says whether some video has no picture yet.
-async fn fill(
-    service: &gio::DBusProxy,
-    animated: &Rc<Gallery>,
-    toasts: &ndl::ToastOverlay,
-    refresh: &Rc<impl Fn() + 'static>,
-) -> bool {
-    let catalog = match ask(service, "GetWallpapers", None).await {
-        Some(text) => wallpapers::parse_catalog(&text).unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let pending = catalog.iter().any(Wallpaper::awaits_preview);
-    animated.clear();
-    for item in catalog {
-        add_animated(animated, service, toasts, refresh, item);
-    }
-    refresh();
-    pending
-}
-
-fn add_animated(
-    gallery: &Rc<Gallery>,
-    service: &gio::DBusProxy,
-    toasts: &ndl::ToastOverlay,
-    refresh: &Rc<impl Fn() + 'static>,
-    item: Wallpaper,
-) {
-    let (service, toasts, refresh) = (service.clone(), toasts.clone(), refresh.clone());
-    let path = item.path.clone();
-    let tooltip = item.details();
-    let preview = PathBuf::from(&item.preview);
-    let video = Some(PathBuf::from(&item.path));
-    gallery.add(&item.path, preview, video, &tooltip, move || {
-        let (service, toasts, refresh, path) = (
-            service.clone(),
-            toasts.clone(),
-            refresh.clone(),
-            path.clone(),
-        );
-        glib::spawn_future_local(async move {
-            let args = (path.as_str(),).to_variant();
-            // Setting one can take a while: the service prepares the video first.
-            match service
-                .call_future(
-                    "SetWallpaper",
-                    Some(&args),
-                    gio::DBusCallFlags::NONE,
-                    60_000,
-                )
-                .await
-            {
-                Ok(_) => refresh(),
-                Err(mut error) => {
-                    gio::DBusError::strip_remote_error(&mut error);
-                    toasts.add_toast(ndl::Toast::new(error.message()));
-                }
-            }
+/// Fills the animated gallery, then asks again while the service is still making the first
+/// frame of a video that was just imported.
+fn load(live: &Live<Animated>) {
+    live.run(|live| async move {
+        let Some(proxy) = service().await else {
+            return;
+        };
+        let Some(now) = state(&proxy).await.filter(|s| s.available) else {
+            return;
+        };
+        live.set(|a| {
+            a.available = true;
+            a.player = now;
         });
+        for attempt in 0..POLLS {
+            let catalog = match ask(&proxy, "GetWallpapers").await {
+                Some(text) => wallpapers::parse_catalog(&text).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let pending = catalog.iter().any(Wallpaper::awaits_preview);
+            live.set(|a| a.catalog = catalog);
+            if !pending || attempt + 1 == POLLS {
+                break;
+            }
+            glib::timeout_future_seconds(POLL_SECONDS).await;
+        }
     });
+}
+
+/// Reads the player's state again: the wallpaper can change from somewhere else.
+fn refresh(live: &Live<Animated>) {
+    live.refresh(|live| async move {
+        let Some(proxy) = service().await else {
+            return;
+        };
+        if let Some(now) = state(&proxy).await {
+            live.set(|a| a.player = now);
+        }
+    });
+}
+
+/// Calls a method of the service, says what went wrong and reads the state again.
+fn call(
+    live: &Live<Animated>,
+    method: &'static str,
+    parameters: Option<glib::Variant>,
+    timeout: i32,
+    report: bool,
+) {
+    live.run(move |live| async move {
+        let Some(proxy) = service().await else {
+            return;
+        };
+        let answer = proxy
+            .call_future(
+                method,
+                parameters.as_ref(),
+                gio::DBusCallFlags::NONE,
+                timeout,
+            )
+            .await;
+        if let Err(mut error) = answer {
+            if report {
+                gio::DBusError::strip_remote_error(&mut error);
+                live.bg.toast(error.message().to_string());
+            }
+        }
+        if let Some(now) = state(&proxy).await {
+            live.set(|a| a.player = now);
+        }
+    });
+}
+
+/// Which picture the chooser that is open is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    Desktop,
+    LockScreen,
+}
+
+pub struct Backgrounds {
+    background: Option<Gs>,
+    screensaver: Option<Gs>,
+    pictures: Vec<PathBuf>,
+    animated: Live<Animated>,
+    thumbs: Thumbs,
+    every: Every,
+    asked: Option<Asked>,
+}
+
+/// One picture of a gallery: a button that shows a check when it is the one in use.
+fn tile(
+    ui: &mut Ui,
+    look: &Look,
+    thumb: Option<&ui::TextureHandle>,
+    chosen: bool,
+    name: &str,
+) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(WIDTH as f32, HEIGHT as f32), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(ui::Role::Button, true, chosen, name));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let round = CornerRadius::same(10);
+    ui.painter()
+        .rect_filled(rect, round, look.color(look.palette.surface_panel));
+    match thumb {
+        Some(texture) => {
+            ui::Image::new(texture)
+                .corner_radius(round)
+                .paint_at(ui, rect);
+        }
+        None => {
+            let mark = Rect::from_center_size(rect.center(), vec2(32.0, 32.0));
+            widgets::icon(ui, mark, "image", look.faint());
+        }
+    }
+    if response.has_focus() || response.hovered() {
+        ui.painter()
+            .rect_stroke(rect, round, focus_ring(look), ui::StrokeKind::Outside);
+    }
+    if chosen {
+        ui.painter().rect_stroke(
+            rect,
+            round,
+            ui::Stroke::new(3.0, look.color(look.palette.accent_default)),
+            ui::StrokeKind::Outside,
+        );
+        let at = rect.right_bottom() - vec2(16.0, 16.0);
+        ui.painter()
+            .circle_filled(at, 11.0, look.color(look.palette.accent_default));
+        widgets::icon(
+            ui,
+            Rect::from_center_size(at, vec2(14.0, 14.0)),
+            "check",
+            Color32::WHITE,
+        );
+    }
+    response.on_hover_text(name)
+}
+
+/// Lays `count` tiles out in centred rows.
+fn gallery(ui: &mut Ui, count: usize, mut draw: impl FnMut(&mut Ui, usize)) {
+    const GAP: f32 = 12.0;
+    let width = ui.available_width();
+    let columns = (((width + GAP) / (WIDTH as f32 + GAP)) as usize).clamp(1, 8);
+    let used = columns as f32 * (WIDTH as f32 + GAP) - GAP;
+    ui.spacing_mut().item_spacing.y = GAP;
+    for start in (0..count).step_by(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            ui.add_space(((width - used) / 2.0).max(0.0));
+            for index in start..(start + columns).min(count) {
+                draw(ui, index);
+            }
+        });
+    }
+}
+
+impl Backgrounds {
+    pub fn new(bg: &Bg) -> Self {
+        let animated = Live::new(bg, Animated::default());
+        load(&animated);
+        Self {
+            background: gs::open(BACKGROUND),
+            screensaver: gs::open("org.gnome.desktop.screensaver"),
+            pictures: pictures(&roots()),
+            animated,
+            thumbs: Thumbs::new(bg.window().clone()),
+            every: Every::default(),
+            asked: None,
+        }
+    }
+
+    fn set_still(&self, path: &Path) {
+        let Some(background) = &self.background else {
+            return;
+        };
+        let uri = uri_of(path);
+        let settings = background.settings();
+        let _ = settings.set_string("picture-uri", &uri);
+        if background.has("picture-uri-dark") {
+            let _ = settings.set_string("picture-uri-dark", &uri);
+        }
+        // A still picture replaces an animated one.
+        call(&self.animated, "StopWallpaper", None, 4_000, false);
+    }
+
+    pub fn reply(&mut self, reply: Reply) {
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        let file = match reply {
+            Reply::Files(files) => files.into_iter().next(),
+            Reply::Failed(_, why) => {
+                self.animated.bg.toast(why);
+                None
+            }
+            _ => None,
+        };
+        let Some(path) = file else {
+            return;
+        };
+        match asked {
+            Asked::Desktop => self.set_still(&path),
+            Asked::LockScreen => {
+                if let Some(lock) = &self.screensaver {
+                    let _ = lock.settings().set_string("picture-uri", &uri_of(&path));
+                }
+            }
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        self.stills(ui, cx);
+        self.lock_screen(ui, cx);
+        if self.every.due(ui.ctx(), 5.0) && self.animated.get().available {
+            refresh(&self.animated);
+        }
+        self.animations(ui, look);
+    }
+
+    fn stills(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let Some(background) = &self.background else {
+            return;
+        };
+        let mut choose = false;
+        let fit = background.choice("picture-options", tr("Fit"), &FIT);
+        kit::group(ui, look, tr("Desktop background"), "", |rows| {
+            choose = rows.link("image", tr("Choose a picture…"), "").clicked();
+            if let Some(fit) = fit.map(|row| row.icon("fit-width")) {
+                fit.draw(rows);
+            }
+        });
+        if choose {
+            self.asked = Some(Asked::Desktop);
+            cx.choose_files(tr("Choose a picture…"), tr("Pictures"), IMAGES);
+        }
+        let current = background.settings().string("picture-uri").to_string();
+        let mut picked = None;
+        let (pictures, thumbs) = (&self.pictures, &mut self.thumbs);
+        gallery(ui, pictures.len(), |ui, index| {
+            let path = &pictures[index];
+            let name = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let thumb = if ui.is_rect_visible(Rect::from_min_size(
+                ui.cursor().min,
+                vec2(WIDTH as f32, HEIGHT as f32),
+            )) {
+                thumbs.get(path, None)
+            } else {
+                None
+            };
+            if tile(ui, look, thumb, uri_of(path) == current, &name).clicked() {
+                picked = Some(path.clone());
+            }
+        });
+        if let Some(path) = picked {
+            self.set_still(&path);
+        }
+    }
+
+    fn lock_screen(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let Some(lock) = self.screensaver.as_ref().filter(|l| l.has("picture-uri")) else {
+            return;
+        };
+        let settings = lock.settings();
+        let uri = settings.string("picture-uri");
+        let name = if uri.is_empty() {
+            tr("Same as desktop").to_owned()
+        } else {
+            gio::File::for_uri(&uri)
+                .basename()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let mut choose = false;
+        kit::group(ui, look, tr("Lock screen"), "", |rows| {
+            rows.row("lock", tr("Lock screen picture"), &name, |ui| {
+                choose = kit::button(ui, look, tr("Choose…")).clicked();
+                if kit::button(ui, look, tr("Same as desktop")).clicked() {
+                    let _ = settings.set_string("picture-uri", "");
+                }
+            });
+        });
+        if choose {
+            self.asked = Some(Asked::LockScreen);
+            cx.choose_files(tr("Lock screen picture"), tr("Pictures"), IMAGES);
+        }
+    }
+
+    /// Only when the service says the player is installed.
+    fn animations(&mut self, ui: &mut Ui, look: &Look) {
+        let animated = self.animated.get().clone();
+        if !animated.available {
+            return;
+        }
+        let player = &animated.player;
+        kit::group(ui, look, tr("Animated backgrounds"), "", |rows| {
+            rows.row("play", &player.message, "", |ui| {
+                ui.add_enabled_ui(player.requested, |ui| {
+                    if kit::button(ui, look, tr("Stop")).clicked() {
+                        call(&self.animated, "StopWallpaper", None, 10_000, true);
+                    }
+                });
+            });
+            let labels: Vec<&str> = PAUSE_CHOICES.iter().map(|l| tr(l)).collect();
+            rows.row("pause", tr("Pause automatically"), "", |ui| {
+                let now = player.options.pause;
+                ui.add_enabled_ui(now.is_some(), |ui| {
+                    let picked = kit::pick(
+                        ui,
+                        look,
+                        "wallpaper-pause",
+                        tr("Pause automatically"),
+                        &labels,
+                        now.map(|p| p as usize),
+                        260.0,
+                    );
+                    if let Some(value) = picked {
+                        let args = ("pause-on-maximize-or-fullscreen", value as i32).to_variant();
+                        call(
+                            &self.animated,
+                            "SetWallpaperOption",
+                            Some(args),
+                            4_000,
+                            true,
+                        );
+                    }
+                });
+            });
+        });
+        let mut picked = None;
+        let thumbs = &mut self.thumbs;
+        gallery(ui, animated.catalog.len(), |ui, index| {
+            let item = &animated.catalog[index];
+            let area = Rect::from_min_size(ui.cursor().min, vec2(WIDTH as f32, HEIGHT as f32));
+            let thumb = if ui.is_rect_visible(area) {
+                thumbs.get(Path::new(&item.preview), Some(Path::new(&item.path)))
+            } else {
+                None
+            };
+            let chosen = player.is_active(&item.path);
+            if tile(ui, look, thumb, chosen, &item.details()).clicked() {
+                picked = Some(item.path.clone());
+            }
+        });
+        if let Some(path) = picked {
+            // Setting one can take a while: the service prepares the video first.
+            call(
+                &self.animated,
+                "SetWallpaper",
+                Some((path.as_str(),).to_variant()),
+                60_000,
+                true,
+            );
+        }
+    }
 }

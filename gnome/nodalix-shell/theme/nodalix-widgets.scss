@@ -103,3 +103,35 @@
 .app-folder-dialog {
   border-radius: $ndl_radius_dialog * 2;
 }
+
+// --- Window controls -------------------------------------------------------------------------------------------
+// The shell's own close buttons (overview and screenshot) are the ones the NDL apps draw in their title bars: a
+// flat disc that turns coral under the pointer. The screenshot button extends .window-close in GNOME's rules.
+// Their glyph keeps GNOME's size, which is NDL's 24 px.
+.window-close {
+  background-color: $window_control_bg_color;
+  color: $window_control_fg_color;
+  width: $ndl_window_control_size;
+  height: $ndl_window_control_size;
+  padding: 0;
+
+  // High contrast keeps GNOME's border around it.
+  @if $contrast != 'high' {
+    border-width: 0;
+  }
+
+  &:hover {
+    background-color: $window_close_color;
+    color: $window_close_fg_color;
+  }
+
+  &:active {
+    background-color: darken($window_close_color, 10%);
+    color: $window_close_fg_color;
+  }
+}
+
+// GNOME forces a larger padding here with !important.
+.screenshot-ui-close-button {
+  padding: 0 !important;
+}

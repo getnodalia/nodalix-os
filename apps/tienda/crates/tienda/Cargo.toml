@@ -1,0 +1,25 @@
+[package]
+name = "nodalix-store-app"
+description = "Nodalix Store, built with Nodalia UI."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+
+[[bin]]
+name = "nodalix-store"
+path = "src/main.rs"
+
+[dependencies]
+gio.workspace = true
+glib.workspace = true
+image.workspace = true
+nodalix-base.workspace = true
+nodalix-nui.workspace = true
+nodalix-online.workspace = true
+resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
+serde_json = "1"
+tienda-core.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true

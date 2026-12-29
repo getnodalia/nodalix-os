@@ -1,340 +1,153 @@
-//! The process table.
+//! The process table: what runs, sorted by any column, searched, and the one selected.
 
-use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use monitor_core::format_bytes;
-use monitor_core::procs::{self, Signal};
-use nodalia_gtk as ndl;
-use nodalia_gtk::gtk::{self, gio, glib, prelude::*};
+use monitor_core::procs::{self, Process, Signal};
+use nodalix_nui::theme::{row_fill, Look};
+use nodalix_nui::ui::{
+    self, pos2, vec2, Align2, CornerRadius, CursorIcon, Id, Key, Modifiers, Rect, Sense, Stroke,
+    Ui, UiBuilder, WidgetInfo,
+};
+use nodalix_nui::widgets;
 
 use crate::i18n::tr;
-use crate::process_object::{ProcessObject, Row};
-use crate::sampler::Snapshot;
+use crate::icons::ProcessIcons;
 
-pub struct ProcessView {
-    pub widget: gtk::Box,
-    store: gio::ListStore,
-    by_pid: RefCell<HashMap<u32, ProcessObject>>,
-    query: Rc<RefCell<String>>,
-    filter: gtk::CustomFilter,
-    users: HashMap<u32, String>,
-    view: gtk::ColumnView,
-    selection: gtk::SingleSelection,
-    menu: gtk::PopoverMenu,
-    pub search: gtk::SearchEntry,
+/// What the table shows for a process at one refresh.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub pid: u32,
+    /// With the pid, names one process: a pid can be reused, a start time cannot.
+    pub start_time: u64,
+    pub name: String,
+    pub user: String,
+    pub cpu: f64,
+    pub rss: u64,
+    pub threads: u32,
+    pub state: char,
+    pub cmdline: String,
 }
 
-/// What the menu copies.
-#[derive(Clone, Copy)]
-pub enum Copy {
-    Pid,
-    Command,
-}
-
-type Cmp = fn(&Row, &Row) -> Ordering;
-
-/// The column's order, with the pid as the last word: rows that tie (most of them on CPU) keep
-/// the same order whatever order they were added or rebuilt in.
-fn compare_rows(cmp: Cmp, a: &Row, b: &Row) -> Ordering {
-    cmp(a, b).then_with(|| a.pid.cmp(&b.pid))
-}
-
-/// Called with the list item and the widget that was clicked, and the click's place in it.
-type SecondaryClick = Rc<dyn Fn(&gtk::ListItem, &gtk::Widget, f64, f64)>;
-
-fn column(
-    title: &str,
-    expand: bool,
-    numeric: bool,
-    with_icon: bool,
-    cmp: Cmp,
-    text: fn(&Row) -> String,
-    on_secondary: &SecondaryClick,
-) -> gtk::ColumnViewColumn {
-    let on_secondary = on_secondary.clone();
-    let factory = gtk::SignalListItemFactory::new();
-    // The label follows the list item's `item` property and the row's `revision`, so one binding
-    // made here serves every row the item is reused for; binding again on each rebind would
-    // pile up watches on the same label.
-    factory.connect_setup(move |_, item| {
-        let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
-        let label = gtk::Label::new(None);
-        label.set_xalign(if numeric { 1.0 } else { 0.0 });
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        if numeric {
-            label.add_css_class("numeric");
-        }
-        let image = gtk::Image::new();
-        if with_icon {
-            image.set_pixel_size(20);
-            let cell = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            cell.append(&image);
-            label.set_hexpand(true);
-            cell.append(&label);
-            item.set_child(Some(&cell));
-        } else {
-            item.set_child(Some(&label));
-        }
-        // A right click anywhere on the row's cell, padding included, asks for the menu. The
-        // handler reads the item's position when it is clicked, since the item is reused.
-        let click = gtk::GestureClick::builder()
-            .button(gtk::gdk::BUTTON_SECONDARY)
-            .build();
-        {
-            let (item, on_secondary) = (item.downgrade(), on_secondary.clone());
-            click.connect_pressed(move |gesture, _, x, y| {
-                if let (Some(item), Some(widget)) = (item.upgrade(), gesture.widget()) {
-                    on_secondary(&item, &widget, x, y);
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                }
-            });
-        }
-        // The whole cell takes the click: the widget that holds the item's own child.
-        let cell = item.child();
-        cell.as_ref()
-            .and_then(|c| c.parent())
-            .or(cell)
-            .unwrap_or_else(|| label.clone().upcast())
-            .add_controller(click);
-
-        let item_expr = item.property_expression("item");
-        let revision = gtk::PropertyExpression::new(
-            ProcessObject::static_type(),
-            Some(&item_expr),
-            "revision",
-        );
-        let params: [gtk::Expression; 2] = [item_expr.clone().upcast(), revision.upcast()];
-        let expr = gtk::ClosureExpression::new::<String>(
-            params,
-            glib::closure!(move |_this: Option<glib::Object>,
-                                 obj: Option<glib::Object>,
-                                 _revision: u32| {
-                obj.and_downcast::<ProcessObject>()
-                    .map(|o| text(&o.row()))
-                    .unwrap_or_default()
-            }),
-        );
-        expr.bind(&label, "label", Some(item));
-        if with_icon {
-            let params: [gtk::Expression; 1] = [item_expr.upcast()];
-            let icon = gtk::ClosureExpression::new::<Option<gio::Icon>>(
-                params,
-                glib::closure!(
-                    move |_this: Option<glib::Object>, obj: Option<glib::Object>| {
-                        obj.and_downcast::<ProcessObject>()
-                            .map(|o| crate::icons::for_row(&o.row()))
-                    }
-                ),
-            );
-            icon.bind(&image, "gicon", Some(item));
-        }
-    });
-    let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
-    column.set_expand(expand);
-    column.set_resizable(true);
-    column.set_sorter(Some(&gtk::CustomSorter::new(move |a, b| {
-        let (Some(a), Some(b)) = (
-            a.downcast_ref::<ProcessObject>(),
-            b.downcast_ref::<ProcessObject>(),
-        ) else {
-            return gtk::Ordering::Equal;
-        };
-        compare_rows(cmp, &a.row(), &b.row()).into()
-    })));
-    column
-}
-
-impl ProcessView {
-    pub fn new() -> Rc<Self> {
-        let store = gio::ListStore::new::<ProcessObject>();
-        let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some(tr("Search processes")));
-        search.set_hexpand(true);
-
-        let query = Rc::new(RefCell::new(String::new()));
-        let filter = {
-            let query = query.clone();
-            gtk::CustomFilter::new(move |obj| {
-                let q = query.borrow();
-                if q.is_empty() {
-                    return true;
-                }
-                obj.downcast_ref::<ProcessObject>().is_some_and(|o| {
-                    let r = o.row();
-                    r.name.to_lowercase().contains(q.as_str())
-                        || r.user.to_lowercase().contains(q.as_str())
-                        || r.cmdline.to_lowercase().contains(q.as_str())
-                        || r.pid.to_string() == *q
-                })
-            })
-        };
-        let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
-
-        let view = gtk::ColumnView::new(None::<gtk::SingleSelection>);
-        let sorted = gtk::SortListModel::new(Some(filtered), view.sorter());
-        let selection = gtk::SingleSelection::new(Some(sorted));
-        selection.set_autoselect(false);
-        selection.set_can_unselect(true);
-        view.set_model(Some(&selection));
-        view.set_show_row_separators(false);
-        view.set_vexpand(true);
-
-        // The menu of a right click. The window gives it its entries (it owns the actions).
-        let menu = gtk::PopoverMenu::from_model(None::<&gio::MenuModel>);
-        menu.set_parent(&view);
-        menu.set_has_arrow(false);
-        menu.set_halign(gtk::Align::Start);
-        let on_secondary: SecondaryClick = {
-            let (selection, menu, view) = (selection.clone(), menu.clone(), view.clone());
-            Rc::new(move |item, cell, x, y| {
-                // The row under the pointer is the one the menu is about.
-                selection.set_selected(item.position());
-                let Some(point) =
-                    cell.compute_point(&view, &gtk::graphene::Point::new(x as f32, y as f32))
-                else {
-                    return;
-                };
-                menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
-                    point.x() as i32,
-                    point.y() as i32,
-                    1,
-                    1,
-                )));
-                menu.popup();
-            })
-        };
-
-        let cols: [gtk::ColumnViewColumn; 7] = [
-            column(
-                tr("Name"),
-                true,
-                false,
-                true,
-                |a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                |r| r.name.clone(),
-                &on_secondary,
-            ),
-            column(
-                tr("User"),
-                false,
-                false,
-                false,
-                |a, b| a.user.cmp(&b.user),
-                |r| r.user.clone(),
-                &on_secondary,
-            ),
-            column(
-                tr("% CPU"),
-                false,
-                true,
-                false,
-                |a, b| a.cpu.total_cmp(&b.cpu),
-                |r| format!("{:.1}", r.cpu),
-                &on_secondary,
-            ),
-            column(
-                tr("Memory"),
-                false,
-                true,
-                false,
-                |a, b| a.rss.cmp(&b.rss),
-                |r| format_bytes(r.rss),
-                &on_secondary,
-            ),
-            column(
-                tr("ID"),
-                false,
-                true,
-                false,
-                |a, b| a.pid.cmp(&b.pid),
-                |r| r.pid.to_string(),
-                &on_secondary,
-            ),
-            column(
-                tr("Threads"),
-                false,
-                true,
-                false,
-                |a, b| a.threads.cmp(&b.threads),
-                |r| r.threads.to_string(),
-                &on_secondary,
-            ),
-            column(
-                tr("State"),
-                false,
-                false,
-                false,
-                |a, b| a.state.cmp(&b.state),
-                |r| tr(procs::state_label(r.state)).to_string(),
-                &on_secondary,
-            ),
-        ];
-        for c in &cols {
-            view.append_column(c);
-        }
-        // Heaviest first, like every system monitor.
-        view.sort_by_column(Some(&cols[2]), gtk::SortType::Descending);
-
-        {
-            let (query, filter) = (query.clone(), filter.clone());
-            search.connect_search_changed(move |entry| {
-                *query.borrow_mut() = entry.text().to_lowercase();
-                filter.changed(gtk::FilterChange::Different);
-            });
-        }
-
-        let scroller = gtk::ScrolledWindow::builder()
-            .child(&view)
-            .vexpand(true)
-            .build();
-        scroller.add_css_class("monitor-table");
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        widget.set_margin_start(8);
-        widget.set_margin_end(8);
-        widget.set_margin_bottom(8);
-        widget.append(&search);
-        widget.append(&scroller);
-
-        Rc::new(Self {
-            widget,
-            store,
-            by_pid: RefCell::new(HashMap::new()),
-            query,
-            filter,
-            users: procs::read_users(),
-            view,
-            selection,
-            menu,
-            search,
-        })
+impl Row {
+    fn key(&self) -> (u32, u64) {
+        (self.pid, self.start_time)
     }
 
-    /// Brings the table in line with a reading: update in place, add the new, drop the gone.
-    /// A process is the pid together with its start time, so a pid handed to another process
-    /// is a new row, not the old one under a new name.
-    pub fn update(&self, snapshot: &Snapshot) {
-        let mut by_pid = self.by_pid.borrow_mut();
-        let seen: std::collections::HashSet<(u32, u64)> = snapshot
-            .processes
-            .iter()
-            .map(|(p, _)| (p.pid, p.start_time))
-            .collect();
-        let gone: Vec<u32> = by_pid
-            .iter()
-            .filter(|(pid, obj)| !seen.contains(&(**pid, obj.row().start_time)))
-            .map(|(pid, _)| *pid)
-            .collect();
-        let selected = self.selected_process();
-        for pid in &gone {
-            by_pid.remove(pid);
-        }
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.name.to_lowercase().contains(query)
+            || self.user.to_lowercase().contains(query)
+            || self.cmdline.to_lowercase().contains(query)
+            || self.pid.to_string() == query
+    }
+}
 
-        let mut added = Vec::new();
-        for (p, cpu) in &snapshot.processes {
-            let row = Row {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    User,
+    Cpu,
+    Memory,
+    Id,
+    Threads,
+    State,
+}
+
+/// The columns, each with its heading, its first width and whether it holds numbers. The name
+/// takes what the others leave.
+const COLUMNS: [(Column, &str, f32, bool); 7] = [
+    (Column::Name, "Name", 0.0, false),
+    (Column::User, "User", 96.0, false),
+    (Column::Cpu, "% CPU", 76.0, true),
+    (Column::Memory, "Memory", 96.0, true),
+    (Column::Id, "ID", 72.0, true),
+    (Column::Threads, "Threads", 70.0, true),
+    (Column::State, "State", 130.0, false),
+];
+
+const NAME_LEAST: f32 = 160.0;
+const COLUMN_LEAST: f32 = 48.0;
+const COLUMN_MOST: f32 = 420.0;
+const ROW: f32 = 28.0;
+
+/// What the menu of a process asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Signal(Signal),
+    CopyPid,
+    CopyCommand,
+}
+
+fn compare(column: Column, a: &Row, b: &Row) -> Ordering {
+    match column {
+        Column::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        Column::User => a.user.cmp(&b.user),
+        Column::Cpu => a.cpu.total_cmp(&b.cpu),
+        Column::Memory => a.rss.cmp(&b.rss),
+        Column::Id => a.pid.cmp(&b.pid),
+        Column::Threads => a.threads.cmp(&b.threads),
+        Column::State => a.state.cmp(&b.state),
+    }
+    // The pid has the last word: rows that tie (most of them on CPU) keep the same order
+    // whatever order they were read in.
+    .then_with(|| a.pid.cmp(&b.pid))
+}
+
+fn cell(row: &Row, column: Column) -> String {
+    match column {
+        Column::Name => row.name.clone(),
+        Column::User => row.user.clone(),
+        Column::Cpu => format!("{:.1}", row.cpu),
+        Column::Memory => format_bytes(row.rss),
+        Column::Id => row.pid.to_string(),
+        Column::Threads => row.threads.to_string(),
+        Column::State => tr(procs::state_label(row.state)).to_string(),
+    }
+}
+
+pub struct Table {
+    rows: Vec<Row>,
+    /// Which rows show, in order.
+    order: Vec<usize>,
+    users: HashMap<u32, String>,
+    sort: Column,
+    descending: bool,
+    query: String,
+    selected: Option<(u32, u64)>,
+    widths: [f32; 7],
+    /// Where the menu of a right click is open.
+    menu: Option<ui::Pos2>,
+    /// The selection moved with the keys: bring it into view.
+    reveal: bool,
+    /// How far the rows are scrolled.
+    offset: f32,
+}
+
+impl Table {
+    pub fn new(users: HashMap<u32, String>) -> Self {
+        Self {
+            rows: Vec::new(),
+            order: Vec::new(),
+            users,
+            // Heaviest first, like every system monitor.
+            sort: Column::Cpu,
+            descending: true,
+            query: String::new(),
+            selected: None,
+            widths: COLUMNS.map(|c| c.2),
+            menu: None,
+            reveal: false,
+            offset: 0.0,
+        }
+    }
+
+    /// Brings the table in line with a reading.
+    pub fn refresh(&mut self, processes: &[(Process, f64)]) {
+        self.rows = processes
+            .iter()
+            .map(|(p, cpu)| Row {
                 pid: p.pid,
                 start_time: p.start_time,
                 name: p.name.clone(),
@@ -348,113 +161,376 @@ impl ProcessView {
                 threads: p.threads,
                 state: p.state,
                 cmdline: p.cmdline.clone(),
-            };
-            match by_pid.get(&p.pid) {
-                Some(obj) => obj.update(row),
-                None => {
-                    let obj = ProcessObject::new(row);
-                    by_pid.insert(p.pid, obj.clone());
-                    added.push(obj);
-                }
-            }
-        }
-
-        if gone.is_empty() {
-            self.store.extend_from_slice(&added);
-        } else {
-            // Rebuilding the store is one items-changed for any number of exits. It already
-            // holds the new rows, since they are in `by_pid` by now.
-            // In pid order, not hash order, so rows that tie on the sort column stay where they are.
-            let mut all: Vec<ProcessObject> = by_pid.values().cloned().collect();
-            all.sort_by_key(|o| o.row().pid);
-            self.store.splice(0, self.store.n_items(), &all);
-        }
-        drop(by_pid);
-        if !gone.is_empty() {
-            if let Some((pid, start)) = selected {
-                self.select_process(pid, start);
-            }
-        }
-        // Names and command lines change under a running pid; a filter does not watch rows.
-        if !self.query.borrow().is_empty() {
-            self.filter.changed(gtk::FilterChange::Different);
-        }
-        if let Some(sorter) = self.view.sorter() {
-            sorter.changed(gtk::SorterChange::Different);
-        }
-    }
-
-    /// The selected process as (pid, start time).
-    fn selected_process(&self) -> Option<(u32, u64)> {
-        self.selection
-            .selected_item()
-            .and_downcast::<ProcessObject>()
-            .map(|o| {
-                let r = o.row();
-                (r.pid, r.start_time)
             })
-    }
-
-    fn select_process(&self, pid: u32, start_time: u64) {
-        for i in 0..self.selection.n_items() {
-            if let Some(o) = self.selection.item(i).and_downcast::<ProcessObject>() {
-                let r = o.row();
-                if r.pid == pid && r.start_time == start_time {
-                    self.selection.set_selected(i);
-                    return;
-                }
+            .collect();
+        // A process is the pid together with its start time, so a pid handed to another process
+        // is not the one that was selected.
+        if let Some(selected) = self.selected {
+            if !self.rows.iter().any(|r| r.key() == selected) {
+                self.selected = None;
+                self.menu = None;
             }
         }
+        self.arrange();
     }
 
-    /// The entries of the right-click menu.
-    pub fn set_context_menu(&self, model: &gio::MenuModel) {
-        self.menu.set_menu_model(Some(model));
-        // The rows are made from the model, so they are styled after it is set.
-        ndl::menu_rows(&self.menu);
-    }
-
-    /// Puts the selected process's pid, or its command line, on the clipboard.
-    pub fn copy_selected(&self, what: Copy) {
-        let Some(row) = self
-            .selection
-            .selected_item()
-            .and_downcast::<ProcessObject>()
-            .map(|o| o.row())
-        else {
-            return;
-        };
-        let text = match what {
-            Copy::Pid => row.pid.to_string(),
-            // A kernel thread has no command line; its name is what there is to copy.
-            Copy::Command if row.cmdline.is_empty() => row.name,
-            Copy::Command => row.cmdline,
-        };
-        self.view.clipboard().set_text(&text);
-    }
-
-    pub fn connect_selection_changed(&self, f: impl Fn(Option<u32>) + 'static) {
-        let selection = self.selection.clone();
-        selection.connect_selection_changed(move |sel, _, _| {
-            f(sel
-                .selected_item()
-                .and_downcast::<ProcessObject>()
-                .map(|o| o.row().pid));
+    fn arrange(&mut self) {
+        let (rows, query) = (&self.rows, &self.query);
+        self.order = (0..rows.len())
+            .filter(|&at| rows[at].matches(query))
+            .collect();
+        let (sort, descending) = (self.sort, self.descending);
+        self.order.sort_by(|&a, &b| {
+            let order = compare(sort, &rows[a], &rows[b]);
+            if descending {
+                order.reverse()
+            } else {
+                order
+            }
         });
     }
 
-    /// Signals the selected process; the error text is for a toast.
-    pub fn signal_selected(&self, signal: Signal) -> Result<(), String> {
-        let (pid, start_time) = self.selected_process().ok_or_else(String::new)?;
-        procs::signal(pid, start_time, signal).map_err(|e| {
-            let name = self
-                .by_pid
-                .borrow()
-                .get(&pid)
-                .map(|o| o.row().name)
-                .unwrap_or_default();
-            format!("{name} ({pid}): {e}")
-        })
+    pub fn search(&mut self, text: &str) {
+        let query = text.to_lowercase();
+        if query != self.query {
+            self.query = query;
+            self.arrange();
+        }
+    }
+
+    /// Sorts by `column`; a second press turns the order around.
+    pub fn sort_by(&mut self, column: Column) {
+        if self.sort == column {
+            self.descending = !self.descending;
+        } else {
+            self.sort = column;
+            self.descending = false;
+        }
+        self.arrange();
+    }
+
+    /// The rows that show, in order.
+    #[cfg(test)]
+    fn shown(&self) -> impl Iterator<Item = &Row> {
+        self.order.iter().filter_map(|&at| self.rows.get(at))
+    }
+
+    pub fn selected(&self) -> Option<&Row> {
+        let key = self.selected?;
+        self.rows.iter().find(|r| r.key() == key)
+    }
+
+    pub fn unselect(&mut self) {
+        self.selected = None;
+        self.menu = None;
+    }
+
+    /// Moves the selection `by` rows.
+    fn step(&mut self, by: isize) {
+        if self.order.is_empty() {
+            return;
+        }
+        let last = self.order.len() - 1;
+        let now = self
+            .selected
+            .and_then(|key| self.order.iter().position(|&at| self.rows[at].key() == key));
+        let next = match now {
+            Some(now) => now.saturating_add_signed(by).min(last),
+            None if by < 0 => last,
+            None => 0,
+        };
+        self.selected = self.order.get(next).map(|&at| self.rows[at].key());
+        self.reveal = true;
+    }
+
+    /// The arrows and their companions. Call only while nothing else takes the keyboard.
+    pub fn keys(&mut self, ctx: &ui::Context) {
+        let moves = [
+            (Key::ArrowDown, 1),
+            (Key::ArrowUp, -1),
+            (Key::PageDown, 15),
+            (Key::PageUp, -15),
+            (Key::Home, isize::MIN + 1),
+            (Key::End, isize::MAX),
+        ];
+        for (key, by) in moves {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                self.step(by);
+            }
+        }
+    }
+
+    /// Where each column is, from the left of a row of `width`.
+    fn places(&self, width: f32) -> [(f32, f32); 7] {
+        let fixed: f32 = self.widths.iter().skip(1).sum();
+        let name = (width - fixed).max(NAME_LEAST);
+        let mut left = 0.0;
+        let mut places = [(0.0, 0.0); 7];
+        for (at, place) in places.iter_mut().enumerate() {
+            let wide = if at == 0 { name } else { self.widths[at] };
+            *place = (left, wide);
+            left += wide;
+        }
+        places
+    }
+
+    fn heading(&mut self, ui: &mut Ui, look: &Look, head: Rect) {
+        let places = self.places(head.width());
+        let painter = ui.painter().with_clip_rect(head);
+        painter.hline(
+            head.x_range(),
+            head.bottom() - 0.5,
+            Stroke::new(1.0, look.color(look.palette.border_subtle)),
+        );
+        let mut pressed = None;
+        for (at, (column, title, _, numeric)) in COLUMNS.iter().enumerate() {
+            let (left, wide) = places[at];
+            let area = Rect::from_min_size(
+                pos2(head.left() + left, head.top()),
+                vec2(wide, head.height()),
+            );
+            let response = ui.interact(area, Id::unique(("heading", at)), Sense::click());
+            let sorted = self.sort == *column;
+            response
+                .widget_info(|| WidgetInfo::selected(ui::Role::Button, true, sorted, tr(title)));
+            if response.hovered() || response.has_focus() {
+                painter.rect_filled(
+                    area.shrink(2.0),
+                    CornerRadius::same(6),
+                    row_fill(look, 1.0, false),
+                );
+            }
+            let ink = if sorted { look.ink() } else { look.quiet() };
+            let (anchor, x) = if *numeric {
+                (Align2::RIGHT_CENTER, area.right() - 12.0)
+            } else {
+                (Align2::LEFT_CENTER, area.left() + 12.0)
+            };
+            let words = painter.text(
+                pos2(x, area.center().y),
+                anchor,
+                tr(title),
+                look.strong(12.0),
+                ink,
+            );
+            if sorted {
+                let x = if *numeric {
+                    words.left() - 9.0
+                } else {
+                    words.right() + 9.0
+                };
+                let arrow = Rect::from_center_size(pos2(x, area.center().y), vec2(10.0, 10.0));
+                let name = if self.descending {
+                    "chevron-down"
+                } else {
+                    "chevron-up"
+                };
+                widgets::icon(ui, arrow, name, ink);
+            }
+            if response.clicked() {
+                pressed = Some(*column);
+            }
+        }
+        // The edge of each column of fixed width can be dragged. The name takes the rest, so
+        // the edge at a column's left widens it when pulled left.
+        for (at, (left, _)) in places.iter().enumerate().skip(1) {
+            let x = head.left() + left;
+            let grip = Rect::from_center_size(pos2(x, head.center().y), vec2(8.0, head.height()));
+            let response = ui.interact(grip, Id::unique(("grip", at)), Sense::drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                painter.vline(
+                    x,
+                    head.shrink(7.0).y_range(),
+                    Stroke::new(1.0, look.color(look.palette.border_default)),
+                );
+            }
+            if response.dragged() {
+                self.widths[at] =
+                    (self.widths[at] - response.drag_delta().x).clamp(COLUMN_LEAST, COLUMN_MOST);
+            }
+        }
+        if let Some(column) = pressed {
+            self.sort_by(column);
+        }
+    }
+
+    /// Draws the table in `area`. Returns what the menu of a process asked for; `ready` is
+    /// whether the processes can be acted on.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look,
+        area: Rect,
+        icons: &mut ProcessIcons,
+        ready: bool,
+    ) -> Option<Action> {
+        ui.painter().rect_filled(
+            area,
+            CornerRadius::same(12),
+            look.color(look.palette.surface_panel),
+        );
+        let head = Rect::from_min_size(area.min, vec2(area.width(), look.size(34.0)));
+        self.heading(ui, look, head);
+        let body = Rect::from_min_max(pos2(area.left(), head.bottom()), area.max - vec2(0.0, 6.0));
+        let height = look.size(ROW);
+        let places = self.places(area.width());
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt("processes")
+                .max_rect(body)
+                .layout(ui::Layout::top_down(ui::Align::Min)),
+        );
+        child.spacing_mut().item_spacing.y = 0.0;
+        let mut scroll = ui::ScrollArea::vertical()
+            .id_salt("process rows")
+            .auto_shrink(false);
+        if std::mem::take(&mut self.reveal) {
+            let at = self
+                .selected
+                .and_then(|key| self.order.iter().position(|&at| self.rows[at].key() == key));
+            if let Some(at) = at {
+                let top = at as f32 * height;
+                let wanted = self.offset.min(top).max(top + height - body.height());
+                scroll = scroll.vertical_scroll_offset(wanted.max(0.0));
+            }
+        }
+        let mut clicked = None;
+        let mut menu_at = None;
+        let shown = scroll.show_rows(&mut child, height, self.order.len(), |ui, range| {
+            for at in range {
+                let Some(row) = self.order.get(at).and_then(|&i| self.rows.get(i)) else {
+                    continue;
+                };
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+                // Named by the process, not the place: a row keeps its identity as it moves.
+                let response =
+                    ui.interact(rect, Id::unique(("process", row.key())), Sense::click());
+                let selected = self.selected == Some(row.key());
+                let label = format!(
+                    "{}, {}, {} %, {}",
+                    row.name,
+                    row.user,
+                    cell(row, Column::Cpu),
+                    cell(row, Column::Memory)
+                );
+                response.widget_info(|| {
+                    WidgetInfo::selected(ui::Role::Button, true, selected, label.as_str())
+                });
+                let inner = rect.shrink2(vec2(6.0, 1.0));
+                if selected {
+                    ui.painter().rect_filled(
+                        inner,
+                        CornerRadius::same(7),
+                        look.color(look.palette.selection_bg),
+                    );
+                } else if response.hovered() {
+                    ui.painter().rect_filled(
+                        inner,
+                        CornerRadius::same(7),
+                        row_fill(look, 1.0, false),
+                    );
+                }
+                for (c, (column, _, _, numeric)) in COLUMNS.iter().enumerate() {
+                    let (left, wide) = places[c];
+                    let mut area = Rect::from_min_size(
+                        pos2(rect.left() + left, rect.top()),
+                        vec2(wide, rect.height()),
+                    )
+                    .shrink2(vec2(12.0, 0.0));
+                    if *column == Column::Name {
+                        let icon = Rect::from_center_size(
+                            pos2(area.left() + 9.0, area.center().y),
+                            vec2(18.0, 18.0),
+                        );
+                        icons.paint(ui, look, icon, &row.name, &row.cmdline, &row.user);
+                        area.min.x += 26.0;
+                    }
+                    let mut job = ui::text::LayoutJob::simple_singleline(
+                        cell(row, *column),
+                        look.regular(13.0),
+                        look.ink(),
+                    );
+                    job.wrap = ui::text::TextWrapping::truncate_at_width(area.width().max(8.0));
+                    let text = ui.painter().layout_job(job);
+                    let x = if *numeric {
+                        area.right() - text.size().x
+                    } else {
+                        area.left()
+                    };
+                    ui.painter().galley(
+                        pos2(x, area.center().y - text.size().y / 2.0),
+                        text,
+                        look.ink(),
+                    );
+                }
+                if response.clicked() {
+                    // Ctrl+click lets go of the selected row.
+                    let toggle = ui.input(|i| i.modifiers.command) && selected;
+                    clicked = Some((!toggle).then_some(row.key()));
+                }
+                if response.secondary_clicked() {
+                    clicked = Some(Some(row.key()));
+                    menu_at = response.interact_pointer_pos();
+                }
+            }
+        });
+        self.offset = shown.state.clamped_offset().y;
+        if let Some(clicked) = clicked {
+            self.selected = clicked;
+        }
+        if menu_at.is_some() {
+            self.menu = menu_at;
+        }
+        self.context_menu(ui, look, ready)
+    }
+
+    fn context_menu(&mut self, ui: &Ui, look: &Look, ready: bool) -> Option<Action> {
+        let at = self.menu?;
+        let mut open = true;
+        let mut chosen = None;
+        let has_menu = self.selected.is_some();
+        ui::Popup::new(
+            Id::unique("process menu"),
+            ui.ctx().clone(),
+            at,
+            ui.layer_id(),
+        )
+        .kind(ui::PopupKind::Menu)
+        .layout(ui::Layout::top_down_justified(ui::Align::Min))
+        .style(ui::containers::menu::menu_style)
+        .gap(0.0)
+        .open_bool(&mut open)
+        .show(|ui| {
+            ui.set_width(look.size(210.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add_enabled_ui(ready && has_menu, |ui| {
+                for (icon, label, action) in [
+                    ("close", "End process", Action::Signal(Signal::Terminate)),
+                    ("delete", "Force quit", Action::Signal(Signal::Kill)),
+                    ("pause", "Stop", Action::Signal(Signal::Stop)),
+                    ("play", "Continue", Action::Signal(Signal::Continue)),
+                ] {
+                    if widgets::row(ui, look, icon, tr(label), "", false).clicked() {
+                        chosen = Some(action);
+                    }
+                }
+                ui.separator();
+                for (label, action) in [
+                    ("Copy ID", Action::CopyPid),
+                    ("Copy command", Action::CopyCommand),
+                ] {
+                    if widgets::row(ui, look, "copy", tr(label), "", false).clicked() {
+                        chosen = Some(action);
+                    }
+                }
+            });
+        });
+        if !open || chosen.is_some() {
+            self.menu = None;
+        }
+        chosen
     }
 }
 
@@ -462,27 +538,76 @@ impl ProcessView {
 mod tests {
     use super::*;
 
+    fn row(pid: u32) -> Row {
+        Row {
+            pid,
+            ..Row::default()
+        }
+    }
+
     #[test]
     fn rows_that_tie_are_ordered_by_pid() {
-        let row = |pid| Row {
-            pid,
-            cpu: 0.0,
-            ..Row::default()
-        };
-        let by_cpu: Cmp = |a, b| a.cpu.total_cmp(&b.cpu);
         // The same two rows, added in either order, compare the same way.
-        assert_eq!(compare_rows(by_cpu, &row(100), &row(200)), Ordering::Less);
+        assert_eq!(compare(Column::Cpu, &row(100), &row(200)), Ordering::Less);
         assert_eq!(
-            compare_rows(by_cpu, &row(200), &row(100)),
+            compare(Column::Cpu, &row(200), &row(100)),
             Ordering::Greater
         );
-        assert_eq!(compare_rows(by_cpu, &row(7), &row(7)), Ordering::Equal);
+        assert_eq!(compare(Column::Cpu, &row(7), &row(7)), Ordering::Equal);
         // A real difference in the column still wins over the pid.
-        let busy = Row {
-            pid: 1,
-            cpu: 5.0,
-            ..Row::default()
-        };
-        assert_eq!(compare_rows(by_cpu, &busy, &row(2)), Ordering::Greater);
+        let busy = Row { cpu: 5.0, ..row(1) };
+        assert_eq!(compare(Column::Cpu, &busy, &row(2)), Ordering::Greater);
+    }
+
+    fn process(pid: u32, name: &str, rss: u64) -> (Process, f64) {
+        (
+            Process {
+                pid,
+                name: name.to_string(),
+                state: 'S',
+                uid: 1000,
+                cpu_ticks: 0,
+                start_time: u64::from(pid),
+                rss,
+                threads: 1,
+                cmdline: format!("/usr/bin/{name}"),
+            },
+            0.0,
+        )
+    }
+
+    #[test]
+    fn the_search_the_order_and_the_selection() {
+        let mut table = Table::new([(1000, "ana".to_string())].into());
+        table.refresh(&[
+            process(1, "Zed", 10),
+            process(2, "alpha", 30),
+            process(3, "beta", 20),
+        ]);
+        let names = |t: &Table| t.shown().map(|r| r.name.clone()).collect::<Vec<_>>();
+        table.sort_by(Column::Name);
+        assert_eq!(names(&table), ["alpha", "beta", "Zed"]);
+        table.sort_by(Column::Name);
+        assert_eq!(names(&table), ["Zed", "beta", "alpha"]);
+        table.search("ALP");
+        assert_eq!(names(&table), ["alpha"]);
+        table.search("ana");
+        assert_eq!(names(&table).len(), 3);
+        table.search("3");
+        assert_eq!(names(&table), ["beta"]);
+        table.search("");
+        table.step(1);
+        assert_eq!(table.selected().map(|r| r.pid), Some(1));
+        table.step(1);
+        assert_eq!(table.selected().map(|r| r.pid), Some(3));
+        table.step(isize::MAX);
+        assert_eq!(table.selected().map(|r| r.pid), Some(2));
+        table.step(isize::MIN + 1);
+        assert_eq!(table.selected().map(|r| r.pid), Some(1));
+        // The same pid with another start time is another process.
+        let mut reused = process(1, "other", 1);
+        reused.0.start_time = 99;
+        table.refresh(&[reused]);
+        assert!(table.selected().is_none());
     }
 }

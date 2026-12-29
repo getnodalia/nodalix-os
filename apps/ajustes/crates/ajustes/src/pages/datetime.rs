@@ -1,17 +1,14 @@
 //! Date and time: automatic time, time zone and how the clock is shown.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use gio::prelude::*;
+use glib::variant::ToVariant;
+use nodalix_nui::ui::{Key, Ui};
 
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
-
-use super::gs::{self, s};
-use super::{bus, column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Live};
+use crate::gs::{self, s};
 use crate::i18n::tr;
-use crate::rows;
+use crate::{bus, kit};
 
 const TIMEDATE: &str = "org.freedesktop.timedate1";
 const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
@@ -45,186 +42,187 @@ pub fn plausible_zone(zone: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_+-/".contains(c))
 }
 
-struct System {
-    automatic: ndl::SwitchRow,
-    zone: ndl::EntryRow,
-    apply: gtk::Button,
-    saved_zone: std::cell::RefCell<String>,
-    loading: Cell<bool>,
-    zones: Vec<String>,
+#[derive(Default)]
+struct State {
+    /// `None` until the service was asked.
+    available: Option<bool>,
+    ntp: bool,
+    can_ntp: bool,
+    zone: String,
 }
 
-fn system_group(toasts: &ndl::ToastOverlay) -> ndl::PreferencesGroup {
-    let group = ndl::PreferencesGroup::new();
-    let ui = Rc::new(System {
-        automatic: ndl::SwitchRow::builder()
-            .title(tr("Automatic date and time"))
-            .subtitle(tr("Set the clock from the internet"))
-            .build(),
-        zone: {
-            let row = ndl::EntryRow::builder().title(tr("Time zone")).build();
-            row.add_prefix(&gtk::Image::from_icon_name(
-                "preferences-system-time-symbolic",
-            ));
-            row
-        },
-        apply: gtk::Button::with_label(tr("Apply")),
-        saved_zone: Default::default(),
-        loading: Cell::new(true),
-        zones: std::fs::read_to_string(ZONES)
-            .map(|t| parse_zones(&t))
-            .unwrap_or_default(),
-    });
-    ui.automatic
-        .add_prefix(&gtk::Image::from_icon_name("network-wireless-symbolic"));
-    ui.automatic.set_sensitive(false);
-    ui.zone.set_sensitive(false);
-    ui.apply.set_valign(gtk::Align::Center);
-    ui.apply.set_sensitive(false);
-    ui.zone.add_suffix(&ui.apply);
-    group.add(&ui.automatic);
-    group.add(&ui.zone);
+async fn service() -> Option<gio::DBusProxy> {
+    bus::proxy(gio::BusType::System, TIMEDATE, TIMEDATE_PATH, TIMEDATE).await
+}
 
-    let toasts = toasts.clone();
-    glib::spawn_future_local(async move {
-        let Some(proxy) = bus::proxy(gio::BusType::System, TIMEDATE, TIMEDATE_PATH, TIMEDATE).await
-        else {
-            ui.automatic
-                .set_subtitle(tr("The time service is not available."));
+async fn read(live: &Live<State>, proxy: &gio::DBusProxy) {
+    let all = bus::properties(&proxy.connection(), TIMEDATE, TIMEDATE_PATH, TIMEDATE).await;
+    live.set(|s| {
+        s.available = Some(all.is_some());
+        let Some(all) = &all else {
             return;
         };
-        let sync = {
-            let (ui, proxy) = (ui.clone(), proxy.clone());
-            move || {
-                let (ui, proxy) = (ui.clone(), proxy.clone());
-                glib::spawn_future_local(async move {
-                    let all =
-                        bus::properties(&proxy.connection(), TIMEDATE, TIMEDATE_PATH, TIMEDATE)
-                            .await;
-                    let Some(all) = all else {
-                        ui.automatic
-                            .set_subtitle(tr("The time service is not available."));
-                        return;
-                    };
-                    let flag =
-                        |name: &str| all.get(name).and_then(|v| v.get::<bool>()).unwrap_or(false);
-                    ui.loading.set(true);
-                    ui.automatic.set_active(flag("NTP"));
-                    ui.automatic.set_sensitive(flag("CanNTP"));
-                    let zone = all
-                        .get("Timezone")
-                        .and_then(|v| v.str().map(str::to_owned))
-                        .unwrap_or_default();
-                    if *ui.saved_zone.borrow() != zone {
-                        ui.zone.set_text(&zone);
-                        *ui.saved_zone.borrow_mut() = zone;
-                    }
-                    ui.zone.set_sensitive(true);
-                    ui.apply.set_sensitive(false);
-                    ui.loading.set(false);
-                });
-            }
+        let flag = |name: &str| all.get(name).and_then(|v| v.get::<bool>()).unwrap_or(false);
+        s.ntp = flag("NTP");
+        s.can_ntp = flag("CanNTP");
+        s.zone = all
+            .get("Timezone")
+            .and_then(|v| v.str().map(str::to_owned))
+            .unwrap_or_default();
+    });
+}
+
+fn watch(live: &Live<State>) {
+    live.run(|live| async move {
+        let Some(proxy) = service().await else {
+            live.set(|s| s.available = Some(false));
+            return;
         };
-        sync();
+        read(&live, &proxy).await;
         // The proxy forgets its properties when the service exits and says so; asking again
         // would start the service for nothing, so only a live service is read.
         bus::on_change(&proxy, {
-            let (sync, proxy) = (sync.clone(), proxy.clone());
+            let (live, proxy) = (live.clone(), proxy.clone());
             move || {
                 if proxy.name_owner().is_some() {
-                    sync();
+                    let (live, proxy) = (live.clone(), proxy.clone());
+                    glib::spawn_future_local(async move { read(&live, &proxy).await });
                 }
             }
         });
-        let report = {
-            let toasts = toasts.clone();
-            move |error: glib::Error| toasts.add_toast(ndl::Toast::new(error.message()))
-        };
-        {
-            let (ui, proxy, sync, report) =
-                (ui.clone(), proxy.clone(), sync.clone(), report.clone());
-            ui.clone().automatic.connect_active_notify(move |row| {
-                if ui.loading.get() {
-                    return;
-                }
-                let (proxy, sync, report, active) =
-                    (proxy.clone(), sync.clone(), report.clone(), row.is_active());
-                glib::spawn_future_local(async move {
-                    let args = (active, true).to_variant();
-                    if let Err(error) = proxy
-                        .call_future("SetNTP", Some(&args), gio::DBusCallFlags::NONE, -1)
-                        .await
-                    {
-                        report(error);
-                        sync();
-                    }
-                });
-            });
-        }
-        {
-            let ui2 = ui.clone();
-            ui.zone.connect_changed(move |row| {
-                if ui2.loading.get() {
-                    return;
-                }
-                let text = row.text().to_string();
-                ui2.apply
-                    .set_sensitive(text != *ui2.saved_zone.borrow() && ui2.zones.contains(&text));
-            });
-        }
-        let ui2 = ui.clone();
-        ui.apply.connect_clicked(move |_| {
-            let zone = ui2.zone.text().to_string();
-            if !plausible_zone(&zone) || !ui2.zones.contains(&zone) {
-                return;
-            }
-            let (proxy, sync, report) = (proxy.clone(), sync.clone(), report.clone());
-            glib::spawn_future_local(async move {
-                let args = (zone, true).to_variant();
-                if let Err(error) = proxy
-                    .call_future("SetTimezone", Some(&args), gio::DBusCallFlags::NONE, -1)
-                    .await
-                {
-                    report(error);
-                    sync();
-                }
-            });
-        });
+        // The proxy lives as long as this task.
+        std::future::pending::<()>().await;
     });
-    group
 }
 
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-    content.append(&system_group(toasts));
-    let interface = gs::open("org.gnome.desktop.interface");
-    let datetime = gs::open("org.gnome.desktop.datetime");
-    if let Some(g) = datetime.as_ref().and_then(|g| {
-        gs::group(
-            "",
-            rows![g.switch(
-                "automatic-timezone",
-                tr("Automatic time zone"),
-                tr("Use your location to set the time zone"),
-            )],
-        )
-    }) {
-        content.append(&g);
+/// Asks the service to change something, then reads what is really there.
+fn change(live: &Live<State>, method: &'static str, args: impl ToVariant + Send + 'static) {
+    live.run(move |live| async move {
+        let Some(proxy) = service().await else {
+            return;
+        };
+        let args = args.to_variant();
+        if let Err(error) = proxy
+            .call_future(method, Some(&args), gio::DBusCallFlags::NONE, -1)
+            .await
+        {
+            live.bg.toast(error.message().to_string());
+        }
+        read(&live, &proxy).await;
+    });
+}
+
+pub struct DateTime {
+    state: Live<State>,
+    zones: Vec<String>,
+    /// The zone being typed, and the stored one it was taken from.
+    zone: String,
+    saved: String,
+    automatic: Option<gs::Gs>,
+    interface: Option<gs::Gs>,
+}
+
+impl DateTime {
+    pub fn new(bg: &Bg) -> Self {
+        let state = Live::new(bg, State::default());
+        watch(&state);
+        Self {
+            state,
+            zones: std::fs::read_to_string(ZONES)
+                .map(|t| parse_zones(&t))
+                .unwrap_or_default(),
+            zone: String::new(),
+            saved: String::new(),
+            automatic: gs::open("org.gnome.desktop.datetime"),
+            interface: gs::open("org.gnome.desktop.interface"),
+        }
     }
-    if let Some(g) = interface.as_ref().and_then(|g| {
-        gs::group(
-            tr("Clock"),
-            rows![
-                g.choice("clock-format", tr("Clock format"), &FORMAT),
-                g.switch("clock-show-seconds", tr("Show seconds"), ""),
-                g.switch("clock-show-date", tr("Show the date"), ""),
-                g.switch("clock-show-weekday", tr("Show the weekday"), ""),
-            ],
-        )
-    }) {
-        content.append(&g);
+
+    fn system(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let (available, ntp, can_ntp, zone) = {
+            let state = self.state.get();
+            (
+                state.available,
+                state.ntp,
+                state.can_ntp,
+                state.zone.clone(),
+            )
+        };
+        if zone != self.saved {
+            self.zone.clone_from(&zone);
+            self.saved = zone;
+        }
+        let ready = available == Some(true);
+        let subtitle = if available == Some(false) {
+            tr("The time service is not available.")
+        } else {
+            tr("Set the clock from the internet")
+        };
+        let mut apply = false;
+        let mut automatic = None;
+        let text = &mut self.zone;
+        let saved = &self.saved;
+        let zones = &self.zones;
+        kit::group(ui, look, "", "", |rows| {
+            automatic = kit::switch_row(
+                rows,
+                "wifi",
+                tr("Automatic date and time"),
+                subtitle,
+                ntp,
+                ready && can_ntp,
+            );
+            rows.row("clock", tr("Time zone"), "", |ui| {
+                let valid = ready && *text != *saved && zones.contains(text);
+                ui.add_enabled_ui(valid, |ui| {
+                    apply = kit::button(ui, look, tr("Apply")).clicked();
+                });
+                ui.add_enabled_ui(ready, |ui| {
+                    let field = kit::entry(ui, look, text, tr("Time zone"), false);
+                    apply |= valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                });
+            });
+        });
+        if let Some(on) = automatic {
+            change(&self.state, "SetNTP", (on, true));
+        }
+        if apply && plausible_zone(&self.zone) && self.zones.contains(&self.zone) {
+            change(&self.state, "SetTimezone", (self.zone.clone(), true));
+        }
     }
-    scroller(&content)
+}
+
+impl Page for DateTime {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        self.system(ui, cx);
+        let look = cx.look;
+        if let Some(g) = &self.automatic {
+            gs::group(
+                ui,
+                look,
+                "",
+                vec![g.switch(
+                    "automatic-timezone",
+                    tr("Automatic time zone"),
+                    tr("Use your location to set the time zone"),
+                )],
+            );
+        }
+        if let Some(g) = &self.interface {
+            gs::group(
+                ui,
+                look,
+                tr("Clock"),
+                vec![
+                    g.choice("clock-format", tr("Clock format"), &FORMAT),
+                    g.switch("clock-show-seconds", tr("Show seconds"), ""),
+                    g.switch("clock-show-date", tr("Show the date"), ""),
+                    g.switch("clock-show-weekday", tr("Show the weekday"), ""),
+                ],
+            );
+        }
+    }
 }
 
 #[cfg(test)]

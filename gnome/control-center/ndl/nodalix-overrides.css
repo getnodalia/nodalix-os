@@ -1,10 +1,10 @@
 /* Ajustes de Nodalix OS sobre NDL. Se carga después de las hojas de NDL.
  *
- * Tipografía: Nodalix usa la fuente del sistema (Adwaita Sans) y no empaqueta
- * Inter ni Sora, así que las variables de fuente de NDL apuntan a ella. */
+ * Tipografía: Nodalia Arco, la fuente del sistema (paquete `nodalix-fonts`), con
+ * Adwaita Sans detrás; las variables de fuente de NDL apuntan a las dos. */
 :root {
-  --ndl-font-family-ui: "Adwaita Sans", Cantarell, sans-serif;
-  --ndl-font-family-display: "Adwaita Sans", Cantarell, sans-serif;
+  --ndl-font-family-ui: "Nodalia Arco", "Adwaita Sans", Cantarell, sans-serif;
+  --ndl-font-family-display: "Nodalia Arco", "Adwaita Sans", Cantarell, sans-serif;
 }
 
 /* Islas: la barra lateral y el contenido de Ajustes son superficies

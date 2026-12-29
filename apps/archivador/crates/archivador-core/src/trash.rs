@@ -46,8 +46,8 @@ impl Trash {
     }
 
     /// Moves `path` to the trash and records where it came from. `date` is the deletion time as
-    /// `YYYY-MM-DDThh:mm:ss`.
-    pub fn trash(&self, path: &Path, date: &str) -> io::Result<()> {
+    /// `YYYY-MM-DDThh:mm:ss`. Returns the name it has in the trash, to restore it by.
+    pub fn trash(&self, path: &Path, date: &str) -> io::Result<String> {
         self.create()?;
         let original = absolute(path)?;
         let name = original
@@ -71,7 +71,7 @@ impl Trash {
             let _ = fs::remove_file(&info);
             return Err(error);
         }
-        Ok(())
+        Ok(file_name(&target))
     }
 
     /// What is in the trash, newest deletion first.
@@ -111,18 +111,16 @@ impl Trash {
     /// Puts an item back where it came from (under another name if that one is taken again),
     /// recreating its folder if needed. Returns the path it now has.
     pub fn restore(&self, name: &str) -> io::Result<PathBuf> {
-        let item = self
-            .list()
-            .into_iter()
-            .find(|i| i.name == name)
+        let stored = self.files.join(name);
+        let (original, _) = fs::read_to_string(info_path(&self.info, &stored))
+            .ok()
+            .and_then(|text| parse_info(&text))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not in the trash"))?;
-        let dir = item
-            .original
+        let dir = original
             .parent()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
         fs::create_dir_all(dir)?;
-        let target = unique_path(dir, &file_name(&item.original));
-        let stored = self.files.join(name);
+        let target = unique_path(dir, &file_name(&original));
         ops::move_to(&stored, &target)?;
         let _ = fs::remove_file(info_path(&self.info, &stored));
         Ok(target)

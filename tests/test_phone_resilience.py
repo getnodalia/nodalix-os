@@ -1,6 +1,7 @@
 """Exercise production lifecycle code with unavailable external D-Bus services."""
 import ast
 import logging
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -197,5 +198,31 @@ class PhoneResilience(unittest.TestCase):
         daemon._on_le_properties_changed('org.bluez.Bearer.LE1',{'Connected':False},[])
         daemon.ancs.stop.assert_not_called()
         self.assertFalse(daemon._ancs_recover_pending)
+
+class NotificationIcons(unittest.TestCase):
+    """The notification icon is a file, so the theme that owns it matters."""
+
+    def icon(self, themes, name):
+        mod = load('sinks/libnotify.py', ['_icon'], Path=Path, _SYSTEM_THEMES=themes,
+                   _SYSTEM_ICONS={'phone-symbolic': 'devices/phone-symbolic.svg',
+                                  'call-start-symbolic': 'actions/call-start-symbolic.svg'})
+        return mod._icon(name)
+
+    def test_nodalix_wins_and_adwaita_covers_what_it_lacks(self):
+        with tempfile.TemporaryDirectory() as root:
+            nodalix, adwaita = Path(root, 'nodalix'), Path(root, 'adwaita')
+            for file in (nodalix / 'actions/call-start-symbolic.svg', adwaita / 'actions/call-start-symbolic.svg',
+                         adwaita / 'devices/phone-symbolic.svg'):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text('<svg/>')
+            themes = (nodalix, adwaita)
+            self.assertEqual(self.icon(themes, 'call-start-symbolic'), str(nodalix / 'actions/call-start-symbolic.svg'))
+            self.assertEqual(self.icon(themes, 'phone-symbolic'), str(adwaita / 'devices/phone-symbolic.svg'))
+            self.assertEqual(self.icon((), 'phone-symbolic'), 'phone-symbolic')
+
+    def test_the_nodalix_theme_is_looked_up_first(self):
+        source = (ROOT / 'sinks/libnotify.py').read_text()
+        self.assertLess(source.index('icons/Nodalix-Icons/symbolic'), source.index('icons/Adwaita/symbolic'))
+
 
 if __name__ == '__main__': unittest.main()

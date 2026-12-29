@@ -1,305 +1,22 @@
 //! Keyboard: key repeat, input sources (layouts), the compose key and the shortcuts.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use ajustes_core::keyboard::{self as kb, Layout};
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gdk, gio, glib, prelude::*},
-};
+use gio::prelude::*;
+use glib::variant::ToVariant;
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{self, Event, Ui};
 
-use super::{column, gs, scroller};
+use crate::accelerator;
+use crate::app::{Cx, Page};
+use crate::bg::Bg;
+use crate::gs::{self, Gs};
 use crate::i18n::tr;
-use crate::rows;
+use crate::kit;
 
 const XKB_LIST: &str = "/usr/share/X11/xkb/rules/evdev.lst";
 const SOURCES: &str = "org.gnome.desktop.input-sources";
-
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-    let (typing, more) = typing_groups();
-    if let Some(g) = typing {
-        content.append(&g);
-    }
-    if let Some(g) = sources_group() {
-        content.append(&g);
-    }
-    if let Some(g) = more {
-        content.append(&g);
-    }
-    for g in shortcut_groups(toasts) {
-        content.append(&g);
-    }
-    scroller(&content)
-}
-
-fn typing_groups() -> (Option<ndl::PreferencesGroup>, Option<ndl::PreferencesGroup>) {
-    let keyboard = gs::open("org.gnome.desktop.peripherals.keyboard");
-    let typing = keyboard.as_ref().and_then(|g| {
-        gs::group(
-            tr("Typing"),
-            rows![
-                g.switch(
-                    "repeat",
-                    tr("Repeat keys"),
-                    tr("Hold a key to type it again")
-                ),
-                g.spin(
-                    "delay",
-                    tr("Delay before repeating (ms)"),
-                    (100.0, 2000.0, 50.0)
-                ),
-                g.spin(
-                    "repeat-interval",
-                    tr("Time between repeats (ms)"),
-                    (10.0, 300.0, 5.0)
-                ),
-                g.switch("remember-numlock-state", tr("Remember Num Lock"), ""),
-            ],
-        )
-    });
-    let compose = gs::open(SOURCES).and_then(|g| compose_row(&g));
-    (typing, gs::group("", vec![compose.map(|r| r.upcast())]))
-}
-
-fn compose_row(g: &gs::Gs) -> Option<ndl::ComboRow> {
-    if !g.has("xkb-options") {
-        return None;
-    }
-    let settings = g.settings().clone();
-    let labels: Vec<String> = kb::COMPOSE_CHOICES
-        .iter()
-        .map(|(label, _)| tr(label).to_string())
-        .collect();
-    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let row = ndl::ComboRow::builder()
-        .title(tr("Compose key"))
-        .subtitle(tr("Hold it and type letters to make accents and symbols"))
-        .model(&gtk::StringList::new(&labels))
-        .build();
-    row.add_prefix(&gtk::Image::from_icon_name("input-keyboard-symbolic"));
-    let selected = |settings: &gio::Settings| {
-        let options: Vec<String> = settings
-            .strv("xkb-options")
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let current = kb::compose_of(&options).unwrap_or("");
-        kb::COMPOSE_CHOICES
-            .iter()
-            .position(|(_, option)| *option == current)
-            .unwrap_or(0) as u32
-    };
-    row.set_selected(selected(&settings));
-    row.set_sensitive(settings.is_writable("xkb-options"));
-    {
-        let (row, settings) = (row.clone(), settings.clone());
-        settings
-            .clone()
-            .connect_changed(Some("xkb-options"), move |s, _| {
-                let wanted = selected(s);
-                if row.selected() != wanted {
-                    row.set_selected(wanted);
-                }
-            });
-    }
-    row.connect_selected_notify(move |row| {
-        let Some((_, choice)) = kb::COMPOSE_CHOICES.get(row.selected() as usize) else {
-            return;
-        };
-        let options: Vec<String> = settings
-            .strv("xkb-options")
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        if kb::compose_of(&options).unwrap_or("") == *choice {
-            return;
-        }
-        let new = kb::with_compose(&options, choice);
-        let new: Vec<&str> = new.iter().map(String::as_str).collect();
-        let _ = settings.set_strv("xkb-options", new);
-    });
-    Some(row)
-}
-
-/// The layouts in use, in order, with a way to move, remove and add.
-struct Sources {
-    settings: gio::Settings,
-    layouts: Vec<Layout>,
-    group: ndl::PreferencesGroup,
-    rows: RefCell<Vec<ndl::ActionRow>>,
-}
-
-impl Sources {
-    fn read(&self) -> Vec<(String, String)> {
-        self.settings.get::<Vec<(String, String)>>("sources")
-    }
-
-    fn write(&self, sources: &[(String, String)]) {
-        let _ = self.settings.set_value("sources", &sources.to_variant());
-    }
-
-    fn render(self: &Rc<Self>) {
-        for old in self.rows.borrow_mut().drain(..) {
-            self.group.remove(&old);
-        }
-        let sources = self.read();
-        let writable = self.settings.is_writable("sources");
-        let mut rows = Vec::new();
-        for (i, (kind, id)) in sources.iter().enumerate() {
-            let row = ndl::ActionRow::builder()
-                .title(if kind == "xkb" {
-                    kb::describe(&self.layouts, id)
-                } else {
-                    id.clone()
-                })
-                .subtitle(if i == 0 { tr("In use first") } else { "" })
-                .build();
-            row.add_prefix(&gtk::Image::from_icon_name("input-keyboard-symbolic"));
-            let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            tools.set_valign(gtk::Align::Center);
-            if i > 0 {
-                let up = gtk::Button::from_icon_name("go-up-symbolic");
-                up.set_tooltip_text(Some(tr("Move up")));
-                up.add_css_class("flat");
-                up.set_sensitive(writable);
-                let me = self.clone();
-                up.connect_clicked(move |_| {
-                    let mut now = me.read();
-                    kb::move_up(&mut now, i);
-                    me.write(&now);
-                });
-                tools.append(&up);
-            }
-            if sources.len() > 1 {
-                let remove = gtk::Button::from_icon_name("user-trash-symbolic");
-                remove.set_tooltip_text(Some(tr("Remove")));
-                remove.add_css_class("flat");
-                remove.set_sensitive(writable);
-                let me = self.clone();
-                remove.connect_clicked(move |_| {
-                    let mut now = me.read();
-                    if i < now.len() && now.len() > 1 {
-                        now.remove(i);
-                        me.write(&now);
-                    }
-                });
-                tools.append(&remove);
-            }
-            row.add_suffix(&tools);
-            self.group.add(&row);
-            rows.push(row);
-        }
-        *self.rows.borrow_mut() = rows;
-    }
-}
-
-fn sources_group() -> Option<ndl::PreferencesGroup> {
-    let g = gs::open(SOURCES).filter(|g| g.has("sources"))?;
-    let layouts = std::fs::read_to_string(XKB_LIST)
-        .map(|t| kb::parse_layouts(&t))
-        .unwrap_or_default();
-    let group = ndl::PreferencesGroup::builder()
-        .title(tr("Input sources"))
-        .description(tr(
-            "The first one is used when you sign in; switch with Super+Space",
-        ))
-        .build();
-    let me = Rc::new(Sources {
-        settings: g.settings().clone(),
-        layouts,
-        group: group.clone(),
-        rows: RefCell::default(),
-    });
-    me.render();
-    {
-        let me = me.clone();
-        me.settings
-            .clone()
-            .connect_changed(Some("sources"), move |_, _| me.render());
-    }
-    if me.layouts.is_empty() || !me.settings.is_writable("sources") {
-        return Some(group);
-    }
-
-    let names: Vec<&str> = me.layouts.iter().map(|l| l.name.as_str()).collect();
-    let layout = ndl::ComboRow::builder()
-        .title(tr("Add a layout"))
-        .model(&gtk::StringList::new(&names))
-        .build();
-    layout.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
-    let variant = ndl::ComboRow::builder().title(tr("Variant")).build();
-    let fill = {
-        let (me, layout, variant) = (me.clone(), layout.clone(), variant.clone());
-        move || {
-            let mut labels = vec![tr("Standard").to_owned()];
-            if let Some(l) = me.layouts.get(layout.selected() as usize) {
-                labels.extend(l.variants.iter().map(|v| v.name.clone()));
-            }
-            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-            variant.set_model(Some(&gtk::StringList::new(&labels)));
-            variant.set_selected(0);
-        }
-    };
-    fill();
-    layout.connect_selected_notify(move |_| fill());
-    let add = gtk::Button::with_label(tr("Add"));
-    add.add_css_class("suggested-action");
-    add.set_valign(gtk::Align::Center);
-    variant.add_suffix(&add);
-    {
-        let (me, layout, variant) = (me.clone(), layout.clone(), variant.clone());
-        add.connect_clicked(move |_| {
-            let Some(l) = me.layouts.get(layout.selected() as usize) else {
-                return;
-            };
-            let chosen = variant.selected() as usize;
-            let code = if chosen == 0 {
-                String::new()
-            } else {
-                l.variants
-                    .get(chosen - 1)
-                    .map(|v| v.code.clone())
-                    .unwrap_or_default()
-            };
-            let id = kb::source_id(&l.code, &code);
-            let mut now = me.read();
-            if now.iter().any(|(_, existing)| *existing == id) {
-                return;
-            }
-            now.push(("xkb".to_owned(), id));
-            me.write(&now);
-        });
-    }
-    group.add(&layout);
-    group.add(&variant);
-    Some(group)
-}
-
-fn is_modifier(key: gdk::Key) -> bool {
-    use gdk::Key as K;
-    [
-        K::Shift_L,
-        K::Shift_R,
-        K::Control_L,
-        K::Control_R,
-        K::Alt_L,
-        K::Alt_R,
-        K::Super_L,
-        K::Super_R,
-        K::Meta_L,
-        K::Meta_R,
-        K::Hyper_L,
-        K::Hyper_R,
-        K::Caps_Lock,
-        K::Num_Lock,
-        K::ISO_Level3_Shift,
-        K::ISO_Level5_Shift,
-    ]
-    .contains(&key)
-}
 
 /// The accelerators stored in a key, whether it holds a list or a single string.
 fn accelerators(settings: &gio::Settings, key: &str) -> Vec<String> {
@@ -328,155 +45,400 @@ fn store_accelerator(settings: &gio::Settings, key: &str, accelerator: Option<&s
 fn labels_of(accelerators: &[String]) -> Vec<String> {
     accelerators
         .iter()
-        .filter_map(gtk::accelerator_parse)
-        .map(|(key, mods)| gtk::accelerator_get_label(key, mods).to_string())
+        .filter_map(|a| accelerator::label(a))
         .collect()
 }
 
-/// The first accelerator, which is the one a person sees; the rest are in the tooltip.
-fn label_of(accelerators: &[String]) -> String {
-    labels_of(accelerators)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| tr("Disabled").to_owned())
+/// A shortcut the system has.
+struct Binding {
+    group: &'static str,
+    title: &'static str,
+    key: &'static str,
+    settings: gio::Settings,
 }
 
-/// A key that stands alone without a modifier: function keys, media keys, Print.
-fn stands_alone(key: gdk::Key) -> bool {
-    let name = key.name().map(|n| n.to_string()).unwrap_or_default();
-    name.starts_with("XF86")
-        || name == "Print"
-        || (name.starts_with('F') && name[1..].chars().all(|c| c.is_ascii_digit()))
-}
-
-struct ShortcutRows {
-    entries: Vec<(&'static str, gio::Settings, &'static str)>,
-}
-
-impl ShortcutRows {
-    fn taken(&self) -> Vec<(&'static str, Vec<String>)> {
-        self.entries
-            .iter()
-            .map(|(title, settings, key)| (*title, accelerators(settings, key)))
-            .collect()
-    }
-}
-
-fn shortcut_groups(toasts: &ndl::ToastOverlay) -> Vec<ndl::PreferencesGroup> {
-    let mut opened: HashMap<&str, Option<gs::Gs>> = HashMap::new();
-    let mut found: Vec<(&kb::Shortcut, gio::Settings)> = Vec::new();
-    let table = kb::shortcuts();
-    for s in &table {
+fn bindings() -> Vec<Binding> {
+    let mut opened: HashMap<&str, Option<Gs>> = HashMap::new();
+    let mut found = Vec::new();
+    for s in kb::shortcuts() {
         let g = opened.entry(s.schema).or_insert_with(|| gs::open(s.schema));
         if let Some(g) = g.as_ref().filter(|g| g.has(s.key)) {
-            found.push((s, g.settings().clone()));
+            found.push(Binding {
+                group: s.group,
+                title: s.title,
+                key: s.key,
+                settings: g.settings().clone(),
+            });
         }
     }
-    let all = Rc::new(ShortcutRows {
-        entries: found
-            .iter()
-            .map(|(s, settings)| (s.title, settings.clone(), s.key))
-            .collect(),
-    });
-    let mut groups: Vec<ndl::PreferencesGroup> = Vec::new();
-    let mut current = "";
-    for (index, (s, settings)) in found.iter().enumerate() {
-        if s.group != current {
-            current = s.group;
-            groups.push(
-                ndl::PreferencesGroup::builder()
-                    .title(format!("{} · {}", tr("Shortcuts"), tr(s.group)))
-                    .build(),
-            );
-        }
-        let row = ndl::ActionRow::builder().title(tr(s.title)).build();
-        let button = gtk::Button::new();
-        button.set_valign(gtk::Align::Center);
-        button.add_css_class("flat");
-        button.set_sensitive(settings.is_writable(s.key));
-        let show = {
-            let (button, settings, key) = (button.clone(), settings.clone(), s.key);
-            move || {
-                let all = accelerators(&settings, key);
-                button.set_label(&label_of(&all));
-                let labels = labels_of(&all);
-                button.set_tooltip_text((labels.len() > 1).then(|| labels.join(", ")).as_deref());
-            }
+    found
+}
+
+/// The shortcut being read.
+struct Capture {
+    index: usize,
+    /// The Super key is down.
+    logo: bool,
+    /// The button that was pressed, so a click elsewhere gives up.
+    button: ui::Rect,
+}
+
+pub struct Keyboard {
+    keyboard: Option<Gs>,
+    sources: Option<Gs>,
+    layouts: Vec<Layout>,
+    add_layout: usize,
+    add_variant: usize,
+    bindings: Vec<Binding>,
+    capture: Option<Capture>,
+    bg: Bg,
+}
+
+impl Keyboard {
+    pub fn new(bg: &Bg) -> Self {
+        let sources = gs::open(SOURCES);
+        let layouts = if sources.as_ref().is_some_and(|g| g.has("sources")) {
+            std::fs::read_to_string(XKB_LIST)
+                .map(|t| kb::parse_layouts(&t))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
-        show();
-        {
-            let show = show.clone();
-            settings.connect_changed(Some(s.key), move |_, _| show());
-        }
-        let capturing = Rc::new(Cell::new(false));
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        {
-            let (capturing, show, settings, all, toasts) = (
-                capturing.clone(),
-                show.clone(),
-                settings.clone(),
-                all.clone(),
-                toasts.clone(),
-            );
-            let key_name = s.key;
-            keys.connect_key_pressed(move |_, key, _, state| {
-                if !capturing.get() {
-                    return glib::Propagation::Proceed;
-                }
-                let mods = state & gtk::accelerator_get_default_mod_mask();
-                if is_modifier(key) {
-                    return glib::Propagation::Stop;
-                }
-                if mods.is_empty() && key == gdk::Key::Escape {
-                    capturing.set(false);
-                    show();
-                    return glib::Propagation::Stop;
-                }
-                if mods.is_empty() && key == gdk::Key::BackSpace {
-                    capturing.set(false);
-                    store_accelerator(&settings, key_name, None);
-                    show();
-                    return glib::Propagation::Stop;
-                }
-                if mods.is_empty() && !stands_alone(key) {
-                    toasts.add_toast(ndl::Toast::new(tr(
-                        "Use Ctrl, Alt, Shift or Super with another key",
-                    )));
-                    return glib::Propagation::Stop;
-                }
-                let accelerator = gtk::accelerator_name(key.to_lower(), mods).to_string();
-                if let Some(other) = kb::conflict(&all.taken(), index, &accelerator) {
-                    let message = format!("{} {}", tr("Already used by"), tr(other));
-                    toasts.add_toast(ndl::Toast::new(&message));
-                    return glib::Propagation::Stop;
-                }
-                capturing.set(false);
-                store_accelerator(&settings, key_name, Some(&accelerator));
-                show();
-                glib::Propagation::Stop
-            });
-        }
-        button.add_controller(keys);
-        let leave = gtk::EventControllerFocus::new();
-        {
-            let (capturing, show) = (capturing.clone(), show.clone());
-            leave.connect_leave(move |_| {
-                if capturing.replace(false) {
-                    show();
-                }
-            });
-        }
-        button.add_controller(leave);
-        button.connect_clicked(move |b| {
-            capturing.set(true);
-            b.set_label(tr("Press a shortcut…"));
-            b.grab_focus();
-        });
-        row.add_suffix(&button);
-        if let Some(group) = groups.last() {
-            group.add(&row);
+        Self {
+            keyboard: gs::open("org.gnome.desktop.peripherals.keyboard"),
+            sources,
+            layouts,
+            add_layout: 0,
+            add_variant: 0,
+            bindings: bindings(),
+            capture: None,
+            bg: bg.clone(),
         }
     }
-    groups
+
+    /// Reads the keys pressed while a shortcut is being set.
+    fn read_keys(&mut self, ctx: &ui::Context) {
+        let Some(capture) = &mut self.capture else {
+            return;
+        };
+        let (events, held) = ctx.input_mut(|i| {
+            let held = i.modifiers;
+            let (keys, rest): (Vec<Event>, Vec<Event>) = i.events.drain(..).partition(|e| {
+                matches!(
+                    e,
+                    Event::Key { .. } | Event::Copy | Event::Cut | Event::Paste(_) | Event::Text(_)
+                )
+            });
+            i.events = rest;
+            (keys, held)
+        });
+        let index = capture.index;
+        let Some(binding) = self.bindings.get(index) else {
+            self.capture = None;
+            return;
+        };
+        for event in &events {
+            let Some((mods, key)) = accelerator::pressed(event, held, &mut capture.logo) else {
+                continue;
+            };
+            if mods.none() && key == "Escape" {
+                self.capture = None;
+                return;
+            }
+            if mods.none() && key == "BackSpace" {
+                store_accelerator(&binding.settings, binding.key, None);
+                self.capture = None;
+                return;
+            }
+            if mods.none() && !accelerator::stands_alone(&key) {
+                self.bg
+                    .toast(tr("Use Ctrl, Alt, Shift or Super with another key"));
+                continue;
+            }
+            let chosen = accelerator::name(mods, &key);
+            let taken: Vec<(&'static str, Vec<String>)> = self
+                .bindings
+                .iter()
+                .map(|b| {
+                    let keys = accelerators(&b.settings, b.key);
+                    (
+                        b.title,
+                        keys.iter().map(|k| accelerator::canonical(k)).collect(),
+                    )
+                })
+                .collect();
+            if let Some(other) = kb::conflict(&taken, index, &chosen) {
+                self.bg
+                    .toast(format!("{} {}", tr("Already used by"), tr(other)));
+                continue;
+            }
+            store_accelerator(&binding.settings, binding.key, Some(&chosen));
+            self.capture = None;
+            return;
+        }
+    }
+
+    fn typing(&self, ui: &mut Ui, look: &Look) {
+        let Some(g) = &self.keyboard else {
+            return;
+        };
+        gs::group(
+            ui,
+            look,
+            tr("Typing"),
+            vec![
+                g.switch(
+                    "repeat",
+                    tr("Repeat keys"),
+                    tr("Hold a key to type it again"),
+                ),
+                g.spin(
+                    "delay",
+                    tr("Delay before repeating (ms)"),
+                    (100.0, 2000.0, 50.0),
+                ),
+                g.spin(
+                    "repeat-interval",
+                    tr("Time between repeats (ms)"),
+                    (10.0, 300.0, 5.0),
+                ),
+                g.switch("remember-numlock-state", tr("Remember Num Lock"), ""),
+            ],
+        );
+    }
+
+    /// The layouts in use, in order, with a way to move, remove and add.
+    fn input_sources(&mut self, ui: &mut Ui, look: &Look) {
+        let Some(g) = self.sources.as_ref().filter(|g| g.has("sources")) else {
+            return;
+        };
+        let settings = g.settings();
+        let mut sources = settings.get::<Vec<(String, String)>>("sources");
+        let writable = settings.is_writable("sources");
+        let layouts = &self.layouts;
+        let (mut layout, mut variant) = (self.add_layout, self.add_variant);
+        let mut change = None;
+        kit::group(
+            ui,
+            look,
+            tr("Input sources"),
+            tr("The first one is used when you sign in; switch with Super+Space"),
+            |rows| {
+                for (i, (kind, id)) in sources.iter().enumerate() {
+                    let title = if kind == "xkb" {
+                        kb::describe(layouts, id)
+                    } else {
+                        id.clone()
+                    };
+                    let note = if i == 0 { tr("In use first") } else { "" };
+                    rows.row("text-box", &title, note, |ui| {
+                        ui.add_enabled_ui(writable, |ui| {
+                            if sources.len() > 1 {
+                                let name = format!("{}: {title}", tr("Remove"));
+                                if kit::icon_button(ui, look, "delete", &name).clicked() {
+                                    change = Some((i, false));
+                                }
+                            }
+                            if i > 0 {
+                                let name = format!("{}: {title}", tr("Move up"));
+                                if kit::icon_button(ui, look, "arrow-up", &name).clicked() {
+                                    change = Some((i, true));
+                                }
+                            }
+                        });
+                    });
+                }
+                if layouts.is_empty() || !writable {
+                    return;
+                }
+                let names: Vec<&str> = layouts.iter().map(|l| l.name.as_str()).collect();
+                rows.row("plus", tr("Add a layout"), "", |ui| {
+                    if let Some(at) = kit::pick(
+                        ui,
+                        look,
+                        "add-layout",
+                        tr("Add a layout"),
+                        &names,
+                        Some(layout),
+                        280.0,
+                    ) {
+                        layout = at;
+                        variant = 0;
+                    }
+                });
+                let mut variants = vec![tr("Standard")];
+                if let Some(l) = layouts.get(layout) {
+                    variants.extend(l.variants.iter().map(|v| v.name.as_str()));
+                }
+                rows.row("", tr("Variant"), "", |ui| {
+                    if kit::primary(ui, look, tr("Add")).clicked() {
+                        change = Some((usize::MAX, false));
+                    }
+                    if let Some(at) = kit::pick(
+                        ui,
+                        look,
+                        "add-variant",
+                        tr("Variant"),
+                        &variants,
+                        Some(variant),
+                        260.0,
+                    ) {
+                        variant = at;
+                    }
+                });
+            },
+        );
+        self.add_layout = layout;
+        self.add_variant = variant;
+        match change {
+            Some((usize::MAX, _)) => {
+                let Some(l) = self.layouts.get(layout) else {
+                    return;
+                };
+                let code = variant
+                    .checked_sub(1)
+                    .and_then(|at| l.variants.get(at))
+                    .map_or("", |v| v.code.as_str());
+                let id = kb::source_id(&l.code, code);
+                if sources.iter().any(|(_, existing)| *existing == id) {
+                    return;
+                }
+                sources.push(("xkb".to_owned(), id));
+            }
+            Some((i, true)) => kb::move_up(&mut sources, i),
+            Some((i, false)) if i < sources.len() && sources.len() > 1 => {
+                sources.remove(i);
+            }
+            _ => return,
+        }
+        let _ = settings.set_value("sources", &sources.to_variant());
+    }
+
+    fn compose(&self, ui: &mut Ui, look: &Look) {
+        let Some(g) = self.sources.as_ref().filter(|g| g.has("xkb-options")) else {
+            return;
+        };
+        let settings = g.settings();
+        let options: Vec<String> = settings
+            .strv("xkb-options")
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let current = kb::compose_of(&options).unwrap_or("");
+        let labels: Vec<&str> = kb::COMPOSE_CHOICES
+            .iter()
+            .map(|(label, _)| tr(label))
+            .collect();
+        let selected = kb::COMPOSE_CHOICES
+            .iter()
+            .position(|(_, option)| *option == current)
+            .unwrap_or(0);
+        kit::group(ui, look, "", "", |rows| {
+            rows.row(
+                "text-box",
+                tr("Compose key"),
+                tr("Hold it and type letters to make accents and symbols"),
+                |ui| {
+                    ui.add_enabled_ui(settings.is_writable("xkb-options"), |ui| {
+                        let picked = kit::pick(
+                            ui,
+                            look,
+                            "compose",
+                            tr("Compose key"),
+                            &labels,
+                            Some(selected),
+                            220.0,
+                        );
+                        if let Some((_, choice)) = picked.and_then(|at| kb::COMPOSE_CHOICES.get(at))
+                        {
+                            let new = kb::with_compose(&options, choice);
+                            let new: Vec<&str> = new.iter().map(String::as_str).collect();
+                            let _ = settings.set_strv("xkb-options", new);
+                        }
+                    });
+                },
+            );
+        });
+    }
+
+    fn shortcuts(&mut self, ui: &mut Ui, look: &Look) {
+        let mut started = None;
+        let capturing = self.capture.as_ref().map(|c| c.index);
+        let mut start = 0;
+        while start < self.bindings.len() {
+            let group = self.bindings[start].group;
+            let end = self.bindings[start..]
+                .iter()
+                .position(|b| b.group != group)
+                .map_or(self.bindings.len(), |n| start + n);
+            let heading = format!("{} · {}", tr("Shortcuts"), tr(group));
+            let bindings = &self.bindings;
+            kit::group(ui, look, &heading, "", |rows| {
+                for (index, binding) in bindings.iter().enumerate().take(end).skip(start) {
+                    let all = labels_of(&accelerators(&binding.settings, binding.key));
+                    let words = if capturing == Some(index) {
+                        tr("Press a shortcut…").to_owned()
+                    } else {
+                        all.first()
+                            .cloned()
+                            .unwrap_or_else(|| tr("Disabled").to_owned())
+                    };
+                    rows.row("", tr(binding.title), "", |ui| {
+                        ui.add_enabled_ui(binding.settings.is_writable(binding.key), |ui| {
+                            let pressed = kit::button(ui, look, &words);
+                            let name = format!("{}: {words}", tr(binding.title));
+                            ui.ctx()
+                                .accesskit_node_builder(pressed.id, |node| node.set_label(name));
+                            if pressed.clicked() {
+                                started = Some(Capture {
+                                    index,
+                                    logo: false,
+                                    button: pressed.rect,
+                                });
+                            }
+                            // The first one is shown; the rest are in the tooltip.
+                            if all.len() > 1 {
+                                pressed.on_hover_text(all.join(", "));
+                            }
+                        });
+                    });
+                }
+            });
+            start = end;
+        }
+        if started.is_some() {
+            self.capture = started;
+        }
+    }
+}
+
+impl Page for Keyboard {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        self.read_keys(ui.ctx());
+        // A click anywhere else gives up reading.
+        if let Some(capture) = &self.capture {
+            let elsewhere = ui.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|at| !capture.button.contains(at))
+            });
+            if elsewhere {
+                self.capture = None;
+            }
+        }
+        self.typing(ui, look);
+        self.input_sources(ui, look);
+        self.compose(ui, look);
+        self.shortcuts(ui, look);
+    }
+
+    fn leave(&mut self) {
+        self.capture = None;
+    }
+
+    fn grabs_keys(&self) -> bool {
+        self.capture.is_some()
+    }
 }

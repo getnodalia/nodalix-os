@@ -1,0 +1,70 @@
+{
+  "apps": [
+    {
+      "id": "claude",
+      "group": "ai",
+      "category": "utility",
+      "name": "Claude",
+      "vendor": "Anthropic",
+      "summary": "El asistente de Anthropic: chat, Cowork y Claude Code en el escritorio.",
+      "note": "Anthropic lo publica para Ubuntu y Debian. Aquí funciona sin su soporte oficial.",
+      "apt": {
+        "url": "https://downloads.claude.ai/claude-desktop/apt/stable",
+        "key": "https://downloads.claude.ai/claude-desktop/key.asc",
+        "fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+        "package": "claude-desktop"
+      }
+    },
+    {
+      "id": "chatgpt",
+      "group": "ai",
+      "category": "utility",
+      "name": "ChatGPT",
+      "vendor": "OpenAI",
+      "summary": "El asistente de OpenAI, con Codex, en el escritorio.",
+      "note": "OpenAI lo publica para Linux. Aquí se instala solo para tu cuenta, desde su paquete para Debian, sin tocar el sistema.",
+      "apt": {
+        "url": "https://persistent.oaistatic.com/codex-app-prod/linux/deb",
+        "key": "https://persistent.oaistatic.com/codex-app-prod/linux/repository-signing-key.gpg",
+        "fingerprint": "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4",
+        "suite": "stable",
+        "component": "main",
+        "architecture": "amd64",
+        "package": "chatgpt"
+      }
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "vendor": "Anthropic",
+      "summary": "El agente de programación de Anthropic, en la terminal.",
+      "note": "Se instala solo para tu cuenta. Se actualiza desde la Tienda.",
+      "command": "claude",
+      "group": "ai",
+      "program": "usr/bin/claude",
+      "env": {"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"},
+      "apt": {
+        "url": "https://downloads.claude.ai/claude-code/apt/stable",
+        "key": "https://downloads.claude.ai/keys/claude-code.asc",
+        "fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+        "package": "claude-code"
+      }
+    },
+    {
+      "id": "vscode",
+      "group": "dev",
+      "category": "development",
+      "name": "Visual Studio Code",
+      "vendor": "Microsoft",
+      "summary": "El editor de código de Microsoft, en su versión oficial.",
+      "note": "Microsoft lo publica para Linux. Aquí se instala solo para tu cuenta, desde su paquete para Debian.",
+      "program": "usr/share/code/code",
+      "apt": {
+        "url": "https://packages.microsoft.com/repos/code",
+        "key": "https://packages.microsoft.com/keys/microsoft.asc",
+        "fingerprint": "BC528686B50D79E339D3721CEB3E94ADBE1229CF",
+        "package": "code"
+      }
+    }
+  ]
+}

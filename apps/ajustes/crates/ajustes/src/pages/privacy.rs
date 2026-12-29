@@ -1,10 +1,10 @@
 //! Privacy and security: screen lock, file history, clean-up, USB protection and reports.
 
-use nodalia_gtk::gtk::{self};
+use nodalix_nui::ui::Ui;
 
-use super::gs::{self, i, s};
+use crate::app::{Cx, Page};
+use crate::gs::{self, i, s, Gs};
 use crate::i18n::tr;
-use crate::rows;
 
 pub const BLANK: [(&str, gs::Val); 10] = [
     i("1 minute", 60),
@@ -39,86 +39,115 @@ const USB: [(&str, gs::Val); 2] = [
     s("Always", "always"),
 ];
 
-pub fn build() -> gtk::ScrolledWindow {
-    let screensaver = gs::open("org.gnome.desktop.screensaver");
-    let session = gs::open("org.gnome.desktop.session");
-    let privacy = gs::open("org.gnome.desktop.privacy");
-    let location = gs::open("org.gnome.system.location");
+pub struct Privacy {
+    screensaver: Option<Gs>,
+    session: Option<Gs>,
+    privacy: Option<Gs>,
+    location: Option<Gs>,
+}
 
-    let lock = {
-        let blank = session
-            .as_ref()
-            .and_then(|g| g.choice("idle-delay", tr("Turn the screen off after"), &BLANK));
-        let enabled = screensaver
-            .as_ref()
-            .and_then(|g| g.switch("lock-enabled", tr("Lock the screen automatically"), ""));
-        let delay = screensaver.as_ref().and_then(|g| {
-            g.choice(
-                "lock-delay",
-                tr("Lock after the screen turns off"),
-                &LOCK_DELAY,
-            )
-        });
-        gs::group(tr("Screen lock"), rows![blank, enabled, delay])
-    };
-    let files = privacy.as_ref().and_then(|g| {
-        gs::group(
-            tr("File history and trash"),
-            rows![
-                g.switch(
-                    "remember-recent-files",
-                    tr("File history"),
-                    tr("Remember the files you open")
-                ),
-                g.choice("recent-files-max-age", tr("Keep the history for"), &HISTORY),
-                g.switch(
-                    "remove-old-trash-files",
-                    tr("Empty the trash automatically"),
-                    ""
-                ),
-                g.switch(
-                    "remove-old-temp-files",
-                    tr("Delete temporary files automatically"),
-                    ""
-                ),
-                g.choice("old-files-age", tr("Delete files older than"), &OLD_FILES),
+impl Privacy {
+    pub fn new() -> Self {
+        Self {
+            screensaver: gs::open("org.gnome.desktop.screensaver"),
+            session: gs::open("org.gnome.desktop.session"),
+            privacy: gs::open("org.gnome.desktop.privacy"),
+            location: gs::open("org.gnome.system.location"),
+        }
+    }
+}
+
+impl Page for Privacy {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let privacy = self.privacy.as_ref();
+        let screensaver = self.screensaver.as_ref();
+        let lock = gs::group(
+            ui,
+            look,
+            tr("Screen lock"),
+            vec![
+                self.session
+                    .as_ref()
+                    .and_then(|g| g.choice("idle-delay", tr("Turn the screen off after"), &BLANK)),
+                screensaver.and_then(|g| {
+                    g.switch("lock-enabled", tr("Lock the screen automatically"), "")
+                }),
+                screensaver.and_then(|g| {
+                    g.choice(
+                        "lock-delay",
+                        tr("Lock after the screen turns off"),
+                        &LOCK_DELAY,
+                    )
+                }),
             ],
-        )
-    });
-    let device = {
-        let usb = privacy.as_ref().and_then(|g| {
-            g.switch(
-                "usb-protection",
-                tr("USB protection"),
-                tr("Block new USB devices while the screen is locked"),
+        );
+        let files = privacy.is_some_and(|g| {
+            gs::group(
+                ui,
+                look,
+                tr("File history and trash"),
+                vec![
+                    g.switch(
+                        "remember-recent-files",
+                        tr("File history"),
+                        tr("Remember the files you open"),
+                    ),
+                    g.choice("recent-files-max-age", tr("Keep the history for"), &HISTORY),
+                    g.switch(
+                        "remove-old-trash-files",
+                        tr("Empty the trash automatically"),
+                        "",
+                    ),
+                    g.switch(
+                        "remove-old-temp-files",
+                        tr("Delete temporary files automatically"),
+                        "",
+                    ),
+                    g.choice("old-files-age", tr("Delete files older than"), &OLD_FILES),
+                ],
             )
         });
-        let level = privacy
-            .as_ref()
-            .and_then(|g| g.choice("usb-protection-level", tr("Block USB devices"), &USB));
-        let location = location.as_ref().and_then(|g| {
-            g.switch(
-                "enabled",
-                tr("Location services"),
-                tr("Let apps know where you are"),
-            )
-        });
-        gs::group(tr("Devices"), rows![usb, level, location])
-    };
-    let reports = privacy.as_ref().and_then(|g| {
-        gs::group(
-            tr("Reports"),
-            rows![
-                g.switch("report-technical-problems", tr("Send problem reports"), ""),
-                g.switch(
-                    "remember-app-usage",
-                    tr("Remember app usage"),
-                    tr("Used to sort the app list")
-                ),
+        let device = gs::group(
+            ui,
+            look,
+            tr("Devices"),
+            vec![
+                privacy.and_then(|g| {
+                    g.switch(
+                        "usb-protection",
+                        tr("USB protection"),
+                        tr("Block new USB devices while the screen is locked"),
+                    )
+                }),
+                privacy
+                    .and_then(|g| g.choice("usb-protection-level", tr("Block USB devices"), &USB)),
+                self.location.as_ref().and_then(|g| {
+                    g.switch(
+                        "enabled",
+                        tr("Location services"),
+                        tr("Let apps know where you are"),
+                    )
+                }),
             ],
-        )
-    });
-    gs::page(vec![lock, files, device, reports])
+        );
+        let reports = privacy.is_some_and(|g| {
+            gs::group(
+                ui,
+                look,
+                tr("Reports"),
+                vec![
+                    g.switch("report-technical-problems", tr("Send problem reports"), ""),
+                    g.switch(
+                        "remember-app-usage",
+                        tr("Remember app usage"),
+                        tr("Used to sort the app list"),
+                    ),
+                ],
+            )
+        });
+        gs::nothing(ui, look, &[lock, files, device, reports]);
+    }
 }
 
 #[cfg(test)]

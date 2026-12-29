@@ -2,27 +2,27 @@
 //! ones already paired, connect, disconnect, pair and forget. A pairing that asks for a code is
 //! answered by the desktop's own agent.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::collections::{HashMap, HashSet};
 
 use ajustes_core::bluetooth::{self, Device};
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
+use glib::variant::ToVariant;
+use nodalix_nui::ui::Ui;
 
-use super::{bus, column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Every, Live};
+use crate::bus;
 use crate::i18n::tr;
+use crate::kit;
 
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const BATTERY: &str = "org.bluez.Battery1";
-const POLL_SECONDS: u32 = 4;
+const POLL_SECONDS: f64 = 4.0;
 
 type Interfaces = HashMap<String, HashMap<String, glib::Variant>>;
 
+#[derive(Clone)]
 struct Reading {
     /// The adapter's object path; none on a machine without Bluetooth.
     adapter: Option<String>,
@@ -31,18 +31,15 @@ struct Reading {
     devices: Vec<Device>,
 }
 
-pub struct BluetoothPage {
-    pub widget: gtk::ScrolledWindow,
-    toasts: RefCell<Option<ndl::ToastOverlay>>,
-    bus: Rc<bus::SystemRefresh>,
-    radio: ndl::SwitchRow,
-    status: ndl::ActionRow,
-    group: ndl::PreferencesGroup,
-    rows: RefCell<Vec<ndl::ActionRow>>,
-    shown: RefCell<Vec<Device>>,
-    adapter: RefCell<Option<String>>,
-    scanning: Cell<bool>,
-    loading: Cell<bool>,
+#[derive(Default)]
+struct State {
+    /// `None` until the first look ends.
+    reading: Option<Option<Reading>>,
+    /// The page is on screen, so devices are looked for.
+    looking: bool,
+    scanning: bool,
+    /// The devices being connected, disconnected or paired.
+    busy: HashSet<String>,
 }
 
 async fn read(connection: &gio::DBusConnection) -> Option<Reading> {
@@ -117,204 +114,44 @@ async fn read(connection: &gio::DBusConnection) -> Option<Reading> {
     Some(reading)
 }
 
-impl BluetoothPage {
-    pub fn new() -> Rc<Self> {
-        let content = column();
-        let top = ndl::PreferencesGroup::new();
-        let radio = ndl::SwitchRow::builder().title(tr("Bluetooth")).build();
-        radio.add_prefix(&gtk::Image::from_icon_name("bluetooth-symbolic"));
-        radio.set_sensitive(false);
-        let status = ndl::ActionRow::builder()
-            .title(tr("Looking for Bluetooth…"))
-            .build();
-        status.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
-        top.add(&radio);
-        top.add(&status);
-        content.append(&top);
-
-        let group = ndl::PreferencesGroup::builder()
-            .title(tr("Devices"))
-            .build();
-        group.set_visible(false);
-        content.append(&group);
-
-        let page = Rc::new(Self {
-            widget: scroller(&content),
-            toasts: RefCell::new(None),
-            bus: Rc::default(),
-            radio,
-            status,
-            group,
-            rows: RefCell::new(Vec::new()),
-            shown: RefCell::new(Vec::new()),
-            adapter: RefCell::new(None),
-            scanning: Cell::new(false),
-            loading: Cell::new(true),
-        });
-        {
-            let page2 = page.clone();
-            page.radio.connect_active_notify(move |row| {
-                if page2.loading.get() {
-                    return;
-                }
-                let (page, on) = (page2.clone(), row.is_active());
-                glib::spawn_future_local(async move { page.set_power(on).await });
-            });
-        }
-        // Devices only show up while the adapter is looking, so look while this page is on
-        // screen and stop when it is not.
-        {
-            let page2 = page.clone();
-            page.widget.connect_map(move |_| {
-                page2.refresh();
-            });
-            let page2 = page.clone();
-            page.widget.connect_unmap(move |_| {
-                let page = page2.clone();
-                glib::spawn_future_local(async move { page.scan(false).await });
-            });
-        }
-        {
-            let weak = Rc::downgrade(&page);
-            glib::timeout_add_seconds_local(POLL_SECONDS, move || {
-                let Some(page) = weak.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
-                if page.widget.is_mapped() {
-                    page.refresh();
-                }
-                glib::ControlFlow::Continue
-            });
-        }
-        page.refresh();
-        page
-    }
-
-    pub fn set_toasts(&self, toasts: &ndl::ToastOverlay) {
-        *self.toasts.borrow_mut() = Some(toasts.clone());
-    }
-
-    fn toast(&self, text: &str) {
-        if let Some(toasts) = &*self.toasts.borrow() {
-            toasts.add_toast(ndl::Toast::new(text));
-        }
-    }
-
-    pub fn refresh(self: &Rc<Self>) {
-        let page = self.clone();
-        self.bus.run(move |connection, guard| async move {
-            let reading = match &connection {
-                Some(c) => read(c).await,
-                None => None,
-            };
-            page.show(reading);
-            drop(guard);
-            // Look for devices while this page is showing and the adapter is on.
-            let wanted = page.widget.is_mapped() && page.radio.is_active();
-            page.scan(wanted).await;
-        });
-    }
-
-    fn show(self: &Rc<Self>, reading: Option<Reading>) {
-        self.loading.set(true);
-        let Some(reading) = reading.filter(|r| r.adapter.is_some()) else {
-            *self.adapter.borrow_mut() = None;
-            self.radio.set_sensitive(false);
-            self.radio.set_active(false);
-            self.status
-                .set_title(tr("This computer has no Bluetooth adapter."));
-            self.status.set_subtitle("");
-            self.group.set_visible(false);
-            self.loading.set(false);
+/// Starts or stops the adapter looking for devices; asking for what is already so is fine.
+async fn scan(live: &Live<State>, connection: &gio::DBusConnection) {
+    let (wanted, adapter) = {
+        let mut state = live.get();
+        let reading = state.reading.as_ref().and_then(Option::as_ref);
+        let adapter = reading.and_then(|r| r.adapter.clone());
+        let wanted = state.looking && reading.is_some_and(|r| r.powered);
+        if state.scanning == wanted || adapter.is_none() {
             return;
-        };
-        *self.adapter.borrow_mut() = reading.adapter.clone();
-        self.radio.set_sensitive(true);
-        self.radio.set_active(reading.powered);
-        if reading.powered {
-            self.status.set_title(tr("Visible as"));
-            self.status.set_subtitle(&reading.alias);
-        } else {
-            self.status.set_title(tr("Bluetooth is off."));
-            self.status.set_subtitle("");
         }
-        self.group
-            .set_visible(reading.powered && !reading.devices.is_empty());
-        if reading.powered && *self.shown.borrow() != reading.devices {
-            self.rebuild(&reading.devices);
-            *self.shown.borrow_mut() = reading.devices;
-        }
-        self.loading.set(false);
-    }
+        state.scanning = wanted;
+        (wanted, adapter.unwrap_or_default())
+    };
+    let method = if wanted {
+        "StartDiscovery"
+    } else {
+        "StopDiscovery"
+    };
+    // "Already in progress" and "not ready" are not worth a message.
+    let _ = bus::call(connection, BLUEZ, &adapter, ADAPTER, method, None).await;
+}
 
-    fn rebuild(self: &Rc<Self>, devices: &[Device]) {
-        for row in self.rows.borrow_mut().drain(..) {
-            self.group.remove(&row);
-        }
-        for device in devices {
-            let row = ndl::ActionRow::builder()
-                .title(device.name.as_str())
-                .build();
-            row.add_prefix(&gtk::Image::from_icon_name(&bluetooth::icon_name(
-                &device.icon,
-            )));
-            let state = if device.connected {
-                tr("Connected")
-            } else if device.paired {
-                tr("Paired")
-            } else {
-                ""
-            };
-            match device.battery {
-                Some(percent) if device.connected => {
-                    row.set_subtitle(&format!("{state} · {percent} %"));
-                    row.add_suffix(&gtk::Image::from_icon_name(&bluetooth::battery_icon(
-                        percent,
-                    )));
-                }
-                _ => row.set_subtitle(state),
-            }
-            let button = |label: &str| {
-                let b = gtk::Button::with_label(label);
-                b.set_valign(gtk::Align::Center);
-                b
-            };
-            let main = if device.connected {
-                button(tr("Disconnect"))
-            } else if device.paired {
-                button(tr("Connect"))
-            } else {
-                button(tr("Pair"))
-            };
-            {
-                let (page, device) = (self.clone(), device.clone());
-                main.connect_clicked(move |b| {
-                    b.set_sensitive(false);
-                    let (page, device, b) = (page.clone(), device.clone(), b.clone());
-                    glib::spawn_future_local(async move {
-                        page.act(&device).await;
-                        b.set_sensitive(true);
-                    });
-                });
-            }
-            if device.paired {
-                let forget = button(tr("Forget"));
-                let (page, path) = (self.clone(), device.path.clone());
-                forget.connect_clicked(move |_| {
-                    let (page, path) = (page.clone(), path.clone());
-                    glib::spawn_future_local(async move { page.forget(&path).await });
-                });
-                row.add_suffix(&forget);
-            }
-            row.add_suffix(&main);
-            self.group.add(&row);
-            self.rows.borrow_mut().push(row);
-        }
+async fn look(live: &Live<State>) {
+    let connection = bus::system().await;
+    let reading = match &connection {
+        Some(c) => read(c).await.filter(|r| r.adapter.is_some()),
+        None => None,
+    };
+    live.set(|s| s.reading = Some(reading));
+    // Devices only show up while the adapter is looking.
+    if let Some(connection) = &connection {
+        scan(live, connection).await;
     }
+}
 
-    async fn set_power(self: &Rc<Self>, on: bool) {
-        let (Some(connection), Some(adapter)) = (self.bus.cached(), self.adapter.borrow().clone())
-        else {
+fn set_power(live: &Live<State>, adapter: String, on: bool) {
+    live.run(move |live| async move {
+        let Some(connection) = bus::system().await else {
             return;
         };
         let parameters = (ADAPTER, "Powered", on.to_variant()).to_variant();
@@ -328,59 +165,49 @@ impl BluetoothPage {
         )
         .await;
         if let Err(error) = result {
-            self.toast(error.message());
+            live.bg.toast(error.message().to_string());
         }
-        self.refresh();
-    }
+        // An adapter that was off has stopped looking by itself.
+        live.set(|s| s.scanning = false);
+        look(&live).await;
+    });
+}
 
-    /// Starts or stops the adapter looking for devices; asking for what is already so is fine.
-    async fn scan(self: &Rc<Self>, on: bool) {
-        if self.scanning.replace(on) == on {
-            return;
-        }
-        let (Some(connection), Some(adapter)) = (self.bus.cached(), self.adapter.borrow().clone())
-        else {
-            self.scanning.set(false);
-            return;
-        };
-        let method = if on {
-            "StartDiscovery"
-        } else {
-            "StopDiscovery"
-        };
-        // "Already in progress" and "not ready" are not worth a message.
-        let _ = bus::call(&connection, BLUEZ, &adapter, ADAPTER, method, None).await;
-    }
-
-    /// Connects or disconnects a paired device; pairs one that is not, and connects it.
-    async fn act(self: &Rc<Self>, device: &Device) {
-        let Some(connection) = self.bus.cached() else {
-            return;
-        };
-        let steps: &[&str] = if device.connected {
-            &["Disconnect"]
-        } else if device.paired {
-            &["Connect"]
-        } else {
-            &["Pair", "Connect"]
-        };
-        for method in steps {
-            if let Err(error) =
-                bus::call_slow(&connection, BLUEZ, &device.path, DEVICE, method, None).await
-            {
-                self.toast(&format!("{}: {}", device.name, error.message()));
-                break;
+/// Connects or disconnects a paired device; pairs one that is not, and connects it.
+fn act(live: &Live<State>, device: Device) {
+    live.set(|s| {
+        s.busy.insert(device.path.clone());
+    });
+    live.run(move |live| async move {
+        if let Some(connection) = bus::system().await {
+            let steps: &[&str] = if device.connected {
+                &["Disconnect"]
+            } else if device.paired {
+                &["Connect"]
+            } else {
+                &["Pair", "Connect"]
+            };
+            for method in steps {
+                if let Err(error) =
+                    bus::call_slow(&connection, BLUEZ, &device.path, DEVICE, method, None).await
+                {
+                    live.bg
+                        .toast(format!("{}: {}", device.name, error.message()));
+                    break;
+                }
             }
         }
-        self.refresh();
-    }
+        look(&live).await;
+        live.set(|s| {
+            s.busy.remove(&device.path);
+        });
+    });
+}
 
-    async fn forget(self: &Rc<Self>, path: &str) {
-        let (Some(connection), Some(adapter), Some(device)) = (
-            self.bus.cached(),
-            self.adapter.borrow().clone(),
-            bus::object_path(path),
-        ) else {
+fn forget(live: &Live<State>, adapter: String, path: String) {
+    live.run(move |live| async move {
+        let (Some(connection), Some(device)) = (bus::system().await, bus::object_path(&path))
+        else {
             return;
         };
         let parameters = glib::Variant::tuple_from_iter([device.to_variant()]);
@@ -394,9 +221,163 @@ impl BluetoothPage {
         )
         .await
         {
-            self.toast(error.message());
+            live.bg.toast(error.message().to_string());
         }
-        self.refresh();
+        look(&live).await;
+    });
+}
+
+/// The picture for the kind of device BlueZ suggests.
+fn kind_icon(icon: &str) -> &'static str {
+    match icon {
+        "audio-headset" | "audio-headphones" => "headphones",
+        "audio-card" => "volume",
+        "input-keyboard" => "text-box",
+        "input-mouse" | "input-tablet" => "select",
+        "input-gaming" => "play",
+        "computer" => "monitor",
+        "camera-photo" | "camera-video" => "camera",
+        "printer" => "print",
+        _ => "link",
+    }
+}
+
+pub struct Bluetooth {
+    state: Live<State>,
+    every: Every,
+}
+
+impl Bluetooth {
+    pub fn new(bg: &Bg) -> Self {
+        Self {
+            state: Live::new(bg, State::default()),
+            every: Every::default(),
+        }
+    }
+}
+
+impl Page for Bluetooth {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look_of = cx.look;
+        let returned = !std::mem::replace(&mut self.state.get().looking, true);
+        if returned {
+            self.every.now();
+        }
+        if self.every.due(ui.ctx(), POLL_SECONDS) {
+            self.state.refresh(|live| async move { look(&live).await });
+        }
+        let (reading, busy) = {
+            let state = self.state.get();
+            (state.reading.clone(), state.busy.clone())
+        };
+        let reading = match reading {
+            None => {
+                kit::group(ui, look_of, "", "", |rows| {
+                    rows.row("link", tr("Looking for Bluetooth…"), "", |ui| {
+                        kit::spinner(ui, look_of);
+                    });
+                });
+                return;
+            }
+            Some(None) => {
+                kit::group(ui, look_of, "", "", |rows| {
+                    rows.row(
+                        "warning",
+                        tr("This computer has no Bluetooth adapter."),
+                        "",
+                        |_| {},
+                    );
+                });
+                return;
+            }
+            Some(Some(reading)) => reading,
+        };
+        let Some(adapter) = reading.adapter.clone() else {
+            return;
+        };
+        kit::group(ui, look_of, "", "", |rows| {
+            if let Some(on) =
+                kit::switch_row(rows, "link", tr("Bluetooth"), "", reading.powered, true)
+            {
+                set_power(&self.state, adapter.clone(), on);
+            }
+            if reading.powered {
+                rows.row("monitor", tr("Visible as"), &reading.alias, |ui| {
+                    kit::spinner(ui, look_of);
+                });
+            } else {
+                rows.row("monitor", tr("Bluetooth is off."), "", |_| {});
+            }
+        });
+        if !reading.powered || reading.devices.is_empty() {
+            return;
+        }
+        let mut forgotten = None;
+        kit::group(ui, look_of, tr("Devices"), "", |rows| {
+            for device in &reading.devices {
+                let state = if device.connected {
+                    tr("Connected")
+                } else if device.paired {
+                    tr("Paired")
+                } else {
+                    ""
+                };
+                let detail = match device.battery {
+                    Some(percent) if device.connected => format!("{state} · {percent} %"),
+                    _ => state.to_string(),
+                };
+                rows.row(kind_icon(&device.icon), &device.name, &detail, |ui| {
+                    let free = !busy.contains(&device.path);
+                    let words = if device.connected {
+                        tr("Disconnect")
+                    } else if device.paired {
+                        tr("Connect")
+                    } else {
+                        tr("Pair")
+                    };
+                    ui.add_enabled_ui(free, |ui| {
+                        let pressed = kit::button(ui, look_of, words);
+                        let name = format!("{words}: {}", device.name);
+                        ui.ctx()
+                            .accesskit_node_builder(pressed.id, |node| node.set_label(name));
+                        if pressed.clicked() {
+                            act(&self.state, device.clone());
+                        }
+                        if device.paired {
+                            let pressed = kit::button(ui, look_of, tr("Forget"));
+                            let name = format!("{}: {}", tr("Forget"), device.name);
+                            ui.ctx()
+                                .accesskit_node_builder(pressed.id, |node| node.set_label(name));
+                            if pressed.clicked() {
+                                forgotten = Some(device.path.clone());
+                            }
+                        }
+                    });
+                    if !free {
+                        kit::spinner(ui, look_of);
+                    }
+                    if device.connected && device.battery.is_some() {
+                        let (rect, _) = ui.allocate_exact_size(
+                            nodalix_nui::ui::vec2(16.0, 16.0),
+                            nodalix_nui::ui::Sense::hover(),
+                        );
+                        nodalix_nui::widgets::icon(ui, rect, "battery", look_of.quiet());
+                    }
+                });
+            }
+        });
+        if let Some(path) = forgotten {
+            forget(&self.state, adapter, path);
+        }
+    }
+
+    fn leave(&mut self) {
+        self.state.get().looking = false;
+        self.state.run(|live| async move {
+            if let Some(connection) = bus::system().await {
+                scan(&live, &connection).await;
+            }
+        });
     }
 }
 

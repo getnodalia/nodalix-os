@@ -3,21 +3,18 @@
 //! file manager or removed. Measuring is the storage helper's job (it needs a walk of the home
 //! folder), so it runs in the background and the page shows the figures when they arrive.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::rc::Rc;
-
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
 
 use ajustes_core::storage::{Item, Report, CATEGORIES};
 use monitor_core::format_bytes;
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{self, Ui};
 
-use super::cmd::capture;
-use super::{column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Live};
+use crate::cmd::capture;
 use crate::i18n::tr;
+use crate::kit;
 
 const HELPER: &str = "/usr/lib/nodalix/storage-manager";
 /// How many items of a kind are listed before "Show all".
@@ -40,257 +37,62 @@ fn title_of(key: &str) -> &'static str {
 }
 
 fn icon_of(key: &str) -> &'static str {
-    CATEGORIES
-        .iter()
-        .find(|(k, _)| *k == key)
-        .map_or("drive-harddisk-symbolic", |(_, icon)| icon)
+    match key {
+        "apps" => "grid",
+        "documents" => "file-text",
+        "music" => "music",
+        "media" => "image",
+        "downloads" => "arrow-down",
+        "development" => "code",
+        _ => "disc",
+    }
 }
 
-struct Page {
-    toasts: RefCell<Option<ndl::ToastOverlay>>,
-    widget: gtk::ScrolledWindow,
-    content: gtk::Box,
-    report: RefCell<Option<Report>>,
-    status: RefCell<Option<String>>,
-    expanded: RefCell<HashSet<&'static str>>,
-    scanning: Cell<bool>,
+fn size_text(size: Option<u64>) -> String {
+    size.map_or_else(|| tr("Unknown").to_owned(), format_bytes)
 }
 
-fn bar(fraction: f64) -> gtk::ProgressBar {
-    let bar = gtk::ProgressBar::new();
-    bar.set_fraction(fraction);
-    bar.set_valign(gtk::Align::Center);
-    bar.set_size_request(180, -1);
-    bar
+/// The size of a part of the disk and how much of it that is.
+fn share(ui: &mut Ui, look: &Look, size: u64, used: u64) {
+    kit::bar(ui, look, size as f64 / used as f64, 180.0);
+    kit::value(ui, look, &size_text(Some(size)));
 }
 
-fn size_label(size: Option<u64>) -> gtk::Label {
-    let label = gtk::Label::new(Some(
-        &size.map_or_else(|| tr("Unknown").to_owned(), format_bytes),
-    ));
-    label.add_css_class("dim-label");
-    label.add_css_class("numeric");
-    label.set_valign(gtk::Align::Center);
-    label
+#[derive(Default)]
+struct State {
+    report: Option<Report>,
+    status: Option<&'static str>,
+    scanning: bool,
 }
 
-impl Page {
-    fn toast(&self, text: &str) {
-        if let Some(toasts) = &*self.toasts.borrow() {
-            toasts.add_toast(ndl::Toast::new(text));
+async fn measure(live: &Live<State>) {
+    let helper = helper();
+    let output = capture(&[&helper, "scan"], None).await;
+    let report = output.ok.then(|| Report::parse(&output.out));
+    live.set(|s| {
+        s.scanning = false;
+        s.status = None;
+        match report {
+            Some(Ok(report)) => s.report = Some(report),
+            Some(Err(_)) => s.status = Some("The storage tool gave no answer"),
+            None => s.status = Some("The storage tool is not available"),
         }
+    });
+}
+
+fn scan(live: &Live<State>) {
+    if live.get().scanning {
+        return;
     }
+    live.set(|s| {
+        s.scanning = true;
+        s.status = Some("Measuring…");
+    });
+    live.run(|live| async move { measure(&live).await });
+}
 
-    fn scan(self: &Rc<Self>) {
-        if self.scanning.replace(true) {
-            return;
-        }
-        *self.status.borrow_mut() = Some(tr("Measuring…").to_owned());
-        self.render();
-        let page = self.clone();
-        glib::spawn_future_local(async move {
-            let helper = helper();
-            let output = capture(&[&helper, "scan"], None).await;
-            *page.status.borrow_mut() = None;
-            if output.ok {
-                match Report::parse(&output.out) {
-                    Ok(report) => *page.report.borrow_mut() = Some(report),
-                    Err(_) => {
-                        *page.status.borrow_mut() =
-                            Some(tr("The storage tool gave no answer").to_owned());
-                    }
-                }
-            } else {
-                *page.status.borrow_mut() =
-                    Some(tr("The storage tool is not available").to_owned());
-            }
-            page.scanning.set(false);
-            page.render();
-        });
-    }
-
-    fn render(self: &Rc<Self>) {
-        while let Some(child) = self.content.first_child() {
-            self.content.remove(&child);
-        }
-        let top = ndl::PreferencesGroup::new();
-        let report = self.report.borrow().clone();
-        let disk = ndl::ActionRow::builder().title(tr("Disk")).build();
-        disk.add_prefix(&gtk::Image::from_icon_name("drive-harddisk-symbolic"));
-        if let Some(report) = &report {
-            disk.set_title(&format!(
-                "{} {} {}",
-                format_bytes(report.volume.used),
-                tr("used of"),
-                format_bytes(report.volume.total)
-            ));
-            disk.set_subtitle(&format!(
-                "{} {}",
-                format_bytes(report.volume.free),
-                tr("free")
-            ));
-            disk.add_suffix(&bar(report.volume.fraction()));
-        }
-        if let Some(status) = &*self.status.borrow() {
-            disk.set_subtitle(status);
-        }
-        let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
-        refresh.set_valign(gtk::Align::Center);
-        refresh.add_css_class("flat");
-        refresh.set_tooltip_text(Some(tr("Measure again")));
-        refresh.set_sensitive(!self.scanning.get());
-        {
-            let page = self.clone();
-            refresh.connect_clicked(move |_| page.scan());
-        }
-        disk.add_suffix(&refresh);
-        top.add(&disk);
-        self.content.append(&top);
-        let Some(report) = report else {
-            return;
-        };
-
-        let used = report.volume.used.max(1);
-        let split = ndl::PreferencesGroup::builder()
-            .title(tr("What is using the space"))
-            .build();
-        for (key, icon) in CATEGORIES {
-            let row = ndl::ActionRow::builder().title(title_of(key)).build();
-            row.add_prefix(&gtk::Image::from_icon_name(icon));
-            row.add_suffix(&size_label(Some(report.total(key))));
-            row.add_suffix(&bar(report.total(key) as f64 / used as f64));
-            split.add(&row);
-        }
-        let other = ndl::ActionRow::builder()
-            .title(tr("System and other"))
-            .build();
-        other.add_prefix(&gtk::Image::from_icon_name("emblem-system-symbolic"));
-        other.add_suffix(&size_label(Some(report.other())));
-        other.add_suffix(&bar(report.other() as f64 / used as f64));
-        split.add(&other);
-        self.content.append(&split);
-        if report.partial {
-            let note = gtk::Label::new(Some(tr(
-                "There are so many files that the figures are a minimum.",
-            )));
-            note.add_css_class("dim-label");
-            note.set_xalign(0.0);
-            note.set_wrap(true);
-            self.content.append(&note);
-        }
-
-        for (key, _) in CATEGORIES {
-            let items = report.items(key);
-            if items.is_empty() {
-                continue;
-            }
-            let group = ndl::PreferencesGroup::builder()
-                .title(format!(
-                    "{} · {}",
-                    title_of(key),
-                    format_bytes(report.total(key))
-                ))
-                .build();
-            let all = self.expanded.borrow().contains(key);
-            for item in items.iter().take(if all { items.len() } else { SHORT }) {
-                group.add(&self.item_row(key, item));
-            }
-            if items.len() > SHORT {
-                let more = ndl::ActionRow::builder()
-                    .title(tr(if all { "Show fewer" } else { "Show all" }))
-                    .build();
-                more.set_activatable(true);
-                more.add_suffix(&gtk::Image::from_icon_name(if all {
-                    "go-up-symbolic"
-                } else {
-                    "go-down-symbolic"
-                }));
-                let page = self.clone();
-                more.connect_activated(move |_| {
-                    {
-                        let mut open = page.expanded.borrow_mut();
-                        if !open.remove(key) {
-                            open.insert(key);
-                        }
-                    }
-                    page.render();
-                });
-                group.add(&more);
-            }
-            self.content.append(&group);
-        }
-    }
-
-    fn item_row(self: &Rc<Self>, key: &'static str, item: &Item) -> ndl::ActionRow {
-        let row = ndl::ActionRow::builder().title(item.name.as_str()).build();
-        row.set_subtitle(&item.detail);
-        let icon = match gio::Icon::for_string(&item.icon) {
-            Ok(icon) if !item.icon.is_empty() => gtk::Image::from_gicon(&icon),
-            _ => gtk::Image::from_icon_name(icon_of(key)),
-        };
-        icon.set_pixel_size(24);
-        row.add_prefix(&icon);
-        row.add_suffix(&size_label(item.size));
-        if !item.path.is_empty() {
-            let show = gtk::Button::from_icon_name("folder-open-symbolic");
-            show.set_valign(gtk::Align::Center);
-            show.add_css_class("flat");
-            show.set_tooltip_text(Some(tr("Show in the file manager")));
-            let path = item.path.clone();
-            show.connect_clicked(move |button| {
-                let window = button.root().and_downcast::<gtk::Window>();
-                let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
-                glib::spawn_future_local(async move {
-                    let _ = launcher
-                        .open_containing_folder_future(window.as_ref())
-                        .await;
-                });
-            });
-            row.add_suffix(&show);
-        }
-        let remove = gtk::Button::from_icon_name("user-trash-symbolic");
-        remove.set_valign(gtk::Align::Center);
-        remove.add_css_class("flat");
-        let is_app = key == "apps";
-        remove.set_tooltip_text(Some(tr(if is_app {
-            "Remove"
-        } else {
-            "Move to the trash"
-        })));
-        let (page, item) = (self.clone(), item.clone());
-        remove.connect_clicked(move |button| {
-            let (page, item) = (page.clone(), item.clone());
-            let window = button.root().and_downcast::<gtk::Window>();
-            glib::spawn_future_local(async move {
-                let dialog = gtk::AlertDialog::builder()
-                    .message(tr(if is_app {
-                        "Remove this application?"
-                    } else {
-                        "Move this to the trash?"
-                    }))
-                    .detail(item.name.as_str())
-                    .buttons([
-                        tr("Cancel"),
-                        tr(if is_app {
-                            "Remove"
-                        } else {
-                            "Move to the trash"
-                        }),
-                    ])
-                    .cancel_button(0)
-                    .default_button(0)
-                    .modal(true)
-                    .build();
-                if dialog.choose_future(window.as_ref()).await == Ok(1) {
-                    page.remove(&item, is_app).await;
-                }
-            });
-        });
-        row.add_suffix(&remove);
-        row
-    }
-
-    async fn remove(self: &Rc<Self>, item: &Item, is_app: bool) {
+fn remove(live: &Live<State>, item: Item, is_app: bool) {
+    live.run(move |live| async move {
         let helper = helper();
         let (action, target) = if is_app {
             ("trash-app", item.id.as_str())
@@ -299,56 +101,203 @@ impl Page {
         };
         let output = capture(&[&helper, action, target], None).await;
         if output.ok {
-            self.toast(tr(if is_app {
+            live.bg.toast(tr(if is_app {
                 "Application removed"
             } else {
                 "Moved to the trash"
             }));
         } else {
-            let first = output
-                .err
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_owned();
-            self.toast(&if first.is_empty() {
+            let first = output.err.lines().next().unwrap_or_default().trim();
+            live.bg.toast(if first.is_empty() {
                 tr("It could not be removed").to_owned()
             } else {
-                first
+                first.to_owned()
             });
         }
-        self.scan();
+        live.set(|s| {
+            s.scanning = true;
+            s.status = Some("Measuring…");
+        });
+        measure(&live).await;
+    });
+}
+
+pub struct Storage {
+    state: Live<State>,
+    expanded: HashSet<&'static str>,
+    /// Measuring walks the home folder, so it starts when the page is first shown.
+    started: bool,
+}
+
+impl Storage {
+    pub fn new(bg: &Bg) -> Self {
+        Self {
+            state: Live::new(bg, State::default()),
+            expanded: HashSet::new(),
+            started: false,
+        }
+    }
+
+    fn items(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx<'_>,
+        report: &Report,
+        key: &'static str,
+    ) -> Option<Item> {
+        let look = cx.look;
+        let items = report.items(key);
+        if items.is_empty() {
+            return None;
+        }
+        let heading = format!("{} · {}", title_of(key), format_bytes(report.total(key)));
+        let all = self.expanded.contains(key);
+        let shown = if all { items.len() } else { SHORT };
+        let is_app = key == "apps";
+        let mut asked = None;
+        let mut toggle = false;
+        let icons = &mut cx.parts.icons;
+        let desktop = cx.desktop;
+        kit::group(ui, look, &heading, "", |rows| {
+            for item in items.iter().take(shown) {
+                rows.row_art(
+                    |ui, rect| {
+                        if item.icon.is_empty() || !icons.paint(ui, rect, &item.icon) {
+                            nodalix_nui::widgets::icon(
+                                ui,
+                                rect.shrink(4.0),
+                                icon_of(key),
+                                look.quiet(),
+                            );
+                        }
+                    },
+                    &item.name,
+                    &item.detail,
+                    |ui| {
+                        let label = tr(if is_app {
+                            "Remove"
+                        } else {
+                            "Move to the trash"
+                        });
+                        let name = format!("{label}: {}", item.name);
+                        if kit::icon_button(ui, look, "delete", &name).clicked() {
+                            asked = Some(item.clone());
+                        }
+                        if !item.path.is_empty() {
+                            let name = format!("{}: {}", tr("Show in the file manager"), item.name);
+                            if kit::icon_button(ui, look, "folder", &name).clicked() {
+                                desktop.reveal(std::path::Path::new(&item.path));
+                            }
+                        }
+                        kit::value(ui, look, &size_text(item.size));
+                    },
+                );
+            }
+            if items.len() > SHORT {
+                let label = tr(if all { "Show fewer" } else { "Show all" });
+                let icon = if all { "chevron-up" } else { "chevron-down" };
+                toggle = rows.link(icon, label, "").clicked();
+            }
+        });
+        if toggle && !self.expanded.remove(key) {
+            self.expanded.insert(key);
+        }
+        asked
     }
 }
 
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-    let widget = scroller(&content);
-    let page = Rc::new(Page {
-        toasts: RefCell::new(Some(toasts.clone())),
-        widget: widget.clone(),
-        content,
-        report: RefCell::new(None),
-        status: RefCell::new(None),
-        expanded: RefCell::new(HashSet::new()),
-        scanning: Cell::new(false),
-    });
-    page.render();
-    // Measuring walks the home folder, so it starts when the page is first shown, not with the
-    // window.
-    let started = Cell::new(false);
-    {
-        let page = page.clone();
-        widget.connect_map(move |_| {
-            if !started.replace(true) {
-                page.scan();
-            }
+impl Page for Storage {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        if !std::mem::replace(&mut self.started, true) {
+            scan(&self.state);
+        }
+        let (report, status, scanning) = {
+            let state = self.state.get();
+            (state.report.clone(), state.status, state.scanning)
+        };
+        let title = report.as_ref().map_or_else(
+            || tr("Disk").to_owned(),
+            |r| {
+                format!(
+                    "{} {} {}",
+                    format_bytes(r.volume.used),
+                    tr("used of"),
+                    format_bytes(r.volume.total)
+                )
+            },
+        );
+        let subtitle = match (status, &report) {
+            (Some(status), _) => tr(status).to_owned(),
+            (None, Some(r)) => format!("{} {}", format_bytes(r.volume.free), tr("free")),
+            (None, None) => String::new(),
+        };
+        let mut again = false;
+        kit::group(ui, look, "", "", |rows| {
+            rows.row("database", &title, &subtitle, |ui| {
+                ui.add_enabled_ui(!scanning, |ui| {
+                    again = kit::icon_button(ui, look, "refresh", tr("Measure again")).clicked();
+                });
+                if let Some(report) = &report {
+                    kit::bar(ui, look, report.volume.fraction(), 180.0);
+                }
+            });
         });
+        if again {
+            scan(&self.state);
+        }
+        let Some(report) = report else {
+            return;
+        };
+
+        let used = report.volume.used.max(1);
+        kit::group(ui, look, tr("What is using the space"), "", |rows| {
+            for (key, _) in CATEGORIES {
+                rows.row(icon_of(key), title_of(key), "", |ui| {
+                    share(ui, look, report.total(key), used);
+                });
+            }
+            rows.row("settings", tr("System and other"), "", |ui| {
+                share(ui, look, report.other(), used);
+            });
+        });
+        if report.partial {
+            ui.add(
+                ui::Label::new(
+                    ui::RichText::new(tr(
+                        "There are so many files that the figures are a minimum.",
+                    ))
+                    .font(look.regular(12.5))
+                    .color(look.quiet()),
+                )
+                .wrap(),
+            );
+        }
+
+        let mut asked = None;
+        for (key, _) in CATEGORIES {
+            if let Some(item) = self.items(ui, cx, &report, key) {
+                asked = Some((item, key == "apps"));
+            }
+        }
+        if let Some((item, is_app)) = asked {
+            let live = self.state.clone();
+            cx.confirm(
+                tr(if is_app {
+                    "Remove this application?"
+                } else {
+                    "Move this to the trash?"
+                }),
+                item.name.clone(),
+                tr(if is_app {
+                    "Remove"
+                } else {
+                    "Move to the trash"
+                }),
+                move || remove(&live, item, is_app),
+            );
+        }
     }
-    // The page keeps itself alive through its handlers; the scroller owns them.
-    let _ = &page.widget;
-    widget
 }
 
 #[cfg(test)]

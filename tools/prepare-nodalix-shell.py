@@ -69,6 +69,11 @@ THEME_RADII = (
     ("$alert_radius: 18px;", "$alert_radius: $ndl_radius_dialog;"),
 )
 
+# The shell's own close buttons draw the same glyph as the title bars (the icon ships with nodalix-gnome).
+CLOSE_ICON = "icon_name: 'preview-close-symbolic',"
+NDL_CLOSE_ICON = "icon_name: 'nodalix-window-close-symbolic',"
+CLOSE_BUTTONS = ("js/ui/windowPreview.js", "js/ui/screenshot.js")
+
 
 def replace_once(path: Path, old: str, new: str) -> None:
     content = path.read_text(encoding="utf-8")
@@ -105,6 +110,7 @@ def prepare(source: Path, overlay: Path) -> None:
         (extensions, EXTENSION_FILTER),
         (gettext, GETTEXT_DETECTION),
         (gettext, "extensionLine.indexOf(basePath)"),
+        *((source / name, CLOSE_ICON) for name in CLOSE_BUTTONS),
     ):
         if path.read_text(encoding="utf-8").count(needle) != 1:
             raise ValueError(f"{path}: upstream anchor differs; port and test before building")
@@ -195,6 +201,8 @@ def prepare(source: Path, overlay: Path) -> None:
     replace_once(
         gettext, "extensionLine.indexOf(basePath)",
         "extensionLine.indexOf(paths.find(base => extensionLine.includes(base)))")
+    for name in CLOSE_BUTTONS:
+        replace_once(source / name, CLOSE_ICON, NDL_CLOSE_ICON)
     for name in (*THEME_FILES, THEME_WIDGETS):
         shutil.copyfile(overlay / "theme" / name, sass / f"_{name}")
     for entry, _, _ in THEME_ENTRIES:

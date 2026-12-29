@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ndl::gtk::gdk_pixbuf::{InterpType, Pixbuf};
-use ndl::gtk::{gio, glib, prelude::*};
-use nodalia_gtk as ndl;
+use gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
+use gio::prelude::*;
+
+use crate::pictures::{self, Picture};
 
 /// The side of the pictures kept in the shared cache's `large` folder.
 const LARGE: i32 = 256;
@@ -394,10 +395,10 @@ fn fit(pixbuf: &Pixbuf, size: i32) -> Option<Pixbuf> {
     pixbuf.scale_simple(w, h, InterpType::Bilinear)
 }
 
-/// The thumbnail of `path`, `size` pixels at most on a side, as a PNG: from the shared cache if
+/// The thumbnail of `path`, `size` pixels at most on a side: from the shared cache if
 /// it has one for the file as it is now, made by the system's thumbnailer otherwise. Meant for a
 /// worker thread; `None` when there is none to be had.
-pub fn thumbnail(path: &Path, content_type: &str, mtime: u64, size: i32) -> Option<Vec<u8>> {
+pub fn thumbnail(path: &Path, content_type: &str, mtime: u64, size: i32) -> Option<Picture> {
     let uri = gio::File::for_path(path).uri().to_string();
     let name = cache_name(&uri);
     let pixbuf = cached(&name, mtime, size).or_else(|| {
@@ -413,9 +414,7 @@ pub fn thumbnail(path: &Path, content_type: &str, mtime: u64, size: i32) -> Opti
             }
             None => {
                 // A note that it failed, so it is not tried again until the file changes.
-                if let Some(blank) =
-                    Pixbuf::new(ndl::gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, 1, 1)
-                {
+                if let Some(blank) = Pixbuf::new(Colorspace::Rgb, true, 8, 1, 1) {
                     blank.fill(0);
                     let dir = cache_root().join("fail").join(FAILED[0]);
                     save(&blank, &dir, &name, &uri, mtime);
@@ -424,7 +423,7 @@ pub fn thumbnail(path: &Path, content_type: &str, mtime: u64, size: i32) -> Opti
             }
         }
     })?;
-    fit(&pixbuf, size)?.save_to_bufferv("png", &[]).ok()
+    pictures::from_pixbuf(&fit(&pixbuf, size)?)
 }
 
 #[cfg(test)]
@@ -520,7 +519,7 @@ mod tests {
     #[test]
     fn a_saved_thumbnail_is_found_while_the_file_is_unchanged() {
         let dir = std::env::temp_dir().join(format!("archivador-thumbs-{}", std::process::id()));
-        let pixbuf = Pixbuf::new(ndl::gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, 300, 150).unwrap();
+        let pixbuf = Pixbuf::new(Colorspace::Rgb, true, 8, 300, 150).unwrap();
         pixbuf.fill(0x336699ff);
         save(&pixbuf, &dir, "x.png", "file:///x", 42);
         let file = dir.join("x.png");

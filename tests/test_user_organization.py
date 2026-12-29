@@ -137,6 +137,21 @@ class Organization(unittest.TestCase):
         custom=apps/(names[0]+'.desktop');text=custom.read_text().replace('Icon='+chosen[custom.name],'Icon=/personal/my-icon.svg');custom.write_text(text)
         sync();self.assertEqual(custom.read_text(),text)
 
+    def test_the_systems_own_apps_keep_their_icon_name_so_the_chosen_style_shows(self):
+        packaged = self.home / 'system/icons/Nodalix-Icons/apps/scalable'
+        packaged.mkdir(parents=True)
+        apps = self.home / '.local/share/applications'
+        apps.mkdir(parents=True)
+        names = ['os.nodalix.Notes', 'dev.danielmiguelt.Brujula', 'dev.danielmiguelt.Buzon', 'nodalix-phone-link']
+        entries = {}
+        for name in names:
+            (packaged / (name + '.svg')).write_text('<svg/>')
+            entries[name] = '[Desktop Entry]\nType=Application\nName=App\nExec=app\nIcon=' + name + '\n'
+            (apps / (name + '.desktop')).write_text(entries[name])
+        self.assertEqual(icons.synchronize(self.home, [self.home / 'system'], []), {})
+        for name in names:
+            self.assertEqual((apps / (name + '.desktop')).read_text(), entries[name])
+
     def test_packaged_nodalia_artwork_precedes_old_theme_and_official_fallback(self):
         system = self.home / 'system'
         packaged = system / 'icons/Nodalix-Icons/apps/scalable'

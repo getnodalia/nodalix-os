@@ -1,38 +1,48 @@
 pkgname=nodalix-store
 pkgver=0.7.0
-pkgrel=1
-# Nodalix Store is built from getnodalia/tienda,
-# pinned to an exact commit like every other external Nodalix source.
-_store_commit=0e41095008c0ee844468ac5865093274a7f58767
-pkgdesc='Nodalix Store: the default app store of Nodalix OS (Flatpak and official packages through NXPM)'
+pkgrel=2
+# Built from this repository (apps/tienda). The catalogues it carries for a system without them
+# come from nxpm/share, so both go in the source archive that tools/build-packages.sh makes.
+pkgdesc='Nodalix Store: the default app store of Nodalix OS, built with Nodalia UI'
 arch=('x86_64')
-url='https://github.com/getnodalia/tienda'
+url='https://github.com/getnodalia/nodalix-os'
 license=('GPL-3.0-or-later' 'MIT')
-depends=('nodalix-nxpm' 'gtk4' 'libadwaita' 'libdex' 'flatpak' 'libxmlb' 'libyaml' 'libsoup3'
-         'json-glib' 'glycin' 'glycin-gtk4' 'webkitgtk-6.0' 'libsecret' 'libproxy'
-         'malcontent' 'gtksourceview5' 'md4c' 'appstream' 'dbus')
-# Store is a maintained Nodalix fork of Bazaar and owns overlapping paths
-# (libbge, bge-demo). Declare the conflict so pacman replaces the
-# upstream package inside the same transaction instead of aborting on file ownership.
+# OpenGL, Wayland and the keyboard library are loaded when the app starts.
+depends=('nodalix-nxpm' 'flatpak' 'pango' 'cairo' 'glib2' 'fontconfig' 'libglvnd' 'wayland'
+         'libxkbcommon' 'adwaita-fonts' 'xdg-desktop-portal' 'xdg-utils' 'libsoup3'
+         'glib-networking')
+optdepends=('nodalix-brujula: web apps')
+# Replaces Bazaar and the Bazaar-based Store of 0.5.x to 0.7.0, which had this same name.
 conflicts=('bazaar')
 replaces=('bazaar')
-makedepends=('meson' 'ninja' 'vala' 'blueprint-compiler' 'gettext' 'libxml2' 'desktop-file-utils'
-             'python' 'python-babel' 'perl' 'glib2-devel')
-source=("tienda-$_store_commit.tar.gz::https://codeload.github.com/getnodalia/tienda/tar.gz/$_store_commit")
-sha256sums=('ed07bc36a1fbc6a660d7bf83ad91cec0260e4590ccace0d7775610527b12ed0d')
+makedepends=('rust' 'pkgconf')
+source=("nodalix-store-$pkgver.tar.zst")
+sha256sums=('SKIP')
+options=('!lto')
+
+prepare() {
+    cd "$srcdir/apps"
+    cargo fetch --locked
+}
 
 build() {
-    cd "$srcdir/tienda-$_store_commit"
-    meson setup "$srcdir/build" --prefix=/usr --buildtype=plain
-    meson compile -C "$srcdir/build"
+    cd "$srcdir/apps"
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo build --frozen --release -p nodalix-store-app
 }
 
 package() {
-    cd "$srcdir/tienda-$_store_commit"
-    DESTDIR="$pkgdir" meson install -C "$srcdir/build"
+    local data="$srcdir/apps/tienda/data"
+    install -Dm755 "$srcdir/target/release/nodalix-store" "$pkgdir/usr/bin/nodalix-store"
+    install -Dm644 "$data/os.nodalix.Store.desktop" \
+        "$pkgdir/usr/share/applications/os.nodalix.Store.desktop"
+    # The overview's search offers apps that are not installed yet.
+    install -Dm644 "$data/os.nodalix.Store.search-provider.ini" \
+        "$pkgdir/usr/share/gnome-shell/search-providers/os.nodalix.Store.search-provider.ini"
+    install -Dm644 "$data/os.nodalix.Store.SearchProvider.service" \
+        "$pkgdir/usr/share/dbus-1/services/os.nodalix.Store.SearchProvider.service"
     # Make it the default for software links (appstream:, .flatpakref). It lives in the
     # vendor data directory so it never claims or overrides an administrator's /etc file.
-    install -d "$pkgdir/usr/share/applications"
     {
         echo '[Default Applications]'
         for type in x-scheme-handler/appstream x-scheme-handler/flatpak x-scheme-handler/flatpak+https \
@@ -41,7 +51,8 @@ package() {
             echo "$type=os.nodalix.Store.desktop"
         done
     } > "$pkgdir/usr/share/applications/mimeapps.list"
-    install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
-    # The NDL style sheets the Store ships are MIT-licensed.
-    install -Dm644 src/ndl/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-NDL"
+    # Nodalia UI, linked into the app, is MIT OR Apache-2.0.
+    local from="$srcdir/apps/crates/nodalix-nui/licenses"
+    install -Dm644 "$from/nodalia-ui-LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-Nodalia-UI"
+    install -Dm644 "$from/nodalia-ui-NOTICE" "$pkgdir/usr/share/licenses/$pkgname/NOTICE-Nodalia-UI"
 }

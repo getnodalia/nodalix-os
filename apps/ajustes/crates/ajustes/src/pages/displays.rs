@@ -3,26 +3,26 @@
 //! seconds first and kept only if the person confirms it, so a setting the screen cannot show
 //! never strands them. All the rules about what is a valid layout are in `ajustes-core`.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
-
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
 
 use ajustes_core::displays::{Config, Logical, Mode, Monitor};
+use gio::prelude::*;
+use glib::variant::ToVariant;
+use nodalix_nui::dialogs::{heading, sheet};
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{self, pos2, vec2, CornerRadius, Id, Rect, Sense, Stroke, Ui, WidgetInfo};
 
-use super::gs;
-use super::{bus, column, scroller};
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Live};
+use crate::bus;
+use crate::gs::{self, Gs};
 use crate::i18n::tr;
-use crate::rows;
+use crate::kit;
 
 const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
 const MUTTER_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
 const COLOR: &str = "org.gnome.settings-daemon.plugins.color";
-const CONFIRM_SECONDS: u32 = 20;
+const CONFIRM_SECONDS: f64 = 20.0;
 const ORIENTATIONS: [&str; 4] = [
     "Landscape",
     "Portrait (rotated left)",
@@ -158,27 +158,19 @@ fn apply_arguments(config: &Config, serial: u32, method: u32) -> glib::Variant {
     ])
 }
 
-/// `60 Hz`, `59.94 Hz`: the rate without a decimal part when it has none.
 const MUTTER_SETTINGS: &str = "org.gnome.mutter";
 const VRR_FEATURE: &str = "variable-refresh-rate";
 
-/// Whether the desktop offers adaptive sync (`None` when it has no such option).
-fn experimental_vrr() -> Option<bool> {
-    let g = super::gs::open(MUTTER_SETTINGS).filter(|g| g.has("experimental-features"))?;
-    Some(
-        g.settings()
-            .strv("experimental-features")
-            .iter()
-            .any(|f| f == VRR_FEATURE),
-    )
+/// Whether adaptive sync is among the desktop's experimental features.
+fn experimental_vrr(g: &Gs) -> bool {
+    g.settings()
+        .strv("experimental-features")
+        .iter()
+        .any(|f| f == VRR_FEATURE)
 }
 
 /// Adds or removes adaptive sync among the desktop's experimental features, leaving the rest.
-fn set_experimental_vrr(on: bool) {
-    let Some(g) = super::gs::open(MUTTER_SETTINGS).filter(|g| g.has("experimental-features"))
-    else {
-        return;
-    };
+fn set_experimental_vrr(g: &Gs, on: bool) {
     let mut features: Vec<String> = g
         .settings()
         .strv("experimental-features")
@@ -193,6 +185,7 @@ fn set_experimental_vrr(on: bool) {
     let _ = g.settings().set_strv("experimental-features", features);
 }
 
+/// `60 Hz`, `59.94 Hz`: the rate without a decimal part when it has none.
 fn rate_text(refresh: f64) -> String {
     let rounded = (refresh * 100.0).round() / 100.0;
     if (rounded - rounded.round()).abs() < 0.005 {
@@ -200,42 +193,6 @@ fn rate_text(refresh: f64) -> String {
     } else {
         format!("{rounded} Hz")
     }
-}
-
-struct Page {
-    widget: gtk::ScrolledWindow,
-    toasts: ndl::ToastOverlay,
-    /// What mutter reported last, and what is being edited.
-    original: RefCell<Option<Config>>,
-    edited: RefCell<Option<Config>>,
-    selected: Cell<usize>,
-    loading: Cell<bool>,
-    busy: Cell<bool>,
-    canvas: gtk::DrawingArea,
-    drag: RefCell<Option<Drag>>,
-    screen_group: ndl::PreferencesGroup,
-    screen: ndl::ComboRow,
-    resolution: ndl::ComboRow,
-    refresh: ndl::ComboRow,
-    vrr: ndl::SwitchRow,
-    vrr_feature: ndl::SwitchRow,
-    scale: ndl::ComboRow,
-    orientation: ndl::ComboRow,
-    primary: ndl::SwitchRow,
-    off: gtk::Button,
-    off_row: ndl::ActionRow,
-    disabled_group: ndl::PreferencesGroup,
-    disabled_rows: RefCell<Vec<gtk::Widget>>,
-    arrange_group: ndl::PreferencesGroup,
-    apply: gtk::Button,
-    revert: gtk::Button,
-    message: ndl::ActionRow,
-}
-
-struct Drag {
-    index: usize,
-    start: (i32, i32),
-    offset: (f64, f64),
 }
 
 /// How the canvas maps desktop pixels to widget pixels: `(scale, origin x, origin y)`.
@@ -256,842 +213,669 @@ fn view(config: &Config, width: f64, height: f64) -> (f64, f64, f64) {
     (k, ox, oy)
 }
 
-impl Page {
-    fn config(&self) -> Option<Config> {
-        self.edited.borrow().clone()
-    }
+#[derive(Default)]
+struct State {
+    /// What mutter reported last, and a number that changes with it.
+    loaded: Option<(u64, Config)>,
+    /// The screens could not be read.
+    failed: bool,
+    reads: u64,
+    /// The layout on trial and the one to go back to, waiting for the person.
+    trial: Option<Trial>,
+    busy: bool,
+}
 
-    fn dirty(&self) -> bool {
-        *self.original.borrow() != *self.edited.borrow()
-    }
+#[derive(Clone)]
+struct Trial {
+    edited: Config,
+    original: Config,
+    /// Which confirmation this is, so each sheet starts fresh.
+    turn: u64,
+}
 
-    fn say(&self, text: &str) {
-        self.toasts.add_toast(ndl::Toast::new(text));
+async fn current() -> Option<Config> {
+    let connection = bus::session().await?;
+    let reply = bus::call(
+        &connection,
+        MUTTER,
+        MUTTER_PATH,
+        MUTTER,
+        "GetCurrentState",
+        None,
+    )
+    .await
+    .ok()?;
+    parse_state(&reply)
+}
+
+/// Reads mutter's state again; the screens may have changed by themselves.
+async fn load(live: &Live<State>) {
+    let state = current().await;
+    live.set(|s| match state {
+        Some(config) if !config.logicals.is_empty() => {
+            s.reads += 1;
+            s.loaded = Some((s.reads, config));
+            s.failed = false;
+        }
+        _ => {
+            s.loaded = None;
+            s.failed = true;
+        }
+    });
+}
+
+/// Applies `config` as `method` (1 for a trial, 2 to keep) with the serial mutter gave.
+async fn send(config: &Config, method: u32) -> Result<(), String> {
+    let connection = bus::session()
+        .await
+        .ok_or_else(|| tr("The screens could not be read").to_owned())?;
+    let args = apply_arguments(config, config.serial, method);
+    bus::call(
+        &connection,
+        MUTTER,
+        MUTTER_PATH,
+        MUTTER,
+        "ApplyMonitorsConfig",
+        Some(&args),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|mut e| {
+        gio::DBusError::strip_remote_error(&mut e);
+        e.message().to_owned()
+    })
+}
+
+fn try_out(live: &Live<State>, edited: Config, original: Config) {
+    live.set(|s| s.busy = true);
+    live.run(move |live| async move {
+        match send(&edited, 1).await {
+            Err(error) => {
+                live.bg.toast(error);
+                live.set(|s| s.busy = false);
+            }
+            Ok(()) => live.set(|s| {
+                s.reads += 1;
+                s.trial = Some(Trial {
+                    edited,
+                    original,
+                    turn: s.reads,
+                });
+            }),
+        }
+    });
+}
+
+/// Keeps the layout on trial or goes back.
+fn finish(live: &Live<State>, trial: Trial, keep: bool) {
+    live.set(|s| s.trial = None);
+    live.run(move |live| async move {
+        // A new serial after the change; the next call must carry it.
+        let fresh = current().await;
+        let serial = fresh.as_ref().map_or(trial.edited.serial, |c| c.serial);
+        let target = if keep { &trial.edited } else { &trial.original };
+        let outcome = send(
+            &Config {
+                serial,
+                ..target.clone()
+            },
+            if keep { 2 } else { 1 },
+        )
+        .await;
+        if let Err(error) = outcome {
+            live.bg.toast(error);
+        }
+        load(&live).await;
+        live.set(|s| s.busy = false);
+    });
+}
+
+/// Goes back before the window is gone: the background thread would end with it.
+fn revert_now(original: &Config) {
+    let Ok(connection) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        return;
+    };
+    let call = |method: &str, args: Option<&glib::Variant>| {
+        connection.call_sync(
+            Some(MUTTER),
+            MUTTER_PATH,
+            MUTTER,
+            method,
+            args,
+            None,
+            gio::DBusCallFlags::NONE,
+            3_000,
+            gio::Cancellable::NONE,
+        )
+    };
+    let serial = call("GetCurrentState", None)
+        .ok()
+        .and_then(|reply| parse_state(&reply))
+        .map_or(original.serial, |c| c.serial);
+    let _ = call(
+        "ApplyMonitorsConfig",
+        Some(&apply_arguments(original, serial, 1)),
+    );
+}
+
+struct Drag {
+    index: usize,
+    start: (i32, i32),
+    offset: (f32, f32),
+}
+
+pub struct Displays {
+    state: Live<State>,
+    night: Option<Gs>,
+    mutter: Option<Gs>,
+    /// What mutter has, and what is being edited.
+    original: Option<Config>,
+    edited: Option<Config>,
+    /// The number of the reading the edits started from.
+    read: u64,
+    selected: usize,
+    drag: Option<Drag>,
+    /// The confirmation on screen: its number and when it appeared.
+    asking: Option<(Trial, f64)>,
+    /// Read again at this time: the desktop reloads its screens a moment after an option changes.
+    again: Option<f64>,
+}
+
+impl Displays {
+    pub fn new(bg: &Bg) -> Self {
+        let state = Live::new(bg, State::default());
+        state.run(|live| async move { load(&live).await });
+        Self {
+            state,
+            night: gs::open(COLOR),
+            mutter: gs::open(MUTTER_SETTINGS).filter(|g| g.has("experimental-features")),
+            original: None,
+            edited: None,
+            read: 0,
+            selected: 0,
+            drag: None,
+            asking: None,
+            again: None,
+        }
     }
 
     /// Edits the configuration with `f`, keeping the result only if it is still valid.
-    fn edit(self: &Rc<Self>, f: impl FnOnce(&mut Config, usize)) {
-        if self.loading.get() {
-            return;
-        }
-        let Some(mut config) = self.config() else {
+    fn edit(&mut self, f: impl FnOnce(&mut Config, usize)) {
+        let Some(config) = &self.edited else {
             return;
         };
-        let index = self
-            .selected
-            .get()
-            .min(config.logicals.len().saturating_sub(1));
-        let before = config.clone();
-        f(&mut config, index);
-        if config != before && config.is_valid() {
-            *self.edited.borrow_mut() = Some(config);
+        let mut next = config.clone();
+        let index = self.selected.min(next.logicals.len().saturating_sub(1));
+        f(&mut next, index);
+        if next != *config && next.is_valid() {
+            self.edited = Some(next);
         }
-        self.render();
     }
 
-    /// Sets every widget from the configuration being edited.
-    fn render(self: &Rc<Self>) {
-        self.loading.set(true);
-        let Some(config) = self.config() else {
-            self.loading.set(false);
-            return;
+    fn take_readings(&mut self) {
+        let (loaded, trial) = {
+            let state = self.state.get();
+            (state.loaded.clone(), state.trial.clone())
         };
-        let count = config.logicals.len();
-        let index = self.selected.get().min(count.saturating_sub(1));
-        self.selected.set(index);
-
-        self.arrange_group.set_visible(count > 1);
-        self.screen.set_visible(count > 1);
-        let names: Vec<String> = (0..count)
-            .map(|i| {
-                let name = config.logicals[i]
-                    .monitors
-                    .first()
-                    .and_then(|(c, _)| config.monitor(c))
-                    .map(|m| m.name.clone())
-                    .unwrap_or_default();
-                format!("{} · {}", i + 1, name)
-            })
-            .collect();
-        let labels: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.screen.set_model(Some(&gtk::StringList::new(&labels)));
-        self.screen.set_selected(index as u32);
-
-        let sizes = config.resolutions(index);
-        let size_labels: Vec<String> = sizes.iter().map(|(w, h)| format!("{w} × {h}")).collect();
-        let size_refs: Vec<&str> = size_labels.iter().map(String::as_str).collect();
-        self.resolution
-            .set_model(Some(&gtk::StringList::new(&size_refs)));
-        if let Some(mode) = config.mode_of(index) {
-            if let Some(pos) = sizes.iter().position(|s| *s == (mode.width, mode.height)) {
-                self.resolution.set_selected(pos as u32);
+        match loaded {
+            Some((read, config)) if read != self.read => {
+                self.read = read;
+                self.original = Some(config.clone());
+                self.edited = Some(config);
+                self.drag = None;
             }
-            let rates = config.refresh_rates(index, (mode.width, mode.height));
-            let rate_labels: Vec<String> = rates.iter().map(|m| rate_text(m.refresh)).collect();
-            let rate_refs: Vec<&str> = rate_labels.iter().map(String::as_str).collect();
-            self.refresh
-                .set_model(Some(&gtk::StringList::new(&rate_refs)));
-            if let Some(pos) = rates.iter().position(|m| m.id == mode.id) {
-                self.refresh.set_selected(pos as u32);
+            Some(_) => {}
+            None => {
+                self.original = None;
+                self.edited = None;
             }
-            // With one rate there is nothing to choose.
-            self.refresh.set_sensitive(rates.len() > 1);
         }
-        let feature = experimental_vrr();
-        self.vrr_feature.set_visible(feature.is_some());
-        self.vrr_feature.set_active(feature == Some(true));
+        match trial {
+            Some(trial)
+                if self
+                    .asking
+                    .as_ref()
+                    .is_none_or(|(t, _)| t.turn != trial.turn) =>
+            {
+                self.asking = Some((trial, -1.0));
+            }
+            Some(_) => {}
+            None => self.asking = None,
+        }
+    }
+
+    /// The screens drawn where they are, to be dragged about.
+    fn canvas(&mut self, ui: &mut Ui, look: &Look, config: &Config) {
+        let width = ui.available_width();
+        let (area, response) = ui.allocate_exact_size(vec2(width, 200.0), Sense::click_and_drag());
+        response.widget_info(|| WidgetInfo::labeled(ui::Role::Image, true, tr("Arrangement")));
+        let (k, ox, oy) = view(config, f64::from(area.width()), f64::from(area.height()));
+        let place = |x: f64, y: f64, w: f64, h: f64| {
+            Rect::from_min_size(
+                area.min + vec2((ox + x * k) as f32, (oy + y * k) as f32),
+                vec2((w * k) as f32, (h * k) as f32),
+            )
+        };
+        let rect_of = |i: usize| {
+            let l = &config.logicals[i];
+            let (w, h) = config.size(i);
+            place(f64::from(l.x), f64::from(l.y), f64::from(w), f64::from(h))
+        };
+        if response.drag_started() || response.clicked() {
+            let at = response
+                .interact_pointer_pos()
+                .map(|p| p - response.drag_delta());
+            let hit = at.and_then(|at| {
+                (0..config.logicals.len())
+                    .rev()
+                    .find(|&i| rect_of(i).contains(at))
+            });
+            if let Some(index) = hit {
+                self.selected = index;
+                if response.drag_started() {
+                    let l = &config.logicals[index];
+                    self.drag = Some(Drag {
+                        index,
+                        start: (l.x, l.y),
+                        offset: (0.0, 0.0),
+                    });
+                }
+            }
+        }
+        if response.dragged() || response.drag_stopped() {
+            if let Some(drag) = &mut self.drag {
+                drag.offset.0 += response.drag_delta().x;
+                drag.offset.1 += response.drag_delta().y;
+            }
+        }
+        for (i, logical) in config.logicals.iter().enumerate() {
+            let mut rect = rect_of(i);
+            if let Some(drag) = self.drag.as_ref().filter(|d| d.index == i) {
+                rect = rect.translate(vec2(drag.offset.0, drag.offset.1));
+            }
+            let selected = i == self.selected;
+            let round = CornerRadius::same(8);
+            let ink = look.ink();
+            ui.painter().rect_filled(
+                rect,
+                round,
+                ink.gamma_multiply(if selected { 0.16 } else { 0.07 }),
+            );
+            ui.painter().rect_stroke(
+                rect,
+                round,
+                Stroke::new(
+                    if selected { 2.5 } else { 1.2 },
+                    ink.gamma_multiply(if selected { 0.95 } else { 0.35 }),
+                ),
+                ui::StrokeKind::Inside,
+            );
+            // The number, and a star beside it when this is the main screen.
+            let size = (rect.height() * 0.38).clamp(12.0, 34.0);
+            let primary = logical.primary;
+            let shift = if primary { size * 0.55 } else { 0.0 };
+            ui.painter().text(
+                rect.center() - vec2(shift, 0.0),
+                ui::Align2::CENTER_CENTER,
+                (i + 1).to_string(),
+                look.strong(size),
+                ink,
+            );
+            if primary {
+                kit::star_shape(
+                    ui.painter(),
+                    pos2(rect.center().x + shift, rect.center().y),
+                    size * 0.45,
+                    ink,
+                    true,
+                );
+            }
+        }
+        if response.drag_stopped() {
+            if let Some(drag) = self.drag.take() {
+                let x = drag.start.0 + (f64::from(drag.offset.0) / k).round() as i32;
+                let y = drag.start.1 + (f64::from(drag.offset.1) / k).round() as i32;
+                self.selected = drag.index;
+                self.edit(|c, _| c.move_to(drag.index, x, y));
+            }
+        }
+    }
+
+    fn screen(&mut self, rows: &mut kit::Rows<'_>, config: &Config) {
+        let look = rows.look();
+        let count = config.logicals.len();
+        let index = self.selected.min(count.saturating_sub(1));
+        self.selected = index;
+        if count > 1 {
+            let names: Vec<String> = (0..count)
+                .map(|i| {
+                    let name = config.logicals[i]
+                        .monitors
+                        .first()
+                        .and_then(|(c, _)| config.monitor(c))
+                        .map(|m| m.name.clone())
+                        .unwrap_or_default();
+                    format!("{} · {}", i + 1, name)
+                })
+                .collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            rows.row("monitor", tr("Screen"), "", |ui| {
+                if let Some(at) =
+                    kit::pick(ui, look, "screen", tr("Screen"), &names, Some(index), 260.0)
+                {
+                    self.selected = at;
+                }
+            });
+        }
+        if let Some(mode) = config.mode_of(index) {
+            let size = (mode.width, mode.height);
+            let sizes = config.resolutions(index);
+            let labels: Vec<String> = sizes.iter().map(|(w, h)| format!("{w} × {h}")).collect();
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            rows.row("fullscreen", tr("Resolution"), "", |ui| {
+                let now = sizes.iter().position(|s| *s == size);
+                if let Some(size) = kit::pick(
+                    ui,
+                    look,
+                    "resolution",
+                    tr("Resolution"),
+                    &labels,
+                    now,
+                    200.0,
+                )
+                .and_then(|at| sizes.get(at).copied())
+                {
+                    self.edit(|c, i| {
+                        c.set_resolution(i, size);
+                    });
+                }
+            });
+            let rates = config.refresh_rates(index, size);
+            let labels: Vec<String> = rates.iter().map(|m| rate_text(m.refresh)).collect();
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            rows.row("refresh", tr("Refresh rate"), "", |ui| {
+                // With one rate there is nothing to choose.
+                ui.add_enabled_ui(rates.len() > 1, |ui| {
+                    let now = rates.iter().position(|m| m.id == mode.id);
+                    let picked =
+                        kit::pick(ui, look, "refresh", tr("Refresh rate"), &labels, now, 200.0);
+                    if let Some(id) = picked.and_then(|at| rates.get(at)).map(|m| m.id.clone()) {
+                        self.edit(|c, i| {
+                            c.set_mode(i, &id);
+                        });
+                    }
+                });
+            });
+        }
+        let feature = self.mutter.as_ref().map(experimental_vrr);
         let available = config.vrr_available(index);
-        self.vrr.set_active(config.vrr_on(index));
-        self.vrr.set_sensitive(available);
-        self.vrr.set_subtitle(tr(if available {
+        let note = tr(if available {
             "The screen follows the frame rate of games and videos (FreeSync, G-Sync Compatible)"
         } else if feature == Some(false) {
             "Turn on \"Offer adaptive refresh rate\" below first"
         } else {
             "This screen does not offer it"
-        }));
+        });
+        if let Some(on) = kit::switch_row(
+            rows,
+            "shuffle",
+            tr("Adaptive refresh rate"),
+            note,
+            config.vrr_on(index),
+            available,
+        ) {
+            self.edit(|c, i| {
+                c.set_vrr(i, on);
+            });
+        }
+        let Some(logical) = config.logicals.get(index) else {
+            return;
+        };
         let scales = config.scales(index);
-        let scale_labels: Vec<String> = scales
+        let labels: Vec<String> = scales
             .iter()
             .map(|s| format!("{} %", (s * 100.0).round() as i64))
             .collect();
-        let scale_refs: Vec<&str> = scale_labels.iter().map(String::as_str).collect();
-        self.scale
-            .set_model(Some(&gtk::StringList::new(&scale_refs)));
-        if let Some(l) = config.logicals.get(index) {
-            if let Some(pos) = scales.iter().position(|s| (s - l.scale).abs() < 0.001) {
-                self.scale.set_selected(pos as u32);
-            }
-            self.scale.set_sensitive(scales.len() > 1);
-            if l.transform < 4 {
-                self.orientation.set_selected(l.transform);
-            }
-            self.primary.set_active(l.primary);
-            self.primary.set_visible(count > 1);
-            // The main screen cannot be switched off from here; make another the main one first.
-            self.primary.set_sensitive(!l.primary);
-        }
-        self.off_row.set_visible(count > 1);
-        self.off.set_sensitive(count > 1);
-
-        for row in self.disabled_rows.borrow_mut().drain(..) {
-            self.disabled_group.remove(&row);
-        }
-        let disabled = config.disabled();
-        self.disabled_group.set_visible(!disabled.is_empty());
-        for monitor in disabled {
-            let row = ndl::ActionRow::builder().title(&monitor.name).build();
-            row.set_subtitle(&monitor.connector);
-            row.add_prefix(&gtk::Image::from_icon_name("video-display-symbolic"));
-            let button = gtk::Button::with_label(tr("Turn on"));
-            button.set_valign(gtk::Align::Center);
-            let (page, connector) = (self.clone(), monitor.connector.clone());
-            button.connect_clicked(move |_| {
-                let connector = connector.clone();
-                page.edit(move |c, _| {
-                    c.enable(&connector);
-                });
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        rows.row("zoom", tr("Scale"), "", |ui| {
+            ui.add_enabled_ui(scales.len() > 1, |ui| {
+                let now = scales
+                    .iter()
+                    .position(|s| (s - logical.scale).abs() < 0.001);
+                let picked = kit::pick(ui, look, "scale", tr("Scale"), &labels, now, 160.0);
+                if let Some(scale) = picked.and_then(|at| scales.get(at).copied()) {
+                    self.edit(|c, i| {
+                        c.set_scale(i, scale);
+                    });
+                }
             });
-            row.add_suffix(&button);
-            self.disabled_group.add(&row);
-            self.disabled_rows.borrow_mut().push(row.upcast());
-        }
-
-        let dirty = self.dirty() && !self.busy.get();
-        self.apply.set_sensitive(dirty);
-        self.revert.set_sensitive(dirty);
-        self.canvas.queue_draw();
-        self.loading.set(false);
-    }
-
-    /// Reads mutter's state again; the screens may have changed by themselves.
-    fn load(self: &Rc<Self>) {
-        let page = self.clone();
-        glib::spawn_future_local(async move {
-            let state = async {
-                let connection = bus::session().await?;
-                let reply = bus::call(
-                    &connection,
-                    MUTTER,
-                    MUTTER_PATH,
-                    MUTTER,
-                    "GetCurrentState",
-                    None,
-                )
-                .await
-                .ok()?;
-                parse_state(&reply)
-            }
-            .await;
-            match state {
-                Some(config) if !config.logicals.is_empty() => {
-                    page.message.set_visible(false);
-                    page.screen_group.set_visible(true);
-                    *page.original.borrow_mut() = Some(config.clone());
-                    *page.edited.borrow_mut() = Some(config);
-                    page.render();
-                }
-                _ => {
-                    page.screen_group.set_visible(false);
-                    page.arrange_group.set_visible(false);
-                    page.message.set_visible(true);
-                }
+        });
+        let orientations: Vec<&str> = ORIENTATIONS.iter().map(|l| tr(l)).collect();
+        rows.row("rotate", tr("Orientation"), "", |ui| {
+            let now = Some(logical.transform as usize).filter(|t| *t < 4);
+            if let Some(transform) = kit::pick(
+                ui,
+                look,
+                "orientation",
+                tr("Orientation"),
+                &orientations,
+                now,
+                260.0,
+            ) {
+                self.edit(|c, i| {
+                    c.set_transform(i, transform as u32);
+                });
             }
         });
+        if count > 1 {
+            // The main screen cannot be switched off from here; make another the main one first.
+            if let Some(true) = kit::switch_row(
+                rows,
+                "highlight",
+                tr("Main screen"),
+                tr("The top bar and new windows go here"),
+                logical.primary,
+                !logical.primary,
+            ) {
+                self.edit(|c, i| c.set_primary(i));
+            }
+            rows.row("power", tr("Use this screen"), "", |ui| {
+                if kit::button(ui, look, tr("Turn off")).clicked() {
+                    self.edit(|c, i| {
+                        c.disable(i);
+                    });
+                }
+            });
+        }
+        if let (Some(mutter), Some(on)) = (&self.mutter, feature) {
+            if let Some(on) = kit::switch_row(
+                rows,
+                "bulb",
+                tr("Offer adaptive refresh rate"),
+                tr("Experimental in the desktop; the screens that support it then show the option above"),
+                on,
+                true,
+            ) {
+                set_experimental_vrr(mutter, on);
+                self.again = Some(-1.0);
+            }
+        }
     }
 
-    /// Applies `config` as `method` (1 for a trial, 2 to keep) with the serial mutter gave.
-    async fn send(config: &Config, method: u32) -> Result<(), String> {
-        let connection = bus::session()
-            .await
-            .ok_or_else(|| tr("The screens could not be read").to_owned())?;
-        let args = apply_arguments(config, config.serial, method);
-        bus::call(
-            &connection,
-            MUTTER,
-            MUTTER_PATH,
-            MUTTER,
-            "ApplyMonitorsConfig",
-            Some(&args),
-        )
-        .await
-        .map(|_| ())
-        .map_err(|mut e| {
-            gio::DBusError::strip_remote_error(&mut e);
-            e.message().to_owned()
-        })
-    }
-
-    /// The current state from mutter, for the serial a following call must carry.
-    async fn current() -> Option<Config> {
-        let connection = bus::session().await?;
-        let reply = bus::call(
-            &connection,
-            MUTTER,
-            MUTTER_PATH,
-            MUTTER,
-            "GetCurrentState",
-            None,
-        )
-        .await
-        .ok()?;
-        parse_state(&reply)
-    }
-
-    fn apply_edited(self: &Rc<Self>) {
-        let (Some(edited), Some(original)) = (self.config(), self.original.borrow().clone()) else {
+    /// The "keep these settings?" sheet: it goes back when the time runs out or it is left.
+    fn confirm(&mut self, ctx: &ui::Context, look: &Look) {
+        let now = ctx.input(|i| i.time);
+        let Some((trial, since)) = &mut self.asking else {
             return;
         };
-        if !edited.is_valid() || self.busy.replace(true) {
-            return;
+        if *since < 0.0 {
+            *since = now;
         }
-        self.render();
-        let page = self.clone();
-        glib::spawn_future_local(async move {
-            match Self::send(&edited, 1).await {
-                Err(error) => {
-                    page.say(&error);
-                    page.busy.set(false);
-                    page.render();
-                }
-                Ok(()) => {
-                    let window = page.widget.root().and_downcast::<gtk::Window>();
-                    let keep = confirm(window.as_ref()).await;
-                    // A new serial after the change; the next call must carry it.
-                    let fresh = Self::current().await;
-                    let serial = fresh.as_ref().map_or(edited.serial, |c| c.serial);
-                    let target = if keep { &edited } else { &original };
-                    let outcome = Self::send(
-                        &Config {
-                            serial,
-                            ..target.clone()
-                        },
-                        if keep { 2 } else { 1 },
-                    )
-                    .await;
-                    if let Err(error) = outcome {
-                        page.say(&error);
-                    }
-                    page.busy.set(false);
-                    page.load();
-                }
-            }
-        });
-    }
-}
-
-/// The "keep these settings?" window: `true` to keep, `false` to go back (also when the time
-/// runs out or the window is closed).
-async fn confirm(parent: Option<&gtk::Window>) -> bool {
-    let (sender, receiver) = futures_channel_oneshot();
-    let window = gtk::Window::builder()
-        .modal(true)
-        .resizable(false)
-        .title(tr("Keep these display settings?"))
-        .build();
-    if let Some(parent) = parent {
-        window.set_transient_for(Some(parent));
-    }
-    let remaining = Rc::new(Cell::new(CONFIRM_SECONDS));
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    body.set_margin_top(20);
-    body.set_margin_bottom(20);
-    body.set_margin_start(24);
-    body.set_margin_end(24);
-    let title = gtk::Label::new(Some(tr("Keep these display settings?")));
-    title.add_css_class("title-3");
-    let label = gtk::Label::new(None);
-    label.set_wrap(true);
-    label.set_max_width_chars(40);
-    let show = {
-        let label = label.clone();
-        move |n: u32| {
-            label.set_text(
-                &tr("The previous settings come back in %d seconds").replace("%d", &n.to_string()),
+        let left = (CONFIRM_SECONDS - (now - *since)).ceil().max(0.0);
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        let mut answer = None;
+        let id = Id::unique(("keep display settings", trial.turn));
+        let closed = sheet(ctx, look, id, 420.0, |ui| {
+            heading(ui, look, tr("Keep these display settings?"));
+            kit::quiet(
+                ui,
+                look,
+                &tr("The previous settings come back in %d seconds")
+                    .replace("%d", &(left as u32).to_string()),
             );
-        }
-    };
-    show(CONFIRM_SECONDS);
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    buttons.set_halign(gtk::Align::End);
-    let revert = gtk::Button::with_label(tr("Revert settings"));
-    let keep = gtk::Button::with_label(tr("Keep changes"));
-    keep.add_css_class("suggested-action");
-    buttons.append(&revert);
-    buttons.append(&keep);
-    body.append(&title);
-    body.append(&label);
-    body.append(&buttons);
-    window.set_child(Some(&body));
-
-    let sender = Rc::new(RefCell::new(Some(sender)));
-    let finish = {
-        let (sender, window) = (sender.clone(), window.clone());
-        move |keep: bool| {
-            if let Some(s) = sender.borrow_mut().take() {
-                let _ = s.send(keep);
-            }
-            window.close();
-        }
-    };
-    {
-        let finish = finish.clone();
-        keep.connect_clicked(move |_| finish(true));
-    }
-    {
-        let finish = finish.clone();
-        revert.connect_clicked(move |_| finish(false));
-    }
-    {
-        let finish = finish.clone();
-        window.connect_close_request(move |_| {
-            finish(false);
-            glib::Propagation::Proceed
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if kit::button(ui, look, tr("Revert settings")).clicked() {
+                    answer = Some(false);
+                }
+                if kit::primary(ui, look, tr("Keep changes")).clicked() {
+                    answer = Some(true);
+                }
+            });
         });
-    }
-    {
-        let (remaining, finish, weak) = (remaining.clone(), finish.clone(), window.downgrade());
-        glib::timeout_add_seconds_local(1, move || {
-            if weak.upgrade().is_none() {
-                return glib::ControlFlow::Break;
-            }
-            let left = remaining.get().saturating_sub(1);
-            remaining.set(left);
-            show(left);
-            if left == 0 {
-                finish(false);
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
-    }
-    window.present();
-    receiver.await.unwrap_or(false)
-}
-
-/// A one-shot channel; `glib` has no dependency on a futures crate here.
-fn futures_channel_oneshot() -> (OneshotSender, OneshotReceiver) {
-    let shared = Rc::new(RefCell::new((None::<bool>, None::<std::task::Waker>)));
-    (OneshotSender(shared.clone()), OneshotReceiver(shared))
-}
-
-struct OneshotSender(Rc<RefCell<(Option<bool>, Option<std::task::Waker>)>>);
-struct OneshotReceiver(Rc<RefCell<(Option<bool>, Option<std::task::Waker>)>>);
-
-impl OneshotSender {
-    fn send(self, value: bool) -> Result<(), bool> {
-        let mut state = self.0.borrow_mut();
-        state.0 = Some(value);
-        if let Some(waker) = state.1.take() {
-            waker.wake();
+        if let Some(keep) = answer.or((closed || left <= 0.0).then_some(false)) {
+            let trial = trial.clone();
+            self.asking = None;
+            finish(&self.state, trial, keep);
+            ctx.request_repaint();
         }
-        Ok(())
     }
 }
 
-impl std::future::Future for OneshotReceiver {
-    type Output = Option<bool>;
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
-        let mut state = self.0.borrow_mut();
-        match state.0.take() {
-            Some(v) => std::task::Poll::Ready(Some(v)),
+impl Page for Displays {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look = cx.look;
+        let now = ui.input(|i| i.time);
+        match &mut self.again {
+            Some(at) if *at < 0.0 => {
+                *at = now + 2.0;
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(2));
+            }
+            Some(at) if now >= *at => {
+                self.again = None;
+                self.state.run(|live| async move { load(&live).await });
+            }
+            _ => {}
+        }
+        self.take_readings();
+        let (failed, busy) = {
+            let state = self.state.get();
+            (state.failed, state.busy)
+        };
+        match self.edited.clone() {
             None => {
-                state.1 = Some(cx.waker().clone());
-                std::task::Poll::Pending
-            }
-        }
-    }
-}
-
-fn draw(
-    page: &Rc<Page>,
-    area: &gtk::DrawingArea,
-    cr: &gtk::cairo::Context,
-    width: i32,
-    height: i32,
-) {
-    let Some(config) = page.config() else { return };
-    let (w, h) = (f64::from(width), f64::from(height));
-    let (k, ox, oy) = view(&config, w, h);
-    let color = area.color();
-    let dragging = page.drag.borrow();
-    for i in 0..config.logicals.len() {
-        let l = &config.logicals[i];
-        let (sw, sh) = config.size(i);
-        let (mut x, mut y) = (f64::from(l.x), f64::from(l.y));
-        if let Some(d) = dragging.as_ref().filter(|d| d.index == i) {
-            x = f64::from(d.start.0) + d.offset.0 / k;
-            y = f64::from(d.start.1) + d.offset.1 / k;
-        }
-        let (rx, ry, rw, rh) = (ox + x * k, oy + y * k, f64::from(sw) * k, f64::from(sh) * k);
-        let selected = i == page.selected.get();
-        let radius = 8.0;
-        cr.new_sub_path();
-        cr.arc(
-            rx + rw - radius,
-            ry + radius,
-            radius,
-            -std::f64::consts::FRAC_PI_2,
-            0.0,
-        );
-        cr.arc(
-            rx + rw - radius,
-            ry + rh - radius,
-            radius,
-            0.0,
-            std::f64::consts::FRAC_PI_2,
-        );
-        cr.arc(
-            rx + radius,
-            ry + rh - radius,
-            radius,
-            std::f64::consts::FRAC_PI_2,
-            std::f64::consts::PI,
-        );
-        cr.arc(
-            rx + radius,
-            ry + radius,
-            radius,
-            std::f64::consts::PI,
-            3.0 * std::f64::consts::FRAC_PI_2,
-        );
-        cr.close_path();
-        let (r, g, b) = (
-            f64::from(color.red()),
-            f64::from(color.green()),
-            f64::from(color.blue()),
-        );
-        cr.set_source_rgba(r, g, b, if selected { 0.16 } else { 0.07 });
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(r, g, b, if selected { 0.95 } else { 0.35 });
-        cr.set_line_width(if selected { 2.5 } else { 1.2 });
-        let _ = cr.stroke();
-        cr.set_source_rgba(r, g, b, 0.9);
-        cr.set_font_size((rh * 0.38).clamp(12.0, 34.0));
-        // The number, and a star drawn as a shape when this is the main screen: the font cairo
-        // picks for plain text has no star, which showed up as an empty box.
-        let label = (i + 1).to_string();
-        let size = (rh * 0.38).clamp(12.0, 34.0);
-        if let Ok(extents) = cr.text_extents(&label) {
-            let star_width = if l.primary { size * 1.1 } else { 0.0 };
-            let left = rx + (rw - extents.width() - star_width) / 2.0;
-            cr.move_to(
-                left - extents.x_bearing(),
-                ry + (rh - extents.height()) / 2.0 - extents.y_bearing(),
-            );
-            let _ = cr.show_text(&label);
-            if l.primary {
-                let centre = (
-                    left + extents.width() + size * 0.65,
-                    ry + rh / 2.0 - size * 0.05,
-                );
-                for point in 0..10 {
-                    let radius = if point % 2 == 0 {
-                        size * 0.5
+                kit::group(ui, look, tr("Screens"), "", |rows| {
+                    let text = if failed {
+                        tr("The screens could not be read")
                     } else {
-                        size * 0.22
+                        tr("Looking for screens…")
                     };
-                    let angle = -std::f64::consts::FRAC_PI_2
-                        + f64::from(point) * std::f64::consts::PI / 5.0;
-                    let (x, y) = (
-                        centre.0 + radius * angle.cos(),
-                        centre.1 + radius * angle.sin(),
+                    rows.row("monitor", text, "", |_| {});
+                });
+            }
+            Some(config) => {
+                if config.logicals.len() > 1 {
+                    kit::group(
+                        ui,
+                        look,
+                        tr("Arrangement"),
+                        tr("Drag the screens to where they are on your desk"),
+                        |rows| self.canvas(rows.next(), look, &config),
                     );
-                    if point == 0 {
-                        cr.move_to(x, y);
-                    } else {
-                        cr.line_to(x, y);
+                }
+                kit::group(ui, look, tr("Screens"), "", |rows| {
+                    self.screen(rows, &config)
+                });
+                let disabled = config.disabled();
+                if !disabled.is_empty() {
+                    let mut turn_on = None;
+                    kit::group(ui, look, tr("Screens that are off"), "", |rows| {
+                        for monitor in &disabled {
+                            rows.row("monitor", &monitor.name, &monitor.connector, |ui| {
+                                if kit::button(ui, look, tr("Turn on")).clicked() {
+                                    turn_on = Some(monitor.connector.clone());
+                                }
+                            });
+                        }
+                    });
+                    if let Some(connector) = turn_on {
+                        self.edit(|c, _| {
+                            c.enable(&connector);
+                        });
                     }
                 }
-                cr.close_path();
-                let _ = cr.fill();
+                let dirty = self.original != self.edited && !busy;
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), look.size(32.0)),
+                    ui::Layout::right_to_left(ui::Align::Center),
+                    |ui| {
+                        ui.add_enabled_ui(dirty, |ui| {
+                            if kit::primary(ui, look, tr("Apply")).clicked() {
+                                if let (Some(edited), Some(original)) =
+                                    (self.edited.clone(), self.original.clone())
+                                {
+                                    if edited.is_valid() {
+                                        try_out(&self.state, edited, original);
+                                    }
+                                }
+                            }
+                            if kit::button(ui, look, tr("Revert")).clicked() {
+                                self.edited.clone_from(&self.original);
+                                self.selected = 0;
+                            }
+                        });
+                    },
+                );
             }
         }
-    }
-}
-
-pub fn build(toasts: &ndl::ToastOverlay) -> gtk::ScrolledWindow {
-    let content = column();
-
-    let screen_group = ndl::PreferencesGroup::builder()
-        .title(tr("Screens"))
-        .build();
-    screen_group.set_visible(false);
-    let message = ndl::ActionRow::builder()
-        .title(tr("Looking for screens…"))
-        .build();
-    message.add_prefix(&gtk::Image::from_icon_name("video-display-symbolic"));
-
-    let canvas = gtk::DrawingArea::new();
-    canvas.set_content_height(200);
-    canvas.set_hexpand(true);
-    let arrange_group = ndl::PreferencesGroup::builder()
-        .title(tr("Arrangement"))
-        .description(tr("Drag the screens to where they are on your desk"))
-        .build();
-    arrange_group.set_visible(false);
-    arrange_group.add(&canvas);
-
-    let screen = ndl::ComboRow::builder().title(tr("Screen")).build();
-    screen.add_prefix(&gtk::Image::from_icon_name("video-display-symbolic"));
-    let resolution = ndl::ComboRow::builder().title(tr("Resolution")).build();
-    resolution.add_prefix(&gtk::Image::from_icon_name("view-fullscreen-symbolic"));
-    let refresh = ndl::ComboRow::builder().title(tr("Refresh rate")).build();
-    refresh.add_prefix(&gtk::Image::from_icon_name("view-refresh-symbolic"));
-    let vrr = ndl::SwitchRow::builder()
-        .title(tr("Adaptive refresh rate"))
-        .subtitle(tr(
-            "The screen follows the frame rate of games and videos (FreeSync, G-Sync Compatible)",
-        ))
-        .build();
-    vrr.add_prefix(&gtk::Image::from_icon_name(
-        "media-playlist-shuffle-symbolic",
-    ));
-    let vrr_feature = ndl::SwitchRow::builder()
-        .title(tr("Offer adaptive refresh rate"))
-        .subtitle(tr(
-            "Experimental in the desktop; the screens that support it then show the option above",
-        ))
-        .build();
-    vrr_feature.add_prefix(&gtk::Image::from_icon_name("applications-science-symbolic"));
-    vrr_feature.set_visible(false);
-    let scale = ndl::ComboRow::builder().title(tr("Scale")).build();
-    scale.add_prefix(&gtk::Image::from_icon_name("zoom-in-symbolic"));
-    let labels: Vec<&str> = ORIENTATIONS.iter().map(|l| tr(l)).collect();
-    let orientation = ndl::ComboRow::builder()
-        .title(tr("Orientation"))
-        .model(&gtk::StringList::new(&labels))
-        .build();
-    orientation.add_prefix(&gtk::Image::from_icon_name("object-rotate-right-symbolic"));
-    let primary = ndl::SwitchRow::builder()
-        .title(tr("Main screen"))
-        .subtitle(tr("The top bar and new windows go here"))
-        .build();
-    primary.add_prefix(&gtk::Image::from_icon_name("starred-symbolic"));
-    let off_row = ndl::ActionRow::builder()
-        .title(tr("Use this screen"))
-        .build();
-    off_row.add_prefix(&gtk::Image::from_icon_name("system-shutdown-symbolic"));
-    let off = gtk::Button::with_label(tr("Turn off"));
-    off.set_valign(gtk::Align::Center);
-    off_row.add_suffix(&off);
-    screen_group.add(&message);
-    screen_group.add(&screen);
-    screen_group.add(&resolution);
-    screen_group.add(&refresh);
-    screen_group.add(&vrr);
-    screen_group.add(&scale);
-    screen_group.add(&orientation);
-    screen_group.add(&primary);
-    screen_group.add(&off_row);
-    screen_group.add(&vrr_feature);
-
-    let disabled_group = ndl::PreferencesGroup::builder()
-        .title(tr("Screens that are off"))
-        .build();
-    disabled_group.set_visible(false);
-
-    let apply = gtk::Button::with_label(tr("Apply"));
-    apply.add_css_class("suggested-action");
-    apply.set_sensitive(false);
-    let revert = gtk::Button::with_label(tr("Revert"));
-    revert.set_sensitive(false);
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    bar.set_halign(gtk::Align::End);
-    bar.append(&revert);
-    bar.append(&apply);
-
-    let page = Rc::new(Page {
-        widget: scroller(&content),
-        toasts: toasts.clone(),
-        original: RefCell::default(),
-        edited: RefCell::default(),
-        selected: Cell::new(0),
-        loading: Cell::new(true),
-        busy: Cell::new(false),
-        canvas: canvas.clone(),
-        drag: RefCell::default(),
-        screen_group: screen_group.clone(),
-        screen: screen.clone(),
-        resolution: resolution.clone(),
-        refresh: refresh.clone(),
-        vrr: vrr.clone(),
-        vrr_feature: vrr_feature.clone(),
-        scale: scale.clone(),
-        orientation: orientation.clone(),
-        primary: primary.clone(),
-        off: off.clone(),
-        off_row: off_row.clone(),
-        disabled_group: disabled_group.clone(),
-        disabled_rows: RefCell::default(),
-        arrange_group: arrange_group.clone(),
-        apply: apply.clone(),
-        revert: revert.clone(),
-        message,
-    });
-
-    content.append(&arrange_group);
-    content.append(&screen_group);
-    content.append(&disabled_group);
-    content.append(&bar);
-
-    // The drawing and the dragging of the screens.
-    {
-        let page = page.clone();
-        canvas.set_draw_func(move |area, cr, w, h| draw(&page, area, cr, w, h));
-    }
-    let drag = gtk::GestureDrag::new();
-    {
-        let page = page.clone();
-        drag.connect_drag_begin(move |_, x, y| {
-            let Some(config) = page.config() else { return };
-            let (k, ox, oy) = view(
-                &config,
-                f64::from(page.canvas.width()),
-                f64::from(page.canvas.height()),
+        if let Some(g) = &self.night {
+            gs::group(
+                ui,
+                look,
+                tr("Night Light"),
+                vec![
+                    g.switch(
+                        "night-light-enabled",
+                        tr("Turn on"),
+                        tr("Warmer colors in the evening"),
+                    ),
+                    g.switch(
+                        "night-light-schedule-automatic",
+                        tr("Sunset to sunrise"),
+                        "",
+                    ),
+                    g.spin(
+                        "night-light-schedule-from",
+                        tr("From (hour)"),
+                        (0.0, 23.5, 0.5),
+                    ),
+                    g.spin("night-light-schedule-to", tr("To (hour)"), (0.0, 23.5, 0.5)),
+                    g.slider(
+                        "night-light-temperature",
+                        tr("Color temperature"),
+                        tr("Warmer to the right"),
+                        (1700.0, 4700.0, 100.0),
+                    ),
+                ],
             );
-            let hit = (0..config.logicals.len()).rev().find(|&i| {
-                let (w, h) = config.size(i);
-                let l = &config.logicals[i];
-                let (rx, ry) = (ox + f64::from(l.x) * k, oy + f64::from(l.y) * k);
-                x >= rx && x <= rx + f64::from(w) * k && y >= ry && y <= ry + f64::from(h) * k
-            });
-            if let Some(index) = hit {
-                let l = &config.logicals[index];
-                page.selected.set(index);
-                *page.drag.borrow_mut() = Some(Drag {
-                    index,
-                    start: (l.x, l.y),
-                    offset: (0.0, 0.0),
-                });
-                page.render();
-            }
-        });
-    }
-    {
-        let page = page.clone();
-        drag.connect_drag_update(move |_, dx, dy| {
-            if let Some(d) = page.drag.borrow_mut().as_mut() {
-                d.offset = (dx, dy);
-            }
-            page.canvas.queue_draw();
-        });
-    }
-    {
-        let page = page.clone();
-        drag.connect_drag_end(move |_, dx, dy| {
-            let Some(d) = page.drag.borrow_mut().take() else {
-                return;
-            };
-            let Some(config) = page.config() else { return };
-            let (k, _, _) = view(
-                &config,
-                f64::from(page.canvas.width()),
-                f64::from(page.canvas.height()),
-            );
-            let (x, y) = (
-                d.start.0 + (dx / k).round() as i32,
-                d.start.1 + (dy / k).round() as i32,
-            );
-            let index = d.index;
-            page.selected.set(index);
-            page.edit(move |c, _| c.move_to(index, x, y));
-        });
-    }
-    canvas.add_controller(drag);
-
-    // The rows.
-    {
-        let page = page.clone();
-        screen.connect_selected_notify(move |row| {
-            if page.loading.get() {
-                return;
-            }
-            page.selected.set(row.selected() as usize);
-            page.render();
-        });
-    }
-    {
-        let page = page.clone();
-        resolution.connect_selected_notify(move |row| {
-            let pos = row.selected() as usize;
-            page.edit(move |c, i| {
-                if let Some(size) = c.resolutions(i).get(pos).copied() {
-                    c.set_resolution(i, size);
-                }
-            });
-        });
-    }
-    {
-        let page = page.clone();
-        refresh.connect_selected_notify(move |row| {
-            let pos = row.selected() as usize;
-            page.edit(move |c, i| {
-                let Some(size) = c.mode_of(i).map(|m| (m.width, m.height)) else {
-                    return;
-                };
-                if let Some(id) = c.refresh_rates(i, size).get(pos).map(|m| m.id.clone()) {
-                    c.set_mode(i, &id);
-                }
-            });
-        });
-    }
-    {
-        let page = page.clone();
-        vrr.connect_active_notify(move |row| {
-            let on = row.is_active();
-            // The page setting the switch to what the configuration says must not edit again.
-            let index = page.selected.get();
-            if page.config().is_some_and(|c| c.vrr_on(index) == on) {
-                return;
-            }
-            page.edit(move |c, i| {
-                c.set_vrr(i, on);
-            });
-        });
-    }
-    {
-        let page = page.clone();
-        vrr_feature.connect_active_notify(move |row| {
-            if page.loading.get() {
-                return;
-            }
-            set_experimental_vrr(row.is_active());
-            // The desktop reloads its screens a moment after the option changes.
-            let page = page.clone();
-            glib::timeout_add_seconds_local_once(2, move || page.load());
-        });
-    }
-    {
-        let page = page.clone();
-        scale.connect_selected_notify(move |row| {
-            let pos = row.selected() as usize;
-            page.edit(move |c, i| {
-                if let Some(s) = c.scales(i).get(pos).copied() {
-                    c.set_scale(i, s);
-                }
-            });
-        });
-    }
-    {
-        let page = page.clone();
-        orientation.connect_selected_notify(move |row| {
-            let t = row.selected();
-            page.edit(move |c, i| {
-                c.set_transform(i, t);
-            });
-        });
-    }
-    {
-        let page = page.clone();
-        primary.connect_active_notify(move |row| {
-            let index = page.selected.get();
-            if row.is_active() && page.config().is_some_and(|c| !c.logicals[index].primary) {
-                page.edit(|c, i| c.set_primary(i));
-            }
-        });
-    }
-    {
-        let page = page.clone();
-        off.connect_clicked(move |_| {
-            page.edit(|c, i| {
-                c.disable(i);
-            });
-        });
-    }
-    {
-        let page = page.clone();
-        apply.connect_clicked(move |_| page.apply_edited());
-    }
-    {
-        let page = page.clone();
-        revert.connect_clicked(move |_| {
-            let original = page.original.borrow().clone();
-            *page.edited.borrow_mut() = original;
-            page.selected.set(0);
-            page.render();
-        });
+        }
+        self.confirm(ui.ctx(), look);
     }
 
-    // Night Light.
-    let night = gs::open(COLOR);
-    if let Some(group) = night.as_ref().and_then(|g| {
-        gs::group(
-            tr("Night Light"),
-            rows![
-                g.switch(
-                    "night-light-enabled",
-                    tr("Turn on"),
-                    tr("Warmer colors in the evening")
-                ),
-                g.switch(
-                    "night-light-schedule-automatic",
-                    tr("Sunset to sunrise"),
-                    ""
-                ),
-                g.spin(
-                    "night-light-schedule-from",
-                    tr("From (hour)"),
-                    (0.0, 23.5, 0.5)
-                ),
-                g.spin("night-light-schedule-to", tr("To (hour)"), (0.0, 23.5, 0.5)),
-                g.slider(
-                    "night-light-temperature",
-                    tr("Color temperature"),
-                    tr("Warmer to the right"),
-                    (1700.0, 4700.0, 100.0)
-                ),
-            ],
-        )
-    }) {
-        content.append(&group);
+    fn leave(&mut self) {
+        // Nobody is there to confirm any more.
+        if let Some((trial, _)) = self.asking.take() {
+            finish(&self.state, trial, false);
+        }
     }
 
-    page.load();
-    page.widget.clone()
+    fn closing(&mut self) {
+        let trial = self.state.get().trial.take();
+        if let Some(trial) = trial {
+            revert_now(&trial.original);
+        }
+    }
 }
 
 #[cfg(test)]

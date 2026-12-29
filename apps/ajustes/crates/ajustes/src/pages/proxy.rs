@@ -1,10 +1,14 @@
 //! The network proxy, from GNOME's `org.gnome.system.proxy`: none, a configuration address
-//! (automatic) or a host and port for each kind of connection (manual).
+//! (automatic) or a host and port for each kind of connection (manual). It is part of the Network
+//! page.
 
-use nodalia_gtk::{self as ndl, gtk, gtk::prelude::*};
+use gio::prelude::*;
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::Ui;
 
-use super::gs::{self, s};
+use crate::gs::{self, s, Gs};
 use crate::i18n::tr;
+use crate::kit::{self, Rows};
 
 const MODES: [(&str, gs::Val); 3] = [
     s("No proxy", "none"),
@@ -20,87 +24,73 @@ const KINDS: [(&str, &str, &str); 3] = [
     ("org.gnome.system.proxy.socks", "SOCKS host", "SOCKS port"),
 ];
 
-/// A text box for a string key, kept in step with it.
-fn text_row(
-    settings: &gs::Gs,
-    key: &'static str,
-    title: &str,
-    icon: &str,
-) -> Option<ndl::EntryRow> {
+/// A text box for a string key, written as it is typed.
+fn text_row(rows: &mut Rows<'_>, settings: &Gs, key: &str, title: &str, icon: &str) {
     if !settings.has(key) {
-        return None;
+        return;
     }
-    let row = ndl::EntryRow::builder().title(title).build();
-    row.add_prefix(&gtk::Image::from_icon_name(icon));
-    row.set_text(&settings.settings().string(key));
-    row.set_sensitive(settings.settings().is_writable(key));
-    let store = settings.settings().clone();
-    row.connect_changed(move |row| {
-        let text = row.text();
-        if store.string(key) != text.as_str() {
-            let _ = store.set_string(key, text.as_str());
-        }
+    let look = rows.look();
+    let store = settings.settings();
+    let mut text = store.string(key).to_string();
+    rows.row(icon, title, "", |ui| {
+        ui.add_enabled_ui(store.is_writable(key), |ui| {
+            if kit::entry(ui, look, &mut text, title, false).changed() {
+                let _ = store.set_string(key, &text);
+            }
+        });
     });
-    Some(row)
 }
 
-/// The groups of the proxy settings, or none if the system has no such settings. The groups that
-/// only matter for a mode appear while that mode is chosen.
-pub fn groups() -> Vec<ndl::PreferencesGroup> {
-    let Some(proxy) = gs::open("org.gnome.system.proxy") else {
-        return Vec::new();
-    };
-    let Some(mode) = proxy.choice("mode", tr("Proxy"), &MODES) else {
-        return Vec::new();
-    };
-    mode.add_prefix(&gtk::Image::from_icon_name("network-workgroup-symbolic"));
-    let top = ndl::PreferencesGroup::builder()
-        .title(tr("Network proxy"))
-        .build();
-    top.add(&mode);
-    let automatic = text_row(
-        &proxy,
-        "autoconfig-url",
-        tr("Configuration address"),
-        "network-server-symbolic",
-    );
-    if let Some(url) = &automatic {
-        top.add(url);
+pub struct Proxy {
+    proxy: Option<Gs>,
+    kinds: Vec<(Gs, &'static str, &'static str)>,
+}
+
+impl Proxy {
+    pub fn new() -> Self {
+        Self {
+            proxy: gs::open("org.gnome.system.proxy"),
+            kinds: KINDS
+                .iter()
+                .filter_map(|(schema, host, port)| Some((gs::open(schema)?, *host, *port)))
+                .collect(),
+        }
     }
 
-    let manual = ndl::PreferencesGroup::builder()
-        .title(tr("Manual proxy"))
-        .build();
-    let mut any = false;
-    for (schema, host_title, port_title) in KINDS {
-        let Some(kind) = gs::open(schema) else {
-            continue;
+    /// The rows that only matter for a mode appear while that mode is chosen. Nothing is drawn
+    /// on a system without proxy settings.
+    pub fn show(&mut self, ui: &mut Ui, look: &Look) {
+        let Some(proxy) = &self.proxy else {
+            return;
         };
-        if let Some(host) = text_row(&kind, "host", tr(host_title), "network-server-symbolic") {
-            manual.add(&host);
-            any = true;
-        }
-        if let Some(port) = kind.spin("port", tr(port_title), (0.0, 65535.0, 1.0)) {
-            port.add_css_class("numeric");
-            manual.add(&port);
-        }
-    }
-
-    let show = {
-        let (store, automatic, manual) = (proxy.settings().clone(), automatic, manual.clone());
-        move || {
-            let current = store.string("mode");
-            if let Some(url) = &automatic {
-                url.set_visible(current == "auto");
+        let Some(mode) = proxy.choice("mode", tr("Proxy"), &MODES) else {
+            return;
+        };
+        let current = proxy.settings().string("mode");
+        kit::group(ui, look, tr("Network proxy"), "", |rows| {
+            mode.icon("globe").draw(rows);
+            if current == "auto" {
+                text_row(
+                    rows,
+                    proxy,
+                    "autoconfig-url",
+                    tr("Configuration address"),
+                    "link",
+                );
             }
-            manual.set_visible(any && current == "manual");
+        });
+        if current != "manual" || !self.kinds.iter().any(|(kind, ..)| kind.has("host")) {
+            return;
         }
-    };
-    show();
-    proxy
-        .settings()
-        .connect_changed(Some("mode"), move |_, _| show());
-    vec![top, manual]
+        kit::group(ui, look, tr("Manual proxy"), "", |rows| {
+            for (kind, host, port) in &self.kinds {
+                text_row(rows, kind, "host", tr(host), "link");
+                if let Some(port) = kind.spin("port", tr(port), (0.0, 65535.0, 1.0)) {
+                    port.draw(rows);
+                }
+            }
+        });
+    }
 }
 
 #[cfg(test)]

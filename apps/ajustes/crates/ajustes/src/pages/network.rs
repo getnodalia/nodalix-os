@@ -2,20 +2,22 @@
 //! connect or disconnect each, the VPN connections, the proxy, and the address and name servers of
 //! a saved connection.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use ajustes_core::network::{self as core, DeviceState};
-use nodalia_gtk::{
-    self as ndl, gtk,
-    gtk::{gio, glib, prelude::*},
-};
+use glib::variant::ToVariant;
+use nodalix_nui::ui::Ui;
+use nodalix_nui::Reply;
 
-use super::nm::{DEVICE, IP4_CONFIG, NM, NM_PATH};
-use super::{addresses, bus, column, proxy, scroller, vpn};
+use super::addresses::Addresses;
+use super::proxy::Proxy;
+use super::vpn::VpnList;
+use crate::app::{Cx, Page};
+use crate::bg::{Bg, Every, Live};
+use crate::bus;
 use crate::i18n::tr;
+use crate::kit;
+use crate::nm::{DEVICE, IP4_CONFIG, NM, NM_PATH};
 
-const POLL_SECONDS: u32 = 5;
+const POLL_SECONDS: f64 = 5.0;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Adapter {
@@ -25,23 +27,19 @@ struct Adapter {
     address: Option<String>,
 }
 
+#[derive(Clone)]
 struct Reading {
     /// `NMConnectivityState`: 4 is full internet, 3 limited, 2 behind a portal, 1 none.
     connectivity: u32,
     adapters: Vec<Adapter>,
 }
 
-pub struct NetworkPage {
-    pub widget: gtk::ScrolledWindow,
-    toasts: RefCell<Option<ndl::ToastOverlay>>,
-    bus: Rc<bus::SystemRefresh>,
-    internet: ndl::ActionRow,
-    internet_icon: gtk::Image,
-    vpn: Rc<vpn::VpnGroup>,
-    addresses: Rc<addresses::AddressGroup>,
-    wired: ndl::PreferencesGroup,
-    rows: RefCell<Vec<ndl::ActionRow>>,
-    shown: RefCell<Vec<Adapter>>,
+#[derive(Clone, Default)]
+enum State {
+    #[default]
+    Looking,
+    Missing,
+    Read(Reading),
 }
 
 /// The first IPv4 address in `AddressData`, a list of dictionaries with an `address` text.
@@ -99,18 +97,60 @@ async fn read(connection: &gio::DBusConnection) -> Option<Reading> {
     })
 }
 
-/// Icons for a connectivity state, each list tried in order: a theme may lack some names.
-fn connectivity_icons(state: u32) -> &'static [&'static str] {
+async fn look(live: &Live<State>) {
+    let reading = match bus::system().await {
+        Some(connection) => read(&connection).await,
+        None => None,
+    };
+    let state = reading.map_or(State::Missing, State::Read);
+    live.set(|s| *s = state);
+}
+
+/// Disconnects the adapter, or connects it with whichever saved connection suits it
+/// (NetworkManager picks one when it is given "/").
+fn switch(live: &Live<State>, device: String, connected: bool) {
+    live.run(move |live| async move {
+        let Some(connection) = bus::system().await else {
+            return;
+        };
+        let result = if connected {
+            bus::call(&connection, NM, &device, DEVICE, "Disconnect", None).await
+        } else {
+            let (Some(device), Some(root)) = (bus::object_path(&device), bus::object_path("/"))
+            else {
+                return;
+            };
+            let parameters = glib::Variant::tuple_from_iter([
+                root.to_variant(),
+                device.to_variant(),
+                root.to_variant(),
+            ]);
+            bus::call(
+                &connection,
+                NM,
+                NM_PATH,
+                NM,
+                "ActivateConnection",
+                Some(&parameters),
+            )
+            .await
+        };
+        if let Err(error) = result {
+            live.bg.toast(error.message().to_string());
+        }
+        // The adapter takes a moment to get there.
+        for seconds in [1, 3] {
+            glib::timeout_future_seconds(seconds).await;
+            look(&live).await;
+        }
+    });
+}
+
+fn connectivity_icon(state: u32) -> &'static str {
     match state {
-        4 => &[
-            "network-transmit-receive-symbolic",
-            "network-wired-symbolic",
-        ],
-        3 | 2 => &["network-error-symbolic", "network-wired-symbolic"],
-        _ => &[
-            "network-offline-symbolic",
-            "network-wired-disconnected-symbolic",
-        ],
+        4 => "globe",
+        3 | 2 => "warning",
+        _ => "offline",
     }
 }
 
@@ -134,181 +174,93 @@ fn state_text(state: DeviceState) -> &'static str {
     }
 }
 
-impl NetworkPage {
-    pub fn new() -> Rc<Self> {
-        let content = column();
-        let top = ndl::PreferencesGroup::new();
-        let internet = ndl::ActionRow::builder()
-            .title(tr("Looking for the network…"))
-            .build();
-        let internet_icon = gtk::Image::from_icon_name("network-offline-symbolic");
-        internet.add_prefix(&internet_icon);
-        top.add(&internet);
-        content.append(&top);
+pub struct Network {
+    state: Live<State>,
+    every: Every,
+    vpn: VpnList,
+    proxy: Proxy,
+    addresses: Addresses,
+}
 
-        let wired = ndl::PreferencesGroup::builder().title(tr("Wired")).build();
-        wired.set_visible(false);
-        content.append(&wired);
-
-        let vpn = vpn::VpnGroup::new();
-        content.append(&vpn.group);
-        for group in proxy::groups() {
-            content.append(&group);
+impl Network {
+    pub fn new(bg: &Bg) -> Self {
+        Self {
+            state: Live::new(bg, State::Looking),
+            every: Every::default(),
+            vpn: VpnList::new(bg),
+            proxy: Proxy::new(),
+            addresses: Addresses::new(bg),
         }
-        let addresses = addresses::AddressGroup::new();
-        content.append(&addresses.group);
+    }
 
-        let page = Rc::new(Self {
-            widget: scroller(&content),
-            toasts: RefCell::new(None),
-            bus: Rc::default(),
-            internet,
-            internet_icon,
-            vpn,
-            addresses,
-            wired,
-            rows: RefCell::new(Vec::new()),
-            shown: RefCell::new(Vec::new()),
+    fn adapters(&self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        let look_of = cx.look;
+        let state = self.state.get().clone();
+        let (icon, text) = match &state {
+            State::Looking => ("offline", tr("Looking for the network…")),
+            State::Missing => ("offline", tr("NetworkManager is not available.")),
+            State::Read(reading) => (
+                connectivity_icon(reading.connectivity),
+                connectivity_text(reading.connectivity),
+            ),
+        };
+        kit::group(ui, look_of, "", "", |rows| {
+            rows.row(icon, text, "", |_| {});
         });
-        {
-            let weak = Rc::downgrade(&page);
-            glib::timeout_add_seconds_local(POLL_SECONDS, move || {
-                let Some(page) = weak.upgrade() else {
-                    return glib::ControlFlow::Break;
+        let State::Read(reading) = state else {
+            return;
+        };
+        if reading.adapters.is_empty() {
+            return;
+        }
+        kit::group(ui, look_of, tr("Wired"), "", |rows| {
+            for adapter in &reading.adapters {
+                let detail = match &adapter.address {
+                    Some(address) if adapter.state == DeviceState::Connected => {
+                        format!("{} · {address}", state_text(adapter.state))
+                    }
+                    _ => state_text(adapter.state).to_string(),
                 };
-                if page.widget.is_mapped() {
-                    page.refresh();
-                }
-                glib::ControlFlow::Continue
-            });
-        }
-        page.refresh();
-        page
-    }
-
-    pub fn set_toasts(&self, toasts: &ndl::ToastOverlay) {
-        *self.toasts.borrow_mut() = Some(toasts.clone());
-        self.vpn.set_toasts(toasts);
-        self.addresses.set_toasts(toasts);
-    }
-
-    fn toast(&self, text: &str) {
-        if let Some(toasts) = &*self.toasts.borrow() {
-            toasts.add_toast(ndl::Toast::new(text));
-        }
-    }
-
-    pub fn refresh(self: &Rc<Self>) {
-        self.vpn.refresh();
-        let page = self.clone();
-        self.bus.run(move |connection, guard| async move {
-            let reading = match &connection {
-                Some(c) => read(c).await,
-                None => None,
-            };
-            match reading {
-                Some(reading) => page.show(reading),
-                None => {
-                    page.internet
-                        .set_title(tr("NetworkManager is not available."));
-                    page.wired.set_visible(false);
-                }
+                rows.row("globe", &adapter.name, &detail, |ui| {
+                    if matches!(
+                        adapter.state,
+                        DeviceState::Connected | DeviceState::Disconnected | DeviceState::Failed
+                    ) {
+                        let connected = adapter.state == DeviceState::Connected;
+                        let words = if connected {
+                            tr("Disconnect")
+                        } else {
+                            tr("Connect")
+                        };
+                        if kit::button(ui, look_of, words).clicked() {
+                            switch(&self.state, adapter.path.clone(), connected);
+                        }
+                    }
+                });
             }
-            drop(guard);
         });
     }
+}
 
-    fn show(self: &Rc<Self>, reading: Reading) {
-        self.internet
-            .set_title(connectivity_text(reading.connectivity));
-        self.internet_icon
-            .set_from_gicon(&gio::ThemedIcon::from_names(connectivity_icons(
-                reading.connectivity,
-            )));
-        self.wired.set_visible(!reading.adapters.is_empty());
-        if *self.shown.borrow() == reading.adapters {
-            return;
+impl Page for Network {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
+        if self.every.due(ui.ctx(), POLL_SECONDS) {
+            self.state.refresh(|live| async move { look(&live).await });
+            self.vpn.refresh();
         }
-        for row in self.rows.borrow_mut().drain(..) {
-            self.wired.remove(&row);
-        }
-        for adapter in &reading.adapters {
-            let row = ndl::ActionRow::builder()
-                .title(adapter.name.as_str())
-                .build();
-            let detail = match &adapter.address {
-                Some(address) if adapter.state == DeviceState::Connected => {
-                    format!("{} · {address}", state_text(adapter.state))
-                }
-                _ => state_text(adapter.state).to_string(),
-            };
-            row.set_subtitle(&detail);
-            row.add_prefix(&gtk::Image::from_icon_name("network-wired-symbolic"));
-            if matches!(
-                adapter.state,
-                DeviceState::Connected | DeviceState::Disconnected | DeviceState::Failed
-            ) {
-                let connected = adapter.state == DeviceState::Connected;
-                let button = gtk::Button::with_label(if connected {
-                    tr("Disconnect")
-                } else {
-                    tr("Connect")
-                });
-                button.set_valign(gtk::Align::Center);
-                let (page, path) = (self.clone(), adapter.path.clone());
-                button.connect_clicked(move |_| {
-                    let (page, path) = (page.clone(), path.clone());
-                    glib::spawn_future_local(async move { page.switch(&path, connected).await });
-                });
-                row.add_suffix(&button);
-            }
-            self.wired.add(&row);
-            self.rows.borrow_mut().push(row);
-        }
-        *self.shown.borrow_mut() = reading.adapters;
+        self.adapters(ui, cx);
+        self.vpn.show(ui, cx);
+        self.proxy.show(ui, cx.look);
+        self.addresses.show(ui, cx.look);
     }
 
-    /// Disconnects the adapter, or connects it with whichever saved connection suits it
-    /// (NetworkManager picks one when it is given "/").
-    async fn switch(self: &Rc<Self>, device: &str, connected: bool) {
-        let Some(connection) = self.bus.cached() else {
-            return;
-        };
-        let result = if connected {
-            bus::call(&connection, NM, device, DEVICE, "Disconnect", None).await
-        } else {
-            let (Some(device), Some(root)) = (bus::object_path(device), bus::object_path("/"))
-            else {
-                return;
-            };
-            let parameters = glib::Variant::tuple_from_iter([
-                root.to_variant(),
-                device.to_variant(),
-                root.to_variant(),
-            ]);
-            bus::call(
-                &connection,
-                NM,
-                NM_PATH,
-                NM,
-                "ActivateConnection",
-                Some(&parameters),
-            )
-            .await
-        };
-        if let Err(error) = result {
-            self.toast(error.message());
-        }
-        for seconds in [1, 4] {
-            let page = self.clone();
-            glib::timeout_add_seconds_local_once(seconds, move || page.refresh());
-        }
+    fn reply(&mut self, reply: Reply, _cx: &mut Cx<'_>) {
+        self.vpn.reply(reply);
     }
 }
 
 #[cfg(test)]
 mod tests {
-
     #[test]
     fn every_text_is_translated() {
         for text in [
@@ -321,7 +273,6 @@ mod tests {
             "Cable unplugged",
             "Wired",
             "Addresses and DNS",
-            "Set the IP address and name servers of a connection",
             "Looking for the network…",
         ] {
             assert!(crate::i18n::has_translation(text), "{text}");
