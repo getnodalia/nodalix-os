@@ -3,6 +3,7 @@
 //! also answers sums and offers to search the web.
 
 mod grid;
+mod search;
 mod spotlight;
 
 use std::path::PathBuf;

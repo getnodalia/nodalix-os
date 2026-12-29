@@ -212,6 +212,7 @@ fn key(keysym: Keysym, ctrl: bool) -> Option<Key> {
         Keysym::Down => Key::ArrowDown,
         Keysym::_1 | Keysym::KP_1 if ctrl => Key::Num1,
         Keysym::_2 | Keysym::KP_2 if ctrl => Key::Num2,
+        Keysym::_3 | Keysym::KP_3 if ctrl => Key::Num3,
         Keysym::Page_Up => Key::PageUp,
         Keysym::Page_Down => Key::PageDown,
         Keysym::Home => Key::Home,
@@ -995,6 +996,10 @@ mod tests {
         assert_eq!(key(Keysym::_1, true), Some(Key::Num1));
         assert_eq!(key(Keysym::_2, true), Some(Key::Num2));
         assert_eq!(key(Keysym::KP_2, true), Some(Key::Num2));
+        for three in [Keysym::_3, Keysym::KP_3] {
+            assert_eq!(key(three, true), Some(Key::Num3));
+            assert_eq!(key(three, false), None);
+        }
         assert_eq!(key(Keysym::Page_Down, true), Some(Key::PageDown));
     }
 
