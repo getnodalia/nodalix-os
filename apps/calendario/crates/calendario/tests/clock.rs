@@ -106,6 +106,17 @@ fn exercise() {
         cmd
     };
     assert!(!launch("20270229").status().unwrap().success());
+    for args in [
+        vec!["--new-event"],
+        vec!["--new-event", "20270229"],
+        vec!["--new-event", "20270104", "file.ics"],
+    ] {
+        assert!(!Command::new(CALENDAR)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    }
     let mut first = launch("20270104").spawn().unwrap();
     let owned = Command::new("gdbus")
         .args([
@@ -121,6 +132,13 @@ fn exercise() {
     let second = launch("20270111").output().unwrap();
     assert!(second.status.success());
     assert!(!String::from_utf8_lossy(&second.stderr).contains("os.nodalix.Calendar:"));
+    let draft = Command::new(CALENDAR)
+        .args(["--new-event", "20270105"])
+        .output()
+        .unwrap();
+    assert!(draft.status.success());
+    assert!(!String::from_utf8_lossy(&draft.stderr).contains("os.nodalix.Calendar:"));
+    assert_eq!(page(), expected);
     assert!(first.try_wait().unwrap().is_none());
     first.kill().unwrap();
     first.wait().unwrap();

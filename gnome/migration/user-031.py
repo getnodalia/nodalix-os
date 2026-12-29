@@ -106,6 +106,15 @@ def retire_extension_prototypes(data, backup, prototypes):
         shutil.move(str(folder), str(target))
 
 
+def restart_replacements(retired):
+    """Only a retired prototype can still be running from the old unit file."""
+    if not retired:
+        return
+    subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True, timeout=15)
+    for name in retired:
+        subprocess.run(['systemctl', '--user', 'try-restart', name], check=True, timeout=30)
+
+
 def main():
     if 'gnome' not in os.environ.get('XDG_CURRENT_DESKTOP', '').lower().split(':'):
         return
@@ -125,16 +134,11 @@ def main():
     if not saved.exists():
         saved.write_text(json.dumps({key: list(settings.get_strv(key)) for key in
                                     ('enabled-extensions', 'disabled-extensions')}, indent=2) + '\n')
-    retire_local_units(config, backup)
+    retired = retire_local_units(config, backup)
     prototypes = Path('/usr/share/nodalix/gnome-extension-prototypes.json')
     if prototypes.is_file():
         retire_extension_prototypes(data, backup, json.loads(prototypes.read_text()))
-    subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True, timeout=15)
-    # An existing process still executes the user's old helper until restarted.
-    for name in UNITS:
-        if not (backup / 'units' / name).is_file():
-            continue
-        subprocess.run(['systemctl', '--user', 'try-restart', name], check=True, timeout=30)
+    restart_replacements(retired)
     if Path('/usr/share/gnome-shell/extensions/nodalix-startup-cursor@local/metadata.json').is_file():
         enable_startup_cursor(settings)
     Gio.Settings.sync()

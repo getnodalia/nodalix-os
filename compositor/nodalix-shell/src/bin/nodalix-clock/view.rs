@@ -37,6 +37,8 @@ pub enum Spot {
     ShowHistory,
     ShowAgenda,
     OpenCalendar,
+    NewEvent,
+    Refresh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub enum Outcome {
     Clear,
     Activate(u32),
     Calendar(NaiveDate),
+    Draft(NaiveDate),
+    Refresh,
 }
 
 const LIST: f32 = 360.0;
@@ -87,6 +91,9 @@ impl View {
             return Outcome::Close;
         }
         let today = now.date();
+        if ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::N)) {
+            return Outcome::Draft(self.selected.unwrap_or(today));
+        }
         if self.keys(ui, today) {
             return Outcome::Calendar(self.selected.unwrap_or(today));
         }
@@ -364,8 +371,47 @@ impl View {
             pos2(area.left(), area.bottom() - 30.0),
             vec2(area.width(), 30.0),
         );
-        if self.words(ui, palette, Spot::OpenCalendar, action, "Abrir Calendario") {
+        let short = action.width() < 260.0;
+        let mut open = action;
+        open.max.x = action.center().x - 3.0;
+        let mut new = action;
+        new.min.x = action.center().x + 3.0;
+        ui.painter()
+            .rect_filled(new, 8.0, color(palette.control_bg_pressed));
+        if self.words(
+            ui,
+            palette,
+            Spot::NewEvent,
+            new,
+            if short { "Nuevo" } else { "Nuevo evento" },
+        ) {
+            return Outcome::Draft(day);
+        }
+        if self.words(
+            ui,
+            palette,
+            Spot::OpenCalendar,
+            open,
+            if short { "Abrir" } else { "Abrir Calendario" },
+        ) {
             return Outcome::Calendar(day);
+        }
+        let mut title_width = area.width() - 10.0;
+        if !matches!(self.agenda, State::Loading) {
+            let retry = matches!(self.agenda, State::Unavailable)
+                || matches!(&self.agenda, State::Ready(page) if page.partial);
+            let button = Rect::from_min_size(area.right_top() - vec2(88.0, 0.0), vec2(88.0, 26.0));
+            title_width -= button.width();
+            if self.words(
+                ui,
+                palette,
+                Spot::Refresh,
+                button,
+                if retry { "Reintentar" } else { "Actualizar" },
+            ) || ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F5))
+            {
+                return Outcome::Refresh;
+            }
         }
         let title = if day == today {
             match &self.agenda {
@@ -379,13 +425,13 @@ impl View {
         } else {
             model::day_name(day)
         };
-        let text = |at, label: &str, size, ink| {
+        let text = |at, label: &str, size, ink, width| {
             let mut job = LayoutJob::simple_singleline(
                 label.to_owned(),
                 FontId::proportional(size),
                 color(ink),
             );
-            job.wrap = TextWrapping::truncate_at_width(area.width() - 10.0);
+            job.wrap = TextWrapping::truncate_at_width(width);
             let line = ui.painter().layout_job(job);
             ui.painter().galley(at, line, color(ink));
         };
@@ -394,6 +440,7 @@ impl View {
             &title,
             16.0,
             palette.text_primary,
+            title_width,
         );
         let (items, message) = match &self.agenda {
             State::Loading => (&[][..], "Consultando Calendario…"),
@@ -426,6 +473,7 @@ impl View {
                 label,
                 12.0,
                 palette.text_secondary,
+                area.width() - 10.0,
             );
         }
         if list.height() < 20.0 {
@@ -437,6 +485,7 @@ impl View {
                 message,
                 14.0,
                 palette.text_secondary,
+                area.width() - 10.0,
             );
             return Outcome::Stay;
         }
@@ -735,6 +784,10 @@ mod tests {
                 );
             }
             screen.click(Spot::Day(now().date()));
+            let open = screen.find(Spot::OpenCalendar).unwrap();
+            let new = screen.find(Spot::NewEvent).unwrap();
+            assert!(open.right() < new.left() && card.contains_rect(new));
+            assert_eq!(screen.click(Spot::NewEvent), Outcome::Draft(now().date()));
             assert_eq!(
                 screen.click(Spot::OpenCalendar),
                 Outcome::Calendar(now().date())
@@ -777,6 +830,37 @@ mod tests {
             screen.frame(press(Key::Enter)),
             Outcome::Calendar(now().date())
         );
+    }
+
+    #[test]
+    fn refreshing_does_not_change_the_selected_day_or_launch_an_editor() {
+        let mut screen = Screen::new(0);
+        let picked = now().date().succ_opt().unwrap();
+        screen.click(Spot::Day(picked));
+        assert!(screen.find(Spot::Refresh).is_none());
+        screen.view.agenda = State::Unavailable;
+        screen.frame(vec![]);
+        assert_eq!(screen.click(Spot::Refresh), Outcome::Refresh);
+        assert_eq!(screen.click(Spot::NewEvent), Outcome::Draft(picked));
+        let key = |key, modifiers| {
+            vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        assert_eq!(screen.frame(key(Key::N, Modifiers::NONE)), Outcome::Stay);
+        assert_eq!(
+            screen.frame(key(Key::N, Modifiers::CTRL | Modifiers::COMMAND)),
+            Outcome::Draft(picked)
+        );
+        assert_eq!(
+            screen.frame(key(Key::F5, Modifiers::NONE)),
+            Outcome::Refresh
+        );
+        assert_eq!(screen.view.selected, Some(picked));
     }
 
     #[test]

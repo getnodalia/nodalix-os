@@ -25,7 +25,12 @@ change how long it lasts, the icon of its own.
 ## From the clock
 
 `nodalix-calendar --day YYYYMMDD` opens the day even with a window already running.
-The second launch sends a single `nodalix-calendar:day/YYYYMMDD` URI through the desktop.
+Use `nodalix-calendar --new-event YYYYMMDD` to open an unsaved draft for that day.
+The desktop forwards one URI (`nodalix-calendar:day/YYYYMMDD` or
+`nodalix-calendar:new/YYYYMMDD`) to an existing window. Calendar waits for its
+sources on startup. A second request leaves an open editor or typed quick entry
+alone. Only saving the form writes an event. Neither action persists the view.
+
 The reader uses one-shot calendar connections without live views. It still fetches the
 full contents of each visible source, one at a time, to check privacy across a series.
 It retains at most 32 display slots per day, marking an incomplete page.

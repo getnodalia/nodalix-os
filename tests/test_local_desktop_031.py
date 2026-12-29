@@ -140,6 +140,23 @@ class MigrationTests(unittest.TestCase):
             self.assertTrue((root / 'backup/wants/graphical-session.target.wants' / name).is_symlink())
             self.assertEqual(MIGRATION.retire_local_units(config, root / 'backup'), [name])
 
+    def test_only_replacements_reload_and_restart_the_user_manager(self):
+        with mock.patch.object(MIGRATION.subprocess, 'run') as command:
+            MIGRATION.restart_replacements([])
+            command.assert_not_called()
+            name = 'steam-desktop-sync.timer'
+            MIGRATION.restart_replacements([name])
+            self.assertEqual(command.call_args_list, [
+                mock.call(['systemctl', '--user', 'daemon-reload'], check=True, timeout=15),
+                mock.call(['systemctl', '--user', 'try-restart', name], check=True, timeout=30),
+            ])
+            command.reset_mock()
+            command.side_effect = subprocess.TimeoutExpired('systemctl', 15)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                MIGRATION.restart_replacements([name])
+            command.assert_called_once_with(['systemctl', '--user', 'daemon-reload'],
+                                            check=True, timeout=15)
+
     def test_only_unmodified_old_extensions_are_archived(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
