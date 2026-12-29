@@ -239,10 +239,8 @@ impl Query {
 
     /// The candidate is already normalized when its owner indexes it.
     pub fn rank(&self, candidate: &str) -> Option<u8> {
-        if candidate.starts_with(&self.phrase) {
-            Some(0)
-        } else if candidate.contains(&self.phrase) {
-            Some(1)
+        if candidate.contains(&self.phrase) {
+            Some(u8::from(!candidate.starts_with(&self.phrase)))
         } else if self.terms.len() > 1 && self.terms.iter().all(|word| candidate.contains(word)) {
             Some(2)
         } else {

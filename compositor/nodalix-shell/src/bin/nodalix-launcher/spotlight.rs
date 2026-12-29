@@ -23,6 +23,8 @@ use std::{
     time::Duration,
 };
 
+const MAX_SHARED: usize = 80;
+
 struct File {
     path: PathBuf,
     key: String,
@@ -255,7 +257,11 @@ impl Spotlight {
             }
         }
         if let Some(files) = &self.files {
-            hits.extend(best_files(files, q, if self.share { 80 } else { 3 }));
+            hits.extend(best_files(
+                files,
+                q,
+                if self.share { MAX_SHARED } else { 3 },
+            ));
         }
         if !self.share {
             if grid.web {
@@ -456,7 +462,12 @@ impl Spotlight {
             if page_down {
                 self.selected = self.selected.saturating_add(rows).min(n - 1);
             }
-            self.navigated |= self.selected != before_page;
+            if self.selected != before_page {
+                self.navigated = true;
+                // Keep the cursor on the same row when a full page is available.
+                let offset = before_page.saturating_sub(self.first).min(rows - 1);
+                self.first = self.selected.saturating_sub(offset);
+            }
             self.wheel += ui.input(|i| i.smooth_scroll_delta.y);
             let steps = (self.wheel / 32.0).trunc() as isize;
             self.wheel -= steps as f32 * 32.0;
@@ -581,17 +592,32 @@ impl Spotlight {
                 ui.ctx().request_repaint();
             }
         }
+        let position = (self.response.is_none() && self.waiting.is_none() && n > rows)
+            .then(|| format!("{} / {n}", self.selected + 1));
+        let compact = width < if position.is_some() { 450.0 } else { 390.0 };
         let footer = if !self.share
             && self.response.is_none()
             && grid.web
             && !self.navigated
             && self.hits.first() == Some(&Hit::Web)
         {
-            "Ctrl + Intro para buscar en la web   ·   ? para preguntar a Lumbre"
+            if compact {
+                "Ctrl + Intro para buscar en la web"
+            } else {
+                "Ctrl + Intro para buscar en la web   ·   ? para preguntar a Lumbre"
+            }
         } else if self.share {
-            "LocalSend   ·   Elige el dispositivo en el siguiente paso"
+            if n == MAX_SHARED {
+                "LocalSend   ·   Hasta 80 resultados"
+            } else if compact {
+                "LocalSend"
+            } else {
+                "LocalSend   ·   Elige el dispositivo en el siguiente paso"
+            }
         } else if self.response.is_some() {
             "Intro para copiar   ·   Esc para cerrar"
+        } else if compact {
+            "? para preguntar a Lumbre"
         } else {
             "Aplicaciones y archivos   ·   ? para preguntar a Lumbre"
         };
@@ -600,13 +626,23 @@ impl Spotlight {
         self.card = Some((card, whole));
         ui.painter().set(background, theme::card(ui.ctx(), card, p));
         let painter = ui.painter().with_clip_rect(card.shrink(8.0));
-        painter.text(
-            pos2(x + 22.0, top + 14.0),
-            Align2::LEFT_CENTER,
-            footer,
-            FontId::proportional(12.0),
-            color(p.text_secondary),
-        );
+        let ink = color(p.text_secondary);
+        let font = FontId::proportional(12.0);
+        let mut available = width - 44.0;
+        if let Some(position) = position {
+            let rect = painter.text(
+                pos2(card.right() - 22.0, top + 14.0),
+                Align2::RIGHT_CENTER,
+                position,
+                font.clone(),
+                ink,
+            );
+            available -= rect.width() + 14.0;
+        }
+        let mut job = LayoutJob::simple_singleline(footer.into(), font, ink);
+        job.wrap = TextWrapping::truncate_at_width(available.max(1.0));
+        let line = painter.layout_job(job);
+        painter.galley(pos2(x + 22.0, top + 14.0 - line.size().y * 0.5), line, ink);
         if outside.clicked()
             && outside
                 .interact_pointer_pos()
@@ -768,11 +804,14 @@ mod tests {
         frame(&mut view, Some(Key::PageDown));
         let next = view.selected;
         assert!(next > 1);
-        assert!(view.first > 0);
+        assert_eq!(view.first, next);
         let top = view.first;
+        frame(&mut view, Some(Key::ArrowDown));
+        assert_eq!((view.selected, view.first), (next + 1, top));
         frame(&mut view, Some(Key::ArrowUp));
-        assert_eq!(view.first, top);
-        assert_eq!(view.selected, next - 1);
+        assert_eq!((view.selected, view.first), (next, top));
+        frame(&mut view, Some(Key::ArrowUp));
+        assert_eq!((view.selected, view.first), (next - 1, top - 1));
         frame(&mut view, Some(Key::PageUp));
         assert_eq!((view.selected, view.first), (0, 0));
         for _ in 0..10 {
@@ -782,6 +821,51 @@ mod tests {
             frame(&mut view, Some(Key::Enter)),
             Outcome::Send(PathBuf::from("/d/archivo-39"))
         );
+    }
+
+    #[test]
+    fn paging_a_short_screen_shows_the_position_without_covering_the_hint() {
+        let ctx = egui::Context::default();
+        let palette = Mode::Light.palette_with(Accent::Nodalix);
+        let mut view = Spotlight::new(true);
+        view.files = Some(
+            (0..110)
+                .map(|i| file(&format!("/d/archivo-{i:03}")))
+                .collect(),
+        );
+        let mut grid = Grid::new(true, true);
+        for (width, height) in [(320., 240.), (450., 310.), (800., 480.)] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height))),
+                events: vec![Event::Key {
+                    key: Key::PageDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                view.show(ui, &palette, &mut grid, &[], &mut |_, _| None);
+            });
+            output.textures_delta.clear();
+            let (card, screen) = view.card.unwrap();
+            assert!(screen.contains_rect(card));
+            let counter = format!("{} / 80", view.selected + 1);
+            let mut hint_right = None;
+            let mut count_left = None;
+            for shape in output.shapes {
+                if let egui::Shape::Text(text) = shape.shape {
+                    if text.galley.text() == counter {
+                        count_left = Some(text.pos.x);
+                    } else if text.galley.text().starts_with("LocalSend") {
+                        hint_right = Some(text.pos.x + text.galley.size().x);
+                    }
+                }
+            }
+            assert!(hint_right.unwrap() < count_left.unwrap());
+        }
     }
 
     #[test]
