@@ -10,7 +10,8 @@ use egui::{
 };
 use nodalia_theme::{Palette, for_egui::color};
 
-use crate::model::Item;
+use crate::{menu::Popup, model::Item, preferences::Primary};
+use nodalix_shell::windows::Window;
 
 /// Logical padding around each resting icon. Leave room below for running marks.
 const CELL_PADDING: f32 = 12.0;
@@ -39,6 +40,7 @@ const BREAK: f32 = 13.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
     Item(usize),
+    Window(u32),
     /// Another window of it.
     NewWindow(usize),
     /// Keep it in the dock, or stop keeping it.
@@ -55,10 +57,14 @@ pub type Draw<'a> = dyn FnMut(&Item, u32) -> Option<Vec<u8>> + 'a;
 pub struct View {
     pub preferences: super::preferences::Preferences,
     pub width: Option<u32>,
+    // A click can change the requested size before Wayland configures the next
+    // buffer. Hit regions must still describe the frame being committed.
+    painted: Option<Layout>,
     first: usize,
     texture_side: u32,
     /// The application whose menu is open.
     menu: Option<String>,
+    page: usize,
     icons: HashMap<String, Option<TextureHandle>>,
 }
 
@@ -82,6 +88,7 @@ pub struct Layout {
     arrow: f32,
     count: usize,
     width: f32,
+    popup: Option<Popup>,
 }
 
 impl Layout {
@@ -114,31 +121,39 @@ impl Layout {
             arrow,
             count,
             width,
+            popup: None,
         }
+    }
+
+    fn room(self) -> f32 {
+        self.popup.map_or(LABEL_ROOM, Popup::room)
+    }
+
+    pub fn menu_input(self) -> Option<[i32; 4]> {
+        self.popup.map(Popup::input)
     }
 
     fn cell(self, index: usize) -> Rect {
         let slot = index.min(self.last) - self.first;
-        let past = if self
-            .split
-            .is_some_and(|at| self.first < at && at <= self.last && index >= at)
-        {
+        let past = if self.split.is_some_and(|at| {
+            index == self.count || (self.first < at && at <= self.last && index >= at)
+        }) {
             BREAK
         } else {
             0.0
         };
         let left = self.side + PAD + self.arrow + slot as f32 * self.step + past;
-        Rect::from_min_size(pos2(left, LABEL_ROOM), vec2(self.step, self.height))
+        Rect::from_min_size(pos2(left, self.room()), vec2(self.step, self.height))
     }
 
     pub fn pill(self) -> Rect {
-        Rect::from_min_size(pos2(self.side, LABEL_ROOM), vec2(self.width, self.height))
+        Rect::from_min_size(pos2(self.side, self.room()), vec2(self.width, self.height))
     }
 
     pub fn size(self) -> (u32, u32) {
         (
             (self.width + 2.0 * self.side).round() as u32,
-            (LABEL_ROOM + self.height) as u32,
+            (self.room() + self.height) as u32,
         )
     }
 
@@ -148,7 +163,7 @@ impl Layout {
         } else {
             self.side + PAD
         };
-        Rect::from_min_size(pos2(x, LABEL_ROOM), vec2(self.arrow, self.height))
+        Rect::from_min_size(pos2(x, self.room()), vec2(self.arrow, self.height))
     }
 
     fn can_pan(self, right: bool) -> bool {
@@ -202,12 +217,29 @@ impl View {
     }
 
     pub fn layout(&self, items: &[Item]) -> Layout {
-        Layout::new(
+        let mut layout = Layout::new(
             items,
             self.width.unwrap_or(800),
             self.first,
             self.preferences.icon_size,
-        )
+        );
+        if let Some(id) = &self.menu
+            && let Some(index) = (layout.first..layout.last).find(|&i| items[i].id == *id)
+            && (items[index].entry.is_some() || !items[index].windows.is_empty())
+        {
+            layout.popup = Some(Popup::new(
+                &items[index],
+                index,
+                self.page,
+                layout.cell(index).center().x,
+                layout.size().0 as f32,
+            ));
+        }
+        layout
+    }
+
+    pub fn painted(&self) -> Option<Layout> {
+        self.painted
     }
 
     pub fn menu_open(&self) -> bool {
@@ -219,9 +251,14 @@ impl View {
         ui: &mut Ui,
         palette: &Palette,
         items: &[Item],
+        windows: &[Window],
         draw: &mut Draw<'_>,
     ) -> Option<Click> {
         let layout = self.layout(items);
+        self.painted = Some(layout);
+        if layout.popup.is_none() {
+            self.menu = None;
+        }
         self.first = layout.first;
         let pill = layout.pill();
         let side = ((layout.height - HEIGHT_PADDING) * (1.0 + ZOOM) * ui.ctx().pixels_per_point())
@@ -264,7 +301,14 @@ impl View {
             .input(|input| input.pointer.hover_pos())
             .filter(|pos| moves && pill.contains(*pos) && self.menu.is_none());
         // A press that lands on nothing that keeps the menu open puts it away.
-        let mut away = ui.input(|input| input.pointer.any_click());
+        let mut away = ui.input(|input| {
+            input.pointer.any_click()
+                || (input.pointer.hover_pos().is_none()
+                    && input
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::PointerGone)))
+        });
         for index in (layout.first..layout.last).chain(std::iter::once(items.len())) {
             let area = layout.cell(index);
             let item = items.get(index);
@@ -371,36 +415,42 @@ impl View {
                 );
                 ui.painter().rect_filled(dot, 2.0, color(ink));
             }
-            if response.clicked() {
+            let choose = self.preferences.primary == Primary::Choose && item.windows.len() > 1;
+            if (response.secondary_clicked() && (item.entry.is_some() || !item.windows.is_empty()))
+                || (response.clicked() && choose)
+            {
+                if self.menu.as_ref() != Some(&item.id) {
+                    self.menu = Some(item.id.clone());
+                    self.page = 0;
+                    away = false;
+                }
+            } else if response.clicked() {
                 clicked = Some(Click::Item(index));
-            }
-            if response.clicked_by(PointerButton::Middle) {
+            } else if response.clicked_by(PointerButton::Middle) {
                 clicked = Some(Click::NewWindow(index));
-            }
-            if response.secondary_clicked() && item.entry.is_some() {
-                self.menu = Some(item.id.clone());
-                away = false;
             }
         }
 
-        let menu = self
-            .menu
-            .as_ref()
-            .and_then(|id| items.iter().position(|item| item.id == *id));
-        let menu = menu.filter(|index| (layout.first..layout.last).contains(index));
-        if menu.is_none() {
-            self.menu = None;
-        }
-        if let Some(index) = menu {
-            let text = if items[index].pinned {
-                "Quitar del dock"
-            } else {
-                "Fijar en el dock"
-            };
-            let chip = label(ui, palette, layout.cell(index).center().x, text);
-            let response = ui.interact(chip, ui.scope_id().with("pin"), Sense::click());
-            if response.clicked() {
-                clicked = Some(Click::Pin(index));
+        if let Some(popup) = layout.popup {
+            // A click can switch applications in this very frame. Do not copy
+            // the old app's page onto the new menu.
+            if self.menu.as_ref() != Some(&items[popup.index].id) {
+                ui.ctx().request_repaint();
+                return clicked;
+            }
+            if ui.input(|input| {
+                input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|p| popup.rect.contains(p))
+                    && input.pointer.any_click()
+            }) {
+                away = false;
+            }
+            if let Some(action) =
+                popup.show(ui, palette, &items[popup.index], windows, &mut self.page)
+            {
+                clicked = Some(action);
                 away = true;
             }
         } else if let Some((index, area)) = hovered {
@@ -599,6 +649,7 @@ mod tests {
         ctx: egui::Context,
         view: View,
         items: Vec<Item>,
+        windows: Vec<Window>,
     }
 
     impl Screen {
@@ -606,6 +657,7 @@ mod tests {
             let mut screen = Self {
                 ctx: egui::Context::default(),
                 view: View::default(),
+                windows: Vec::new(),
                 items: vec![item("a", true), item("b", false)],
             };
             screen.frame(Vec::new());
@@ -625,7 +677,9 @@ mod tests {
             };
             let mut clicked = None;
             let mut frame = self.ctx.run_ui(input, |ui| {
-                clicked = self.view.show(ui, &palette, &self.items, &mut |_, _| None);
+                clicked = self
+                    .view
+                    .show(ui, &palette, &self.items, &self.windows, &mut |_, _| None);
             });
             frame.textures_delta.clear();
             clicked
@@ -643,6 +697,191 @@ mod tests {
             let clicked = self.frame(vec![button(false)]);
             self.frame(Vec::new());
             clicked
+        }
+    }
+
+    impl Screen {
+        fn running(&mut self, count: u32) {
+            self.windows = (1..=count)
+                .map(|id| Window {
+                    id,
+                    app_id: "a".into(),
+                    title: format!("Proyecto {id} {}", "áéí".repeat(80)),
+                    active: id == 1,
+                    ..Window::default()
+                })
+                .collect();
+            self.items[0].windows = self.windows.iter().map(|w| w.id).collect();
+            self.frame(vec![]);
+        }
+
+        fn layout(&self) -> Layout {
+            self.view.layout(&self.items)
+        }
+    }
+
+    #[test]
+    fn choose_opens_only_for_multiple_windows_and_reports_the_exact_handle() {
+        let mut screen = Screen::new();
+        screen.view.preferences.primary = Primary::Choose;
+        screen.view.preferences.labels = false;
+        screen.running(1);
+        let icon = screen.layout().cell(0).center();
+        assert_eq!(
+            screen.click(icon, PointerButton::Primary),
+            Some(Click::Item(0))
+        );
+        assert!(!screen.view.menu_open());
+        screen.running(3);
+        assert_eq!(screen.click(icon, PointerButton::Primary), None);
+        let menu = screen.layout().popup.unwrap();
+        assert_eq!(
+            screen.click(menu.row(1).center(), PointerButton::Primary),
+            Some(Click::Window(2))
+        );
+        assert!(!screen.view.menu_open());
+        assert_eq!(screen.layout().menu_input(), None);
+        assert_eq!(screen.layout().cell(0).center(), icon);
+    }
+
+    #[test]
+    fn a_secondary_click_always_lists_windows_and_only_known_apps_can_be_pinned() {
+        let mut screen = Screen::new();
+        screen.running(2);
+        screen.items[0].entry = None;
+        screen.items[0].pinned = false;
+        screen.frame(vec![]);
+        let icon = screen.layout().cell(0).center();
+        assert_eq!(screen.click(icon, PointerButton::Secondary), None);
+        let popup = screen.layout().popup.unwrap();
+        assert!(!popup.rect.contains(popup.row(2).center()));
+        assert_eq!(
+            screen.click(popup.row(0).center(), PointerButton::Primary),
+            Some(Click::Window(1))
+        );
+    }
+
+    #[test]
+    fn the_menu_stays_inside_each_output_and_tracks_the_bottom_anchor() {
+        for width in [160, 240, 320, 800, 1920] {
+            for size in [28, 44, 64] {
+                let mut screen = Screen::new();
+                screen.view.width = Some(width);
+                screen.view.preferences.icon_size = size;
+                screen.running(12);
+                let closed = screen.layout();
+                let icon = closed.cell(0).center();
+                screen.click(icon, PointerButton::Secondary);
+                let open = screen.layout();
+                let [left, top, w, h] = open.menu_input().unwrap();
+                assert!(left >= 0 && left + w <= open.size().0 as i32);
+                assert!(left as f32 <= icon.x && icon.x < (left + w) as f32);
+                assert_eq!((top + h) as f32, open.pill().top());
+                assert_eq!(closed.size().0, open.size().0);
+                assert_eq!(
+                    closed.size().1 as f32 - icon.y,
+                    open.size().1 as f32 - open.cell(0).center().y
+                );
+                screen.frame(vec![Event::PointerGone]);
+                assert!(!screen.view.menu_open());
+            }
+        }
+    }
+
+    #[test]
+    fn changing_pages_and_closing_windows_cannot_activate_a_stale_row() {
+        let mut screen = Screen::new();
+        screen.running(11);
+        screen.click(screen.layout().cell(0).center(), PointerButton::Secondary);
+        for page in [1, 2] {
+            let menu = screen.layout().popup.unwrap();
+            let next = menu.row(5).right_center() - vec2(18.0, 0.0);
+            assert_eq!(screen.click(next, PointerButton::Primary), None);
+            assert_eq!(screen.layout().popup.unwrap().page, page);
+        }
+        let menu = screen.layout().popup.unwrap();
+        assert_eq!(
+            screen.click(menu.row(0).center(), PointerButton::Primary),
+            Some(Click::Window(11))
+        );
+        screen.click(screen.layout().cell(0).center(), PointerButton::Secondary);
+        let menu = screen.layout().popup.unwrap();
+        assert_eq!(menu.page, 0);
+        let next = menu.row(5).right_center() - vec2(18.0, 0.0);
+        screen.click(next, PointerButton::Primary);
+        screen.running(2);
+        let menu = screen.layout().popup.unwrap();
+        assert_eq!(menu.page, 0);
+        assert_eq!(
+            screen.click(menu.row(1).center(), PointerButton::Primary),
+            Some(Click::Window(2))
+        );
+        screen.click(screen.layout().cell(0).center(), PointerButton::Secondary);
+        screen.items.remove(0);
+        assert_eq!(screen.frame(vec![]), None);
+        assert!(!screen.view.menu_open());
+    }
+
+    #[test]
+    fn closing_a_window_between_press_and_release_never_picks_its_replacement() {
+        let mut screen = Screen::new();
+        screen.running(3);
+        screen.click(screen.layout().cell(0).center(), PointerButton::Secondary);
+        let pos = screen.layout().popup.unwrap().row(0).center();
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        screen.frame(vec![Event::PointerMoved(pos)]);
+        screen.frame(vec![press(true)]);
+        screen.items[0].windows.remove(0);
+        screen.windows.remove(0);
+        screen.frame(vec![]);
+        assert_eq!(screen.frame(vec![press(false)]), None);
+    }
+
+    #[test]
+    fn input_regions_follow_the_painted_frame_during_resize() {
+        let mut screen = Screen::new();
+        screen.running(5);
+        let before = screen.layout();
+        let pos = before.cell(0).center();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        screen.frame(vec![Event::PointerMoved(pos)]);
+        screen.frame(vec![click(true)]);
+        screen.frame(vec![click(false)]);
+        assert!(screen.layout().size().1 > before.size().1);
+        let painted = screen.view.painted().unwrap();
+        assert_eq!(painted.pill(), before.pill());
+        assert_eq!(painted.menu_input(), None);
+        screen.frame(vec![]);
+        assert_eq!(
+            screen.view.painted().unwrap().menu_input(),
+            screen.layout().menu_input()
+        );
+        screen.frame(vec![Event::PointerGone]);
+        assert_eq!(screen.layout().size(), before.size());
+        assert!(screen.view.painted().unwrap().menu_input().is_some());
+        screen.frame(vec![]);
+        assert_eq!(screen.view.painted().unwrap().menu_input(), None);
+    }
+
+    #[test]
+    fn the_separator_never_shifts_the_launcher_between_pages() {
+        let items: Vec<_> = (0..20).map(|i| item(&i.to_string(), i < 10)).collect();
+        for width in [160, 320, 480] {
+            let first = Layout::new(&items, width, 0, DEFAULT_ICON);
+            for offset in 1..items.len() {
+                let page = Layout::new(&items, width, offset, DEFAULT_ICON);
+                assert_eq!(first.cell(items.len()), page.cell(items.len()));
+            }
         }
     }
 

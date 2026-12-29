@@ -3,6 +3,7 @@
 //! program of its own on the layer-shell protocol, like the bar; the engine hides it when a
 //! window needs the room.
 
+mod menu;
 mod model;
 mod pins;
 mod preferences;
@@ -118,7 +119,8 @@ impl App for Dock {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
-        let items = self.items();
+        let windows = self.windows.list();
+        let items = model::items(&self.pins, &self.apps, &windows);
         let (apps, data_dirs, themes) = (&self.apps, &self.data_dirs, &self.themes);
         let mut draw = |item: &Item, side: u32| {
             // A window no application claims may still have an icon under its own name.
@@ -133,21 +135,27 @@ impl App for Dock {
         let view = self.views.entry(self.screen).or_default();
         view.preferences = self.preferences;
         let was_open = view.menu_open();
-        let clicked = view.show(ui, palette, &items, &mut draw);
+        let clicked = view.show(ui, palette, &items, &windows, &mut draw);
         let open = view.menu_open();
         match clicked {
             Some(Click::Item(index)) => {
                 let Some(item) = items.get(index) else {
                     return true;
                 };
-                match model::press(item, &self.windows.list()) {
+                match model::press(item, &windows, self.preferences.primary) {
                     Action::Launch(entry) => self.start(entry),
                     Action::Activate(id) => {
                         if let Some(seat) = seat {
                             self.windows.activate(id, seat);
                         }
                     }
+                    Action::Minimize(id) => self.windows.minimize(id),
                     Action::Nothing => {}
+                }
+            }
+            Some(Click::Window(id)) => {
+                if let Some(seat) = seat {
+                    self.windows.activate(id, seat);
                 }
             }
             Some(Click::NewWindow(index)) => {
@@ -188,17 +196,17 @@ impl App for Dock {
             || view::Layout::new(&items, 800, 0, self.preferences.icon_size),
             |view| view.layout(&items),
         );
-        let pill = layout.pill();
+        let painted = self
+            .views
+            .get(&self.screen)
+            .and_then(View::painted)
+            .unwrap_or(layout);
+        let pill = painted.pill();
         let (left, width) = (pill.left() as i32, pill.width().round() as i32);
         Some(Shape {
             size: layout.size(),
             body: [left, pill.top() as i32, width, pill.height() as i32],
-            // The room over the pill, where the menu is.
-            extra: self
-                .views
-                .get(&self.screen)
-                .is_some_and(View::menu_open)
-                .then_some([left, 0, width, pill.top() as i32]),
+            extra: painted.menu_input(),
         })
     }
 

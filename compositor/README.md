@@ -229,8 +229,10 @@ title bars are drawn by it, not yet in Nodalia Design.
 
 `nodalix-dock` shows pinned applications, the other open ones after a line, and the button of
 the application view. A click starts an application or brings it forward, and
-walks its windows when it is already in front; the middle button opens another
-window; the right button offers to pin or unpin it. Drag pinned apps to change
+cycles through its windows when it is already in front. Middle-click opens
+another window. Right-click lists the windows by title and shows a pin or unpin
+action for installed apps. The dot marks the active window. Arrows page through
+more than five windows. Moving the pointer off the menu and dock dismisses it. Drag pinned apps to change
 their order. Targets shrink to 40 logical pixels on a crowded screen, then
 arrows expose the rest. The launcher stays in place. Drop on an arrow to
 move a pin across a page boundary. An uninstalled app keeps its slot.
@@ -245,7 +247,10 @@ window add `--spawn ./target/release/nodalix-dock`.
 
 In the native session, Settings → Desktop and dock controls the resting icon
 size (28–64 logical pixels, 44 by default), magnification, names and running
-marks. Each output fits that size to its width independently. The dock reads
+marks. The primary click can cycle windows (the default), minimize the active
+window or open the chooser for an app with multiple windows. With one window,
+the chooser mode activates it directly. Each output fits the icon size to its
+width independently. The dock reads
 `os.nodalix.dock` once at startup and applies monitor events without starting
 another process for each slider step.
 

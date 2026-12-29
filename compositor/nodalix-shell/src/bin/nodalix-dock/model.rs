@@ -22,6 +22,7 @@ pub enum Action {
     Launch(usize),
     /// Bring this window forward.
     Activate(u32),
+    Minimize(u32),
     Nothing,
 }
 
@@ -161,13 +162,16 @@ pub fn items(pinned: &[String], apps: &[Entry], windows: &[Window]) -> Vec<Item>
     items
 }
 
-pub fn press(item: &Item, windows: &[Window]) -> Action {
+pub fn press(item: &Item, windows: &[Window], primary: crate::preferences::Primary) -> Action {
     let own: Vec<&Window> = item
         .windows
         .iter()
         .filter_map(|id| windows.iter().find(|window| window.id == *id))
         .collect();
     let next = match own.iter().position(|window| window.active) {
+        Some(active) if primary == crate::preferences::Primary::Minimize => {
+            return Action::Minimize(own[active].id);
+        }
         Some(active) => own.get((active + 1) % own.len()),
         None => own.iter().max_by_key(|window| window.used),
     };
@@ -294,7 +298,35 @@ mod tests {
     }
 
     #[test]
+    fn minimize_only_affects_the_active_window_of_the_clicked_application() {
+        use crate::preferences::Primary;
+        let apps = [app("foot", None), app("notes", None)];
+        let pins = ["foot".to_owned(), "notes".to_owned()];
+        let windows = [window(4, "foot", false, 1), window(9, "foot", true, 3)];
+        let icons = items(&pins, &apps, &windows);
+        assert_eq!(
+            press(&icons[0], &windows, Primary::Minimize),
+            Action::Minimize(9)
+        );
+        assert_eq!(
+            press(&icons[1], &windows, Primary::Minimize),
+            Action::Launch(1)
+        );
+        assert_eq!(
+            press(&icons[0], &windows[..1], Primary::Minimize),
+            Action::Activate(4)
+        );
+        assert_eq!(
+            press(&icons[0], &windows[..1], Primary::Choose),
+            Action::Activate(4)
+        );
+    }
+
+    #[test]
     fn a_press_starts_brings_forward_or_walks_the_windows() {
+        let press = |item: &Item, windows: &[Window]| {
+            super::press(item, windows, crate::preferences::Primary::Cycle)
+        };
         let apps = [app("foot", None)];
         let pins = ["foot".to_owned()];
         let none = items(&pins, &apps, &[]);

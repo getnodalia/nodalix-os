@@ -27,7 +27,7 @@ const CLICKS: &[(&str, gs::Val)] = &[
 ];
 
 pub struct Desktop {
-    native: Option<Gs>,
+    native: bool,
     dock: Option<Gs>,
     tiling: Option<Gs>,
     shell: Option<Gs>,
@@ -37,10 +37,20 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn new() -> Self {
+        // The native session must not fall through to extension settings, even
+        // during an upgrade where its own schema is not yet available.
+        if super::native_displays::active() {
+            return Self {
+                native: true,
+                dock: gs::open("os.nodalix.dock"),
+                tiling: None,
+                shell: None,
+                effects: None,
+                panel: None,
+            };
+        }
         Self {
-            native: super::native_displays::active()
-                .then(|| gs::open("os.nodalix.dock"))
-                .flatten(),
+            native: false,
             dock: gs::open_in(DOCK_SCHEMAS, DOCK_SCHEMA),
             tiling: gs::open("com.nodalix.shell.extensions.autotiling"),
             shell: gs::open("os.nodalix.shell"),
@@ -53,7 +63,11 @@ impl Desktop {
 impl Page for Desktop {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let look = cx.look;
-        if let Some(native) = &self.native {
+        if self.native {
+            let Some(native) = &self.dock else {
+                gs::nothing(ui, look, &[]);
+                return;
+            };
             gs::group(
                 ui,
                 look,
@@ -64,6 +78,11 @@ impl Page for Desktop {
                         tr("Icon size"),
                         tr("Icons shrink to fit narrow screens"),
                         (28.0, 64.0, 4.0),
+                    ),
+                    native.choice(
+                        "click-action",
+                        tr("Clicking the icon of an open app"),
+                        CLICKS,
                     ),
                     native
                         .switch(

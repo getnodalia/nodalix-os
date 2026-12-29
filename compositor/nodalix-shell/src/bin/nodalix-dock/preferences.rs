@@ -5,9 +5,18 @@ use std::process::Command;
 pub const DEFAULT_ICON: u8 = 44;
 const SCHEMA: &str = "os.nodalix.dock";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Primary {
+    #[default]
+    Cycle,
+    Minimize,
+    Choose,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preferences {
     pub icon_size: u8,
+    pub primary: Primary,
     pub magnify: bool,
     pub labels: bool,
     pub indicators: bool,
@@ -17,6 +26,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             icon_size: DEFAULT_ICON,
+            primary: Primary::default(),
             magnify: true,
             labels: true,
             indicators: true,
@@ -26,6 +36,7 @@ impl Default for Preferences {
 
 pub enum Change {
     IconSize(u8),
+    Primary(Primary),
     Magnify(bool),
     Labels(bool),
     Indicators(bool),
@@ -39,6 +50,12 @@ impl Change {
                 .ok()
                 .filter(|v| (28..=64).contains(v))
                 .map(Self::IconSize),
+            "click-action" => match raw {
+                "'cycle-windows'" => Some(Self::Primary(Primary::Cycle)),
+                "'minimize'" => Some(Self::Primary(Primary::Minimize)),
+                "'focus-or-previews'" => Some(Self::Primary(Primary::Choose)),
+                _ => None,
+            },
             "magnify" => raw.parse().ok().map(Self::Magnify),
             "show-labels" => raw.parse().ok().map(Self::Labels),
             "show-indicators" => raw.parse().ok().map(Self::Indicators),
@@ -55,6 +72,7 @@ impl Change {
 impl Preferences {
     pub fn apply(&mut self, change: Change) {
         match change {
+            Change::Primary(v) => self.primary = v,
             Change::IconSize(v) => self.icon_size = v,
             Change::Magnify(v) => self.magnify = v,
             Change::Labels(v) => self.labels = v,
@@ -125,6 +143,23 @@ mod tests {
         ] {
             assert!(Change::monitor(bad).is_none());
         }
+    }
+
+    #[test]
+    fn click_action_uses_the_same_quoted_values_at_startup_and_at_runtime() {
+        let mut prefs = Preferences::parse("os.nodalix.dock click-action 'minimize'");
+        assert_eq!(prefs.primary, Primary::Minimize);
+        for bad in [
+            "click-action: 'future'",
+            "click-action: minimize",
+            "click-action: 'minimize' extra",
+        ] {
+            assert!(Change::monitor(bad).is_none());
+        }
+        prefs.apply(Change::monitor("click-action: 'focus-or-previews'").unwrap());
+        assert_eq!(prefs.primary, Primary::Choose);
+        prefs.apply(Change::monitor("click-action: 'cycle-windows'").unwrap());
+        assert_eq!(prefs, Preferences::default());
     }
 
     #[test]

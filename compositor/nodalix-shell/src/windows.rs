@@ -93,6 +93,17 @@ impl Windows {
             .collect()
     }
 
+    /// Only minimize the same, still active window the user clicked.
+    pub fn minimize(&self, id: u32) {
+        if let Some(open) = self.open.iter().find(|open| {
+            open.shown
+                .as_ref()
+                .is_some_and(|window| window.id == id && window.active)
+        }) {
+            open.handle.set_minimized();
+        }
+    }
+
     pub fn activate(&self, id: u32, seat: &wl_seat::WlSeat) {
         if let Some(open) = self
             .open
