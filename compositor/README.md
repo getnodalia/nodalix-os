@@ -52,6 +52,14 @@ connected, the sound or that it is silenced, "do not disturb", and the battery
 with its number. A dot beside the time says that a notification has come since
 the clock's menu was last opened. A sign with nothing to tell is left out.
 
+Panel sources share a bounded wakeup. An audio event reads only the
+volume. Changes to "do not disturb" and notifications have separate signals.
+The panel asks the current Nodalix notification service for the newest
+timestamp, falling back to History only with an older service. The clock
+menu still gets the full list. Monitored commands have a one-minute safety
+refresh. If a monitor exits its source returns to a five-second check.
+Battery, network and Bluetooth keep their separate five-second schedule.
+
 The grid remembers the view in the user state directory. Ctrl+1 shows all apps and
 Ctrl+2 groups them by desktop categories. Enter opens a folder, Esc or Backspace goes back
 and typing searches across folders. Super+M minimises the focused window. Activate it
@@ -62,8 +70,10 @@ the full application grid (`nodalix-launcher --grid`). Both use installed
 desktop entries and the same icon cache and calculator. The engine looks
 for the launcher beside its own program. Set `NODALIX_LAUNCHER` to override it.
 
-Use the arrows, Return and Escape in Spotlight. It matches applications and
-local file names. On demand, a worker inspects at most 12,000 entries under
+Use the arrows, Page Up, Page Down, Return and Escape in Spotlight.
+It matches applications and local file names. You can enter words in any
+order. Prefixes and contiguous phrases come first. The file shortlist holds
+up to three matches for search or 80 for sending. On demand, a worker inspects at most 12,000 entries under
 home, descending four directory levels and skipping hidden entries, build
 trees and symlinks. It keeps names in memory only for this invocation.
 Selecting a document opens it with xdg-open. Return on a calculation copies

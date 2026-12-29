@@ -78,13 +78,13 @@ impl Notifications {
             }
             Asked::Close(id) => {
                 lock(&self.history).remove(id);
+                self.service.changed();
                 if self.queue.remove(id) {
                     self.service.closed(id, model::CLOSED);
                 }
             }
             Asked::Activate(id) => {
                 self.service.invoked(id, "default");
-                lock(&self.history).remove(id);
                 self.dismiss(id);
             }
         }
@@ -92,6 +92,7 @@ impl Notifications {
 
     fn dismiss(&mut self, id: u32) {
         lock(&self.history).remove(id);
+        self.service.changed();
         if self.queue.remove(id) {
             self.service.closed(id, model::DISMISSED);
         }

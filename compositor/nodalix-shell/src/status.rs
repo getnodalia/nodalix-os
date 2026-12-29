@@ -5,8 +5,12 @@
 
 use std::{
     process::Command,
-    sync::mpsc::{self, RecvTimeoutError, Sender},
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+    },
+    time::{Duration, Instant},
 };
 
 use zbus::{
@@ -18,7 +22,7 @@ use zbus::{
 
 use crate::{battery, bluetooth, wifi};
 
-/// How often it is all looked at when nothing says it has changed.
+/// Health check for the network, battery and sources without a live monitor.
 const EVERY: Duration = Duration::from_secs(5);
 /// Changes come in bunches: they are waited out before looking.
 const BUNCH: Duration = Duration::from_millis(80);
@@ -97,49 +101,189 @@ fn link(bus: &Connection) -> Link {
     read().unwrap_or_default()
 }
 
-/// The time of the newest notification the service keeps.
+/// Ask the current owner directly, without activating a notification service.
+/// Only older Nodalix sessions lack the timestamp method.
 fn newest(bus: &Connection) -> i64 {
     type Past = (u32, String, String, String, i64);
-    const SERVICE: &str = "org.freedesktop.Notifications";
-    let read = || -> zbus::Result<Vec<Past>> {
-        // Asking by name could start another program's notifications, which would keep it.
-        if !DBusProxy::new(bus)?.name_has_owner(SERVICE.try_into()?)? {
-            return Ok(Vec::new());
+    let read = || -> zbus::Result<i64> {
+        let owner =
+            DBusProxy::new(bus)?.get_name_owner("org.freedesktop.Notifications".try_into()?)?;
+        let call = |member: &'static str| {
+            bus.call_method(
+                Some(owner.as_str()),
+                "/os/nodalix/Notifications",
+                Some("os.nodalix.Notifications"),
+                member,
+                &(),
+            )
+        };
+        match call("Newest") {
+            Ok(answer) => answer.body().deserialize(),
+            Err(zbus::Error::MethodError(name, _, _))
+                if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" =>
+            {
+                let past: Vec<Past> = call("History")?.body().deserialize()?;
+                Ok(past.iter().map(|past| past.4).max().unwrap_or_default())
+            }
+            Err(error) => Err(error),
         }
-        let answer = bus.call_method(
-            Some(SERVICE),
-            "/os/nodalix/Notifications",
-            Some("os.nodalix.Notifications"),
-            "History",
-            &(),
-        )?;
-        answer.body().deserialize()
     };
-    read()
-        .ok()
-        .and_then(|past| past.into_iter().map(|past| past.4).max())
-        .unwrap_or_default()
+    read().unwrap_or_default()
 }
 
-fn read(system: Option<&Connection>, session: Option<&Connection>) -> Status {
-    Status {
-        battery: battery::battery(std::path::Path::new(battery::SUPPLIES)),
-        link: system.map(link).unwrap_or_default(),
-        volume: answer("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
-            .and_then(|text| volume(&text)),
-        bluetooth: bluetooth::list()
-            .is_ok_and(|devices| devices.iter().any(|device| device.connected)),
-        quiet: answer(
-            "gsettings",
-            &["get", "org.gnome.desktop.notifications", "show-banners"],
+const SOUND: u8 = 1;
+const QUIET: u8 = 2;
+const NEWS: u8 = 4;
+const DEVICES: u8 = 8;
+const STOP: u8 = 16;
+const ALL: u8 = SOUND | QUIET | NEWS | DEVICES;
+const RECHECK: Duration = Duration::from_secs(60);
+
+/// Periodic work has its own deadlines even during continuous slider input.
+struct Schedule {
+    next: Instant,
+    full: Instant,
+}
+
+impl Schedule {
+    fn new(now: Instant) -> Self {
+        Self {
+            next: now,
+            full: now,
+        }
+    }
+
+    fn due(&mut self, now: Instant, watched: u8, mut dirty: u8) -> u8 {
+        if now >= self.next {
+            dirty |= DEVICES | NEWS | ((SOUND | QUIET) & !watched);
+            self.next = now + EVERY;
+        }
+        if now >= self.full {
+            dirty |= ALL;
+            self.full = now + RECHECK;
+            self.next = now + EVERY;
+        }
+        dirty
+    }
+
+    fn wait(&self, now: Instant) -> Duration {
+        self.next.min(self.full).saturating_duration_since(now)
+    }
+}
+
+/// A single wakeup and one bit per source, even if an external program stalls.
+#[derive(Clone)]
+struct Pending {
+    changes: Arc<AtomicU8>,
+    watched: Arc<AtomicU8>,
+    sender: SyncSender<()>,
+}
+
+impl Pending {
+    fn channel() -> (Self, mpsc::Receiver<()>) {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        (
+            Self {
+                changes: Arc::default(),
+                watched: Arc::default(),
+                sender,
+            },
+            receiver,
         )
-        .is_some_and(|value| value.trim() == "false"),
-        newest: session.map(newest).unwrap_or_default(),
+    }
+
+    fn mark(&self, source: u8) -> bool {
+        self.changes.fetch_or(source, Ordering::Release);
+        !matches!(
+            self.sender.try_send(()),
+            Err(TrySendError::Disconnected(()))
+        )
+    }
+
+    fn take(&self) -> u8 {
+        self.changes.swap(0, Ordering::AcqRel)
+    }
+}
+
+/// Sources whose command-line monitors can end independently.
+#[derive(Clone, Copy)]
+pub enum Source {
+    Sound,
+    Quiet,
+}
+
+impl Source {
+    fn bit(self) -> u8 {
+        match self {
+            Self::Sound => SOUND,
+            Self::Quiet => QUIET,
+        }
+    }
+}
+
+pub struct Follow(Pending);
+
+impl Follow {
+    pub fn monitoring(&self, source: Source, enabled: bool) {
+        if enabled {
+            self.0.watched.fetch_or(source.bit(), Ordering::Release);
+        } else {
+            self.0.watched.fetch_and(!source.bit(), Ordering::Release);
+            self.changed(source);
+        }
+    }
+
+    pub fn changed(&self, source: Source) {
+        self.0.mark(source.bit());
+    }
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        self.0.mark(STOP);
+    }
+}
+
+#[derive(Default)]
+struct Reader {
+    system: Option<Connection>,
+    session: Option<Connection>,
+    status: Status,
+}
+
+impl Reader {
+    fn update(&mut self, dirty: u8) -> Status {
+        if dirty & DEVICES != 0 {
+            self.status.battery = battery::battery(std::path::Path::new(battery::SUPPLIES));
+            if self.system.is_none() {
+                self.system = Connection::system().ok();
+            }
+            self.status.link = self.system.as_ref().map(link).unwrap_or_default();
+            self.status.bluetooth = self.system.as_ref().is_some_and(bluetooth::connected);
+        }
+        if dirty & NEWS != 0 {
+            if self.session.is_none() {
+                self.session = Connection::session().ok();
+            }
+            self.status.newest = self.session.as_ref().map(newest).unwrap_or_default();
+        }
+        if dirty & SOUND != 0 {
+            self.status.volume = answer("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
+                .and_then(|text| volume(&text));
+        }
+        if dirty & QUIET != 0 {
+            self.status.quiet = answer(
+                "gsettings",
+                &["get", "org.gnome.desktop.notifications", "show-banners"],
+            )
+            .is_some_and(|value| value.trim() == "false");
+        }
+        self.status
     }
 }
 
 /// Asks for a look as soon as the notifications say their list has changed.
-fn hear(poke: &Sender<()>) -> zbus::Result<()> {
+fn hear(poke: &Pending) -> zbus::Result<()> {
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .interface("os.nodalix.Notifications")?
@@ -147,53 +291,124 @@ fn hear(poke: &Sender<()>) -> zbus::Result<()> {
         .build();
     for message in MessageIterator::for_match_rule(rule, &Connection::session()?, None)? {
         message?;
-        if poke.send(()).is_err() {
+        if !poke.mark(NEWS) {
             break;
         }
     }
     Ok(())
 }
 
-/// Looks on a thread of its own and hands over what it finds when it differs from the last
-/// time. Returns what tells it to look again at once; it ends when `tell` says nobody hears.
-pub fn follow(tell: impl Fn(Status) -> bool + Send + 'static) -> Sender<()> {
-    let (poke, poked) = mpsc::channel::<()>();
-    let heard = poke.clone();
+/// Read only the changed sources on a worker, then publish a single snapshot.
+pub fn follow(tell: impl Fn(Status) -> bool + Send + 'static) -> Follow {
+    let (pending, receiver) = Pending::channel();
+    let heard = pending.clone();
     std::thread::spawn(move || {
         if let Err(error) = hear(&heard) {
             tracing::warn!(%error, "new notifications are only seen at the next look");
         }
     });
+    let worker = pending.clone();
     std::thread::spawn(move || {
-        let (mut system, mut session) = (None, None);
+        let mut reader = Reader::default();
+        let mut schedule = Schedule::new(Instant::now());
         let mut last = None;
         loop {
-            // A bus that was not there is tried again the next time.
-            system = system.or_else(|| Connection::system().ok());
-            session = session.or_else(|| Connection::session().ok());
-            let now = read(system.as_ref(), session.as_ref());
-            if last != Some(now) {
-                if !tell(now) {
-                    return;
-                }
-                last = Some(now);
+            let changes = worker.take();
+            if changes & STOP != 0 {
+                return;
             }
-            match poked.recv_timeout(EVERY) {
-                Ok(()) => {
-                    std::thread::sleep(BUNCH);
-                    while poked.try_recv().is_ok() {}
+            let dirty = schedule.due(
+                Instant::now(),
+                worker.watched.load(Ordering::Acquire),
+                changes,
+            );
+            if dirty != 0 {
+                let now = reader.update(dirty);
+                if last != Some(now) {
+                    if !tell(now) {
+                        return;
+                    }
+                    last = Some(now);
                 }
+            }
+            match receiver.recv_timeout(schedule.wait(Instant::now())) {
+                Ok(()) => std::thread::sleep(BUNCH.min(schedule.wait(Instant::now()))),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     });
-    poke
+    Follow(pending)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_monitors_and_fallback_have_independent_deadlines() {
+        let start = Instant::now();
+        for (watched, expected) in [
+            (0, (121, 121)),
+            (SOUND, (11, 121)),
+            (SOUND | QUIET, (11, 11)),
+        ] {
+            let mut schedule = Schedule::new(start);
+            let mut calls = (0, 0);
+            let mut devices = 0;
+            for second in 0..=600 {
+                let dirty = schedule.due(start + Duration::from_secs(second), watched, 0);
+                calls.0 += i32::from(dirty & SOUND != 0);
+                calls.1 += i32::from(dirty & QUIET != 0);
+                devices += i32::from(dirty & DEVICES != 0);
+            }
+            assert_eq!(calls, expected);
+            assert_eq!(devices, 121);
+        }
+    }
+
+    #[test]
+    fn sliding_the_volume_never_starves_the_battery_or_reads_quiet() {
+        let start = Instant::now();
+        let mut schedule = Schedule::new(start);
+        assert_eq!(schedule.due(start, SOUND | QUIET, 0), ALL);
+        for n in 1..=100 {
+            let dirty = schedule.due(start + Duration::from_millis(n * 100), SOUND | QUIET, SOUND);
+            assert_eq!(
+                dirty,
+                if n % 50 == 0 {
+                    SOUND | DEVICES | NEWS
+                } else {
+                    SOUND
+                }
+            );
+        }
+        assert_eq!(
+            schedule.due(start + Duration::from_secs(11), SOUND | QUIET, NEWS),
+            NEWS
+        );
+    }
+
+    #[test]
+    fn repeated_events_share_one_wakeup_and_recover_after_a_monitor_stops() {
+        let (pending, rx) = Pending::channel();
+        let follow = Follow(pending.clone());
+        follow.monitoring(Source::Sound, true);
+        follow.monitoring(Source::Quiet, true);
+        for _ in 0..10_000 {
+            follow.changed(Source::Sound);
+        }
+        pending.mark(NEWS);
+        follow.monitoring(Source::Quiet, false);
+        assert_eq!(rx.try_iter().count(), 1);
+        assert_eq!(pending.take(), SOUND | QUIET | NEWS);
+        assert_eq!(pending.watched.load(Ordering::Acquire), SOUND);
+        assert_eq!(pending.take(), 0);
+        drop(follow);
+        assert_eq!(pending.take(), STOP);
+        drop(rx);
+        assert!(!pending.mark(NEWS));
+    }
 
     #[test]
     fn a_charge_change_alone_refreshes_the_panel() {
