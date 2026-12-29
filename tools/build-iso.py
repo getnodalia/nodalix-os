@@ -395,6 +395,7 @@ rm -rf \
     /var/cache/pacman/pkg/*
 
 systemctl disable gdm.service
+systemctl set-default graphical.target
 systemctl enable \
     NetworkManager \
     bluetooth \

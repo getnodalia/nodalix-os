@@ -614,7 +614,13 @@ impl Installer {
                 },
             );
         });
-        kit::banner(ui,look,&format!("Se borrarán todas las particiones y los archivos de {} (/dev/{}). Comprueba que tienes una copia antes de continuar.",disk.model,disk.name));
+        let device = if disk.model.is_empty() {
+            format!("/dev/{}", disk.name)
+        } else {
+            format!("{} (/dev/{})", disk.model, disk.name)
+        };
+        let warning = format!("Se borrarán todas las particiones y los archivos de {device}. Comprueba que tienes una copia antes de continuar.");
+        kit::banner(ui, look, &warning);
         kit::group(ui, look, "", "", |rows| {
             rows.row("", &format!("Escribe BORRAR {}", disk.name), "", |ui| {
                 kit::entry(ui, look, &mut self.confirmation, "Confirmar borrado", false);

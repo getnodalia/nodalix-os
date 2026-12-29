@@ -1,6 +1,7 @@
 """Non-destructive checks for the native ISO and the privileged setup boundary."""
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -139,3 +140,53 @@ class SetupTests(unittest.TestCase):
             self.assertFalse(profile.provisioned)
             with self.assertRaises(ValueError):
                 profile.provision(session, [types.SimpleNamespace(username='../../etc')])
+
+    def test_completion_requires_boot_account_and_fstab(self):
+        verify = BACKEND['verify_result']
+        request = parse(FIELDS)
+        with tempfile.TemporaryDirectory() as work:
+            target = Path(work)
+            session = types.SimpleNamespace(target=target, post_install_check=lambda: [])
+            profile = types.SimpleNamespace(provisioned=True, install_session=session)
+            etc = target / 'etc'
+            etc.mkdir()
+            (etc/'passwd').write_text('ana:x:1000:1000::/home/ana:/bin/bash\n')
+            (etc/'group').write_text('wheel:x:10:ana\n')
+            (etc/'shadow').write_text('ana:example-test-value:1:0:99999:7:::\n')
+            (target/'home/ana').mkdir(parents=True)
+            binary = target/'usr/lib/nodalix/shell/nodalix-compositor'
+            binary.parent.mkdir(parents=True)
+            binary.touch(mode=0o755)
+            selection = target/'var/lib/AccountsService/users/ana'
+            selection.parent.mkdir(parents=True)
+            selection.write_text('[User]\nSession=nodalix-native\n')
+            base = 'UUID=a / ext4 defaults 0 1\nUUID=b /boot vfat defaults 0 2\n'
+            (etc/'fstab').write_text(base+'UUID=c /home ext4 defaults 0 2\n')
+            original = Path.stat
+
+            def disk_stat(path, *args, **kwargs):
+                if path == target/'home/ana':
+                    return types.SimpleNamespace(st_uid=1000)
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(Path, 'stat', disk_stat):
+                verify(profile, request, target)
+                session.post_install_check = lambda: ['bootloader']
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    verify(profile, request, target)
+                session.post_install_check = lambda: []
+                (etc/'fstab').write_text(base)
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    verify(profile, request, target)
+                (etc/'shadow').write_text('ana:!:1:0:99999:7:::\n')
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    verify(profile, dict(request, root=0), target)
+
+    def test_config_descriptor_is_private_and_never_inherited(self):
+        fd = BACKEND['memory_file']({'username': 'ana'})
+        try:
+            self.assertFalse(os.get_inheritable(fd))
+            self.assertEqual(os.fstat(fd).st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(os.read(fd, 512)), {'username': 'ana'})
+        finally:
+            os.close(fd)

@@ -61,7 +61,8 @@ impl Drop for Account {
 }
 
 fn valid(value: &str) -> bool {
-    (12..=128).contains(&value.len())
+    value.len() <= 128
+        && value.chars().count() >= 12
         && !value.trim().is_empty()
         && !value.chars().any(char::is_control)
 }
@@ -83,7 +84,9 @@ impl Account {
             "root", "daemon", "bin", "sys", "nobody", "nodalix", "guest", "systemd", "dbus", "gdm",
             "polkitd", "ftp", "mail", "http", "avahi", "uuidd", "git",
         ];
-        if !self.name.starts_with(|c: char| c.is_ascii_lowercase())
+        if self.name.is_empty() {
+            Some("El nombre de usuario empieza por una letra minúscula. La contraseña debe tener al menos 12 caracteres.")
+        } else if !self.name.starts_with(|c: char| c.is_ascii_lowercase())
             || self.name.len() > 31
             || !self
                 .name
@@ -93,11 +96,11 @@ impl Account {
         {
             Some("Elige otro nombre de usuario. Empieza por una letra minúscula y usa hasta 31 letras de a a z, números, guiones o guiones bajos.")
         } else if !valid(&self.password) {
-            Some("Usa una contraseña de 12 a 128 bytes, sin saltos de línea.")
+            Some("Usa al menos 12 caracteres y un máximo de 128 bytes, sin saltos de línea.")
         } else if self.password != self.repeat {
             Some("Las contraseñas de la cuenta deben coincidir.")
         } else if self.encrypted && (!valid(&self.key) || self.key == self.password) {
-            Some("Elige una clave de cifrado distinta de la contraseña y de 12 a 128 bytes.")
+            Some("Elige una clave distinta de la contraseña, de al menos 12 caracteres y hasta 128 bytes.")
         } else if self.encrypted && self.key != self.key_repeat {
             Some("Las claves de cifrado deben coincidir.")
         } else {
@@ -144,6 +147,7 @@ fn interpret(line: &str) -> Event {
         "error busy" => {
             Event::Error("Hay otra instalación o un destino montado. Reinicia desde la ISO.")
         }
+        "error incomplete" => Event::Error("Falta verificar el arranque, la cuenta o los archivos instalados. No reinicies desde el disco."),
         "error network" => {
             Event::Error("No se pudo acceder a los repositorios. Revisa la conexión a Internet.")
         }

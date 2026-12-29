@@ -1,6 +1,7 @@
 """Private live ISO protocol. Only Archinstall owns partitioning and provisioning."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import os
 import pwd
@@ -38,8 +39,8 @@ def parse(stream, regional):
     require(all(re.fullmatch(r"[0-9]{1,20}", item) for item in (size, sequence, root)), "request")
     require(int(sequence) > 0 and filesystem in ("ext4", "btrfs"), "request")
     require(re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", username) and username not in RESERVED, "account")
-    require(12 <= len(password.encode()) <= 128 and password.strip(), "account")
-    require(not key or (12 <= len(key.encode()) <= 128 and key.strip() and key != password), "encryption")
+    require(12 <= len(password) and len(password.encode()) <= 128 and password.strip(), "account")
+    require(not key or (12 <= len(key) and len(key.encode()) <= 128 and key.strip() and key != password), "encryption")
     return dict(settings=settings, name=name, size=int(size), sequence=int(sequence),
                 filesystem=filesystem, root=int(root), username=username, password=password, key=key)
 
@@ -106,10 +107,17 @@ def layout(request, sector, uefi):
 
 def memory_file(data):
     fd = os.memfd_create("nodalix-setup", os.MFD_CLOEXEC)
-    raw = json.dumps(data).encode()
-    require(os.write(fd, raw) == len(raw), "config")
-    os.lseek(fd, 0, os.SEEK_SET)
-    return fd
+    try:
+        # Keep the process mask inherited from sudo. Restrict only this private
+        # descriptor, including while the parser opens it via /proc/self/fd.
+        os.fchmod(fd, 0o600)
+        raw = json.dumps(data).encode()
+        require(os.write(fd, raw) == len(raw), "config")
+        os.lseek(fd, 0, os.SEEK_SET)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def validate_parsed(config, request, layout_data):
@@ -140,6 +148,40 @@ def validate_parsed(config, request, layout_data):
     return profiles[0]
 
 
+def verify_result(profile, request, target):
+    # Archinstall may simply warn about incomplete steps on leaving its context.
+    # Inspect the installed system before offering a reboot to the user.
+    require(getattr(profile, "provisioned", False), "profile")
+    session = profile.install_session
+    require(session.target == target and not session.post_install_check(), "incomplete")
+    name = request["username"]
+    etc = target / "etc"
+
+    def record(database, user):
+        for line in (etc / database).read_text().splitlines():
+            fields = line.split(":")
+            if fields[0] == user:
+                return fields
+        raise ValueError("incomplete")
+
+    user = record("passwd", name)
+    require(len(user) == 7 and int(user[2]) > 0 and user[5] == "/home/" + name, "incomplete")
+    require((target / "home" / name).stat().st_uid == int(user[2]), "incomplete")
+    require(name in record("group", "wheel")[3].split(","), "incomplete")
+    password = record("shadow", name)[1]
+    require(password and not password.startswith(("!", "*")), "incomplete")
+    mounts = set()
+    for line in (etc / "fstab").read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and not fields[0].startswith("#"):
+            mounts.add(fields[1])
+    require({"/", "/boot"} <= mounts and (not request["root"] or "/home" in mounts), "incomplete")
+    desktop = target / "usr/lib/nodalix/shell/nodalix-compositor"
+    sessions = target / "var/lib/AccountsService/users" / name
+    require(desktop.is_file() and os.access(desktop, os.X_OK)
+            and "Session=nodalix-native" in sessions.read_text().splitlines(), "incomplete")
+
+
 def install(base, request, send, *, check_only=False):
     # Load the same parser, boot checks, disk operations and installation routine
     # as the guided installer. No shell, no config path from the desktop.
@@ -159,21 +201,23 @@ def install(base, request, send, *, check_only=False):
                                "enc_password": Password(plaintext=request["password"]).enc_password}]}
     if request["key"]:
         credentials["encryption_password"] = request["key"]
-    config_fd = memory_file({**base, **request["settings"], "disk_config": disk})
-    creds_fd = memory_file(credentials)
-    try:
+    with ExitStack() as stack:
+        config_fd = memory_file({**base, **request["settings"], "disk_config": disk})
+        stack.callback(os.close, config_fd)
+        creds_fd = memory_file(credentials)
+        stack.callback(os.close, creds_fd)
+        stack.callback(setattr, sys, "argv", sys.argv)
         sys.argv = ["archinstall", "--silent", "--config", f"/proc/self/fd/{config_fd}",
                     "--creds", f"/proc/self/fd/{creds_fd}"]
         handler = guided.ArchConfigHandler()
-    finally:
-        os.close(config_fd)
-        os.close(creds_fd)
     cfg = handler.config
     profile = validate_parsed(cfg, request, disk)
     require(handler.args.silent and cfg.bootloader_config is not None and
             cfg.bootloader_config.bootloader.value == base["bootloader_config"]["bootloader"] and
             not guided.validate_bootloader_layout(cfg.bootloader_config, cfg.disk_config), "config")
-    require(not os.path.ismount("/mnt") and not any(Path("/mnt").iterdir()), "busy")
+    target = Path("/mnt")
+    require(handler.args.mountpoint == target and target.is_dir() and not target.is_symlink()
+            and not target.is_mount() and not any(target.iterdir()), "busy")
     try:
         profile.verify_payload()
     except (ValueError, KeyError, OSError) as exc:
@@ -192,20 +236,16 @@ def install(base, request, send, *, check_only=False):
     apps = guided.ApplicationHandler()
     # Do this after network and manifest verification, immediately before writing.
     require(check_disk(request) == sector, "disk")
-    # Archinstall creates public system directories as well as private homes.
-    # No credential file is written to the target or the live filesystem.
-    os.umask(0o022)
     send("partition")
     disks.perform_filesystem_operations()
     send("system")
     guided.perform_installation(handler, mirrors, auth, apps)
-    require(getattr(profile, "provisioned", False), "profile")
+    verify_result(profile, request, Path("/mnt"))
     os.sync()
     send("complete")
 
 
 def run(base, regional, *, check_only=False):
-    os.umask(0o077)
     output = os.dup(1)
     def send(event):
         try:
@@ -222,7 +262,7 @@ def run(base, regional, *, check_only=False):
         request = parse(sys.stdin.buffer, regional)
         install(base, request, send, check_only=check_only)
     except (Exception, SystemExit) as exc:
-        known = ("request", "confirm", "account", "encryption", "disk", "layout", "config", "profile", "busy", "network")
+        known = ("request", "confirm", "account", "encryption", "disk", "layout", "config", "profile", "busy", "network", "incomplete")
         code = str(exc) if isinstance(exc, ValueError) and str(exc) in known else "failed"
         send("error " + code)
         return 1

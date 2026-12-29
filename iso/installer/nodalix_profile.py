@@ -360,3 +360,4 @@ class NodalixProfile(Profile):
                 check=True,
             )
         self.provisioned = bool(users) and (install_session.target / "etc/nodalix-release").is_file()
+        self.install_session = install_session
