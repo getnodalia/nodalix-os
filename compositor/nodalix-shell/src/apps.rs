@@ -28,6 +28,13 @@ pub struct Entry {
 pub fn plain(text: &str) -> String {
     text.to_lowercase()
         .chars()
+        // The same names also arrive in decomposed form on shared volumes.
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{300}' | '\u{301}' | '\u{302}' | '\u{303}' | '\u{308}' | '\u{327}'
+            )
+        })
         .map(|c| match c {
             'á' | 'à' | 'â' | 'ä' => 'a',
             'é' | 'è' | 'ê' | 'ë' => 'e',
@@ -216,14 +223,54 @@ pub fn scan(dirs: &[PathBuf], language: &str) -> Vec<Entry> {
     found
 }
 
+/// Prepare a query once for a whole catalogue. A phrase outranks words
+/// spread over the name or keywords, even when those words are out of order.
+pub struct Query {
+    phrase: String,
+    terms: Vec<String>,
+}
+
+impl Query {
+    pub fn new(text: &str) -> Self {
+        let phrase = plain(text.trim());
+        let terms = phrase.split_whitespace().map(str::to_owned).collect();
+        Self { phrase, terms }
+    }
+
+    /// The candidate is already normalized when its owner indexes it.
+    pub fn rank(&self, candidate: &str) -> Option<u8> {
+        if candidate.starts_with(&self.phrase) {
+            Some(0)
+        } else if candidate.contains(&self.phrase) {
+            Some(1)
+        } else if self.terms.len() > 1 && self.terms.iter().all(|word| candidate.contains(word)) {
+            Some(2)
+        } else {
+            None
+        }
+    }
+}
+
 /// The positions of the applications that match, those whose name starts so first.
 pub fn matching(apps: &[Entry], query: &str) -> Vec<usize> {
-    let query = plain(query.trim());
-    let mut found: Vec<usize> = (0..apps.len())
-        .filter(|&i| apps[i].words.contains(&query))
-        .collect();
-    found.sort_by_key(|&i| !plain(&apps[i].name).starts_with(&query));
-    found
+    if query.trim().is_empty() {
+        return (0..apps.len()).collect();
+    }
+    let query = Query::new(query);
+    let mut prefix = Vec::new();
+    let mut phrase = Vec::new();
+    let mut terms = Vec::new();
+    for (i, app) in apps.iter().enumerate() {
+        match query.rank(&app.words) {
+            Some(0) => prefix.push(i),
+            Some(1) => phrase.push(i),
+            Some(_) => terms.push(i),
+            None => {}
+        }
+    }
+    prefix.extend(phrase);
+    prefix.extend(terms);
+    prefix
 }
 
 #[cfg(test)]
@@ -233,6 +280,21 @@ mod tests {
     const NOTES: &str = "[Desktop Entry]\nType=Application\nName=Notes\nName[es]=Notas\n\
         Keywords[es]=apuntes;libreta;\nExec=nodalix-notes %U\nIcon=os.nodalix.Notas\n\
         [Desktop Action new]\nName=New note\nExec=nodalix-notes --new\n";
+
+    #[test]
+    fn word_order_and_combining_marks_work_across_keywords() {
+        let notes = parse(NOTES, "es").unwrap();
+        assert_eq!(matching(&[notes], "libreta  notas"), [0]);
+        assert_eq!(
+            plain("A\u{301}lbum de disen\u{303}o"),
+            plain("Álbum de diseño")
+        );
+        let query = Query::new("ángulo de ataque");
+        assert_eq!(query.rank("angulo de ataque"), Some(0));
+        assert_eq!(query.rank("mi angulo de ataque"), Some(1));
+        assert_eq!(query.rank("ataque - tabla de angulos"), Some(2));
+        assert_eq!(query.rank("tabla de angulos"), None);
+    }
 
     #[test]
     fn folders_are_stable_across_locales_and_category_order() {

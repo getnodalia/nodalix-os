@@ -14,7 +14,7 @@ use nodalix_shell::{
     signs, theme,
 };
 use std::{
-    collections::VecDeque,
+    collections::{BinaryHeap, VecDeque},
     env, fs,
     io::Write,
     path::{Path, PathBuf},
@@ -26,6 +26,30 @@ use std::{
 struct File {
     path: PathBuf,
     key: String,
+}
+
+/// Keep the best few indices while scanning, with a deterministic path
+/// tie-breaker for equal names in different directories.
+fn best_files(files: &[File], text: &str, limit: usize) -> Vec<Hit> {
+    let query = apps::Query::new(text);
+    let mut best = BinaryHeap::with_capacity(limit.min(files.len()));
+    for (i, file) in files.iter().enumerate() {
+        let Some(rank) = query.rank(&file.key) else {
+            continue;
+        };
+        let item = (rank, &file.key, &file.path, i);
+        if best.len() < limit {
+            best.push(item);
+        } else if let Some(mut worst) = best.peek_mut()
+            && item < *worst
+        {
+            *worst = item;
+        }
+    }
+    best.into_sorted_vec()
+        .into_iter()
+        .map(|(_, _, _, i)| Hit::File(i))
+        .collect()
 }
 
 fn index(home: &Path) -> Vec<File> {
@@ -158,7 +182,7 @@ fn poll<T: Default>(slot: &mut Option<Receiver<T>>, ui: &Ui) -> Option<T> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Hit {
     App(usize),
     File(usize),
@@ -188,6 +212,7 @@ pub struct Spotlight {
     waiting: Option<Receiver<String>>,
     response: Option<String>,
     selected: usize,
+    first: usize,
     navigated: bool,
     wheel: f32,
     hits: Vec<Hit>,
@@ -230,19 +255,7 @@ impl Spotlight {
             }
         }
         if let Some(files) = &self.files {
-            let key = apps::plain(q);
-            let mut selected: Vec<_> = files
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.key.contains(&key))
-                .collect();
-            selected.sort_unstable_by_key(|(_, f)| (!f.key.starts_with(&key), &f.key, &f.path));
-            hits.extend(
-                selected
-                    .into_iter()
-                    .take(if self.share { 80 } else { 3 })
-                    .map(|(i, _)| Hit::File(i)),
-            );
+            hits.extend(best_files(files, q, if self.share { 80 } else { 3 }));
         }
         if !self.share {
             if grid.web {
@@ -299,6 +312,9 @@ impl Spotlight {
             pressed(Key::ArrowDown),
             pressed(Key::Enter),
         );
+        let results = self.waiting.is_none() && self.response.is_none();
+        let page_up = results && pressed(Key::PageUp);
+        let page_down = results && pressed(Key::PageDown);
         let width = (whole.width() - 24.0).clamp(100.0, 606.0);
         let x = whole.center().x - width * 0.5;
         let y = whole.top()
@@ -339,6 +355,7 @@ impl Spotlight {
         if changed {
             self.previous = Some(grid.query.clone());
             self.selected = 0;
+            self.first = 0;
             self.navigated = false;
             self.wheel = 0.0;
             self.waiting = None;
@@ -432,16 +449,29 @@ impl Spotlight {
             if down {
                 self.selected = (self.selected + 1) % n;
             }
+            let before_page = self.selected;
+            if page_up {
+                self.selected = self.selected.saturating_sub(rows);
+            }
+            if page_down {
+                self.selected = self.selected.saturating_add(rows).min(n - 1);
+            }
+            self.navigated |= self.selected != before_page;
             self.wheel += ui.input(|i| i.smooth_scroll_delta.y);
             let steps = (self.wheel / 32.0).trunc() as isize;
             self.wheel -= steps as f32 * 32.0;
             self.selected = self.selected.saturating_add_signed(-steps).min(n - 1);
             self.navigated |= up || down || steps != 0;
-            let start = self.selected.saturating_sub(rows - 1);
+            // Returning to a preceding row must not move the whole list under the pointer.
+            self.first = self
+                .first
+                .min(n.saturating_sub(rows))
+                .clamp(self.selected.saturating_sub(rows - 1), self.selected);
+            let start = self.first;
             let mut chosen = None;
             for (i, hit) in self.hits.iter().enumerate().skip(start).take(rows) {
                 let row = Rect::from_min_size(pos2(x + 9.0, top), vec2(width - 18.0, 44.0));
-                let button = ui.interact(row, ui.scope_id().with(("hit", i)), Sense::click());
+                let button = ui.interact(row, ui.scope_id().with(("hit", hit)), Sense::click());
                 if button.hovered() && ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO) {
                     self.selected = i;
                 }
@@ -594,6 +624,57 @@ mod tests {
     use egui::{Event, RawInput};
     use nodalia_theme::{Accent, Mode};
 
+    fn file(name: &str) -> File {
+        let path = PathBuf::from(name);
+        let key = apps::plain(path.file_name().unwrap().to_str().unwrap());
+        File { path, key }
+    }
+
+    #[test]
+    fn file_search_prioritizes_phrases_and_breaks_ties_by_path() {
+        let files = [
+            file("/z/Ángulo ataque.pdf"),
+            file("/a/Ángulo ataque.pdf"),
+            file("/b/ataque tabla de ángulos.ods"),
+            file("/b/mi angulo ataque.txt"),
+            file("/c/ataque.pdf"),
+        ];
+        assert_eq!(
+            best_files(&files, "angulo ataque", 3),
+            [Hit::File(1), Hit::File(0), Hit::File(3)]
+        );
+        assert_eq!(
+            best_files(&files, "angulo ataque", 80).last(),
+            Some(&Hit::File(2))
+        );
+        assert!(best_files(&files, "", 0).is_empty());
+    }
+
+    #[test]
+    fn bounded_results_match_a_complete_sort_at_the_file_budget() {
+        let files: Vec<_> = (0..12_000)
+            .rev()
+            .map(|n| file(&format!("/grupo-{n}/datos {}.ods", n % 137)))
+            .collect();
+        for text in ["", "datos", "8 datos", "inexistente"] {
+            let query = apps::Query::new(text);
+            let mut found: Vec<_> = files
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| Some((query.rank(&f.key)?, &f.key, &f.path, i)))
+                .collect();
+            found.sort_unstable();
+            for limit in [3, 80] {
+                let expected: Vec<_> = found
+                    .iter()
+                    .take(limit)
+                    .map(|item| Hit::File(item.3))
+                    .collect();
+                assert_eq!(best_files(&files, text, limit), expected);
+            }
+        }
+    }
+
     #[test]
     fn browse_files_without_following_symlinks_or_private_folders() {
         let home = env::temp_dir().join(format!("nodalix-find-{}", std::process::id()));
@@ -649,6 +730,60 @@ mod tests {
         grid.query = "5+6".into();
         assert_eq!(view.matches(&grid, &[])[0], Hit::Sum("11".into()));
     }
+    #[test]
+    fn paging_keeps_the_highlight_visible_and_reversing_keeps_the_viewport_still() {
+        let ctx = egui::Context::default();
+        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let mut view = Spotlight::new(true);
+        view.files = Some(
+            (0..40)
+                .map(|i| file(&format!("/d/archivo-{i:02}")))
+                .collect(),
+        );
+        let mut grid = Grid::new(true, true);
+        let mut frame = |view: &mut Spotlight, key: Option<Key>| {
+            let mut action = Outcome::Stay;
+            let events = key
+                .into_iter()
+                .map(|key| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect();
+            let input = RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                action = view.show(ui, &palette, &mut grid, &[], &mut |_, _| None);
+            });
+            output.textures_delta.clear();
+            action
+        };
+        frame(&mut view, None);
+        frame(&mut view, Some(Key::PageDown));
+        let next = view.selected;
+        assert!(next > 1);
+        assert!(view.first > 0);
+        let top = view.first;
+        frame(&mut view, Some(Key::ArrowUp));
+        assert_eq!(view.first, top);
+        assert_eq!(view.selected, next - 1);
+        frame(&mut view, Some(Key::PageUp));
+        assert_eq!((view.selected, view.first), (0, 0));
+        for _ in 0..10 {
+            frame(&mut view, Some(Key::PageDown));
+        }
+        assert_eq!(
+            frame(&mut view, Some(Key::Enter)),
+            Outcome::Send(PathBuf::from("/d/archivo-39"))
+        );
+    }
+
     #[test]
     fn typing_enter_escape_and_privacy_with_a_real_text_field() {
         let ctx = egui::Context::default();
