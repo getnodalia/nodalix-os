@@ -138,7 +138,12 @@ class SetupTests(unittest.TestCase):
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
             BUILDER['stage_native_session'](profile, stage)
-            self.assertEqual(len(native_files(payload, root)), 20)
+            self.assertEqual(len(native_files(payload, root)), 21)
+            dock_schema = root/'usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml'
+            self.assertTrue(dock_schema.is_file())
+            with tempfile.TemporaryDirectory() as output:
+                subprocess.run(['glib-compile-schemas', '--strict', '--dry-run',
+                                '--schema-file', str(dock_schema), '--targetdir', output], check=True)
             # pacman installs Archivador after archiso populated airootfs.
             # Both D-Bus activations and their portal filenames must coexist.
             share = root/'usr/share'
@@ -159,7 +164,7 @@ class SetupTests(unittest.TestCase):
                 service = (share/'dbus-1/services'/f'{bus}.service').read_text().splitlines()
                 self.assertIn('Name='+bus, service)
                 self.assertIn(f'Exec={executable} --portal', service)
-            self.assertEqual(len(native_files(payload, root)), 20)
+            self.assertEqual(len(native_files(payload, root)), 21)
             (root/'usr/lib/nodalix/shell/nodalix-panel').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 native_files(payload, root)

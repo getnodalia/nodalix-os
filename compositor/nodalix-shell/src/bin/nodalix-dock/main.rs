@@ -5,6 +5,7 @@
 
 mod model;
 mod pins;
+mod preferences;
 mod view;
 
 use std::{collections::HashMap, path::PathBuf};
@@ -47,6 +48,8 @@ struct Dock {
     screen: Screen,
     /// Kept so that it is stopped with the dock.
     watching: Option<Watch>,
+    settings_watch: Option<Watch>,
+    preferences: preferences::Preferences,
 }
 
 impl Dock {
@@ -65,6 +68,8 @@ impl Dock {
             views: HashMap::new(),
             screen: 0,
             watching: None,
+            settings_watch: None,
+            preferences: preferences::Preferences::read(),
         }
     }
 
@@ -124,6 +129,7 @@ impl App for Dock {
             icons::render(&file, side)
         };
         let view = self.views.entry(self.screen).or_default();
+        view.preferences = self.preferences;
         let was_open = view.menu_open();
         let clicked = view.show(ui, palette, &items, &mut draw);
         let open = view.menu_open();
@@ -195,6 +201,19 @@ impl App for Dock {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        if let Some((watch, channel)) =
+            nodalix_shell::watch::lines("gsettings", &preferences::MONITOR)
+        {
+            match handle.insert_source(channel, |event, (), host: &mut Host| {
+                if let Event::Msg(()) = event {
+                    host.app.preferences = preferences::Preferences::read();
+                    host.redraw();
+                }
+            }) {
+                Ok(_) => self.settings_watch = Some(watch),
+                Err(error) => tracing::warn!(%error, "dock preferences are not watched"),
+            }
+        }
         let Some((watching, channel)) = pins::watch() else {
             return;
         };

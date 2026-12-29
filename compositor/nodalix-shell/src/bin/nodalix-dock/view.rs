@@ -53,6 +53,7 @@ pub type Draw<'a> = dyn FnMut(&Item, u32) -> Option<Vec<u8>> + 'a;
 
 #[derive(Default)]
 pub struct View {
+    pub preferences: super::preferences::Preferences,
     pub width: Option<u32>,
     first: usize,
     scale: u32,
@@ -247,7 +248,7 @@ impl View {
 
         let mut clicked = None;
         let mut hovered = None;
-        let moves = ui.ctx().global_style().animation_time > 0.0;
+        let moves = self.preferences.magnify && ui.ctx().global_style().animation_time > 0.0;
         let pointer = ui
             .input(|input| input.pointer.hover_pos())
             .filter(|pos| moves && pill.contains(*pos) && self.menu.is_none());
@@ -315,7 +316,7 @@ impl View {
                     color(palette.control_bg_hover).gamma_multiply(0.54 * lit),
                 );
             }
-            if response.hovered() {
+            if self.preferences.labels && response.hovered() {
                 hovered = Some((index, area));
             }
             // Neighbours follow a little, but the event regions never move.
@@ -341,7 +342,7 @@ impl View {
                 continue;
             };
             self.icon(ui, palette, item, picture, draw);
-            if !item.windows.is_empty() {
+            if self.preferences.indicators && !item.windows.is_empty() {
                 let active = nodalix_shell::theme::emphasis(
                     ui.ctx(),
                     response.id.with("running"),

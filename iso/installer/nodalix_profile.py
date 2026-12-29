@@ -136,6 +136,7 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
         "usr/share/xdg-desktop-portal/nodalix-portals.conf",
         "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.capture.service",
         "etc/xdg/xdg-desktop-portal-wlr/Nodalix",
+        "usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml",
         "usr/share/glib-2.0/schemas/30-nodalix-native.gschema.override",
         "usr/share/wayland-sessions/nodalix-native.desktop",
     }
