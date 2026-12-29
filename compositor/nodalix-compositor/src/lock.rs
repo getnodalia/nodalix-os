@@ -193,6 +193,7 @@ impl SessionLockHandler for State {
         self.close_launcher();
         self.close_cards();
         self.close_overview();
+        self.close_switcher();
         self.tap = None;
         self.taken_button = None;
         self.cursor = CursorImageStatus::default_named();

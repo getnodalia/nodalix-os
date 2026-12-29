@@ -46,6 +46,10 @@ struct Past {
 
 #[interface(name = "os.nodalix.Notifications")]
 impl Past {
+    fn newest(&self) -> i64 {
+        lock(&self.history).newest()
+    }
+
     fn history(&self) -> Vec<model::Past> {
         lock(&self.history).list()
     }
@@ -243,5 +247,39 @@ impl Service {
         if let Err(error) = self.0.emit_signal(None::<&str>, PATH, NAME, name, body) {
             tracing::warn!(%error, "could not tell the program");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zbus::zvariant::{LE, serialized::Context, to_bytes};
+
+    #[test]
+    fn the_panel_receives_eight_bytes_even_with_a_full_history() {
+        let (banners, _asked) = nodalix_shell::toolkit::reexports::calloop::channel::channel();
+        let past = Past {
+            history: Shared::default(),
+            banners,
+        };
+        let context = Context::new_dbus(LE, 0);
+        for id in 1..=model::KEPT as u32 {
+            let item = Notice {
+                id,
+                app: "Correo".into(),
+                summary: "Aviso".into(),
+                body: "Texto de ejemplo".repeat(12),
+                ..Notice::default()
+            };
+            lock(&past.history).add(&item, i64::from(id));
+        }
+        let newest = past.newest();
+        let history = past.history();
+        assert_eq!(newest, model::KEPT as i64);
+        assert_eq!(history.len(), model::KEPT);
+        assert_eq!(to_bytes(context, &newest).unwrap().len(), 8);
+        assert!(to_bytes(context, &history).unwrap().len() > 10_000);
+        past.clear();
+        assert_eq!(past.newest(), 0);
     }
 }

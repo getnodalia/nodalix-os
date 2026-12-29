@@ -138,6 +138,7 @@ impl State {
             }
             // A window that takes its picture away is hidden until it draws again.
             (None, false) => {
+                self.switcher_remove(window);
                 self.space.unmap_elem(window);
                 self.workspaces.retain(|(parked, _)| parked != window);
                 self.minimized.retain(|(parked, _)| parked != window);
@@ -303,6 +304,7 @@ impl XdgShellHandler for State {
         if let Some(handle) = memory(&window, |m| m.listed.take()) {
             handle.send_closed();
         }
+        self.switcher_remove(&window);
         self.leave_ghost(&window);
         self.pending.retain(|pending| *pending != window);
         self.space.unmap_elem(&window);
