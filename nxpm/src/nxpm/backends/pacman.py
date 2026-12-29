@@ -198,6 +198,15 @@ class PacmanBackend:
     def install_packages(self, names: list[str], progress) -> None:
         self._apply(names, progress)
 
+    def undo(self, change_id: str, progress) -> None:
+        if os.geteuid() != 0:
+            raise NxpmError(
+                "authorization-required",
+                "Changing official packages needs administrator authorization.",
+            )
+        record_inventory()
+        pacman_cli.undo_change(change_id, progress)
+
     def _apply(self, names: list[str], progress) -> None:
         if os.geteuid() != 0:
             raise NxpmError(

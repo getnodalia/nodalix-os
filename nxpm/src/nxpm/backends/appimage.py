@@ -227,7 +227,6 @@ class AppImageBackend:
             kind="app",
             installed=True,
             icon_name=str(record.get("icon") or ""),
-            update=bool(describe_channel(str(record.get("update_info") or ""))),
             risk="medium" if record.get("origin") == "deb" else "low",
         )
 

@@ -172,6 +172,50 @@ class SetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'manifest'):
                 native_files(payload, root)
 
+    def test_archiso_restores_only_the_native_executables(self):
+        native_files = profile_module()['native_files']
+        with tempfile.TemporaryDirectory() as work:
+            profile, stage, binaries, live = [Path(work)/name for name in ('profile', 'stage', 'bin', 'live')]
+            payload = Path('usr/share/nodalix-installer')
+            root = profile / 'airootfs'
+            (root/payload).mkdir(parents=True)
+            stage.mkdir()
+            binaries.mkdir()
+            shell = Path('usr/lib/nodalix/shell')
+            parts = 'compositor capture clock dock idle launcher lock notifications osd panel polkit quick'
+            expected = {shell / ('nodalix-' + part) for part in parts.split()}
+            for path in expected:
+                binary = binaries/path.name
+                binary.write_text('#!/bin/sh\nexit 0\n')
+                binary.chmod(0o755)
+            subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
+            definition = profile/'profiledef.sh'
+            definition.write_text('file_permissions=(["/etc/shadow"]="0:0:400")\n')
+            BUILDER['stage_native_session'](profile, stage)
+            # Reproduce mkarchiso's copy before it applies the profile overrides.
+            subprocess.run(['cp', '-af', '--no-preserve=ownership,mode', str(root), str(live)], check=True)
+            with self.assertRaisesRegex(ValueError, 'permissions'):
+                native_files(live/payload, live)
+            script = '''set -eu
+declare -A file_permissions=()
+source "$1"
+for path in "${!file_permissions[@]}"; do
+    printf '%s %s\\n' "$path" "${file_permissions[$path]}"
+done'''
+            result = subprocess.run(['bash', '-c', script, 'archiso', str(definition)],
+                                    check=True, text=True, capture_output=True)
+            rules = dict(line.split() for line in result.stdout.splitlines())
+            self.assertEqual(rules.pop('/etc/shadow'), '0:0:400')
+            self.assertEqual(rules, {'/'+str(path): '0:0:755' for path in expected})
+            for path in expected:
+                (live/path).chmod(int(rules['/'+str(path)].split(':')[2], 8))
+            files = native_files(live/payload, live)
+            self.assertEqual({Path(name) for name, path in files if os.access(path, os.X_OK)}, expected)
+            for invalid in (0o644, 0o700, 0o777, 0o4755):
+                (live/shell/'nodalix-dock').chmod(invalid)
+                with self.assertRaisesRegex(ValueError, 'permissions.*nodalix-dock'):
+                    native_files(live/payload, live)
+
     def test_native_session_only_for_new_user(self):
         module = profile_module()
         cls = module['NodalixProfile']

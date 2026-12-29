@@ -9,6 +9,8 @@ keep a machine safe:
 * downloading happens first, against a private copy of the package databases.
   It can be cancelled, and cancelling leaves the system exactly as it was.
 
+Before writing anything a recovery point is asked for (``nxpm.rollback``).
+
 Looking for updates uses ``checkupdates`` (pacman-contrib), which syncs its own
 databases as the user and never touches ``/var/lib/pacman``.
 """
@@ -26,6 +28,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
+from nxpm import rollback
 from nxpm.errors import NxpmError
 
 log = logging.getLogger("nxpm.pacman")
@@ -130,6 +133,9 @@ def classify_failure(lines) -> NxpmError:
     text = "\n".join(lines)
     errors = [line.strip() for line in lines if line.strip().startswith("error:")]
     detail = " ".join(errors[-3:]) or (lines[-1].strip() if lines else "pacman failed.")
+    broken = [line.strip().lstrip(": ") for line in lines if "breaks dependency" in line]
+    if broken:
+        detail = f"{detail}: {'; '.join(broken[:3])}"
     if "unable to lock database" in text:
         return NxpmError("busy", "Another package manager is using the system databases.")
     offline = (
@@ -279,6 +285,8 @@ def apply_packages(
         cancellable(False)
     if cancelled.is_set():
         raise NxpmError("cancelled", "Cancelled. Nothing was changed.")
+    progress(0.5, "Saving a recovery point")
+    rollback.recovery_point()
     progress(0.5, "Installing")
     # From here the transaction is not interrupted: stopping pacman half way
     # through is how systems break.
@@ -290,6 +298,58 @@ def apply_packages(
             None,
         )
     progress(1.0, "Installed" if names else "System update finished")
+
+
+def undo_change(change_id: str, progress) -> None:
+    """Put back the versions from before one pacman transaction. Needs root."""
+
+    change = rollback.find_change(change_id)
+    plan = rollback.plan_undo(change, rollback.installed_versions(), rollback.cache_directories())
+    rollback.check_dependents(plan)
+    progress(0.02, "Saving a recovery point")
+    rollback.recovery_point()
+    with _stay_awake():
+        if plan.restore and plan.remove:
+            _remove_then_restore(plan, progress)
+        elif plan.restore:
+            _pacman(["-U"], map(str, plan.restore), (0.05, 1.0), progress)
+        elif plan.remove:
+            _pacman(["-R"], check_names(plan.remove), (0.05, 1.0), progress)
+    progress(1.0, "The change was undone")
+
+
+def _pacman(operation: list[str], targets, span: tuple[float, float], progress) -> None:
+    argv = ["pacman", *operation, *_QUIET, "--", *targets]
+    _run(argv, OutputProgress(*span, download_only=False), progress, None)
+
+
+def _remove_then_restore(plan, progress) -> None:
+    """What was added goes first: it can require the newer versions, or conflict
+    with what returns. ``check_dependents`` made sure nothing else needs it, so
+    its own dependencies are not checked. The second step checks everything."""
+
+    before = {change.id for change in rollback.read_changes(limit=10_000)}
+    try:
+        _pacman(["-Rdd"], check_names(plan.remove), (0.05, 0.3), progress)
+        try:
+            _pacman(["-U"], map(str, plan.restore), (0.3, 1.0), progress)
+        except NxpmError as error:
+            _put_back(plan, progress)
+            raise NxpmError(error.code, f"Cannot undo, so nothing was changed. {error.message}") from error
+    finally:
+        new = [change.id for change in rollback.read_changes(limit=10_000) if change.id not in before]
+        rollback.join_changes(new[::-1])
+
+
+def _put_back(plan, progress) -> None:
+    names = ", ".join(plan.remove)
+    failure = f"The undo failed and these packages are now removed: {names}. Install them again."
+    if len(plan.reinstall) != len(plan.remove):
+        raise NxpmError("failed", failure)
+    try:
+        _pacman(["-U"], map(str, plan.reinstall), (0.3, 1.0), progress)
+    except NxpmError as error:
+        raise NxpmError("failed", f"{failure} {error.message}") from error
 
 
 def checkupdates_database() -> Path:

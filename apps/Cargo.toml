@@ -50,6 +50,8 @@ mapas-core = { path = "mapas/crates/mapas-core" }
 egui = "0.37"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui_system_font_provider = "0.37"
+# The same font file mapping used by NodUI’s system provider.
+fontique = "0.11.1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # Drives a window in tests, without a display. From the same commit as the patch below.
 egui_kittest = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }

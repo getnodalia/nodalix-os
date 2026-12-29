@@ -99,7 +99,7 @@ def test_appimage_import_registers_a_menu_entry(home):
     source.write_bytes(elf_with_update("gh-releases-zsync|owner|repo|latest|Demo-*.AppImage.zsync"))
     package = AppImageBackend().import_file("appimage", str(source), lambda *_args: None)
     assert package.id == "appimage:Demo"
-    assert package.update is True
+    assert package.update is False
     assert source.is_file()
     stored = applications_dir() / "Demo.AppImage"
     assert stored.is_file()

@@ -73,13 +73,23 @@ pub fn requested(text: &str) -> Option<(String, String, String)> {
     Some((next()?, next()?, next()?))
 }
 
-#[derive(Default)]
 struct Agent {
+    /// The agent belongs to one login for its entire lifetime.
+    own: u32,
     /// The windows open now, by the request each is for.
     open: Arc<Mutex<HashMap<String, Child>>>,
 }
 
 impl Agent {
+    fn for_process(status: &str) -> zbus::Result<Self> {
+        let own = own_user(status)
+            .ok_or_else(|| zbus::Error::Failure("cannot identify the session user".into()))?;
+        Ok(Self {
+            own,
+            open: Default::default(),
+        })
+    }
+
     /// Opens the window and keeps it under the request's number.
     fn ask(&self, message: &str, user: &str, cookie: &str) -> std::io::Result<()> {
         let mut window = Command::new(std::env::current_exe()?)
@@ -123,10 +133,7 @@ impl Agent {
         cookie: String,
         identities: Vec<Identity>,
     ) -> Result<(), Refusal> {
-        let user = std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|status| own_user(&status))
-            .and_then(|own| choose(&identities, own))
+        let user = choose(&identities, self.own)
             .and_then(name_of)
             .ok_or_else(|| Refusal::Failed("there is nobody to ask".into()))?;
         tracing::info!(action = %action_id, "permission asked for");
@@ -158,8 +165,10 @@ pub fn serve() -> zbus::Result<()> {
         return Ok(());
     };
     let locale = std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".to_owned());
+    // Read the real UID before registering, outside the async request handler.
+    let agent = Agent::for_process(&std::fs::read_to_string("/proc/self/status")?)?;
     let system = zbus::blocking::connection::Builder::system()?
-        .serve_at(PATH, Agent::default())?
+        .serve_at(PATH, agent)?
         .build()?;
     let subject = (
         "unix-session",
@@ -198,6 +207,17 @@ mod tests {
             own_user("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"),
             Some(1000)
         );
+    }
+
+    #[test]
+    fn registration_requires_a_real_uid_and_each_request_still_chooses_from_its_list() {
+        assert!(Agent::for_process("Name:\tpolkit\n").is_err());
+        assert!(Agent::for_process("Uid:\tinvalid\t0").is_err());
+        let agent = Agent::for_process("Uid:\t1000\t0\t0\t0").unwrap();
+        assert_eq!(agent.own, 1000);
+        assert_eq!(choose(&[user(0), user(1000)], agent.own), Some(1000));
+        assert_eq!(choose(&[user(1200)], agent.own), Some(1200));
+        assert_eq!(choose(&[], agent.own), None);
     }
 
     #[test]
