@@ -53,6 +53,8 @@ class MonitorAppTests(unittest.TestCase):
 
     def test_the_shared_theme_uses_the_system_font(self):
         theme = (APPS / "crates/nodalix-nui/src/theme.rs").read_text()
+        self.assertIn('"/usr/share/fonts/nodalia"', theme)
+        self.assertIn('"NodaliaArco-Regular.ttf"', theme)
         self.assertIn('"/usr/share/fonts/Adwaita"', theme)
         self.assertIn('"AdwaitaSans-Regular.ttf"', theme)
 

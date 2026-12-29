@@ -22,8 +22,10 @@ interfaz.
   de libadwaita y por debajo del `style.css` de cada app.
 - La hoja de color cambia sola entre claro, oscuro y alto contraste según
   `AdwStyleManager`. Densidad regular.
-- Tipografía: Adwaita Sans. `nodalix-overrides.css` apunta las variables de
-  fuente de NDL (Inter y Sora) a la del sistema; Nodalix no empaqueta fuentes.
+- Tipografía: Nodalia Arco, la fuente del sistema, con Adwaita Sans detrás.
+  `nodalix-overrides.css` apunta las variables de fuente de NDL a las dos. El
+  paquete `nodalix-fonts` instala Arco y Arco Técnica desde un commit fijado
+  de la rama `nodalia/fonts` de Foundation.
 - `NODALIX_NDL=0` desactiva la capa para depurar.
 
 ## Actualizar NDL
