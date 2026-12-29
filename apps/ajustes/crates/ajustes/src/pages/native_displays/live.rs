@@ -17,12 +17,19 @@ fn connect() -> io::Result<UnixStream> {
 }
 
 pub(super) fn catalog(bg: &Bg) -> io::Result<(String, Option<Watch>)> {
-    let mut stream = connect()?;
+    let (source, stream) = query(connect)?;
+    Ok((source, stream.and_then(|s| Watch::new(s, bg))))
+}
+
+fn query(
+    mut open: impl FnMut() -> io::Result<UnixStream>,
+) -> io::Result<(String, Option<UnixStream>)> {
+    let mut stream = open()?;
     // Subscribe and read a snapshot in the same compositor turn. An older
     // session rejects the extended request and still accepts a plain query.
     match read_catalog(&mut stream, WATCH) {
-        Ok(source) => Ok((source, Watch::new(stream, bg))),
-        Err(_) => Ok((read_catalog(&mut connect()?, QUERY)?, None)),
+        Ok(source) => Ok((source, Some(stream))),
+        Err(_) => Ok((read_catalog(&mut open()?, QUERY)?, None)),
     }
 }
 
@@ -119,6 +126,33 @@ impl Preview {
 mod tests {
     use super::*;
     use std::{fs, thread};
+
+    #[test]
+    fn a_legacy_session_can_still_send_a_snapshot_without_a_watch() {
+        for legacy in [false, true] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            let (fallback, mut old) = UnixStream::pair().unwrap();
+            let worker = thread::spawn(move || {
+                let mut watch = [0; 8];
+                server.read_exact(&mut watch).unwrap();
+                assert_eq!(&watch, WATCH);
+                if legacy {
+                    drop(server);
+                    let mut request = [0; 4];
+                    old.read_exact(&mut request).unwrap();
+                    assert_eq!(&request, QUERY);
+                    server = old;
+                }
+                server.write_all(b"\0\0\0\x04DP-1").unwrap();
+            });
+            let mut sockets = [client, fallback].into_iter();
+            let (snapshot, watch) = query(|| Ok(sockets.next().unwrap())).unwrap();
+            assert_eq!(snapshot, "DP-1");
+            assert_eq!(watch.is_some(), !legacy);
+            assert_eq!(sockets.len(), usize::from(!legacy));
+            worker.join().unwrap();
+        }
+    }
 
     #[test]
     fn short_and_oversized_catalogs_are_rejected() {

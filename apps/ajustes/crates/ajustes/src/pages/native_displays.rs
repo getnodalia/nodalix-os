@@ -330,6 +330,15 @@ fn resolution_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize
     }
 }
 
+fn decimal(value: f64, spanish: bool) -> String {
+    let digits = value.to_string();
+    if spanish && value.fract() != 0. {
+        digits.replace('.', ",")
+    } else {
+        digits
+    }
+}
+
 fn rate_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
     let (Some(panel), Some(mode)) = (editor.panel(index), editor.timing(index)) else {
         return;
@@ -343,7 +352,12 @@ fn rate_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
         .collect();
     let names: Vec<_> = rates
         .iter()
-        .map(|t| format!("{} Hz", f64::from(t.refresh) / 1000.))
+        .map(|t| {
+            format!(
+                "{} Hz",
+                decimal(f64::from(t.refresh) / 1000., nodalix_base::spanish())
+            )
+        })
         .collect();
     let labels: Vec<_> = names.iter().map(String::as_str).collect();
     if let Some(i) = kit::pick(
@@ -365,7 +379,7 @@ fn details(editor: &Editor, index: usize) -> String {
             "{} × {} · {} Hz",
             t.width,
             t.height,
-            f64::from(t.refresh) / 1000.
+            decimal(f64::from(t.refresh) / 1000., nodalix_base::spanish())
         )
     } else {
         editor
@@ -484,7 +498,12 @@ fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize)
                 .map(|v| {
                     v.map_or_else(
                         || tr("Automatic").to_string(),
-                        |n| format!("{} %", (n * 10000.).round() / 100.),
+                        |n| {
+                            format!(
+                                "{} %",
+                                decimal((n * 10000.).round() / 100., nodalix_base::spanish())
+                            )
+                        },
                     )
                 })
                 .collect();
@@ -593,6 +612,14 @@ fn preview(ui: &mut Ui, look: &Look, editor: &Editor, selected: &mut usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fractional_rates_and_custom_scales_use_the_display_language() {
+        assert_eq!(decimal(59.94, true), "59,94");
+        assert_eq!(decimal(59.941, false), "59.941");
+        assert_eq!(decimal(120., true), "120");
+        assert_eq!(decimal(112.5, true), "112,5");
+    }
+
     #[test]
     fn leaving_ignores_a_stale_catalog_and_keeps_unapplied_edits() {
         let (bg, _) = Bg::detached(Default::default());
