@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where the sound can go out and come in, as PipeWire's `wpctl status` tells it.
 
+/// English pactl subscription messages. Queries create client events of their
+/// own. Recording streams ("source-output") are not microphone settings either.
+pub fn input_changed(line: &str) -> bool {
+    line.contains(" on source #") || line.contains(" on server") || line.contains(" on card #")
+}
+
 /// A speaker, a screen with speakers, a microphone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -62,6 +68,18 @@ fn device(line: &str) -> Option<Device> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_source_and_route_changes_refresh_the_microphone() {
+        for event in ["change", "new", "remove"] {
+            assert!(input_changed(&format!("Event '{event}' on source #48")));
+        }
+        assert!(input_changed("Event 'change' on server #0"));
+        assert!(input_changed("Event 'change' on card #5"));
+        for other in ["source-output", "sink", "sink-input", "client", "module"] {
+            assert!(!input_changed(&format!("Event 'new' on {other} #47")));
+        }
+    }
 
     const STATUS: &str = "\
 PipeWire 'pipewire-0' [1.4.0, a@b, cookie:1]

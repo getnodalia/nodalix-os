@@ -290,6 +290,7 @@ pub fn queue(waiting: &mut Vec<Action>, action: Action) {
         .rev()
         .take_while(|a| !boundary(a))
         .find(|known| match (&**known, &action) {
+            (Action::Look(a), Action::Look(b)) => a == b,
             (Action::KeyboardLight(a, _), Action::KeyboardLight(b, _))
             | (Action::Brightness(a, _), Action::Brightness(b, _)) => a == b,
             _ => std::mem::discriminant(*known) == kind,
@@ -492,6 +493,23 @@ mod tests {
         assert_eq!(battery(&root.join("supply")), Some((87, true)));
 
         std::fs::remove_dir_all(root).expect("cleaned up");
+    }
+
+    #[test]
+    fn input_events_coalesce_without_swallowing_other_lists() {
+        let mut waiting = vec![Action::Look(List::Networks)];
+        for _ in 0..50 {
+            queue(&mut waiting, Action::Look(List::Sound));
+        }
+        queue(&mut waiting, Action::Look(List::Devices));
+        assert_eq!(
+            waiting,
+            [
+                Action::Look(List::Networks),
+                Action::Look(List::Sound),
+                Action::Look(List::Devices)
+            ]
+        );
     }
 
     #[test]

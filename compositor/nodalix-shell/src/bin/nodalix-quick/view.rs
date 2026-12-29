@@ -93,6 +93,10 @@ pub struct View {
 }
 
 impl View {
+    pub fn sound_open(&self) -> bool {
+        self.open == Some(List::Sound)
+    }
+
     fn spot(&mut self, ui: &Ui, spot: Spot, area: Rect, sense: Sense) -> Response {
         self.spots.push((spot, area));
         ui.interact(area, ui.scope_id().with(format!("{spot:?}")), sense)
@@ -821,7 +825,7 @@ impl View {
             }
             chevron(ui, arrow.center(), open, palette.text_primary);
             top += ROW + GAP;
-            if self.open == Some(List::Sound)
+            if self.sound_open()
                 && let Some(action) = self.sounds(ui, palette, &mut top, left, width, status)
             {
                 outcome = act(action);
@@ -1497,6 +1501,7 @@ mod tests {
     fn only_a_confirmed_current_microphone_can_be_switched() {
         let mut screen = Screen::new();
         screen.click(Spot::Sound);
+        assert!(screen.view.sound_open());
         screen.status.sound.inputs.push(Device {
             id: 48,
             name: "USB".into(),
@@ -1518,6 +1523,8 @@ mod tests {
         screen.status.sound.inputs.clear();
         screen.frame(Vec::new());
         assert!(!screen.view.spots.iter().any(|(s, _)| *s == mic));
+        screen.click(Spot::Sound);
+        assert!(!screen.view.sound_open());
     }
 
     #[test]

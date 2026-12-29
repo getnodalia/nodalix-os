@@ -29,6 +29,7 @@ use nodalix_shell::{
         },
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
     },
+    watch,
 };
 
 use crate::{
@@ -43,6 +44,8 @@ struct Quick {
     view: View,
     doer: mpsc::Sender<(Action, Revision)>,
     read: Option<Channel<News>>,
+    input_loop: Option<LoopHandle<'static, Host>>,
+    input_watch: Option<watch::Watch>,
 }
 
 /// What a program says, if it is there and ends well.
@@ -298,6 +301,45 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>
     (sender, working)
 }
 
+impl Quick {
+    /// Start only on first disclosure. No polling, and no device reads while
+    /// the sound list is folded. Closing quick settings drops the subscriber.
+    fn follow_input(&mut self) {
+        let Some(handle) = self.input_loop.take() else {
+            return;
+        };
+        let Some((watching, changes)) = watch::matching(
+            "env",
+            &["LC_ALL=C", "pactl", "subscribe"],
+            sound::input_changed,
+        ) else {
+            return;
+        };
+        let added = handle.insert_source(changes, |event, (), host: &mut Host| {
+            let app = &mut host.app;
+            match event {
+                Event::Msg(()) if app.view.sound_open() => {
+                    // Refresh in the same queue as route changes. Keep showing
+                    // the last confirmed state while the new reading is in flight.
+                    if app
+                        .doer
+                        .send((Action::Look(List::Sound), app.status.revision))
+                        .is_err()
+                    {
+                        tracing::warn!("the audio worker stopped");
+                    }
+                }
+                Event::Msg(()) => {}
+                Event::Closed => drop(app.input_watch.take()),
+            }
+        });
+        match added {
+            Ok(_) => self.input_watch = Some(watching),
+            Err(error) => tracing::warn!(%error, "microphone changes are not shown live"),
+        }
+    }
+}
+
 impl App for Quick {
     // Its own switch changes the desktop's light or dark while it is open.
     const LASTS: bool = true;
@@ -307,6 +349,9 @@ impl App for Quick {
             Outcome::Stay => true,
             Outcome::Close => false,
             Outcome::Act(action) => {
+                if action == Action::Look(List::Sound) {
+                    self.follow_input();
+                }
                 self.status.take(&action);
                 let leaves = matches!(
                     action,
@@ -330,6 +375,7 @@ impl App for Quick {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        self.input_loop = Some(handle.clone());
         let Some(read) = self.read.take() else {
             return;
         };
@@ -373,6 +419,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         view: View::default(),
         doer,
         read: Some(news),
+        input_loop: None,
+        input_watch: None,
     };
     let surface = Surface {
         // The engine knows the card by this name: there is only ever one.
