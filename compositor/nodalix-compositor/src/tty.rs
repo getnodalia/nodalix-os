@@ -24,7 +24,7 @@ use smithay::{
         session::{Event as SessionEvent, Session as _, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
-    desktop::layer_map_for_output,
+    desktop::{Window, layer_map_for_output},
     output::{Mode, Output, PhysicalProperties, Scale},
     reexports::{
         calloop::{
@@ -36,7 +36,7 @@ use smithay::{
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
     },
-    utils::{DeviceFd, Point, Rectangle, Transform},
+    utils::{DeviceFd, Rectangle, Transform},
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
@@ -44,10 +44,12 @@ use crate::{
     State,
     binds::Modifier,
     cursor::Cursors,
-    dock, geometry,
+    dock,
     pace::Pace,
     render::{BACKGROUND, Frame},
+    screens::{self, Bounds, Desktop, Profile, Route},
     state::Backend,
+    windows,
 };
 
 type Manager = DrmOutputManager<
@@ -63,6 +65,7 @@ type Picture =
 const FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
 
 struct Screen {
+    port: String,
     crtc: crtc::Handle,
     connector: connector::Handle,
     output: Output,
@@ -112,7 +115,8 @@ pub struct Session {
     pub renderer: GlesRenderer,
     manager: Manager,
     scanner: DrmScanner,
-    /// In the order they were plugged in, which is their order from left to right.
+    profile: Profile,
+    /// Profile order first, then unlisted connectors in arrival order.
     screens: Vec<Screen>,
     cursors: Cursors,
     handle: LoopHandle<'static, State>,
@@ -137,9 +141,7 @@ impl Session {
 
 /// How much to enlarge a screen: `NODALIX_SCALE`, or a guess from its dots per inch.
 fn scale_for(width_px: i32, width_mm: u32, chosen: Option<&str>) -> f64 {
-    if let Some(scale) = chosen.and_then(|text| text.parse::<f64>().ok())
-        && (0.5..=4.0).contains(&scale)
-    {
+    if let Some(scale) = chosen.and_then(screens::valid_scale) {
         return scale;
     }
     // Some televisions and projectors report nonsense sizes.
@@ -244,6 +246,7 @@ pub fn init(
         renderer,
         manager,
         scanner: DrmScanner::new(),
+        profile: Profile::load(),
         screens: Vec::new(),
         cursors: Cursors::new(),
         handle: event_loop.handle(),
@@ -385,6 +388,14 @@ impl State {
         let Some(mut session) = self.take_session() else {
             return;
         };
+        let before: Vec<_> = session
+            .screens
+            .iter()
+            .filter_map(|screen| {
+                let output = &screen.output;
+                Some((screen.port.clone(), self.space.output_geometry(output)?))
+            })
+            .collect();
         match session.scanner.scan_connectors(session.manager.device()) {
             Ok(events) => {
                 for event in events {
@@ -410,7 +421,9 @@ impl State {
             }
             Err(error) => tracing::warn!(%error, "could not look for screens"),
         }
-        self.lay_out(&session);
+        let profile = &session.profile;
+        session.screens.sort_by_key(|s| profile.rank(&s.port));
+        self.lay_out(&session, before);
         self.backend = Some(Backend::Session(session));
         self.wallpaper_source.resize(self.largest_screen());
         self.queue_redraw();
@@ -459,7 +472,10 @@ impl State {
             }
         };
         let chosen = std::env::var("NODALIX_SCALE").ok();
-        let scale = scale_for(mode.size.w, width_mm, chosen.as_deref());
+        let scale = session
+            .profile
+            .scale(&name)
+            .unwrap_or_else(|| scale_for(mode.size.w, width_mm, chosen.as_deref()));
         output.set_preferred(mode);
         output.change_current_state(
             Some(mode),
@@ -497,6 +513,7 @@ impl State {
         }
         tracing::info!(name, ?mode, scale, "screen connected");
         session.screens.push(Screen {
+            port: name,
             crtc,
             connector: connector.handle(),
             output,
@@ -522,7 +539,6 @@ impl State {
         }
         let screen = session.screens.remove(index);
         let to = session.screens[0].output.clone();
-        self.space.map_output(&to, (0, 0));
         // Bars move to a screen that is still there.
         let layers: Vec<_> = layer_map_for_output(&screen.output)
             .layers()
@@ -544,52 +560,90 @@ impl State {
         self.display_handle.remove_global::<State>(screen.global);
     }
 
-    /// Screens side by side, and nothing left where no screen is.
-    fn lay_out(&mut self, session: &Session) {
-        let mut x = 0;
+    /// Resolve logical sizes first, then move every workspace through the
+    /// same old-to-new coordinate map before fitting snapped clients.
+    fn lay_out(&mut self, session: &Session, before: Vec<(String, Bounds)>) {
+        let mut active = Vec::new();
         for screen in &session.screens {
-            screen
-                .output
-                .change_current_state(None, None, None, Some((x, 0).into()));
-            self.space.map_output(&screen.output, (x, 0));
-            x += self
-                .space
-                .output_geometry(&screen.output)
-                .map_or(0, |area| area.size.w);
+            let output = &screen.output;
+            if self.space.output_geometry(output).is_none() {
+                self.space.map_output(output, (0, 0));
+            }
+            if let Some(bounds) = self.space.output_geometry(output) {
+                active.push((output, bounds.size));
+            }
         }
-        let screens: Vec<_> = self
-            .space
-            .outputs()
-            .filter_map(|output| self.space.output_geometry(output))
-            .collect();
-        let Some(first) = session
-            .screens
-            .first()
-            .and_then(|screen| self.space.output_geometry(&screen.output))
-        else {
+        let sizes: Vec<_> = active.iter().map(|(_, size)| *size).collect();
+        let mut screens = Vec::new();
+        for ((output, size), origin) in active.into_iter().zip(session.profile.origins(&sizes)) {
+            output.change_current_state(None, None, None, Some(origin));
+            self.space.map_output(output, origin);
+            layer_map_for_output(output).arrange();
+            screens.push(Rectangle::new(origin, size));
+        }
+        let Some(first) = session.screens.first() else {
             return;
         };
-        let lost: Vec<_> = self
+        let Some(primary) = screens.first().copied() else {
+            return;
+        };
+        let usable = self.usable_area(&first.output);
+        let fallback = if usable.width > 0 && usable.height > 0 {
+            windows::rectangle(usable)
+        } else {
+            primary
+        };
+        let routes = before
+            .into_iter()
+            .map(|(port, before)| Route {
+                before,
+                after: session
+                    .screens
+                    .iter()
+                    .find(|s| s.port == port)
+                    .and_then(|s| self.space.output_geometry(&s.output)),
+            })
+            .collect();
+        let desktop = Desktop {
+            screens,
+            routes,
+            fallback,
+        };
+        let relocate = |window: &Window, at| {
+            let next = desktop.window(Rectangle::new(at, window.geometry().size));
+            windows::memory(window, |m| {
+                if let Some(saved) = &mut m.floating {
+                    saved.loc = desktop.window(*saved);
+                }
+                if next != at {
+                    m.morph = None;
+                }
+            });
+            next
+        };
+        // Map in stacking order, without raising just the moved windows.
+        let shown: Vec<_> = self
             .space
             .elements()
-            .filter(|window| {
-                let at = self.space.element_location(window).unwrap_or_default();
-                let area = Rectangle::new(at, window.geometry().size);
-                !screens.iter().any(|screen| screen.overlaps(area))
+            .filter_map(|w| {
+                let at = self.space.element_location(w)?;
+                Some((w.clone(), at, relocate(w, at)))
             })
-            .cloned()
             .collect();
-        let corner = first.loc + Point::from((40, 40));
-        for window in lost {
-            self.space.map_element(window, corner, false);
+        if shown.iter().any(|(_, at, next)| at != next) {
+            for (window, _, next) in shown {
+                self.space.map_element(window, next, false);
+            }
         }
+        for (window, at) in self.workspaces.parked_mut().chain(&mut self.minimized) {
+            *at = relocate(window, *at);
+        }
+        self.space.refresh();
         for screen in &session.screens {
-            layer_map_for_output(&screen.output).arrange();
             self.fit_snapped(&screen.output);
         }
         if let Some(pointer) = self.seat.get_pointer() {
-            let at = geometry::clamp(pointer.current_location(), &screens);
-            pointer.set_location(at);
+            pointer.set_location(desktop.pointer(pointer.current_location()));
         }
     }
 

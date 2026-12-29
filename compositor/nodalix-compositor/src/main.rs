@@ -24,6 +24,7 @@ mod overview;
 mod pace;
 mod power;
 mod render;
+mod screens;
 mod state;
 mod switcher;
 mod tiling;
