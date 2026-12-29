@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The connection is a lease on the preview. Closing it is the cancel operation.
-use ajustes_core::screen_profile::{endpoint, PREVIEW, VERSION};
+use ajustes_core::screen_profile::{endpoint, CATALOG_LIMIT, PREVIEW, QUERY, VERSION};
 use std::{
     io::{self, Read, Write},
     os::unix::net::UnixStream,
@@ -8,7 +8,31 @@ use std::{
 };
 
 use super::store::Editor;
-const WAIT: Duration = Duration::from_secs(3);
+const WAIT: Duration = Duration::from_secs(5);
+
+fn connect() -> io::Result<UnixStream> {
+    let name = std::env::var_os("WAYLAND_DISPLAY").ok_or(io::ErrorKind::NotFound)?;
+    UnixStream::connect(endpoint(&name)?)
+}
+
+pub(super) fn catalog() -> io::Result<String> {
+    read_catalog(connect()?)
+}
+
+fn read_catalog(mut stream: UnixStream) -> io::Result<String> {
+    stream.set_write_timeout(Some(WAIT))?;
+    stream.set_read_timeout(Some(WAIT))?;
+    stream.write_all(QUERY)?;
+    let mut header = [0; 4];
+    stream.read_exact(&mut header)?;
+    let size = u32::from_be_bytes(header) as usize;
+    if !(1..=CATALOG_LIMIT).contains(&size) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut data = vec![0; size];
+    stream.read_exact(&mut data)?;
+    String::from_utf8(data).map_err(|_| io::ErrorKind::InvalidData.into())
+}
 
 pub(super) struct Preview {
     stream: UnixStream,
@@ -32,9 +56,7 @@ pub(super) enum Kept {
 impl Preview {
     pub fn request(editor: &Editor) -> io::Result<Self> {
         let text = editor.checked_text()?;
-        let name = std::env::var_os("WAYLAND_DISPLAY").ok_or(io::ErrorKind::NotFound)?;
-        let stream = UnixStream::connect(endpoint(&name)?)?;
-        Self::begin(stream, &text)
+        Self::begin(connect()?, &text)
     }
 
     fn begin(mut stream: UnixStream, text: &str) -> io::Result<Self> {
@@ -86,6 +108,21 @@ impl Preview {
 mod tests {
     use super::*;
     use std::{fs, thread};
+
+    #[test]
+    fn short_and_oversized_catalogs_are_rejected() {
+        for size in [0u32, 33, u32::MAX] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            let reply = thread::spawn(move || {
+                let mut query = [0; 4];
+                server.read_exact(&mut query).unwrap();
+                assert_eq!(&query, b"NXQ1");
+                server.write_all(&size.to_be_bytes()).unwrap();
+            });
+            assert!(read_catalog(client).is_err());
+            reply.join().unwrap();
+        }
+    }
 
     #[test]
     fn closing_a_preview_sends_no_confirmation() {

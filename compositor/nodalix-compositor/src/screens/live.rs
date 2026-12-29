@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One bounded, non-blocking exchange per trial. The socket itself owns
 //! the right to confirm. A later connection cannot confirm an older trial.
-use super::{Profile, profile};
+use super::{Profile, Timing, profile};
 use std::{
     ffi::OsStr,
     fs,
@@ -50,6 +50,7 @@ fn bind(path: PathBuf) -> io::Result<(UnixListener, Socket)> {
 pub struct Previous {
     pub profile: Profile,
     pub order: Vec<String>,
+    pub actual: std::collections::BTreeMap<String, Timing>,
 }
 
 pub struct Trial {
@@ -57,11 +58,14 @@ pub struct Trial {
     input: Vec<u8>,
     deadline: Instant,
     pub previous: Option<Previous>,
+    settling: bool,
 }
 
 pub enum Step {
     Wait,
+    Query,
     Apply(Profile),
+    Verify,
     Keep,
     Stop,
 }
@@ -74,6 +78,7 @@ impl Trial {
             input: Vec::new(),
             deadline: now + Duration::from_secs(2),
             previous: None,
+            settling: false,
         })
     }
 
@@ -86,9 +91,18 @@ impl Trial {
             let count = match self.stream.read(&mut buf) {
                 Ok(0) => return Step::Stop,
                 Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Step::Wait,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    return if self.settling {
+                        Step::Verify
+                    } else {
+                        Step::Wait
+                    };
+                }
                 Err(_) => return Step::Stop,
             };
+            if self.settling {
+                return Step::Stop;
+            }
             if self.previous.is_some() {
                 return if &buf[..count] == b"K" && self.stream.write_all(b"K").is_ok() {
                     Step::Keep
@@ -97,6 +111,9 @@ impl Trial {
                 };
             }
             self.input.extend_from_slice(&buf[..count]);
+            if self.input.as_slice() == profile::QUERY {
+                return Step::Query;
+            }
             if self.input.len() < 8 {
                 continue;
             }
@@ -116,9 +133,23 @@ impl Trial {
         }
     }
 
-    /// Only acknowledge after the new logical geometry has been installed.
-    pub fn started(&mut self, previous: Previous, now: Instant) -> io::Result<()> {
+    pub fn catalog(&mut self, text: &str) -> io::Result<()> {
+        if text.is_empty() || text.len() > profile::CATALOG_LIMIT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.stream.write_all(&(text.len() as u32).to_be_bytes())?;
+        self.stream.write_all(text.as_bytes())
+    }
+
+    /// The client cannot confirm until every changed output has shown a frame.
+    pub fn stage(&mut self, previous: Previous, now: Instant) {
         self.previous = Some(previous);
+        self.settling = true;
+        self.deadline = now + Duration::from_secs(3);
+    }
+
+    pub fn started(&mut self, now: Instant) -> io::Result<()> {
+        self.settling = false;
         self.input = Vec::new();
         self.deadline = now + profile::PREVIEW;
         self.stream.write_all(b"P")
@@ -158,6 +189,46 @@ mod tests {
         let trial = Trial::new(server, now).unwrap();
         (client, trial, now)
     }
+    fn previous() -> Previous {
+        Previous {
+            profile: Profile::default(),
+            order: vec!["eDP-1".into(), "DP-1".into()],
+            actual: Default::default(),
+        }
+    }
+
+    #[test]
+    fn query_is_read_only_and_returns_a_length_delimited_catalog() {
+        let (mut client, mut trial, now) = pair();
+        client.write_all(b"NX").unwrap();
+        assert!(matches!(trial.step(now), Step::Wait));
+        client.write_all(b"Q1").unwrap();
+        assert!(matches!(trial.step(now), Step::Query));
+        let reply = "DP-1 800x600@60000 800x600@60000 800x600@60000:1\n";
+        trial.catalog(reply).unwrap();
+        let mut data = vec![0; 4 + reply.len()];
+        client.read_exact(&mut data).unwrap();
+        assert_eq!(&data[..4], &(reply.len() as u32).to_be_bytes());
+        assert_eq!(&data[4..], reply.as_bytes());
+        assert!(trial.previous.is_none());
+    }
+
+    #[test]
+    fn a_missing_frame_or_early_confirmation_cannot_keep_a_mode() {
+        let (mut client, mut trial, now) = pair();
+        trial.stage(previous(), now);
+        client.write_all(b"K").unwrap();
+        assert!(matches!(trial.step(now), Step::Stop));
+        let (_client, mut trial, now) = pair();
+        trial.stage(previous(), now);
+        assert!(matches!(trial.step(now), Step::Verify));
+        assert!(matches!(
+            trial.step(now + Duration::from_secs(3)),
+            Step::Stop
+        ));
+        assert!(trial.previous.is_some());
+    }
+
     fn begin() -> (UnixStream, Trial, Instant) {
         let (mut client, mut trial, now) = pair();
         let text = b"column center\nDP-1 1.5\neDP-1 auto";
@@ -175,15 +246,9 @@ mod tests {
         };
         assert!(p.vertical);
         assert_eq!(p.scale("DP-1"), Some(1.5));
-        trial
-            .started(
-                Previous {
-                    profile: Profile::default(),
-                    order: vec!["eDP-1".into(), "DP-1".into()],
-                },
-                now,
-            )
-            .unwrap();
+        trial.stage(previous(), now);
+        assert!(matches!(trial.step(now), Step::Verify));
+        trial.started(now).unwrap();
         let mut reply = [0];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(&reply, b"P");

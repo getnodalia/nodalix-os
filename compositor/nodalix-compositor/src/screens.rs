@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Logical coordinates for a connected row or column of displays. The
-//! hardware mode is always the one the connector already prefers.
+//! Logical coordinates and physical timings for one row or column of displays.
 
 #[path = "screens/live.rs"]
 pub mod live;
+#[path = "screens/modes.rs"]
+pub mod modes;
 
 use crate::geometry;
 use smithay::utils::{Logical, Point, Rectangle, Size};
@@ -11,7 +12,7 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 mod profile;
 #[cfg(test)]
 use profile::LIMIT;
-pub use profile::{Profile, valid_scale};
+pub use profile::{Profile, Timing, valid_scale};
 pub type Bounds = Rectangle<i32, Logical>;
 
 impl Profile {
@@ -141,6 +142,9 @@ mod tests {
             "column center\nDP-1 0.49",
             "row start\nHDMI-A-1 4.01",
             "row start\nDP-1 1 extra",
+            "row start\nDP-1 1 800x600@0",
+            "row start\nDP-1 auto 0x1200@60000",
+            "row start\nDP-1 1 1920x1080@59940 extra",
             "row end\n../bad",
         ] {
             assert!(Profile::parse(value).is_none(), "{value}");

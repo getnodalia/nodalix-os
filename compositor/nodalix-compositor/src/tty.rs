@@ -4,6 +4,7 @@
 //! One graphics card draws, and the screens wired to it are the ones used.
 
 use std::{
+    fmt::Write,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -35,7 +36,7 @@ use smithay::{
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{ModeTypeFlags, connector, crtc},
+        drm::control::{Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
         input::{Device as InputDevice, Libinput},
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
@@ -52,8 +53,9 @@ use crate::{
     pace::Pace,
     render::{BACKGROUND, Frame},
     screens::{
-        self, Bounds, Desktop, Profile, Route,
+        self, Bounds, Desktop, Profile, Route, Timing,
         live::{self, Previous, Step, Trial},
+        modes::{self, Change, Proof},
     },
     state::Backend,
     windows,
@@ -71,9 +73,21 @@ type Picture =
 /// 8 bits a colour, which every screen takes.
 const FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
 
+fn timing(mode: DrmMode) -> Timing {
+    let mode = Mode::from(mode);
+    Timing {
+        width: mode.size.w,
+        height: mode.size.h,
+        refresh: mode.refresh,
+    }
+}
+
 struct Screen {
     port: String,
-    auto_scale: f64,
+    width_mm: u32,
+    timings: Vec<DrmMode>,
+    active: Timing,
+    proof: Proof,
     crtc: crtc::Handle,
     connector: connector::Handle,
     output: Output,
@@ -86,6 +100,69 @@ struct Screen {
 }
 
 impl Screen {
+    fn automatic(&self, width: i32) -> f64 {
+        let chosen = std::env::var("NODALIX_SCALE").ok();
+        scale_for(width, self.width_mm, chosen.as_deref())
+    }
+
+    fn catalog(&self, text: &mut String) {
+        if self.picture.is_none() {
+            return;
+        }
+        let preferred = timing(self.timings[0]);
+        let _ = write!(text, "{} {preferred} {}", self.port, self.active);
+        for &raw in &self.timings {
+            let item = timing(raw);
+            let _ = write!(text, " {item}:{}", self.automatic(item.width));
+        }
+        text.push('\n');
+    }
+
+    fn set_mode(&mut self, next: Timing, preview: bool) -> bool {
+        let Some(picture) = &self.picture else {
+            return false;
+        };
+        let Some(&raw) = self.timings.iter().find(|&&mode| timing(mode) == next) else {
+            return false;
+        };
+        if let Err(error) = picture.with_compositor(|c| c.use_mode(raw)) {
+            tracing::warn!(port = self.port, %next, %error, "screen rejected a mode");
+            return false;
+        }
+        self.active = next;
+        self.proof = if preview {
+            Proof::AwaitDraw
+        } else {
+            Proof::Ready
+        };
+        picture.reset_buffers();
+        self.pace.want();
+        true
+    }
+
+    fn publish_mode(&self, profile: &Profile) {
+        let mode = Mode {
+            size: (self.active.width, self.active.height).into(),
+            refresh: self.active.refresh,
+        };
+        let scale = profile
+            .scale(&self.port)
+            .unwrap_or_else(|| self.automatic(self.active.width));
+        let resized = self.output.current_mode() != Some(mode);
+        let scaled = self.output.current_scale().fractional_scale() != scale;
+        if resized || scaled {
+            self.output.change_current_state(
+                resized.then_some(mode),
+                None,
+                Some(Scale::Fractional(scale)),
+                None,
+            );
+            if let Some(picture) = &self.picture {
+                picture.reset_buffers();
+            }
+        }
+    }
+
     fn switch(&mut self, on: bool) {
         let Some(picture) = &self.picture else {
             return;
@@ -136,6 +213,57 @@ pub struct Session {
 }
 
 impl Session {
+    fn prepare_modes(&mut self, profile: &Profile, restore: Option<&Previous>) -> bool {
+        if restore.is_none() {
+            for (port, mode) in &profile.timings {
+                if self.profile.timings.get(port) != Some(mode)
+                    && !self
+                        .screens
+                        .iter()
+                        .any(|s| s.port == *port && s.picture.is_some())
+                {
+                    return false;
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        for (index, screen) in self.screens.iter().enumerate() {
+            let next = match restore {
+                Some(old) => old
+                    .actual
+                    .get(&screen.port)
+                    .copied()
+                    .unwrap_or(screen.active),
+                None => {
+                    let Some(next) = modes::target(
+                        screen.active,
+                        timing(screen.timings[0]),
+                        self.profile.timings.get(&screen.port).copied(),
+                        profile.timings.get(&screen.port).copied(),
+                        |t| screen.timings.iter().any(|&item| timing(item) == t),
+                    ) else {
+                        return false;
+                    };
+                    next
+                }
+            };
+            if screen.active == next {
+                continue;
+            }
+            if restore.is_none() && (screen.off || screen.picture.is_none()) {
+                return false;
+            }
+            changes.push(Change {
+                index,
+                before: screen.active,
+                after: next,
+            });
+        }
+        modes::stage(&mut changes, restore.is_some(), |i, next| {
+            self.screens[i].set_mode(next, restore.is_none())
+        })
+    }
+
     pub fn queue_redraw(&mut self) {
         for screen in &mut self.screens {
             screen.pace.want();
@@ -481,15 +609,35 @@ impl State {
                 return false;
             }
             Step::Stop => {}
+            Step::Query => {
+                let mut text = String::new();
+                for screen in &session.screens {
+                    screen.catalog(&mut text);
+                }
+                if let Err(error) = trial.catalog(&text) {
+                    tracing::debug!(%error, "could not send the screen modes");
+                }
+            }
+            Step::Verify => {
+                if session.screens.iter().any(|s| s.proof != Proof::Ready) {
+                    return true;
+                }
+                if trial.started(Instant::now()).is_ok() {
+                    return true;
+                }
+            }
             Step::Apply(profile) => {
                 let previous = Previous {
                     profile: session.profile.clone(),
                     order: session.screens.iter().map(|s| s.port.clone()).collect(),
+                    actual: session
+                        .screens
+                        .iter()
+                        .map(|s| (s.port.clone(), s.active))
+                        .collect(),
                 };
-                self.install_profile(profile, None);
-                if let Some(trial) = self.session().and_then(|s| s.trial.as_mut())
-                    && trial.started(previous, Instant::now()).is_ok()
-                {
+                trial.stage(previous, Instant::now());
+                if self.install_profile(profile, None) {
                     return true;
                 }
             }
@@ -504,36 +652,33 @@ impl State {
             .and_then(|s| s.trial.take())
             .and_then(|t| t.previous)
         {
-            self.install_profile(previous.profile, Some(&previous.order));
+            self.install_profile(previous.profile.clone(), Some(&previous));
         }
     }
 
-    // Only the logical layout changes. No modeset, seat switch or new DRM buffers.
-    fn install_profile(&mut self, profile: Profile, restore: Option<&[String]>) {
+    fn install_profile(&mut self, profile: Profile, restore: Option<&Previous>) -> bool {
         let Some(mut session) = self.take_session() else {
-            return;
+            return false;
         };
         let before = self.output_bounds(&session);
+        let ok = session.prepare_modes(&profile, restore);
+        if !ok && restore.is_none() {
+            self.backend = Some(Backend::Session(session));
+            return false;
+        }
         session.screens.sort_by_key(|s| match restore {
-            Some(ports) => ports
+            Some(old) => old
+                .order
                 .iter()
                 .position(|name| name == &s.port)
-                .unwrap_or(ports.len()),
+                .unwrap_or(old.order.len()),
             None => profile.rank(&s.port),
         });
-        for screen in &session.screens {
-            let scale = profile.scale(&screen.port).unwrap_or(screen.auto_scale);
-            if screen.output.current_scale().fractional_scale() != scale {
-                screen.output.change_current_state(
-                    None,
-                    None,
-                    Some(Scale::Fractional(scale)),
-                    None,
-                );
-                if let Some(picture) = &screen.picture {
-                    picture.reset_buffers();
-                }
+        for screen in &mut session.screens {
+            if restore.is_some() {
+                screen.proof = Proof::Ready;
             }
+            screen.publish_mode(&profile);
         }
         session.profile = profile;
         self.lay_out(&session, before);
@@ -541,6 +686,7 @@ impl State {
         self.wallpaper_source.resize(self.largest_screen());
         self.refresh_pointer();
         self.queue_redraw();
+        ok
     }
 
     /// Finds out what is plugged in and lays the screens out again.
@@ -590,7 +736,13 @@ impl State {
             connector.interface().as_str(),
             connector.interface_id()
         );
-        let modes = connector.modes();
+        let modes: Vec<_> = connector
+            .modes()
+            .iter()
+            .copied()
+            .filter(|m| m.hsync().2 != 0 && m.vsync().2 != 0)
+            .filter(|m| m.size().0 > 0 && m.size().1 > 0 && timing(*m).refresh > 0)
+            .collect();
         let Some(&wanted) = modes
             .iter()
             .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
@@ -664,10 +816,20 @@ impl State {
             self.display_handle.remove_global::<State>(global);
             return;
         }
-        tracing::info!(name, ?mode, scale, "screen connected");
-        session.screens.push(Screen {
+        let mut timings = vec![wanted];
+        for raw in modes {
+            if !raw.flags().contains(ModeFlags::INTERLACE)
+                && !timings.iter().any(|&item| timing(item) == timing(raw))
+            {
+                timings.push(raw);
+            }
+        }
+        let mut screen = Screen {
             port: name,
-            auto_scale,
+            active: timing(wanted),
+            width_mm,
+            timings,
+            proof: Proof::Ready,
             crtc,
             connector: connector.handle(),
             output,
@@ -675,7 +837,15 @@ impl State {
             picture,
             pace: Pace::default(),
             off: false,
-        });
+        };
+        if let Some(&saved) = session.profile.timings.get(&screen.port)
+            && saved != screen.active
+            && screen.set_mode(saved, false)
+        {
+            screen.publish_mode(&session.profile);
+        }
+        tracing::info!(port = screen.port, mode = %screen.active, "screen connected");
+        session.screens.push(screen);
     }
 
     fn unplug(&mut self, session: &mut Session, connector: connector::Handle) {
@@ -868,6 +1038,7 @@ impl State {
         tracing::trace!(screen = output.name(), queued, "drew");
         self.serve_captures(renderer, &output, queued);
         if queued {
+            screen.proof.queued();
             self.lock_drawn();
             self.send_frames(&output);
             return;
@@ -891,10 +1062,17 @@ impl State {
             return;
         };
         if let Some(screen) = session.screens.iter_mut().find(|s| s.crtc == crtc) {
-            if let Some(picture) = &screen.picture
-                && let Err(error) = picture.frame_submitted()
-            {
-                tracing::warn!(%error, "a picture was lost");
+            if let Some(picture) = &screen.picture {
+                match picture.frame_submitted() {
+                    Err(error) => tracing::warn!(%error, "a picture was lost"),
+                    Ok(_) if screen.proof == Proof::AwaitFlip => {
+                        let current = picture.with_compositor(|c| c.current_mode());
+                        if current.hsync().2 != 0 && current.vsync().2 != 0 {
+                            screen.proof.presented(timing(current), screen.active);
+                        }
+                    }
+                    Ok(_) => {}
+                }
             }
             screen.pace.release();
         }

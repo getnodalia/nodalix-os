@@ -236,6 +236,73 @@ impl Page for Native {
     }
 }
 
+fn resolution_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
+    let (Some(panel), Some(mode)) = (editor.panel(index), editor.timing(index)) else {
+        return;
+    };
+    let mut sizes: Vec<_> = panel
+        .choices
+        .keys()
+        .rev()
+        .map(|m| (m.width, m.height))
+        .collect();
+    sizes.dedup();
+    let mut names = vec![tr("Automatic").to_string()];
+    names.extend(sizes.iter().map(|(w, h)| format!("{w} × {h}")));
+    let labels: Vec<_> = names.iter().map(String::as_str).collect();
+    let port = &editor.draft.ports[index].0;
+    let selected = match editor.draft.timings.get(port) {
+        Some(t) if panel.choices.contains_key(t) => sizes
+            .iter()
+            .position(|&size| size == (mode.width, mode.height))
+            .map(|i| i + 1),
+        _ => Some(0),
+    };
+    if let Some(i) = kit::pick(
+        ui,
+        look,
+        "native-resolution",
+        tr("Resolution"),
+        &labels,
+        selected,
+        174.,
+    ) {
+        let choice = i
+            .checked_sub(1)
+            .and_then(|i| panel.nearest(sizes[i], mode.refresh));
+        editor.set_timing(index, choice);
+    }
+}
+
+fn rate_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
+    let (Some(panel), Some(mode)) = (editor.panel(index), editor.timing(index)) else {
+        return;
+    };
+    let rates: Vec<_> = panel
+        .choices
+        .keys()
+        .rev()
+        .copied()
+        .filter(|t| t.width == mode.width && t.height == mode.height)
+        .collect();
+    let names: Vec<_> = rates
+        .iter()
+        .map(|t| format!("{} Hz", f64::from(t.refresh) / 1000.))
+        .collect();
+    let labels: Vec<_> = names.iter().map(String::as_str).collect();
+    if let Some(i) = kit::pick(
+        ui,
+        look,
+        "native-refresh",
+        tr("Refresh rate"),
+        &labels,
+        rates.iter().position(|t| *t == mode),
+        174.,
+    ) {
+        editor.set_timing(index, Some(rates[i]));
+    }
+}
+
 fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize) {
     if editor.draft.ports.is_empty() {
         kit::quiet(ui, look, tr("No screens detected"));
@@ -245,7 +312,7 @@ fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize)
         ui,
         look,
         tr("Arrangement"),
-        if editor.draft.ports.iter().any(|(_, scale)| scale.is_none()) {
+        if editor.estimates_scale() {
             tr("Apply to try the layout for 20 seconds. The preview estimates automatic scaling.")
         } else {
             tr("Apply to try the layout for 20 seconds.")
@@ -325,6 +392,14 @@ fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize)
                     editor.draft.ports.insert(to, port);
                     *selected = to;
                 }
+            });
+        }
+        if editor.panel(*selected).is_some() {
+            rows.row("", tr("Resolution"), "", |ui| {
+                resolution_picker(ui, look, editor, *selected);
+            });
+            rows.row("", tr("Refresh rate"), "", |ui| {
+                rate_picker(ui, look, editor, *selected);
             });
         }
         rows.row("", tr("Scale"), "", |ui| {
