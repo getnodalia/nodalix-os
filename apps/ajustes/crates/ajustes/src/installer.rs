@@ -399,36 +399,61 @@ impl Installer {
         let Some((root, home)) = self.sizes() else {
             return;
         };
-        let accent = look.color(look.palette.accent_default);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
+        let boot_color = look.quiet();
+        let system_color = look.color(look.palette.accent_default);
+        let files_color = look.color(look.palette.status_success_fg);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
         let start = rect.left();
         let boot_end = start + (rect.width() * BOOT as f32 / (space + BOOT) as f32).max(10.0);
-        let middle = boot_end + (rect.right() - boot_end) * root as f32 / space as f32;
+        let target = root as f32 / space as f32;
+        // The text always reports the exact plan. Animate only the divider while editing.
+        let share = if editing && !look.system.reduced_motion {
+            ui.ctx().animate_value_with_time(
+                ui.scope_id().with(("root allocation", &drive.name)),
+                target,
+                0.16,
+            )
+        } else {
+            target
+        };
+        let middle = boot_end + (rect.right() - boot_end) * share;
         for (left, right, color) in [
-            (start, boot_end, look.quiet()),
-            (boot_end, middle, accent),
-            (
-                middle,
-                rect.right(),
-                look.color(look.palette.status_success_fg),
-            ),
+            (start, boot_end, boot_color),
+            (boot_end, middle, system_color),
+            (middle, rect.right(), files_color),
         ] {
-            if right > left {
+            if right - left > 2.0 {
                 ui.painter().rect_filled(
                     Rect::from_x_y_ranges(left + 1.0..=right - 1.0, rect.y_range()),
-                    5,
+                    6,
                     color,
                 );
             }
         }
-        let mut legend = format!(
-            "Arranque  2 GiB     ·     Sistema  {:.1} GiB",
-            root as f64 / 1024.0
-        );
-        if home > 0 {
-            legend += &format!("     ·     Archivos  {:.1} GiB", home as f64 / 1024.0);
-        }
-        kit::quiet(ui, look, &legend);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(20., 6.);
+            for (name, size, color) in [
+                ("Arranque", BOOT, boot_color),
+                ("Sistema", root, system_color),
+                ("Archivos · /home", home, files_color),
+            ] {
+                if size == 0 {
+                    continue;
+                }
+                let text = format!("{name}  {:.1} GiB", size as f64 / 1024.);
+                let font = look.medium(13.);
+                let galley = ui.painter().layout_no_wrap(text.clone(), font, look.ink());
+                let (bounds, response) =
+                    ui.allocate_exact_size(galley.size() + vec2(16., 0.), Sense::hover());
+                response.widget_info(|| {
+                    nodalix_nui::ui::WidgetInfo::labeled(nodalix_nui::ui::Role::Label, true, &text)
+                });
+                ui.painter()
+                    .circle_filled(bounds.left_center() + vec2(5., 0.), 4.5, color);
+                ui.painter()
+                    .galley(bounds.min + vec2(16., 0.), galley, look.ink());
+            }
+        });
     }
 
     fn credentials(&mut self, ui: &mut Ui, shell: &Shell) {
@@ -708,6 +733,101 @@ impl Installer {
         }
     }
 
+    fn installation_progress(&self, ui: &mut Ui, shell: &Shell) {
+        let look = &shell.look;
+        let done = self.stage == Stage::Finished;
+        let current = if done { STEPS.len() } else { self.progress };
+        let success = look.color(look.palette.status_success_fg);
+        let active = look.color(look.palette.accent_default);
+        let muted = look.color(look.palette.control_bg_pressed);
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.), Sense::hover());
+        let gap = 6.;
+        let width = (bar.width() + gap) / STEPS.len() as f32;
+        for n in 0..STEPS.len() {
+            let color = match n.cmp(&current) {
+                std::cmp::Ordering::Less => success,
+                std::cmp::Ordering::Equal => active,
+                std::cmp::Ordering::Greater => muted,
+            };
+            let segment = Rect::from_min_size(
+                bar.min + vec2(width * n as f32, 0.),
+                vec2((width - gap).max(1.), bar.height()),
+            );
+            ui.painter().rect_filled(segment, 4, color);
+        }
+        if done {
+            self.installed(ui, shell);
+            return;
+        }
+        let heading = format!("Paso {} de {}", current + 1, STEPS.len());
+        kit::group(ui, look, &heading, "", |rows| {
+            let icons = ["database", "globe", "folder", "user"];
+            for (n, title) in STEPS.iter().enumerate() {
+                rows.row(
+                    if n < current { "check" } else { icons[n] },
+                    title,
+                    "",
+                    |ui| {
+                        if n < current {
+                            ui.label(RichText::new("Listo").font(look.medium(13.)).color(success));
+                        } else if n == current {
+                            if !look.system.reduced_motion {
+                                kit::spinner(ui, look);
+                            }
+                            ui.label(
+                                RichText::new("En curso")
+                                    .font(look.medium(13.))
+                                    .color(active),
+                            );
+                        } else {
+                            kit::quiet(ui, look, "Pendiente");
+                        }
+                    },
+                );
+            }
+        });
+        if current >= 2 {
+            kit::banner(
+                ui,
+                look,
+                "Se está escribiendo en el disco. No apagues ni reinicies el equipo.",
+            );
+        }
+    }
+
+    fn installed(&self, ui: &mut Ui, shell: &Shell) {
+        let look = &shell.look;
+        let Some((disk, _)) = &self.destination else {
+            return;
+        };
+        kit::group(ui, look, "Instalación verificada", "", |rows| {
+            let target = format!("/dev/{}", disk.name);
+            let format = if self.btrfs { "Btrfs" } else { "Ext4" };
+            rows.row("database", &target, format, |ui| {
+                kit::value(
+                    ui,
+                    look,
+                    if self.home {
+                        "/home independiente"
+                    } else {
+                        "Datos en /"
+                    },
+                );
+            });
+            rows.row(
+                "user",
+                &self.account.name,
+                self.hostname().unwrap_or_default(),
+                |ui| {
+                    kit::value(ui, look, "Administrador");
+                },
+            );
+        });
+        if self.account.encrypted {
+            kit::quiet(ui, look, "Al arrancar, introduce primero la clave del disco y después la contraseña de tu cuenta.");
+        }
+    }
+
     fn page(&mut self, ui: &mut Ui, shell: &Shell, compact: bool) {
         let look = &shell.look;
         let index = self.stage.index();
@@ -729,14 +849,14 @@ impl Installer {
         };
         let description = match self.stage {
             Stage::Region if self.power_prompt => {
-                "Se perderá la configuración de esta sesión. El disco no se modificará."
+                "Se perderá la configuración de esta sesión. Apagar no deshace los cambios ya realizados."
             }
             Stage::Region => "Personaliza el equipo y prepara la conexión a Internet.",
             Stage::Disk => "Elige dónde instalar Nodalix y cómo repartir el espacio.",
             Stage::Account => "Esta será la cuenta de administración del equipo.",
             Stage::Confirm => "Comprueba el destino y los datos de tu cuenta antes de continuar.",
             Stage::Installing => "Mantén el equipo conectado a la corriente y a Internet.",
-            Stage::Finished => "La instalación ha terminado.",
+            Stage::Finished => "La instalación ha terminado. Ya puedes iniciar sesión con tu nueva cuenta.",
         };
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.;
@@ -785,29 +905,10 @@ impl Installer {
             }
             Stage::Account => self.credentials(ui, shell),
             Stage::Confirm => self.summary(ui, shell),
-            Stage::Installing => {
-                kit::group(ui, look, "Progreso", "", |rows| {
-                    for (n, title) in STEPS.iter().enumerate() {
-                        rows.row("", title, "", |ui| {
-                            if self.progress == n {
-                                kit::spinner(ui, look);
-                            } else {
-                                kit::value(
-                                    ui,
-                                    look,
-                                    if self.progress > n {
-                                        "Listo"
-                                    } else {
-                                        "Pendiente"
-                                    },
-                                );
-                            }
-                        });
-                    }
-                });
-            }
+            Stage::Installing => self.installation_progress(ui, shell),
             Stage::Finished => {
-                kit::quiet(ui,look,"Retira el medio de instalación cuando el equipo se apague y entra con tu nueva cuenta.");
+                self.installation_progress(ui, shell);
+                kit::quiet(ui, look, "Retira el medio de instalación cuando se apague la pantalla para arrancar desde el disco.");
                 if kit::primary(ui, look, "Reiniciar").clicked() {
                     self.power("reboot");
                 }
@@ -1201,6 +1302,68 @@ mod installation_tests {
             setup.destination = Some((unsafe_disk, 19));
             assert!(setup.request().is_none());
         }
+    }
+
+    #[test]
+    fn only_a_verified_transaction_offers_restart_and_shows_the_installed_account() {
+        use egui_kittest::{kittest::Queryable, Harness};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut setup = Installer {
+            live: true,
+            stage: Stage::Installing,
+            worker: Some(rx),
+            home: true,
+            destination: Some((
+                Drive {
+                    name: "vda".into(),
+                    model: "QA".into(),
+                    bytes: 64 << 30,
+                    external: false,
+                    live: false,
+                    read_only: false,
+                    mounted: false,
+                },
+                1,
+            )),
+            ..Default::default()
+        };
+        setup.account.name = "marina".into();
+        let mut view = Harness::builder().with_size([1440., 900.]).build_ui_state(
+            |ui: &mut Ui, state: &mut (Installer, Option<Shell>)| {
+                let shell = state
+                    .1
+                    .get_or_insert_with(|| Shell::detached(ui.ctx().clone()));
+                shell.look.system.reduced_motion = true;
+                state.0.ui(ui, shell);
+            },
+            (setup, None),
+        );
+        for n in 0..STEPS.len() {
+            tx.send(Event::Progress(n)).unwrap();
+            view.run_steps(3);
+            view.get_by_label(&format!("Paso {} de 4", n + 1));
+            view.get_by_label("En curso");
+            for action in [
+                "Reiniciar",
+                "Atrás",
+                "Apagar el equipo",
+                "Instalación verificada",
+            ] {
+                assert!(view.query_by_label(action).is_none());
+            }
+        }
+        tx.send(Event::Complete).unwrap();
+        view.run_steps(3);
+        for text in [
+            "Instalación verificada",
+            "marina",
+            "/dev/vda",
+            "/home independiente",
+            "Reiniciar",
+        ] {
+            view.get_by_label(text);
+        }
+        assert!(view.query_by_label("En curso").is_none());
     }
 
     #[test]
