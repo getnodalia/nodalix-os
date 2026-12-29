@@ -199,10 +199,17 @@ class VM:
         for char in text:
             if char == ' ':
                 self.key('spc')
-            elif char.isupper():
-                self.key('shift', char.lower())
+            elif char.isascii() and char.isalnum():
+                # Submit each stroke as one batch. A delayed key-up in TCG can
+                # otherwise cause password characters to auto-repeat.
+                keys = ['shift', char.lower()] if char.isupper() else [char]
+                self.qmp('input-send-event', events=[
+                    dict(type='key', data=dict(down=pressed, key=dict(type='qcode', data=key)))
+                    for pressed, codes in [(True, keys), (False, reversed(keys))]
+                    for key in codes])
+                time.sleep(.25)
             else:
-                self.key(char)
+                raise ValueError('Unsupported input character')
 
     def click(self, x, y):
         w, h = self.size
@@ -211,11 +218,11 @@ class VM:
         self.qmp('input-send-event', events=[
             dict(type='abs', data=dict(axis='x', value=int(x * 32767 / w))),
             dict(type='abs', data=dict(axis='y', value=int(y * 32767 / h)))])
-        self.record(.4)
+        self.record(1.2)
         for down in (True, False):
             self.qmp('input-send-event', events=[dict(type='btn', data=dict(button='left', down=down))])
             time.sleep(.15)
-        self.record(.9)
+        self.record(2)
 
 
 def has(*names):
@@ -238,6 +245,26 @@ def review(rows):
     return has('confirma', 'particiones', 'devvda', 'escribe', 'borrar')(rows)
 
 
+def completed(rows):
+    if has('revisa', 'discos', 'detectados')(rows):
+        raise RuntimeError('Installer returned to disk selection after an error')
+    # The white label on a dark primary button is not always recognized.
+    # Require the verified summary for this exact user and disk regardless.
+    return has('nodalix', 'listo', 'verificada', 'devvda', ACCOUNT, 'retira')(rows)
+
+
+def restart_position(rows):
+    if not completed(rows):
+        raise ValueError('No verified installation')
+    # At the checked 1440x900 size, the single restart button immediately
+    # follows the instruction to remove the medium. Never click the footer.
+    x, y = find(rows, 'retira')
+    button = find(rows, 'reiniciar') or (x + 25, y + 42)
+    if not (560 < button[0] < 730 and y + 20 < button[1] < min(y + 72, 760)):
+        raise ValueError('Unexpected restart button position')
+    return button
+
+
 def install(vm, password):
     vm.wait('NodUI', has('bienvenido', 'nodalix', 'teclado'), 480)
     if vm.size != (1440, 900):
@@ -246,7 +273,13 @@ def install(vm, password):
     vm.key('meta_l', 'm')
     vm.wait('protected installer', has('bienvenido', 'teclado'), 30)
     vm.click(1232, 826)
-    disks = vm.wait('single blank 64 GiB disk', destination)
+    try:
+        disks = vm.wait('single blank 64 GiB disk', destination, 35)
+    except TimeoutError:
+        # Only the navigation away from the welcome page can be retried.
+        if has('bienvenido', 'teclado')(words(vm.sample())):
+            vm.click(1232, 826)
+        disks = vm.wait('single blank 64 GiB disk', destination)
     vm.click(*destination(disks))
     plan = vm.wait('partition plan', has('separar', 'sistema', 'archivos'))
     vm.click(1256, find(plan, 'separar')[1] + 10)
@@ -259,22 +292,26 @@ def install(vm, password):
         raise RuntimeError('Unexpected account controls')
     vm.click(1060, name_y)
     vm.type_text(ACCOUNT)
+    vm.wait('account name', has(ACCOUNT, 'repetir'), 45)
     # No stills while injecting disposable credentials. Never write these
     # keys to command lines, logs, the host filesystem or the evidence.
     for y in ((name_y+repeat_y)//2, repeat_y):
         vm.click(1060, y)
+        time.sleep(6)
         vm.type_text(password)
-        time.sleep(1)
+        time.sleep(8)
     vm.click(1220, 826)
     confirmation = vm.wait('review of /dev/vda', review)
     vm.click(1070, find(confirmation, 'escribe')[1])
+    time.sleep(5)
     vm.type_text('BORRAR vda')
-    vm.record(1)
+    vm.record(5)
+    vm.wait('confirmed device', lambda rows: review(rows) and find(rows, 'borrar', right=True), 45)
     vm.click(1220, 826)
     vm.wait('installation started', has('instalando', 'nodalix'), 90)
-    ready = vm.wait('installation completed', has('listo', 'reiniciar'), 3000, 8)
+    ready = vm.wait('installation completed', completed, 3000, 8)
     # No second boot with the CD attached. -no-reboot exits at guest reset.
-    vm.click(*find(ready, 'reiniciar'))
+    vm.click(*restart_position(ready))
     if vm.proc.wait(timeout=180):
         raise RuntimeError('Installation did not exit normally')
 

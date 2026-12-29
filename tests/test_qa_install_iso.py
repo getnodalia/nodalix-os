@@ -60,3 +60,27 @@ class RoundtripTests(unittest.TestCase):
         self.assertTrue(QA['review'](rows))
         for i in range(len(rows)):
             self.assertFalse(QA['review'](rows[:i]+rows[i+1:]))
+
+    def test_restart_requires_the_verified_summary_for_the_exact_user_and_disk(self):
+        rows = [(name, 586, 410) for name in 'nodalix listo verificada devvda marina retira'.split()]
+        self.assertEqual(QA['restart_position'](rows), (611, 452))
+        self.assertEqual(QA['restart_position'](rows + [('reiniciar', 620, 449)]), (620, 449))
+        for index in range(len(rows)):
+            with self.assertRaises(ValueError):
+                QA['restart_position'](rows[:index] + rows[index+1:])
+        with self.assertRaises(ValueError):
+            QA['restart_position'](rows + [('reiniciar', 1220, 826)])
+        with self.assertRaises(RuntimeError):
+            QA['completed']([(word, 600, 400) for word in 'revisa discos detectados'.split()])
+
+    def test_typing_releases_each_character_and_its_modifiers_in_one_qmp_batch(self):
+        from unittest.mock import patch, Mock
+        vm = Mock()
+        with patch('time.sleep'):
+            QA['VM'].type_text(vm, 'A4')
+        self.assertEqual(vm.qmp.call_count, 2)
+        for call, codes in zip(vm.qmp.call_args_list, [['shift', 'a', 'a', 'shift'], ['4', '4']], strict=True):
+            self.assertEqual(call.args[0], 'input-send-event')
+            data = [e['data'] for e in call.kwargs['events']]
+            self.assertEqual([d['key']['data'] for d in data], codes)
+            self.assertEqual([d['down'] for d in data], [True]*(len(codes)//2)+[False]*(len(codes)//2))
