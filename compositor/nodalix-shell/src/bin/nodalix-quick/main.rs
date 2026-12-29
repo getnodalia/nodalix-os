@@ -29,10 +29,11 @@ use nodalix_shell::{
         },
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
     },
+    watch,
 };
 
 use crate::{
-    system::{Action, List, News, Power, Status, bluetooth, wifi},
+    system::{Action, List, News, Power, Revision, Status, bluetooth, wifi},
     view::{Outcome, View},
 };
 
@@ -41,8 +42,10 @@ type Host = host::Host<Quick>;
 struct Quick {
     status: Status,
     view: View,
-    doer: mpsc::Sender<Action>,
+    doer: mpsc::Sender<(Action, Revision)>,
     read: Option<Channel<News>>,
+    input_loop: Option<LoopHandle<'static, Host>>,
+    input_watch: Option<watch::Watch>,
 }
 
 /// What a program says, if it is there and ends well.
@@ -142,9 +145,51 @@ fn paired() -> Vec<bluetooth::Device> {
     })
 }
 
-fn sound() -> News {
-    let listed = answer("wpctl", &["status"]).unwrap_or_default();
-    News::Sound(sound::devices(&listed), volume())
+fn audio_devices() -> sound::Devices {
+    sound::devices(&answer("wpctl", &["status"]).unwrap_or_default())
+}
+
+fn current_input(devices: &sound::Devices) -> Option<u32> {
+    devices
+        .inputs
+        .iter()
+        .find(|input| input.current)
+        .map(|input| input.id)
+}
+
+fn audio_command(action: &Action) -> bool {
+    let Some(words) = system::command(action, None) else {
+        return false;
+    };
+    let Some((program, arguments)) = words.split_first() else {
+        return false;
+    };
+    let ok = Command::new(program)
+        .args(arguments)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !ok {
+        tracing::warn!(?action, "PipeWire rejected the audio change");
+    }
+    ok
+}
+
+fn sound(revision: Revision, request: Option<(u32, bool, bool)>) -> News {
+    let devices = audio_devices();
+    let input = current_input(&devices);
+    let microphone = input.and_then(|id| {
+        answer("wpctl", &["get-volume", &id.to_string()]).and_then(|text| system::volume(&text))
+    });
+    let mic_failed = request.is_some_and(|(id, muted, accepted)| {
+        !accepted || input != Some(id) || microphone.map(|(_, on)| on) != Some(muted)
+    });
+    News::Sound {
+        revision,
+        devices,
+        volume: volume(),
+        microphone,
+        mic_failed,
+    }
 }
 
 /// Does one of the things that take their time, telling what it finds.
@@ -154,7 +199,6 @@ fn take_time(action: &Action, told: &Sender<News>) {
         let _ = told.send(news);
     };
     match action {
-        Action::Look(List::Sound) => tell(sound()),
         Action::Look(List::Networks) => {
             tell(News::Networks(networks()));
             // The card was asked to look again; this is what it saw.
@@ -186,17 +230,23 @@ fn take_time(action: &Action, told: &Sender<News>) {
 
 /// Does what is asked away from the drawing. A dragged slider asks far more often than
 /// programs can be run, so only the latest of each kind that is waiting counts.
-fn doer(told: Sender<News>) -> (mpsc::Sender<Action>, JoinHandle<()>) {
-    let (sender, asked) = mpsc::channel::<Action>();
+fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>) {
+    let (sender, asked) = mpsc::channel::<(Action, Revision)>();
     let working = thread::spawn(move || {
         let mut slow = Vec::new();
-        while let Ok(first) = asked.recv() {
+        while let Ok((first, mut revision)) = asked.recv() {
             let mut waiting = vec![first];
-            while let Ok(next) = asked.try_recv() {
+            while let Ok((next, latest)) = asked.try_recv() {
                 system::queue(&mut waiting, next);
+                revision = latest;
             }
+            // Read back once, after all changes in this batch have finished.
+            let mut refresh = false;
+            let mut check_speaker = false;
+            let mut mic = None;
             for action in waiting {
                 match action {
+                    Action::Look(List::Sound) => refresh = true,
                     Action::Look(_) | Action::Join(..) | Action::Connect(..) => {
                         let told = told.clone();
                         slow.push(thread::spawn(move || take_time(&action, &told)));
@@ -219,10 +269,26 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<Action>, JoinHandle<()>) {
                     Action::Send => nodalix_shell::open_view_with("nodalix-launcher", &["--share"]),
                     Action::Output(_) | Action::Input(_) => {
                         carry_out(&action);
-                        let _ = told.send(sound());
+                        refresh = true;
+                    }
+                    Action::Mic(id, muted) => {
+                        // A headset might have been unplugged between painting and clicking.
+                        let accepted =
+                            current_input(&audio_devices()) == Some(id) && audio_command(&action);
+                        mic = Some((id, muted, accepted));
+                        refresh = true;
+                    }
+                    Action::Volume(_) | Action::RestoreVolume(_) | Action::Mute(_) => {
+                        let ok = system::set_speaker(&action, audio_command);
+                        check_speaker |= !ok || !matches!(action, Action::Volume(_));
                     }
                     _ => carry_out(&action),
                 }
+            }
+            if refresh {
+                let _ = told.send(sound(revision, mic));
+            } else if check_speaker {
+                let _ = told.send(News::Speaker(revision, volume()));
             }
         }
         // What was started is seen through, so that nothing is left half done.
@@ -235,6 +301,45 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<Action>, JoinHandle<()>) {
     (sender, working)
 }
 
+impl Quick {
+    /// Start only on first disclosure. No polling, and no device reads while
+    /// the sound list is folded. Closing quick settings drops the subscriber.
+    fn follow_input(&mut self) {
+        let Some(handle) = self.input_loop.take() else {
+            return;
+        };
+        let Some((watching, changes)) = watch::matching(
+            "env",
+            &["LC_ALL=C", "pactl", "subscribe"],
+            sound::input_changed,
+        ) else {
+            return;
+        };
+        let added = handle.insert_source(changes, |event, (), host: &mut Host| {
+            let app = &mut host.app;
+            match event {
+                Event::Msg(()) if app.view.sound_open() => {
+                    // Refresh in the same queue as route changes. Keep showing
+                    // the last confirmed state while the new reading is in flight.
+                    if app
+                        .doer
+                        .send((Action::Look(List::Sound), app.status.revision))
+                        .is_err()
+                    {
+                        tracing::warn!("the audio worker stopped");
+                    }
+                }
+                Event::Msg(()) => {}
+                Event::Closed => drop(app.input_watch.take()),
+            }
+        });
+        match added {
+            Ok(_) => self.input_watch = Some(watching),
+            Err(error) => tracing::warn!(%error, "microphone changes are not shown live"),
+        }
+    }
+}
+
 impl App for Quick {
     // Its own switch changes the desktop's light or dark while it is open.
     const LASTS: bool = true;
@@ -244,6 +349,9 @@ impl App for Quick {
             Outcome::Stay => true,
             Outcome::Close => false,
             Outcome::Act(action) => {
+                if action == Action::Look(List::Sound) {
+                    self.follow_input();
+                }
                 self.status.take(&action);
                 let leaves = matches!(
                     action,
@@ -251,7 +359,7 @@ impl App for Quick {
                         | Action::Send
                         | Action::Power(Power::Lock | Power::Suspend | Power::LogOut)
                 );
-                if self.doer.send(action).is_err() {
+                if self.doer.send((action, self.status.revision)).is_err() {
                     tracing::warn!("nothing is doing what is asked");
                 }
                 ui.ctx().request_repaint();
@@ -267,6 +375,7 @@ impl App for Quick {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        self.input_loop = Some(handle.clone());
         let Some(read) = self.read.take() else {
             return;
         };
@@ -310,6 +419,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         view: View::default(),
         doer,
         read: Some(news),
+        input_loop: None,
+        input_watch: None,
     };
     let surface = Surface {
         // The engine knows the card by this name: there is only ever one.

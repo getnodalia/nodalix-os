@@ -40,6 +40,7 @@ type Choose = fn(u32) -> Action;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
     Mute,
+    Microphone(u32),
     Volume,
     Light,
     KeyboardToggle,
@@ -78,6 +79,7 @@ pub struct View {
     stopping: bool,
     /// Which of them has had its first press.
     armed: Option<Power>,
+    microphone: nodalix_shell::level::Meter,
     /// The list that is open.
     open: Option<List>,
     /// The network whose password is being written.
@@ -91,6 +93,10 @@ pub struct View {
 }
 
 impl View {
+    pub fn sound_open(&self) -> bool {
+        self.open == Some(List::Sound)
+    }
+
     fn spot(&mut self, ui: &Ui, spot: Spot, area: Rect, sense: Sense) -> Response {
         self.spots.push((spot, area));
         ui.interact(area, ui.scope_id().with(format!("{spot:?}")), sense)
@@ -339,7 +345,7 @@ impl View {
 
     fn sounds(
         &mut self,
-        ui: &Ui,
+        ui: &mut Ui,
         palette: &Palette,
         top: &mut f32,
         left: f32,
@@ -376,8 +382,97 @@ impl View {
                 *top += LINE;
             }
         }
+        if let Some(input) = status.sound.inputs.iter().find(|input| input.current)
+            && let Some((level, muted)) = status.microphone
+        {
+            let area = Rect::from_min_size(pos2(left, *top), vec2(width, ROW));
+            if let Some(selected) = self.microphone_row(
+                ui,
+                palette,
+                area,
+                input.id,
+                (level, muted),
+                status.mic_pending,
+            ) {
+                action = Some(selected);
+            }
+            *top += ROW + GAP;
+        }
+        if status.mic_failed {
+            note(
+                ui,
+                palette,
+                pos2(left + 10.0, *top),
+                "No se pudo confirmar el cambio",
+            );
+            *top += 22.0;
+        }
         *top += GAP;
         action
+    }
+
+    fn microphone_row(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        area: Rect,
+        id: u32,
+        (level, muted): (f32, bool),
+        pending: bool,
+    ) -> Option<Action> {
+        let icon = Rect::from_min_size(area.min, vec2(ROW, ROW));
+        let left = icon.right() + GAP;
+        if pending {
+            note(
+                ui,
+                palette,
+                pos2(left, area.top() + 7.0),
+                "Comprobando micrófono…",
+            );
+            return None;
+        }
+        let response = self.spot(ui, Spot::Microphone(id), area, Sense::click());
+        let verb = if muted { "Activar" } else { "Silenciar" };
+        let help = format!("{verb} micrófono");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &help));
+        let active = response.hovered() || response.has_focus();
+        let fill = if active {
+            palette.control_bg_hover
+        } else {
+            palette.control_bg
+        };
+        let wide = area.width() >= 282.0;
+        let button = if wide {
+            Rect::from_center_size(area.right_center() - vec2(38.0, 0.0), vec2(76.0, 30.0))
+        } else {
+            icon
+        };
+        ui.painter().rect_filled(button, 15.0, color(fill));
+        if wide {
+            ui.painter().text(
+                button.center(),
+                Align2::CENTER_CENTER,
+                verb,
+                FontId::proportional(13.0),
+                color(palette.text_primary),
+            );
+        }
+        signs::microphone(signs::percent(level), muted).paint(ui, icon, palette.text_primary);
+        let right = if wide {
+            button.left() - 12.0
+        } else {
+            area.right()
+        };
+        let meter = Rect::from_min_max(
+            pos2(left, area.top() + 4.0),
+            pos2(right.max(left), area.bottom() - 4.0),
+        );
+        self.microphone
+            .show(ui, meter, palette, "Micrófono", level, muted);
+        response
+            .on_hover_text(help)
+            .clicked()
+            .then_some(Action::Mic(id, !muted))
     }
 
     fn networks(
@@ -715,7 +810,11 @@ impl View {
                 // Programs are told in hundredths, and only of a change.
                 && (level * 100.0).round() != (shown * 100.0).round()
             {
-                outcome = act(Action::Volume(level));
+                outcome = act(if muted {
+                    Action::RestoreVolume(level)
+                } else {
+                    Action::Volume(level)
+                });
             }
             let arrow = circle_at(left + width - ROW, top);
             let open = self.open == Some(List::Sound);
@@ -726,7 +825,7 @@ impl View {
             }
             chevron(ui, arrow.center(), open, palette.text_primary);
             top += ROW + GAP;
-            if self.open == Some(List::Sound)
+            if self.sound_open()
                 && let Some(action) = self.sounds(ui, palette, &mut top, left, width, status)
             {
                 outcome = act(action);
@@ -1385,6 +1484,47 @@ mod tests {
         // A second press on the arrow folds the list away.
         assert_eq!(screen.click(Spot::Sound), Outcome::Stay);
         assert!(!screen.view.spots.iter().any(|(s, _)| *s == Spot::Row(0)));
+    }
+
+    #[test]
+    fn a_drag_from_mute_requests_sound_at_the_new_level() {
+        let mut screen = Screen::new();
+        screen.status.volume = Some((0.9, true));
+        screen.frame(Vec::new());
+        let Outcome::Act(Action::RestoreVolume(level)) = screen.click(Spot::Volume) else {
+            panic!("missing unmute");
+        };
+        assert!((level - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn only_a_confirmed_current_microphone_can_be_switched() {
+        let mut screen = Screen::new();
+        screen.click(Spot::Sound);
+        assert!(screen.view.sound_open());
+        screen.status.sound.inputs.push(Device {
+            id: 48,
+            name: "USB".into(),
+            current: true,
+        });
+        let mic = Spot::Microphone(48);
+        screen.frame(Vec::new());
+        assert!(!screen.view.spots.iter().any(|(s, _)| *s == mic));
+        screen.status.microphone = Some((0.75, false));
+        screen.frame(Vec::new());
+        assert_eq!(screen.click(mic), Outcome::Act(Action::Mic(48, true)));
+        screen.status.mic_pending = true;
+        screen.frame(Vec::new());
+        assert!(!screen.view.spots.iter().any(|(s, _)| *s == mic));
+        screen.status.mic_pending = false;
+        screen.status.microphone = Some((0.75, true));
+        screen.frame(Vec::new());
+        assert_eq!(screen.click(mic), Outcome::Act(Action::Mic(48, false)));
+        screen.status.sound.inputs.clear();
+        screen.frame(Vec::new());
+        assert!(!screen.view.spots.iter().any(|(s, _)| *s == mic));
+        screen.click(Spot::Sound);
+        assert!(!screen.view.sound_open());
     }
 
     #[test]
