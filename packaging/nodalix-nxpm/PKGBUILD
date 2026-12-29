@@ -27,6 +27,7 @@ package() {
   install -Dm755 "$srcdir/nxpm/share/install-package" "$lib/install-package"
   install -Dm755 "$srcdir/nxpm/share/install-tool" "$lib/install-tool"
   install -Dm755 "$srcdir/nxpm/share/remove-tool" "$lib/remove-tool"
+  install -Dm755 "$srcdir/nxpm/share/undo-change" "$lib/undo-change"
   install -Dm755 "$srcdir/nxpm/share/nxpm" "$pkgdir/usr/bin/nxpm"
   install -Dm644 "$srcdir/nxpm/share/os.nodalix.nxpm.policy" \
     "$pkgdir/usr/share/polkit-1/actions/os.nodalix.nxpm.policy"

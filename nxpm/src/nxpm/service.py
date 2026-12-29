@@ -237,6 +237,21 @@ class NxpmObject:
                 except NxpmError as exc:
                     raise dbus_error(exc) from exc
 
+            @dbus.service.method(IFACE, in_signature="u", out_signature="aa{sv}", async_callbacks=("reply", "fail"))
+            def ListChanges(self, limit, reply, fail):
+                count = int(limit)
+                later(reply, fail, lambda: variant_list([
+                    {"id": item.id, "time": item.time, "summary": item.summary(), "completed": item.completed}
+                    for item in self.engine.changes(count)
+                ]))
+
+            @dbus.service.method(IFACE, in_signature="s", out_signature="s")
+            def Undo(self, change_id):
+                try:
+                    return self.engine.undo(str(change_id)).id
+                except NxpmError as exc:
+                    raise dbus_error(exc) from exc
+
             @dbus.service.method(IFACE, in_signature="", out_signature="aa{sv}")
             def ListTransactions(self):
                 return variant_list(self.engine.transactions.active())

@@ -200,5 +200,7 @@ def test_an_appimage_that_matches_the_published_file_is_not_an_update(monkeypatc
     update_catalog(lambda data: data["apps"].__setitem__("Demo", record))
     same = hashlib.sha256(b"installed").hexdigest()
     assert AppImageBackend(published=lambda _info: same).list_updates() == []
+    # Having a channel is not having an update.
+    assert [item.update for item in AppImageBackend().list_installed()] == [False]
     for published in ("0" * 64, ""):
         assert [item.id for item in AppImageBackend(published=lambda _info: published).list_updates()] == ["appimage:Demo"]
