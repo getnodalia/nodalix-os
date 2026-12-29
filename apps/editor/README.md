@@ -1,7 +1,7 @@
 # Text Editor
 
 The text editor of Nodalix OS (`os.nodalix.Editor`, "Editor de texto"), in Rust with
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui).
+[NodUI](https://github.com/getnodalia/nodui).
 
 ## What it does today
 

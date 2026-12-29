@@ -1,7 +1,7 @@
 # Reminders
 
 Task lists for Nodalix OS (`os.nodalix.Reminders`, "Recordatorios"), in Rust with
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui).
+[NodUI](https://github.com/getnodalia/nodui).
 
 Lists and tasks live in **Evolution Data Server** (`VTODO`), so local lists and the lists of CalDAV
 accounts such as Nextcloud work. The reminders of an iCloud account do **not**: Apple no longer

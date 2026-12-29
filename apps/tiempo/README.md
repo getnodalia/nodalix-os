@@ -1,7 +1,7 @@
 # Weather
 
 The forecast for Nodalix OS (`os.nodalix.Weather`, "Tiempo"), in Rust with
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui).
+[NodUI](https://github.com/getnodalia/nodui).
 
 - Forecasts and sunrise times from [MET Norway](https://api.met.no) (CC BY 4.0, credited in the
   window). Coordinates are sent with four decimals.

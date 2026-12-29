@@ -1,7 +1,7 @@
 # Screenshot
 
 The screenshot app of Nodalix OS (`os.nodalix.Screenshot`, "Capturas"), in Rust with
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui). The directory is named `capturas/` after
+[NodUI](https://github.com/getnodalia/nodui). The directory is named `capturas/` after
 the Spanish name, like `ajustes/` and `archivador/`.
 
 ## What it does today
