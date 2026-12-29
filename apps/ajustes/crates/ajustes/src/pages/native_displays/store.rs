@@ -6,6 +6,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use ajustes_core::screen_profile::{self, Align, Profile, Timing};
@@ -109,7 +110,8 @@ pub(super) struct Editor {
     path: PathBuf,
     text: Option<String>,
     modes: Modes,
-    panels: Catalog,
+    // The preview and save workers only need a shared snapshot of connector capabilities.
+    panels: Arc<Catalog>,
     saved: Profile,
     pub draft: Profile,
 }
@@ -143,7 +145,7 @@ impl Editor {
             .map(|(port, p)| (port.clone(), (p.current.width, p.current.height)))
             .collect();
         let mut editor = Self::open(path, modes)?;
-        editor.panels = panels;
+        editor.panels = Arc::new(panels);
         Ok(editor)
     }
 
@@ -165,7 +167,7 @@ impl Editor {
             path,
             text,
             modes,
-            panels: Catalog::new(),
+            panels: Arc::default(),
             saved: draft.clone(),
             draft,
         })
@@ -342,7 +344,7 @@ impl Editor {
         Self {
             path: PathBuf::new(),
             text: None,
-            panels: Catalog::new(),
+            panels: Arc::default(),
             modes: Modes::from([
                 ("eDP-1".into(), (1920, 1200)),
                 ("DP-1".into(), (3840, 2160)),
@@ -380,11 +382,14 @@ mod tests {
         let mut editor = Editor::from_catalog(path.clone(), source).unwrap();
         assert_eq!(editor.layout()[0].2, (1920, 1080));
         assert!(!editor.estimates_scale());
+        let snapshot = editor.clone();
+        assert!(Arc::ptr_eq(&editor.panels, &snapshot.panels));
         editor.set_timing(0, Timing::parse("1920x1080@60000"));
         assert!(!editor.dirty());
         let next = editor.panel(0).unwrap().nearest((1920, 1080), 60000);
         assert_eq!(next.unwrap().refresh, 59940);
         editor.set_timing(0, next);
+        assert_eq!(snapshot.size(0), Some((3840, 2160)));
         assert_eq!(editor.size(0), Some((1920, 1080)));
         assert_eq!(editor.layout()[0].2, (1920, 1080));
         assert!(!path.exists());

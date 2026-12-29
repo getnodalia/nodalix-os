@@ -229,7 +229,11 @@ impl Session {
         let mut changes = Vec::new();
         for (index, screen) in self.screens.iter().enumerate() {
             let next = match restore {
-                Some(old) => old.actual.get(&screen.port).copied().unwrap_or(screen.active),
+                Some(old) => old
+                    .actual
+                    .get(&screen.port)
+                    .copied()
+                    .unwrap_or(screen.active),
                 None => {
                     let Some(next) = modes::target(
                         screen.active,
