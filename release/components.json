@@ -96,7 +96,7 @@
       "id": "wallpapers",
       "name": "Nodalix wallpaper collection",
       "package": "nodalix-wallpapers",
-      "version": "0.5.0",
+      "version": "0.8.0",
       "required": true,
       "restart": "none"
     },

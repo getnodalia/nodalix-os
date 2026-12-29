@@ -1,0 +1,3 @@
+#%PAM-1.0
+# How the lock screen checks a password: the same way as logging in.
+auth include login

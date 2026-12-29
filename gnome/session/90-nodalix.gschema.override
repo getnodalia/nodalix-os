@@ -30,7 +30,7 @@ monospace-font-name='Nodalia Arco Mono 11'
 [org.gnome.desktop.search-providers]
 disabled=['org.gnome.Epiphany.desktop']
 [org.gnome.desktop.background]
-picture-uri='file:///usr/share/backgrounds/nodalix/static/nodalix-abstract-wave.jpg'
-picture-uri-dark='file:///usr/share/backgrounds/nodalix/static/nodalix-abstract-wave.jpg'
+picture-uri='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'
 [org.gnome.desktop.screensaver]
-picture-uri='file:///usr/share/backgrounds/nodalix/static/nodalix-abstract-wave.jpg'
+picture-uri='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'

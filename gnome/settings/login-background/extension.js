@@ -8,7 +8,7 @@ import GLib from 'gi://GLib';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-// Match GNOME 51's unlockDialog background effects.
+// A soft backdrop for the compatibility greeter, independent on each monitor.
 const BRIGHTNESS = 0.65;
 const BLUR_RADIUS = 90;
 
@@ -37,14 +37,21 @@ export default class LoginBackground extends Extension {
                 style: this._backgroundStyle(),
                 clip_to_allocation: true, effect: new Shell.BlurEffect({name: 'blur'})});
             this._group.add_child(widget);
-
+            // Keep the focus on the login controls. Never intercept input.
+            this._group.add_child(new St.Widget({
+                x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height,
+                reactive: false, can_focus: false,
+                style: 'background-gradient-direction: vertical; ' +
+                    'background-gradient-start: rgba(8, 15, 30, 0.12); ' +
+                    'background-gradient-end: rgba(5, 10, 24, 0.56);',
+            }));
         });
         this._updateEffects();
     }
 
     _updateEffects() {
         for (const widget of this._group.get_children())
-            widget.get_effect('blur').set({brightness: BRIGHTNESS,
+            widget.get_effect('blur')?.set({brightness: BRIGHTNESS,
                 radius: BLUR_RADIUS * this._themeContext.scale_factor});
     }
 

@@ -1,0 +1,702 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Search is local while typing. The web and Lumbre are explicit actions.
+//! The dock's application grid shares the catalogue, calculator and icon cache.
+
+use crate::grid::{self, Draw, Grid, Outcome};
+use egui::{
+    Align2, FontId, Key, Modifiers, Rect, Sense, Stroke, TextEdit, Ui, pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
+};
+use nodalia_theme::{Palette, for_egui::color};
+use nodalix_shell::{
+    apps::{self, Entry},
+    signs, theme,
+};
+use std::{
+    collections::VecDeque,
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::Duration,
+};
+
+struct File {
+    path: PathBuf,
+    key: String,
+}
+
+fn index(home: &Path) -> Vec<File> {
+    let mut found = Vec::new();
+    if !home.is_absolute() || home.parent().is_none() {
+        return found;
+    }
+    let mut todo = VecDeque::from([(home.to_path_buf(), 0)]);
+    let mut budget = 12000;
+    while let Some((dir, level)) = todo.pop_front() {
+        let Ok(items) = fs::read_dir(dir) else {
+            continue;
+        };
+        for item in items.flatten() {
+            if budget == 0 {
+                return found;
+            }
+            budget -= 1;
+            let name = item.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.')
+                || matches!(name.as_ref(), "node_modules" | "target" | "__pycache__")
+            {
+                continue;
+            }
+            let Ok(kind) = item.file_type() else { continue };
+            if kind.is_file() {
+                found.push(File {
+                    path: item.path(),
+                    key: apps::plain(&name),
+                });
+            } else if kind.is_dir() && level < 4 {
+                todo.push_back((item.path(), level + 1));
+            }
+        }
+    }
+    found
+}
+
+fn absolute(key: &str) -> Option<PathBuf> {
+    env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn reply(stream: &str) -> Option<String> {
+    stream.lines().find_map(|line| {
+        let e: serde_json::Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+        if e["event"] != "done" {
+            return None;
+        }
+        let answer = &e["answer"];
+        if answer["kind"] == "backend_missing" {
+            return Some("Lumbre necesita un modelo local. Abre Lumbre para configurarlo.".into());
+        }
+        answer["text"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.chars().take(12000).collect())
+    })
+}
+
+fn ask(text: &str) -> Option<String> {
+    let dir = absolute("LUMBRE_HOME").or_else(|| {
+        let data =
+            absolute("XDG_DATA_HOME").or_else(|| Some(absolute("HOME")?.join(".local/share")))?;
+        Some(data.join("lumbre"))
+    })?;
+    let token = fs::read_to_string(dir.join("api-token")).ok()?;
+    let token = token.trim();
+    if token.is_empty()
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.+/=".contains(&b))
+    {
+        return None;
+    }
+    // No token or question in process listings, no proxy, user curlrc or redirects.
+    let mut child = Command::new("/usr/bin/curl")
+        .args([
+            "--disable",
+            "--noproxy",
+            "*",
+            "--max-time",
+            "40",
+            "--silent",
+            "--fail",
+            "--max-filesize",
+            "1048576",
+            "--config",
+            "-",
+            "http://127.0.0.1:47110/v1/chat",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let body = serde_json::Value::String(serde_json::json!({"text":text}).to_string());
+    let mut input = child.stdin.take()?;
+    let sent = writeln!(
+        input,
+        "header = \"Authorization: Bearer {token}\"\nheader = \"Content-Type: application/json\"\ndata-raw = {body}"
+    );
+    drop(input);
+    let output = child.wait_with_output().ok()?;
+    if sent.is_err() || !output.status.success() {
+        return None;
+    }
+    reply(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+fn work<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx
+}
+
+fn poll<T: Default>(slot: &mut Option<Receiver<T>>, ui: &Ui) -> Option<T> {
+    match slot.as_ref()?.try_recv() {
+        Err(TryRecvError::Empty) => {
+            ui.ctx().request_repaint_after(Duration::from_millis(60));
+            None
+        }
+        result => {
+            *slot = None;
+            Some(result.unwrap_or_default())
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Hit {
+    App(usize),
+    File(usize),
+    Sum(String),
+    Web,
+    Ask,
+}
+impl Hit {
+    fn kind(&self, share: bool) -> &'static str {
+        match self {
+            Self::App(_) => "Aplicación",
+            Self::File(_) if share => "Enviar",
+            Self::File(_) => "Archivo",
+            Self::Sum(_) => "Copiar",
+            Self::Web => "Web",
+            Self::Ask => "IA local",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Spotlight {
+    pub card: Option<(Rect, Rect)>,
+    share: bool,
+    files: Option<Vec<File>>,
+    scanning: Option<Receiver<Vec<File>>>,
+    waiting: Option<Receiver<String>>,
+    response: Option<String>,
+    selected: usize,
+    navigated: bool,
+    wheel: f32,
+    hits: Vec<Hit>,
+    previous: Option<String>,
+}
+
+impl Spotlight {
+    pub fn new(share: bool) -> Self {
+        Self {
+            share,
+            ..Self::default()
+        }
+    }
+    pub fn send_failed(&mut self) {
+        self.response =
+            Some("No se pudo abrir el archivo. Comprueba que LocalSend esté activo.".into());
+    }
+    fn matches(&self, grid: &Grid, list: &[Entry]) -> Vec<Hit> {
+        let q = grid.query.trim();
+        if !self.share && q.starts_with('?') {
+            return if q[1..].trim().is_empty() {
+                vec![]
+            } else {
+                vec![Hit::Ask]
+            };
+        }
+        let mut hits = Vec::new();
+        if !self.share {
+            if let Some(value) = grid::answer(q, grid.comma) {
+                hits.push(Hit::Sum(value));
+            }
+            hits.extend(
+                apps::matching(list, q)
+                    .into_iter()
+                    .take(if q.is_empty() { 5 } else { 3 })
+                    .map(Hit::App),
+            );
+            if q.is_empty() {
+                return hits;
+            }
+        }
+        if let Some(files) = &self.files {
+            let key = apps::plain(q);
+            let mut selected: Vec<_> = files
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.key.contains(&key))
+                .collect();
+            selected.sort_unstable_by_key(|(_, f)| (!f.key.starts_with(&key), &f.key, &f.path));
+            hits.extend(
+                selected
+                    .into_iter()
+                    .take(if self.share { 80 } else { 3 })
+                    .map(|(i, _)| Hit::File(i)),
+            );
+        }
+        if !self.share {
+            if grid.web {
+                hits.push(Hit::Web);
+            }
+            hits.push(Hit::Ask);
+        }
+        hits
+    }
+
+    fn choose(&mut self, grid: &Grid, hit: &Hit) -> Outcome {
+        let text = grid.query.trim();
+        match hit {
+            Hit::App(i) => Outcome::Launch(*i),
+            Hit::File(i) => {
+                let file = self.files.as_ref().unwrap()[*i].path.clone();
+                if self.share {
+                    Outcome::Send(file)
+                } else {
+                    Outcome::Open(file)
+                }
+            }
+            Hit::Sum(s) => Outcome::Copy(s.clone()),
+            Hit::Web => Outcome::Search(text.to_owned()),
+            Hit::Ask => {
+                let question = text.trim_start_matches('?').trim().to_owned();
+                if self.waiting.is_none() && !question.is_empty() {
+                    self.waiting = Some(work(move || {
+                        ask(&question).unwrap_or_else(||"Lumbre no está disponible. Inicia el servicio local e inténtalo de nuevo.".into())
+                    }));
+                }
+                Outcome::Stay
+            }
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        grid: &mut Grid,
+        list: &[Entry],
+        draw: &mut Draw<'_>,
+    ) -> Outcome {
+        let whole = ui.max_rect();
+        let outside = ui.interact(whole, ui.scope_id().with("outside"), Sense::click());
+        let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+        if pressed(Key::Escape) {
+            return Outcome::Close;
+        }
+        let web = ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::Enter));
+        let (up, down, enter) = (
+            pressed(Key::ArrowUp),
+            pressed(Key::ArrowDown),
+            pressed(Key::Enter),
+        );
+        let width = (whole.width() - 24.0).clamp(100.0, 606.0);
+        let x = whole.center().x - width * 0.5;
+        let y = whole.top()
+            + ((whole.height() - 486.0) * 0.46).clamp(8.0, whole.height().max(40.0) * 0.23);
+        let background = ui.painter().add(egui::Shape::Noop);
+        let hint = if self.share {
+            "Enviar con LocalSend"
+        } else {
+            "Buscar o preguntar a Lumbre"
+        };
+        let search = Rect::from_min_size(
+            pos2(x + 52.0, y + 19.0),
+            vec2((width - 78.0).max(1.0), 36.0),
+        );
+        let field = TextEdit::singleline(&mut grid.query)
+            .font(FontId::proportional(20.0))
+            .hint_text(hint)
+            .char_limit(1024)
+            .frame(egui::Frame::NONE)
+            .desired_width(search.width());
+        let response = ui.put(search, field);
+        response.request_focus();
+        let lens = pos2(x + 28.0, y + 31.0);
+        let stroke = Stroke::new(1.9, color(p.text_secondary));
+        ui.painter().circle_stroke(lens, 7.5, stroke);
+        ui.painter()
+            .line_segment([lens + vec2(5.5, 5.5), lens + vec2(11.0, 11.0)], stroke);
+
+        if web
+            && grid.web
+            && !self.share
+            && !grid.query.trim().is_empty()
+            && !grid.query.trim().starts_with('?')
+        {
+            return Outcome::Search(grid.query.trim().to_owned());
+        }
+        let changed = self.previous.as_ref() != Some(&grid.query);
+        if changed {
+            self.previous = Some(grid.query.clone());
+            self.selected = 0;
+            self.navigated = false;
+            self.wheel = 0.0;
+            self.waiting = None;
+            self.response = None;
+        }
+        if self.files.is_none()
+            && self.scanning.is_none()
+            && (self.share
+                || (!grid.query.trim().is_empty() && !grid.query.trim().starts_with('?')))
+        {
+            self.scanning = Some(work(|| {
+                absolute("HOME")
+                    .map(|home| index(&home))
+                    .unwrap_or_default()
+            }));
+        }
+        let found = poll(&mut self.scanning, ui);
+        if changed || found.is_some() {
+            if found.is_some() {
+                self.files = found;
+            }
+            let previous = self.hits.get(self.selected).cloned();
+            self.hits = self.matches(grid, list);
+            if !changed
+                && self.navigated
+                && let Some(previous) = previous
+            {
+                self.selected = self
+                    .hits
+                    .iter()
+                    .position(|hit| hit == &previous)
+                    .unwrap_or(0);
+            }
+        }
+        if let Some(text) = poll(&mut self.waiting, ui) {
+            self.response = Some(text);
+        }
+        let mut top = y + 65.0;
+        ui.painter().hline(
+            x + 18.0..=x + width - 18.0,
+            top,
+            Stroke::new(1.0, color(p.border_subtle)),
+        );
+        top += 8.0;
+        let rows = (((whole.bottom() - top - 66.0) / 46.0).floor() as usize).clamp(1, 8);
+        let n = self.hits.len();
+        let mut action = Outcome::Stay;
+        if self.response.is_some() || self.waiting.is_some() || n == 0 {
+            let text = self
+                .response
+                .as_deref()
+                .unwrap_or(if self.waiting.is_some() {
+                    "Consultando a Lumbre…"
+                } else if self.scanning.is_some() {
+                    "Buscando archivos…"
+                } else if self.share {
+                    "No hay archivos que coincidan."
+                } else {
+                    "Escribe tu pregunta después de ?"
+                });
+            let bounds = Rect::from_min_size(
+                pos2(x + 22.0, top + 8.0),
+                vec2(width - 44.0, rows as f32 * 46.0),
+            );
+            let size = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(bounds.height())
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(text)
+                                    .size(15.0)
+                                    .color(color(p.text_primary)),
+                            );
+                        })
+                        .inner_rect
+                        .height()
+                })
+                .inner;
+            top += size + 22.0;
+            if enter
+                && let Some(answer) = &self.response
+                && !self.share
+            {
+                return Outcome::Copy(answer.clone());
+            }
+        } else {
+            if up {
+                self.selected = (self.selected + n - 1) % n;
+            }
+            if down {
+                self.selected = (self.selected + 1) % n;
+            }
+            self.wheel += ui.input(|i| i.smooth_scroll_delta.y);
+            let steps = (self.wheel / 32.0).trunc() as isize;
+            self.wheel -= steps as f32 * 32.0;
+            self.selected = self.selected.saturating_add_signed(-steps).min(n - 1);
+            self.navigated |= up || down || steps != 0;
+            let start = self.selected.saturating_sub(rows - 1);
+            let mut chosen = None;
+            for (i, hit) in self.hits.iter().enumerate().skip(start).take(rows) {
+                let row = Rect::from_min_size(pos2(x + 9.0, top), vec2(width - 18.0, 44.0));
+                let button = ui.interact(row, ui.scope_id().with(("hit", i)), Sense::click());
+                if button.hovered() && ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO) {
+                    self.selected = i;
+                }
+                if button.clicked() {
+                    chosen = Some(hit.clone());
+                }
+                let amount = theme::emphasis(ui.ctx(), button.id, self.selected == i);
+                ui.painter()
+                    .rect_filled(row, 11.0, color(p.accent_subtle).gamma_multiply(amount));
+                let point = row.left_center() + vec2(23.0, 0.0);
+                let mut glyph = Some(signs::DOCUMENT);
+                let mut sub = None;
+                let title = match hit {
+                    Hit::App(k) => {
+                        let item = &list[*k];
+                        if let Some(icon) = grid.icon(ui, *k, item, draw) {
+                            egui::Image::new(icon)
+                                .paint_at(ui, Rect::from_center_size(point, vec2(28.0, 28.0)));
+                            glyph = None;
+                        }
+                        item.name.clone()
+                    }
+                    Hit::File(k) => {
+                        let path = &self.files.as_ref().unwrap()[*k].path;
+                        sub = path.parent().map(|dir| {
+                            let home = absolute("HOME");
+                            let short = home
+                                .as_deref()
+                                .and_then(|root| dir.strip_prefix(root).ok())
+                                .unwrap_or(dir);
+                            if short.as_os_str().is_empty() {
+                                "Carpeta personal".into()
+                            } else {
+                                short.display().to_string()
+                            }
+                        });
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    }
+                    Hit::Sum(value) => {
+                        glyph = None;
+                        ui.painter().text(
+                            point,
+                            Align2::CENTER_CENTER,
+                            "=",
+                            FontId::proportional(19.0),
+                            color(p.accent_default),
+                        );
+                        value.clone()
+                    }
+                    Hit::Web => {
+                        glyph = Some(signs::SEARCH);
+                        format!("Buscar «{}» en la web", grid.query.trim())
+                    }
+                    Hit::Ask => {
+                        glyph = Some(signs::CHAT);
+                        "Preguntar a Lumbre".to_owned()
+                    }
+                };
+                if let Some(icon) = glyph {
+                    icon.paint(
+                        ui,
+                        Rect::from_center_size(point, vec2(18.0, 18.0)),
+                        p.accent_default,
+                    );
+                }
+                let label = |text, size, ink, dy| {
+                    let mut job =
+                        LayoutJob::simple_singleline(text, FontId::proportional(size), color(ink));
+                    job.wrap = TextWrapping::truncate_at_width((row.width() - 150.0).max(1.0));
+                    let line = ui.painter().layout_job(job);
+                    ui.painter().galley(
+                        point + vec2(24.0, dy - line.size().y * 0.5),
+                        line,
+                        color(ink),
+                    );
+                };
+                label(
+                    title,
+                    15.0,
+                    p.text_primary,
+                    if sub.is_some() { -8.0 } else { 0.0 },
+                );
+                if let Some(parent) = sub {
+                    label(parent, 11.0, p.text_secondary, 9.0);
+                }
+                ui.painter().text(
+                    row.right_center() - vec2(14.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    hit.kind(self.share),
+                    FontId::proportional(12.0),
+                    color(p.text_secondary),
+                );
+                top += 46.0;
+            }
+            if enter && let Some(hit) = self.hits.get(self.selected) {
+                // A failed file lookup must never silently become a network request.
+                let explicit = self.navigated || grid.query.trim().starts_with('?');
+                if explicit || !matches!(hit, Hit::Web | Hit::Ask) {
+                    chosen = Some(hit.clone());
+                }
+            }
+            if let Some(hit) = chosen {
+                action = self.choose(grid, &hit);
+                ui.ctx().request_repaint();
+            }
+        }
+        let footer = if !self.share
+            && self.response.is_none()
+            && grid.web
+            && !self.navigated
+            && self.hits.first() == Some(&Hit::Web)
+        {
+            "Ctrl + Intro para buscar en la web   ·   ? para preguntar a Lumbre"
+        } else if self.share {
+            "LocalSend   ·   Elige el dispositivo en el siguiente paso"
+        } else if self.response.is_some() {
+            "Intro para copiar   ·   Esc para cerrar"
+        } else {
+            "Aplicaciones y archivos   ·   ? para preguntar a Lumbre"
+        };
+        let bottom = top + 35.0;
+        let card = Rect::from_min_max(pos2(x, y), pos2(x + width, bottom));
+        self.card = Some((card, whole));
+        ui.painter().set(background, theme::card(ui.ctx(), card, p));
+        let painter = ui.painter().with_clip_rect(card.shrink(8.0));
+        painter.text(
+            pos2(x + 22.0, top + 14.0),
+            Align2::LEFT_CENTER,
+            footer,
+            FontId::proportional(12.0),
+            color(p.text_secondary),
+        );
+        if outside.clicked()
+            && outside
+                .interact_pointer_pos()
+                .is_some_and(|at| !card.contains(at))
+        {
+            return Outcome::Close;
+        }
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, RawInput};
+    use nodalia_theme::{Accent, Mode};
+
+    #[test]
+    fn browse_files_without_following_symlinks_or_private_folders() {
+        let home = env::temp_dir().join(format!("nodalix-find-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        for folder in ["Documentos", ".privado", "target"] {
+            fs::create_dir(home.join(folder)).unwrap();
+            fs::write(home.join(folder).join("Avión.pdf"), b"").unwrap();
+        }
+        std::os::unix::fs::symlink(&home, home.join("cycle")).unwrap();
+        let files = index(&home);
+        fs::remove_dir_all(&home).unwrap();
+        assert_eq!(files.len(), 1);
+        let mut view = Spotlight {
+            files: Some(files),
+            ..Default::default()
+        };
+        let mut grid = Grid::new(true, true);
+        grid.query = "avion".into();
+        assert_eq!(view.matches(&grid, &[]), [Hit::File(0), Hit::Web, Hit::Ask]);
+        let file = home.join("Documentos/Avión.pdf");
+        assert_eq!(
+            view.choose(&grid, &Hit::File(0)),
+            Outcome::Open(file.clone())
+        );
+        view.share = true;
+        assert_eq!(view.matches(&grid, &[]), [Hit::File(0)]);
+        assert_eq!(view.choose(&grid, &Hit::File(0)), Outcome::Send(file));
+    }
+    #[test]
+    fn reads_only_a_final_answer_and_handles_a_missing_backend() {
+        assert_eq!(reply(r#"data: {"event":"routed","text":"private"}"#), None);
+        assert_eq!(
+            reply("data: wrong\n\ndata: {\"event\":\"done\",\"answer\":{\"text\":\"Hola\"}}\n")
+                .as_deref(),
+            Some("Hola")
+        );
+        assert!(
+            reply(r#"data: {"event":"done","answer":{"kind":"backend_missing"}}"#)
+                .unwrap()
+                .contains("modelo local")
+        );
+    }
+    #[test]
+    fn questions_and_web_search_are_explicit_and_never_part_of_send() {
+        let mut grid = Grid::new(true, false);
+        grid.query = "una cosa".into();
+        let view = Spotlight::default();
+        assert_eq!(view.matches(&grid, &[]), [Hit::Ask]);
+        grid.web = true;
+        grid.query = "? una cosa".into();
+        assert_eq!(view.matches(&grid, &[]), [Hit::Ask]);
+        assert!(Spotlight::new(true).matches(&grid, &[]).is_empty());
+        grid.query = "5+6".into();
+        assert_eq!(view.matches(&grid, &[])[0], Hit::Sum("11".into()));
+    }
+    #[test]
+    fn typing_enter_escape_and_privacy_with_a_real_text_field() {
+        let ctx = egui::Context::default();
+        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let apps = [apps::parse(
+            "[Desktop Entry]\nType=Application\nName=Terminal\nExec=term",
+            "es",
+        )
+        .unwrap()];
+        let mut view = Spotlight {
+            files: Some(vec![]),
+            ..Default::default()
+        };
+        let mut grid = Grid::new(true, true);
+        let mut frame = |events| {
+            let mut action = Outcome::Stay;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800., 480.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    action = view.show(ui, &palette, &mut grid, &apps, &mut |_, _| None);
+                },
+            );
+            output.textures_delta.clear();
+            assert!(view.card.unwrap().1.contains_rect(view.card.unwrap().0));
+            action
+        };
+        let key = |key, modifiers| {
+            vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        frame(vec![]);
+        frame(vec![Event::Text("term".into())]);
+        assert_eq!(frame(key(Key::Enter, Modifiers::NONE)), Outcome::Launch(0));
+        frame(vec![Event::Text("zzz".into())]);
+        assert_eq!(frame(key(Key::Enter, Modifiers::NONE)), Outcome::Stay);
+        assert_eq!(
+            frame(key(Key::Enter, Modifiers::CTRL)),
+            Outcome::Search("termzzz".into())
+        );
+        assert_eq!(frame(key(Key::Escape, Modifiers::NONE)), Outcome::Close);
+    }
+}

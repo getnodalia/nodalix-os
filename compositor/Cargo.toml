@@ -1,0 +1,26 @@
+# Nodalix's own window engine and shell. A workspace apart from apps/: it links
+# libwayland, libxkbcommon and EGL, which the apps do not need.
+[workspace]
+resolver = "2"
+members = ["nodalix-compositor", "nodalix-shell"]
+
+[workspace.package]
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Nodalia UI 0.4.0, the same commit the apps use (apps/Cargo.toml): bump both together.
+[patch.crates-io]
+ecolor = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui_glow = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+emath = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+epaint = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }

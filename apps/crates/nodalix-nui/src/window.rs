@@ -1,7 +1,7 @@
 //! The window: its own corners, a header that moves it, edges that resize it and the NDL window
 //! controls where the desktop keeps them.
 
-use eframe::egui::{self, pos2, vec2, CornerRadius, Rect, Stroke, StrokeKind, Ui, UiBuilder};
+use eframe::egui::{self, pos2, vec2, CornerRadius, Rect, Ui, UiBuilder};
 use nodalia_theme::enterprise::chrome;
 use nodalia_theme::window_controls::Labels;
 use nodalix_base::translate;
@@ -30,17 +30,6 @@ pub fn frame(ui: &mut Ui, look: &Look) -> (Rect, Rect) {
     let corner = CornerRadius::same(if still { 0 } else { CORNER });
     let painter = ui.painter();
     painter.rect_filled(full, corner, look.color(look.palette.surface_window));
-    if !still {
-        painter.rect_stroke(
-            full,
-            corner,
-            Stroke::new(
-                1.0,
-                look.color(look.palette.border_default).gamma_multiply(0.6),
-            ),
-            StrokeKind::Inside,
-        );
-    }
     let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER));
     let content = Rect::from_min_max(
         pos2(full.left() + GAP, header.bottom()),

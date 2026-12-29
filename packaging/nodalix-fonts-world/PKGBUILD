@@ -8,8 +8,8 @@ url="https://github.com/getnodalia/nodalix-os"
 depends=('fontconfig')
 options=('!strip')
 source=(
-  'https://unifoundry.com/pub/unifont/unifont-17.0.04/font-builds/unifont-17.0.04.otf'
-  'https://unifoundry.com/pub/unifont/unifont-17.0.04/font-builds/unifont_upper-17.0.04.otf'
+  'https://ftp.gnu.org/gnu/unifont/unifont-17.0.04/unifont-17.0.04.otf'
+  'https://ftp.gnu.org/gnu/unifont/unifont-17.0.04/unifont_upper-17.0.04.otf'
   'https://raw.githubusercontent.com/thesaurus-linguae-aegyptiae/unihieroglyphica/9375eba4e2b626658e57e3a526118b8225c0581e/font_files/UniHieroglyphica.ttf'
   'https://github.com/Losketch/Plangothic-Project/releases/download/V2.9.5795/Plangothic-Static-V2.9.5795.zip'
   'https://github.com/notofonts/tangut/releases/download/NotoSerifTangut-v2.170/NotoSerifTangut-v2.170.zip'

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Nodalix (Wayland Preview)
+Name[es]=Nodalix (Wayland en pruebas)
+Comment=Nodalix compositor and NodUI desktop
+Comment[es]=Gestor de ventanas de Nodalix y escritorio NodUI
+Exec=/usr/lib/nodalix/shell/nodalix-compositor --session
+TryExec=/usr/lib/nodalix/shell/nodalix-compositor
+Type=Application
+DesktopNames=Nodalix;

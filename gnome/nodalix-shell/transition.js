@@ -210,6 +210,14 @@ class Cover {
                 reactive: false, style: this._style, clip_to_allocation: true,
                 effect: new Shell.BlurEffect({name: 'blur'}),
             }));
+            // Keep the focus on the login controls. Never intercept input.
+            this._group.add_child(new St.Widget({
+                x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height,
+                reactive: false, can_focus: false,
+                style: 'background-gradient-direction: vertical; ' +
+                    'background-gradient-start: rgba(8, 15, 30, 0.12); ' +
+                    'background-gradient-end: rgba(5, 10, 24, 0.56);',
+            }));
         }
         this._apply(this._progress?.value ?? 0);
     }
@@ -231,7 +239,7 @@ class Cover {
             const stage = global.stage.get_children();
             const [width, height] = widget.get_size();
             return `on stage ${stage.indexOf(this._group) + 1}/${stage.length}, ` +
-                `monitors ${this._group.get_n_children()}, ${Math.round(width)}x${Math.round(height)}, ` +
+                `monitors ${Main.layoutManager.monitors.length}, ${Math.round(width)}x${Math.round(height)}, ` +
                 `opacity ${this._group.get_paint_opacity()}, mapped ${this._group.mapped}, ` +
                 `picture ${widget.get_theme_node().get_background_image()?.get_path() ?? 'none'}`;
         } catch (error) {

@@ -8,9 +8,12 @@ pacman -S --needed --noconfirm base-devel git sudo meson ninja glib2-devel gobje
   archiso python-gobject tar zstd gtk-update-icon-cache ell bluez python-dbus mobile-broadband-provider-info \
   librsvg xorg-xcursorgen asciidoc bash-completion evolution-data-server gi-docgen \
   gnome-keybindings python-docutils sassc rust pkgconf gtk4 pango cairo webkitgtk-6.0 libsoup3 \
-  poppler-glib gdk-pixbuf2 gstreamer gst-plugins-base-libs
+  poppler-glib gdk-pixbuf2 gstreamer gst-plugins-base-libs \
+  wayland libxkbcommon mesa libinput seatd systemd-libs pam libglvnd dconf dbus xorg-server-xvfb xorg-xauth xdotool
 useradd -m builder
 echo 'builder ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers
+# Build and exercise the separate Wayland workspace before preparing the fallback image.
+runuser -u builder -- bash /src/tools/test-nodalix-compositor.sh
 mkdir -p /src/dist
 chown -R builder:builder /src/dist
 if [[ -d /src/dist/kernel ]]; then
