@@ -226,7 +226,8 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
     ]
 
     base += [
-        "python-systemd",
+        "python-systemd", "seatd", "libinput", "libxkbcommon", "wayland", "libglvnd",
+        "xdg-desktop-portal-wlr", "polkit", "dconf", "gsettings-desktop-schemas",
         # gresource: the live verification reads the module registry built
         # into the Shell library.
         "glib2-devel",
@@ -296,6 +297,7 @@ iso_version="{version}"
 file_permissions+=(
  ["/usr/local/bin/nodalix-session"]="0:0:755"
  ["/usr/local/bin/nodalix-install"]="0:0:755"
+ ["/usr/local/bin/nodalix-live-setup"]="0:0:755"
  ["/usr/share/nodalix-installer/overlay/usr/local/bin/nodalix-session"]="0:0:755"
  ["/etc/sudoers.d/nodalix-live"]="0:0:440"
 )
@@ -310,6 +312,9 @@ file_permissions+=(
         ROOT / "iso/installer/nodalix-install",
         root / "usr/local/bin/nodalix-install",
     )
+
+    shutil.copy2(payload / "nodalix-live-setup", root / "usr/local/bin/nodalix-live-setup")
+    shutil.copy2(payload / "nodalix-live.service", root / "etc/systemd/system/nodalix-live.service")
 
     # Remove remote automation and SSH access inherited from Arch's rescue ISO.
     for directory in ("etc/systemd/system",):
@@ -389,11 +394,12 @@ rm -rf \
     /usr/share/info/* \
     /var/cache/pacman/pkg/*
 
+systemctl disable gdm.service
 systemctl enable \
     NetworkManager \
     bluetooth \
     cups.socket \
-    gdm \
+    nodalix-live.service \
     power-profiles-daemon
 
 systemctl disable \
@@ -406,7 +412,7 @@ systemctl disable \
 
 printf 'en_US.UTF-8 UTF-8\\nes_ES.UTF-8 UTF-8\\n' > /etc/locale.gen
 locale-gen
-printf 'LANG=en_US.UTF-8\\n' > /etc/locale.conf
+printf 'LANG=es_ES.UTF-8\\n' > /etc/locale.conf
 """,
         encoding="utf-8",
     )
@@ -423,7 +429,7 @@ printf 'LANG=en_US.UTF-8\\n' > /etc/locale.conf
     )
 
     sudoers.write_text(
-        "nodalix ALL=(root) NOPASSWD: /usr/local/bin/nodalix-install\n",
+        "nodalix ALL=(root) NOPASSWD: /usr/local/bin/nodalix-install \"\", /usr/local/bin/nodalix-install --nodui\n",
         encoding="utf-8",
     )
 
@@ -465,6 +471,34 @@ printf 'LANG=en_US.UTF-8\\n' > /etc/locale.conf
     brand_boot_configs(profile, version)
 
     return profile, version
+
+
+def stage_native_session(profile: Path, stage: Path) -> None:
+    """Keep the live and installed copies identical without copying the live home."""
+    root = profile / "airootfs"
+    shell = stage / "usr/lib/nodalix/shell"
+    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
+                 "capture", "clock", "notifications", "idle", "osd"):
+        binary = shell / f"nodalix-{part}"
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ValueError(f"Incomplete native session: {part}")
+    records = {}
+    for source in sorted(stage.rglob("*")):
+        if source.is_symlink():
+            raise ValueError("Unexpected symlink in the native session")
+        if not source.is_file():
+            continue
+        name = source.relative_to(stage)
+        if name.parts[0] not in {"usr", "etc"}:
+            raise ValueError("Unexpected native session path")
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() or target.is_symlink():
+            raise ValueError(f"Native session path already taken: {name}")
+        shutil.copy2(source, target)
+        records[str(name)] = sha256(target)
+    manifest = root / "usr/share/nodalix-installer/native-session.json"
+    manifest.write_text(json.dumps(records, sort_keys=True), encoding="utf-8")
 
 
 def main() -> None:
@@ -512,6 +546,10 @@ def main() -> None:
     if args.prepare_only:
         print(profile)
         return
+
+    stage = work / "native-session"
+    subprocess.run(["bash", str(ROOT / "tools/compile-live-session.sh"), str(stage)], check=True)
+    stage_native_session(profile, stage)
 
     subprocess.run(
         [

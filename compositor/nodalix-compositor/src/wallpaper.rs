@@ -23,8 +23,14 @@ use crate::State;
 
 /// The blurred copy is this many times narrower; drawn large, that already softens it.
 const SHRINK: u32 = 8;
-/// Then blurred, in pixels of the small copy.
-const BLUR: f32 = 5.0;
+/// Keep small sources soft even when they cover a large output. Cap the
+/// kernel for high-resolution backgrounds. This runs only on wallpaper load.
+fn blur_radius(image: (u32, u32), screen: (u32, u32)) -> f32 {
+    let coverage =
+        (image.0 as f32 / screen.0.max(1) as f32).min(image.1 as f32 / screen.1.max(1) as f32);
+    let scale = (screen.1 as f32 / 1080.0).sqrt();
+    (5.0 * scale * coverage).clamp(1.5, 7.5)
+}
 /// No picture is kept larger than this on its longer side.
 const LARGEST: u32 = 8192;
 
@@ -288,7 +294,7 @@ fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
     };
     let (w, h) = sharp.dimensions();
     let small = imageops::thumbnail(&sharp, (w / SHRINK).max(1), (h / SHRINK).max(1));
-    let soft = imageops::blur(&small, BLUR);
+    let soft = imageops::blur(&small, blur_radius((w, h), screen));
     let strip = panel_strip(&soft, screen);
     let panel = panel_backdrop(&soft, screen);
     Some(Loaded {
@@ -442,6 +448,14 @@ impl Source {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blur_cost_is_bounded_across_screen_and_image_sizes() {
+        assert_eq!(super::blur_radius((1920, 1080), (1920, 1080)), 5.0);
+        assert_eq!(super::blur_radius((0, 0), (0, 0)), 1.5);
+        assert_eq!(super::blur_radius((8192, 8192), (640, 480)), 7.5);
+        assert!(super::blur_radius((3840, 2160), (3840, 2160)) > 5.0);
+    }
+
     use super::*;
 
     #[test]

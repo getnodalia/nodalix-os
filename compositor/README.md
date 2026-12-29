@@ -1,8 +1,10 @@
 # Nodalix compositor
 
 Nodalix's window engine is written in Rust on top of Smithay. It can run nested,
-take the displays from a console or run as a separate Wayland login. The current
-ISO keeps its existing session until hardware and recovery tests have passed.
+take the displays from a console or run as a separate Wayland login. The 0.8.0
+candidate boots this session on the live ISO. The graphical installer and
+the shell run as the live user. The compatibility session remains available
+for recovery and is exercised in a second VM. See [ISO setup](../docs/iso.md).
 
 ## Standalone session package for Arch test machines
 

@@ -72,6 +72,19 @@ impl Look {
                 font.size *= scale;
             }
             style.interaction.selectable_labels = false;
+            style.visuals.menu_corner_radius = egui::CornerRadius::same(14);
+            style.visuals.popup_shadow = egui::epaint::Shadow {
+                offset: [0, 5],
+                blur: 20,
+                spread: 0,
+                color: Color32::from_black_alpha(if system.high_contrast {
+                    0
+                } else if system.dark {
+                    68
+                } else {
+                    32
+                }),
+            };
             style.animation_time = if system.reduced_motion { 0.0 } else { 0.14 };
         });
     }
@@ -277,8 +290,23 @@ fn fonts(arco: &Path) -> FontDefinitions {
 /// The fill of a selected or hovered row, between nothing and `selected`.
 pub fn row_fill(look: &Look, hover: f32, selected: bool) -> Color32 {
     // A tint of the text's colour shows on the window and on an island, in light and in dark.
-    let strength = if selected { 0.09 } else { 0.045 * hover };
-    look.ink().gamma_multiply(strength)
+    let t = hover.clamp(0.0, 1.0);
+    let ease = t * t * (3.0 - 2.0 * t);
+    if selected {
+        let opacity = if look.system.high_contrast {
+            0.24
+        } else {
+            0.13
+        };
+        look.color(look.palette.accent_default)
+            .gamma_multiply(opacity + ease * 0.04)
+    } else {
+        look.ink().gamma_multiply(if look.system.high_contrast {
+            0.12 * ease
+        } else {
+            0.055 * ease
+        })
+    }
 }
 
 /// The stroke that shows where the keyboard is.

@@ -227,8 +227,8 @@ fn adaptive_fade(whole: Rect, strip: &[u8; 64]) -> (&'static Palette, egui::Mesh
         let x = whole.left() + whole.width() * column as f32 / 32.0;
         let strength = need(column.saturating_sub(1)).max(need(column.min(31)));
         let stops = [
-            (0.0, strength + 0.16),
-            (0.52, strength + 0.04),
+            (0.0, 1.0),
+            (0.46, strength + (1.0 - strength) * 0.22),
             (0.70, strength),
             (0.81, strength * 0.67),
             (0.92, strength * 0.18),
@@ -332,10 +332,9 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         let response = ui.interact(area, ui.scope_id().with(window.id), Sense::click());
         let fill = if window.active {
             color(palette.control_bg_pressed)
-        } else if response.hovered() {
-            color(palette.control_bg_hover)
         } else {
-            Color32::TRANSPARENT
+            let t = nodalix_shell::theme::emphasis(ui.ctx(), response.id, response.hovered());
+            color(palette.control_bg_hover).gamma_multiply(t)
         };
         painter.rect_filled(area, 6.0, fill);
         let ink = if window.active {
@@ -472,6 +471,7 @@ mod tests {
         assert!(mesh.vertices[14].color.a() < 40);
         assert_eq!(mesh.vertices.len(), 33 * 6);
         for column in mesh.vertices.as_chunks::<6>().0 {
+            assert_eq!(column[0].color.a(), 255);
             assert_eq!(column[5].color, Color32::TRANSPARENT);
             for [upper, lower] in column.array_windows() {
                 assert!(upper.color.a() >= lower.color.a());

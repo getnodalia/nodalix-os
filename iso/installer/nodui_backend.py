@@ -1,0 +1,229 @@
+"""Private live ISO protocol. Only Archinstall owns partitioning and provisioning."""
+from __future__ import annotations
+
+import json
+import os
+import pwd
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import uuid
+
+MIB = 1024**2
+BOOT_MIB = 2048
+MIN_ROOT_MIB = 32 * 1024
+RESERVED = {"root", "daemon", "bin", "sys", "nobody", "nodalix", "guest", "systemd",
+            "dbus", "gdm", "polkitd", "ftp", "mail", "http", "avahi", "uuidd", "git"}
+
+
+def require(ok, code):
+    if not ok:
+        raise ValueError(code)
+
+
+def parse(stream, regional):
+    raw = stream.read(4097)
+    require(len(raw) <= 4096 and raw.endswith(b"\n"), "request")
+    fields = raw[:-1].decode("utf-8").split("\n")
+    require(len(fields) == 14 and all(not any(ord(c) < 32 or ord(c) == 127 for c in f)
+                                     for f in fields), "request")
+    (version, language, keyboard, zone, hostname, name, size, sequence, filesystem,
+     root, username, confirm, password, key) = fields
+    require(version == "NODUI1", "request")
+    settings = regional(["--regional", language, keyboard, zone, "--hostname", hostname])
+    require(re.fullmatch(r"(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)", name)
+            and confirm == "BORRAR " + name, "confirm")
+    require(all(re.fullmatch(r"[0-9]{1,20}", item) for item in (size, sequence, root)), "request")
+    require(int(sequence) > 0 and filesystem in ("ext4", "btrfs"), "request")
+    require(re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", username) and username not in RESERVED, "account")
+    require(12 <= len(password.encode()) <= 128 and password.strip(), "account")
+    require(not key or (12 <= len(key.encode()) <= 128 and key.strip() and key != password), "encryption")
+    return dict(settings=settings, name=name, size=int(size), sequence=int(sequence),
+                filesystem=filesystem, root=int(root), username=username, password=password, key=key)
+
+
+def inspect_tree(node, request):
+    require(node["name"] == request["name"] and node["type"] == "disk"
+            and node["size"] == request["size"] and node["log-sec"] in (512, 4096), "disk")
+    require(not node["rm"] and node.get("tran") != "usb", "disk")
+    for item in (node, *node.get("children", [])):
+        require(item["ro"] is False and not any(item["mountpoints"]), "disk")
+        if item is not node:
+            require(item["type"] == "part" and not item.get("children"), "disk")
+    return node["log-sec"]
+
+
+def check_disk(request):
+    name = request["name"]
+    device = Path("/dev") / name
+    sysblock = Path("/sys/class/block") / name
+    require(stat.S_ISBLK(device.lstat().st_mode) and not (sysblock / "partition").exists(), "disk")
+    require(int((sysblock / "diskseq").read_text()) == request["sequence"], "disk")
+    output = subprocess.check_output(
+        ["/usr/bin/lsblk", "--json", "--bytes", "--tree", "-o",
+         "NAME,TYPE,SIZE,RO,RM,TRAN,LOG-SEC,MOUNTPOINTS", str(device)], timeout=12)
+    disks = json.loads(output)["blockdevices"]
+    require(len(disks) == 1, "disk")
+    sector = inspect_tree(disks[0], request)
+    for entry in (disks[0], *disks[0].get("children", [])):
+        path = Path("/sys/class/block") / entry["name"] / "holders"
+        require(not any(path.iterdir()), "disk")
+    require(int((sysblock / "diskseq").read_text()) == request["sequence"], "disk")
+    return sector
+
+
+def layout(request, sector, uefi):
+    """MiB-aligned, with a safety margin for the secondary GPT."""
+    available = request["size"] // MIB - BOOT_MIB - 5
+    root = request["root"] or available
+    require(root >= MIN_ROOT_MIB and (not request["root"] or available - root >= 8192), "layout")
+    require(uefi or request["size"] < 2**41, "layout")
+    parts = []
+
+    def measure(value):
+        return {"value": value, "unit": "MiB", "sector_size": {"unit": "B", "value": sector}}
+
+    def add(mount, fs, size, flags):
+        start = 1 + sum(p["size"]["value"] for p in parts)
+        parts.append({"status": "create", "type": "primary", "dev_path": None,
+                      "obj_id": str(uuid.uuid4()), "mountpoint": mount, "flags": flags,
+                      "fs_type": fs, "size": measure(size), "start": measure(start),
+                      "mount_options": [], "btrfs": []})
+
+    add("/boot", "fat32", BOOT_MIB, ["boot", "esp"] if uefi else ["boot"])
+    add("/", request["filesystem"], root, [])
+    if request["root"]:
+        add("/home", request["filesystem"], available - root, [])
+    result = {"config_type": "default_layout", "device_modifications": [
+        {"device": "/dev/" + request["name"], "partitions": parts, "wipe": True}]}
+    if request["key"]:
+        result["disk_encryption"] = {"encryption_type": "luks", "partitions": [
+            p["obj_id"] for p in parts[1:]], "lvm_volumes": []}
+    return result
+
+
+def memory_file(data):
+    fd = os.memfd_create("nodalix-setup", os.MFD_CLOEXEC)
+    raw = json.dumps(data).encode()
+    require(os.write(fd, raw) == len(raw), "config")
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+def validate_parsed(config, request, layout_data):
+    disk = config.disk_config
+    require(disk is not None and len(disk.device_modifications) == 1, "config")
+    mod = disk.device_modifications[0]
+    planned = layout_data["device_modifications"][0]
+    require(mod.wipe and str(mod.device_path) == planned["device"], "config")
+    require(len(mod.partitions) == len(planned["partitions"]), "config")
+    for part, expected in zip(mod.partitions, planned["partitions"], strict=True):
+        require(str(part.mountpoint) == expected["mountpoint"] and part.fs_type.value == expected["fs_type"]
+                and part.obj_id == expected["obj_id"] and part.status.value == "create"
+                and part.start.unit.name == part.length.unit.name == "MiB"
+                and part.start.value == expected["start"]["value"]
+                and part.length.value == expected["size"]["value"], "config")
+    require(mod.get_boot_partition() == mod.partitions[0], "config")
+    if request["key"]:
+        enc = disk.disk_encryption
+        require(enc and enc.encryption_type.value == "luks" and enc.partitions == mod.partitions[1:]
+                and enc.encryption_password, "encryption")
+    else:
+        require(disk.disk_encryption is None, "config")
+    users = config.auth_config.users
+    require(len(users) == 1 and users[0].username == request["username"] and users[0].sudo
+            and users[0].password.enc_password, "account")
+    profiles = config.profile_config.profile.current_selection
+    require(len(profiles) == 1 and profiles[0].name == "Nodalix", "profile")
+    return profiles[0]
+
+
+def install(base, request, send, *, check_only=False):
+    # Load the same parser, boot checks, disk operations and installation routine
+    # as the guided installer. No shell, no config path from the desktop.
+    from archinstall.scripts import guided
+    from archinstall.lib.models.users import Password
+    from archinstall.lib.pacman.pacman import Pacman
+
+    try:
+        pwd.getpwnam(request["username"])
+    except KeyError:
+        pass
+    else:
+        raise ValueError("account")
+    sector = check_disk(request)
+    disk = layout(request, sector, Path("/sys/firmware/efi").is_dir())
+    credentials = {"users": [{"username": request["username"], "sudo": True,
+                               "enc_password": Password(plaintext=request["password"]).enc_password}]}
+    if request["key"]:
+        credentials["encryption_password"] = request["key"]
+    config_fd = memory_file({**base, **request["settings"], "disk_config": disk})
+    creds_fd = memory_file(credentials)
+    try:
+        sys.argv = ["archinstall", "--silent", "--config", f"/proc/self/fd/{config_fd}",
+                    "--creds", f"/proc/self/fd/{creds_fd}"]
+        handler = guided.ArchConfigHandler()
+    finally:
+        os.close(config_fd)
+        os.close(creds_fd)
+    cfg = handler.config
+    profile = validate_parsed(cfg, request, disk)
+    require(handler.args.silent and cfg.bootloader_config is not None and
+            cfg.bootloader_config.bootloader.value == base["bootloader_config"]["bootloader"] and
+            not guided.validate_bootloader_layout(cfg.bootloader_config, cfg.disk_config), "config")
+    require(not os.path.ismount("/mnt") and not any(Path("/mnt").iterdir()), "busy")
+    try:
+        profile.verify_payload()
+    except (ValueError, KeyError, OSError) as exc:
+        raise ValueError("profile") from exc
+    if check_only:
+        send("verified")
+        return
+    send("network")
+    try:
+        Pacman.run("-Sy")
+    except (Exception, SystemExit) as exc:
+        raise ValueError("network") from exc
+    mirrors = guided.MirrorListHandler(offline=False, verbose=False)
+    disks = guided.FilesystemHandler(cfg.disk_config)
+    auth = guided.AuthenticationHandler()
+    apps = guided.ApplicationHandler()
+    # Do this after network and manifest verification, immediately before writing.
+    require(check_disk(request) == sector, "disk")
+    # Archinstall creates public system directories as well as private homes.
+    # No credential file is written to the target or the live filesystem.
+    os.umask(0o022)
+    send("partition")
+    disks.perform_filesystem_operations()
+    send("system")
+    guided.perform_installation(handler, mirrors, auth, apps)
+    require(getattr(profile, "provisioned", False), "profile")
+    os.sync()
+    send("complete")
+
+
+def run(base, regional, *, check_only=False):
+    os.umask(0o077)
+    output = os.dup(1)
+    def send(event):
+        try:
+            os.write(output, (event + "\n").encode())
+        except BrokenPipeError:
+            # Do not interrupt a disk transaction when a window disappears.
+            pass
+
+    with open(os.devnull, "wb") as silent:
+        os.dup2(silent.fileno(), 1)
+        os.dup2(silent.fileno(), 2)
+    try:
+        send("verify")
+        request = parse(sys.stdin.buffer, regional)
+        install(base, request, send, check_only=check_only)
+    except (Exception, SystemExit) as exc:
+        known = ("request", "confirm", "account", "encryption", "disk", "layout", "config", "profile", "busy", "network")
+        code = str(exc) if isinstance(exc, ValueError) and str(exc) in known else "failed"
+        send("error " + code)
+        return 1
+    return 0
