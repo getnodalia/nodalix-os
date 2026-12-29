@@ -125,6 +125,26 @@ class IsoPolicyTests(unittest.TestCase):
         self.assertEqual(answer.pop('timezone'), 'Atlantic/Canary')
         self.assertEqual(answer, defaults)
 
+    def test_hostname_prefills_only_the_machine_name(self):
+        args = ('--regional', 'es_ES', 'es', 'Europe/Madrid')
+        defaults = self.installer_choices(*args)
+        self.assertEqual(defaults['hostname'], 'nodalix')
+        for name in ('n', 'torre-2', 'a' * 63):
+            with self.subTest(name=name):
+                settings = self.installer_choices(*args, '--hostname', name)
+                self.assertEqual(settings, dict(defaults, hostname=name))
+
+    def test_setup_rejects_malformed_names_and_extra_flags(self):
+        args = ('--regional', 'es_ES', 'es', 'UTC')
+        for name in ('', '0', '-a', 'a-', 'a' * 64, 'A', 'ñ', 'a b', 'a\nb',
+                     'a/b', 'a.b', '--silent', 'a;exit', 'n\n'):
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.installer_choices(*args, '--hostname', name)
+        for extra in [('--hostname',), ('--disk', 'sda'),
+                      ('--hostname', 'nodalix', '--silent')]:
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                self.installer_choices(*args, *extra)
+
     def test_setup_rejects_unknown_or_incomplete_arguments(self):
         for args in [('--regional',), ('--regional', 'es_ES', 'es', '/tmp/tz'),
                      ('--regional', 'es_ES', 'es', 'UTC', '--silent'),
