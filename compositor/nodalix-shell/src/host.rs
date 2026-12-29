@@ -2,6 +2,9 @@
 //! Runs one part of the shell: its layer-shell surfaces, their input and their frames. It draws
 //! only when something has changed, so an idle shell uses no processor.
 
+mod keys;
+use keys::Keys;
+
 use std::{
     error::Error,
     time::{Duration, Instant},
@@ -175,6 +178,7 @@ pub struct Host<A: App> {
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    keyboard_seat: Option<wl_seat::WlSeat>,
     loop_handle: LoopHandle<'static, Host<A>>,
 
     // Declared before the connection, so that they go first.
@@ -188,10 +192,8 @@ pub struct Host<A: App> {
     everywhere: bool,
     palette: Palette,
     font: Option<Vec<u8>>,
-    modifiers: Modifiers,
+    keys: Keys,
     started: Instant,
-    /// The surface the keyboard is writing to.
-    focus: Option<Screen>,
     next_screen: Screen,
     done: bool,
 }
@@ -203,7 +205,7 @@ fn key(keysym: Keysym, ctrl: bool) -> Option<Key> {
         Keysym::Escape => Key::Escape,
         Keysym::BackSpace => Key::Backspace,
         Keysym::Delete => Key::Delete,
-        Keysym::Tab => Key::Tab,
+        Keysym::Tab | Keysym::ISO_Left_Tab => Key::Tab,
         Keysym::Left => Key::ArrowLeft,
         Keysym::Right => Key::ArrowRight,
         Keysym::Up => Key::ArrowUp,
@@ -345,6 +347,7 @@ impl<A: App> Host<A> {
 
     fn remove_view(&mut self, index: usize) {
         let view = self.views.remove(index);
+        self.keys.leave(view.screen);
         self.app.forget(view.screen);
     }
 
@@ -354,23 +357,37 @@ impl<A: App> Host<A> {
             .position(|view| view.layer.wl_surface() == surface)
     }
 
-    fn pressed(&mut self, event: KeyEvent) {
-        let focus = self.focus;
-        let index = self
-            .views
-            .iter()
-            .position(|view| Some(view.screen) == focus)
-            .unwrap_or(0);
-        let Some(view) = self.views.get_mut(index) else {
+    fn blur(&mut self) {
+        if let Some(screen) = self.keys.focus {
+            self.keys.leave(screen);
+            if let Some(view) = self.views.iter_mut().find(|view| view.screen == screen) {
+                view.events.push(Event::WindowFocused(false));
+                view.dirty = true;
+            }
+        }
+    }
+
+    fn pressed(&mut self, keyboard: &wl_keyboard::WlKeyboard, event: KeyEvent, repeat: bool) {
+        if self.keyboard.as_ref() != Some(keyboard) {
+            return;
+        }
+        let Some(screen) = self.keys.target(event.raw_code, repeat) else {
             return;
         };
-        let pressed = key(event.keysym, self.modifiers.ctrl);
-        let mut written = text(event.utf8, self.modifiers);
+        let Some(view) = self.views.iter_mut().find(|view| view.screen == screen) else {
+            return;
+        };
+        let pressed = key(event.keysym, self.keys.modifiers.ctrl);
+        let mut written = text(event.utf8, self.keys.modifiers);
         self.app.turn_to(view.screen);
-        if self
+        let consumed = self
             .app
-            .typed(pressed, written.as_deref().unwrap_or_default())
-        {
+            .typed(pressed, written.as_deref().unwrap_or_default());
+        if !repeat {
+            self.keys
+                .record(event.raw_code, if consumed { None } else { pressed });
+        }
+        if consumed {
             // Not left lying about once whoever wanted it has it.
             written.zeroize();
             view.dirty = true;
@@ -381,8 +398,8 @@ impl<A: App> Host<A> {
                 key,
                 physical_key: None,
                 pressed: true,
-                repeat: false,
-                modifiers: self.modifiers,
+                repeat,
+                modifiers: self.keys.modifiers,
             });
         }
         if let Some(text) = written {
@@ -414,6 +431,7 @@ impl<A: App> Host<A> {
             )),
             time: Some(self.started.elapsed().as_secs_f64()),
             events: std::mem::take(&mut view.events),
+            focused: self.keys.focus == Some(view.screen),
             ..RawInput::default()
         };
         input
@@ -515,6 +533,7 @@ fn serve<A: App>(
         seat: None,
         pointer: None,
         keyboard: None,
+        keyboard_seat: None,
         loop_handle: event_loop.handle(),
         views: Vec::new(),
         connection: connection.clone(),
@@ -524,9 +543,8 @@ fn serve<A: App>(
         everywhere,
         palette,
         font,
-        modifiers: Modifiers::NONE,
+        keys: Keys::default(),
         started: Instant::now(),
-        focus: None,
         next_screen: 0,
         done: false,
     };
@@ -687,9 +705,10 @@ impl<A: App> SeatHandler for Host<A> {
                 &seat,
                 None,
                 self.loop_handle.clone(),
-                Box::new(|host: &mut Self, _, event| host.pressed(event)),
+                Box::new(|host: &mut Self, keyboard, event| host.pressed(keyboard, event, true)),
             );
             self.keyboard = repeat.ok();
+            self.keyboard_seat = self.keyboard.as_ref().map(|_| seat);
         }
     }
 
@@ -697,22 +716,34 @@ impl<A: App> SeatHandler for Host<A> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
+        seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
         if capability == Capability::Pointer
+            && self.seat.as_ref() == Some(&seat)
             && let Some(pointer) = self.pointer.take()
         {
+            self.seat = None;
             pointer.release();
+            for view in &mut self.views {
+                view.events.push(Event::PointerGone);
+                view.dirty = true;
+            }
         }
         if capability == Capability::Keyboard
+            && self.keyboard_seat.as_ref() == Some(&seat)
             && let Some(keyboard) = self.keyboard.take()
         {
+            self.keyboard_seat = None;
+            self.blur();
             keyboard.release();
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, conn: &Connection, queue: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.remove_capability(conn, queue, seat.clone(), Capability::Keyboard);
+        self.remove_capability(conn, queue, seat, Capability::Pointer);
+    }
 }
 
 impl<A: App> KeyboardHandler for Host<A> {
@@ -720,15 +751,18 @@ impl<A: App> KeyboardHandler for Host<A> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
-        if let Some(index) = self.view_of(surface) {
+        if self.keyboard.as_ref() == Some(keyboard)
+            && let Some(index) = self.view_of(surface)
+        {
+            self.blur();
             let view = &mut self.views[index];
-            self.focus = Some(view.screen);
+            self.keys.enter(view.screen);
             view.events.push(Event::WindowFocused(true));
             view.dirty = true;
         }
@@ -738,13 +772,15 @@ impl<A: App> KeyboardHandler for Host<A> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        if let Some(index) = self.view_of(surface) {
-            self.views[index].events.push(Event::WindowFocused(false));
-            self.views[index].dirty = true;
+        if self.keyboard.as_ref() == Some(keyboard)
+            && let Some(index) = self.view_of(surface)
+            && self.keys.focus == Some(self.views[index].screen)
+        {
+            self.blur();
         }
     }
 
@@ -752,53 +788,69 @@ impl<A: App> KeyboardHandler for Host<A> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
-        self.pressed(event);
+        self.pressed(keyboard, event, false);
     }
 
     fn repeat_key(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
-        self.pressed(event);
+        self.pressed(keyboard, event, true);
     }
 
     fn release_key(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
+        if self.keyboard.as_ref() == Some(keyboard)
+            && let Some((screen, release)) = self.keys.release(event.raw_code)
+            && let Some(view) = self.views.iter_mut().find(|view| view.screen == screen)
+        {
+            view.events.push(release);
+            view.dirty = true;
+        }
     }
 
     fn update_modifiers(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         _: u32,
         held: Held,
         _: RawModifiers,
         _: u32,
     ) {
-        self.modifiers = Modifiers {
+        if self.keyboard.as_ref() != Some(keyboard) || self.keys.focus.is_none() {
+            return;
+        }
+        self.keys.modifiers = Modifiers {
             alt: held.alt,
             ctrl: held.ctrl,
             shift: held.shift,
             mac_cmd: false,
             command: held.ctrl,
         };
-        for view in &mut self.views {
-            view.events.push(Event::ModifiersChanged(self.modifiers));
+        if let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|view| Some(view.screen) == self.keys.focus)
+        {
+            view.events
+                .push(Event::ModifiersChanged(self.keys.modifiers));
+            view.dirty = true;
         }
     }
 }
@@ -827,7 +879,7 @@ impl<A: App> PointerHandler for Host<A> {
                 pos: at,
                 button,
                 pressed,
-                modifiers: Modifiers::NONE,
+                modifiers: self.keys.modifiers,
             };
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
@@ -853,7 +905,7 @@ impl<A: App> PointerHandler for Host<A> {
                 } => view.events.push(Event::MouseWheel {
                     unit: MouseWheelUnit::Point,
                     delta: vec2(-horizontal.absolute as f32, -vertical.absolute as f32),
-                    modifiers: self.modifiers,
+                    modifiers: self.keys.modifiers,
                     phase: TouchPhase::Move,
                     source: MouseWheelSource::Unknown,
                 }),
@@ -933,6 +985,7 @@ mod tests {
 
     #[test]
     fn layout_shortcuts_reach_the_launcher_over_wayland() {
+        assert_eq!(key(Keysym::ISO_Left_Tab, false), Some(Key::Tab));
         assert_eq!(key(Keysym::_1, false), None);
         assert_eq!(key(Keysym::_2, false), None);
         assert_eq!(key(Keysym::_1, true), Some(Key::Num1));
