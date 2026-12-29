@@ -370,6 +370,8 @@ pub struct ClientState {
     pub shell: OnceLock<bool>,
     /// Whether it is the service that shares screens.
     pub portal: OnceLock<bool>,
+    /// A restricted role, independent of shell and portal privileges.
+    pub installer: OnceLock<bool>,
 }
 
 impl ClientData for ClientState {

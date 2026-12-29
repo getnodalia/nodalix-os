@@ -36,6 +36,7 @@ pub const TILED: [Toplevel; 4] = [
 pub struct Memory {
     pub snap: Option<Snap>,
     pub fullscreen: bool,
+    pub installer: bool,
     /// Where the window was before it was snapped or made full screen.
     pub floating: Option<Rectangle<i32, Logical>>,
     pub resize: Option<Resize>,
@@ -67,7 +68,15 @@ pub fn rectangle(area: Area) -> Rectangle<i32, Logical> {
     Rectangle::new((area.x, area.y).into(), (area.width, area.height).into())
 }
 
+pub fn installer(window: &Window) -> bool {
+    memory(window, |m| m.installer)
+}
+
 impl State {
+    pub fn setup_active(&self) -> bool {
+        self.pending.iter().any(installer) || self.space.elements().any(installer)
+    }
+
     pub fn window_for(&self, surface: &WlSurface) -> Option<Window> {
         self.space
             .elements()
@@ -152,7 +161,9 @@ impl State {
         let appeared = self.animations.begin(motion::ENTER);
         let id = self.opened as u64;
         memory(window, |m| {
-            m.appeared = appeared;
+            if !m.installer {
+                m.appeared = appeared;
+            }
             m.id = id;
         });
         self.space.map_element(window.clone(), at, true);
@@ -168,6 +179,9 @@ impl State {
     }
 
     pub fn minimize(&mut self, window: &Window) {
+        if installer(window) {
+            return;
+        }
         if self.lock.locked || self.carried.as_ref() == Some(window) {
             return;
         }
@@ -261,6 +275,9 @@ impl State {
     }
 
     pub fn close(&self, window: &Window) {
+        if installer(window) {
+            return;
+        }
         if let Some(toplevel) = window.toplevel() {
             toplevel.send_close();
         }
@@ -317,7 +334,9 @@ impl State {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
-        self.start_morph(window, to);
+        if !installer(window) {
+            self.start_morph(window, to);
+        }
         if self.space.element_location(window).is_some() {
             self.space.map_element(window.clone(), to.loc, false);
             self.refresh_window_scale(window);
@@ -365,6 +384,9 @@ impl State {
 
     /// The pointer can be over a different screen while most of the window remains behind.
     pub fn snap_on(&mut self, window: &Window, snap: Snap, output: &Output) {
+        if installer(window) {
+            return;
+        }
         self.remember_floating(window);
         memory(window, |m| {
             m.snap = Some(snap);
@@ -378,7 +400,7 @@ impl State {
         let Some(output) = self.output_of(window) else {
             return;
         };
-        if fullscreen {
+        if fullscreen || installer(window) {
             let Some(screen) = self.space.output_geometry(&output) else {
                 return;
             };
@@ -398,6 +420,9 @@ impl State {
 
     /// Back to the size and place the window had before.
     pub fn restore(&mut self, window: &Window) {
+        if installer(window) {
+            return;
+        }
         let floating = memory(window, |m| {
             m.snap = None;
             m.fullscreen = false;

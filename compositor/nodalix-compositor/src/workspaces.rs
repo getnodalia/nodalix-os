@@ -186,6 +186,9 @@ impl State {
     }
 
     pub fn switch_workspace(&mut self, to: usize) {
+        if self.setup_active() {
+            return;
+        }
         if to != self.workspaces.active() && to < self.workspaces.count() {
             self.animations
                 .slide(to > self.workspaces.active(), self.workspaces.key());
@@ -195,6 +198,9 @@ impl State {
 
     /// Takes a window on screen to another workspace, and goes with it.
     pub fn move_to_workspace(&mut self, window: &Window, to: usize) {
+        if self.setup_active() {
+            return;
+        }
         if to == self.workspaces.active() || to >= self.workspaces.count() {
             return;
         }
@@ -209,6 +215,9 @@ impl State {
 
     /// Sends a window on screen to another workspace, staying on this one.
     pub fn send_to_workspace(&mut self, window: &Window, to: usize) {
+        if self.setup_active() {
+            return;
+        }
         if to == self.workspaces.active() || to >= self.workspaces.count() {
             return;
         }

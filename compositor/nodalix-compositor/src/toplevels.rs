@@ -145,7 +145,11 @@ impl State {
 
     /// Sends what has changed in the windows since the last turn of the event loop.
     pub fn refresh_toplevels(&mut self) {
-        let windows: Vec<Window> = self.open_windows().cloned().collect();
+        let windows: Vec<Window> = self
+            .open_windows()
+            .filter(|w| !crate::windows::installer(w))
+            .cloned()
+            .collect();
         self.toplevels.listed.retain(|listed| {
             let open = windows.contains(&listed.window);
             if !open {

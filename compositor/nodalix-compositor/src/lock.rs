@@ -260,7 +260,22 @@ mod tests {
         assert!(works_locked(Action::Console(2)));
         assert!(works_locked(Action::Media("volume-up")));
         assert!(works_locked(Action::Lock));
-        for action in [Action::Close, Action::Terminal, Action::Apps, Action::Quit] {
+        for action in [
+            Action::Close,
+            Action::Terminal,
+            Action::Apps,
+            Action::Quit,
+            Action::Minimize,
+            Action::Fullscreen,
+            Action::Restore,
+            Action::Overview,
+            Action::NextWorkspace,
+            Action::MoveToNextWorkspace,
+            Action::SwitchWindows {
+                forward: true,
+                held: crate::binds::Modifier::Super,
+            },
+        ] {
             assert!(!works_locked(action), "{action:?}");
         }
     }

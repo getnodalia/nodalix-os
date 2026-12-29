@@ -11,7 +11,7 @@ use nodalix_nui::widgets;
 use crate::i18n::tr;
 
 /// The widest a page gets.
-const COLUMN: f32 = 720.0;
+pub(crate) const COLUMN: f32 = 720.0;
 /// The inside margin of a row.
 const SIDE: f32 = 14.0;
 

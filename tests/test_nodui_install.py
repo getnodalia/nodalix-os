@@ -32,6 +32,26 @@ def profile_module():
 
 
 class SetupTests(unittest.TestCase):
+    def test_only_the_explicit_desktop_boot_skips_setup(self):
+        script = (ROOT / 'iso/installer/nodalix-live-setup').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'VERSION').touch()
+            cmdline = root / 'cmdline'
+            script = (script.replace('/run/archiso/bootmnt', folder)
+                      .replace('/usr/share/nodalix-installer/VERSION', str(root / 'VERSION'))
+                      .replace('/proc/cmdline', str(cmdline))
+                      .replace('/usr/bin/nodalix-settings', '/usr/bin/echo'))
+            for line, expected in [('quiet', '--install'), ('nodalix.mode=desktop quiet', ''),
+                                   ('xnodalix.mode=desktop', '--install'),
+                                   ('nodalix.mode=desktop2', '--install'),
+                                   ('quiet nodalix.mode=desktop', '')]:
+                with self.subTest(line=line):
+                    cmdline.write_text(line+'\n')
+                    result = subprocess.run(['/bin/sh', '-c', script], text=True,
+                                            check=True, capture_output=True)
+                    self.assertEqual(result.stdout.strip(), expected)
+
     def test_request_has_no_path_or_option_escape(self):
         request = parse(FIELDS)
         self.assertEqual(request['settings'], ['--regional', 'es_ES', 'es', 'Europe/Madrid',

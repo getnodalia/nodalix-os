@@ -460,12 +460,13 @@ printf 'LANG=es_ES.UTF-8\\n' > /etc/locale.conf
         encoding="utf-8",
     )
 
-    # Only the ephemeral live user's desktop starts the wizard automatically.
+    # The native compositor already starts setup. Do not start it a second
+    # time via XDG autostart, including on an explicit desktop-only boot.
     autostart = root / "etc/xdg/autostart"
     autostart.mkdir(parents=True, exist_ok=True)
     (autostart / "nodalix-install.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=Nodalix\n"
-        "TryExec=nodalix-settings\nExec=nodalix-settings --install\n",
+        "OnlyShowIn=GNOME;\nTryExec=nodalix-settings\nExec=/usr/local/bin/nodalix-live-setup\n",
         encoding="utf-8",
     )
 

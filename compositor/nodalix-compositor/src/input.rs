@@ -193,7 +193,8 @@ impl State {
     }
 
     pub fn run(&mut self, action: Action) {
-        if self.lock.locked && !lock::works_locked(action) {
+        // Preserve the console, lock and media keys throughout setup.
+        if (self.lock.locked || self.setup_active()) && !lock::works_locked(action) {
             return;
         }
         if self.overview_open() {

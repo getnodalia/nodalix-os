@@ -7,9 +7,13 @@ use transaction::{eligible, sequence, usable, Account, Event, BOOT, STEPS};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+use crate::app::Settings;
 use ajustes_core::storage::{drives, Drive};
-use nodalix_nui::ui::{RichText, Ui, UiBuilder, ViewportCommand};
-use nodalix_nui::{window, Screen, Shell, Spec};
+use nodalix_icons::Icons;
+use nodalix_nui::ui::{Align, Layout, RichText, Ui, UiBuilder};
+use nodalix_nui::{setup, Reply, Screen, Shell, Spec};
+
+const STEPS_UI: [&str; 5] = ["Equipo", "Disco", "Cuenta", "Revisión", "Instalación"];
 
 use crate::bg::{Bg, Live};
 use crate::{cmd, kit};
@@ -49,6 +53,8 @@ const ZONES: &[(&str, &str)] = &[
 #[derive(Default)]
 struct Installer {
     stage: Stage,
+    network: Option<(&'static str, Box<Settings>)>,
+    power_prompt: bool,
     destination: Option<(Drive, u64)>,
     home: bool,
     system_gib: u64,
@@ -146,20 +152,23 @@ fn disk_hint(state: &Inventory) -> &'static str {
 }
 
 pub fn run() -> ExitCode {
-    nodalix_nui::run(
-        Spec {
-            app_id: "os.nodalix.Install",
-            title: "Instalar Nodalix",
-            size: [860.0, 736.0],
-            min_size: [600.0, 420.0],
-        },
-        |_| Installer {
-            live: Path::new("/run/archiso/bootmnt").is_dir()
-                && Path::new("/usr/share/nodalix-installer/VERSION").is_file()
-                && Path::new("/usr/local/bin/nodalix-install").is_file(),
+    let spec = Spec {
+        app_id: "os.nodalix.Install",
+        title: "Instalar Nodalix",
+        size: [1040.0, 736.0],
+        min_size: [600.0, 420.0],
+    };
+    if Path::new("/run/archiso/bootmnt").is_dir()
+        && Path::new("/usr/share/nodalix-installer/VERSION").is_file()
+        && Path::new("/usr/local/bin/nodalix-install").is_file()
+    {
+        nodalix_nui::run_setup(spec, |_| Installer {
+            live: true,
             ..Default::default()
-        },
-    )
+        })
+    } else {
+        nodalix_nui::run(spec, |_| Installer::default())
+    }
 }
 
 impl Installer {
@@ -304,17 +313,11 @@ impl Installer {
                         if !rows.link(icon, label, "").clicked() {
                             continue;
                         }
-                        let result = Command::new("/usr/bin/nodalix-settings")
-                            .args(["--page", page])
-                            .spawn();
-                        match result {
-                            Ok(mut child) => {
-                                std::thread::spawn(move || child.wait());
-                            }
-                            Err(error) => {
-                                self.error = Some(format!("No se pudo abrir Ajustes. {error}"));
-                            }
-                        }
+                        let (bg, toasts) = Bg::start(shell.ctx.clone());
+                        let mut settings =
+                            Settings::with(bg, toasts, Icons::new(shell.ctx.clone()));
+                        settings.go(page);
+                        self.network = Some((label, Box::new(settings)));
                     }
                 },
             );
@@ -634,7 +637,7 @@ impl Installer {
             Stage::Region => (
                 Stage::Region,
                 Stage::Disk,
-                "Revisar configuración",
+                "Elegir disco",
                 self.hostname().is_some(),
             ),
             Stage::Disk => (
@@ -657,58 +660,97 @@ impl Installer {
             ),
             _ => return,
         };
-        ui.horizontal_wrapped(|ui| {
-            if self.stage == Stage::Region {
-                if kit::button(ui, look, "Probar Nodalix").clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                }
-            } else if kit::button(ui, look, "Atrás").clicked() {
-                self.confirmation.clear();
-                self.error = None;
-                self.stage = back;
-                if back == Stage::Region {
-                    self.inventory = None;
-                    self.destination = None;
-                    self.account.clear();
-                }
-                return;
-            }
-            ui.add_enabled_ui(enabled, |ui| {
-                if kit::primary(ui, look, label).clicked() {
+        ui.with_layout(
+            Layout::right_to_left(Align::Center).with_main_wrap(true),
+            |ui| {
+                if ui
+                    .add_enabled_ui(enabled, |ui| kit::primary(ui, look, label))
+                    .inner
+                    .clicked()
+                {
                     self.error = None;
                     if next == Stage::Installing {
                         self.begin(ui);
                     } else {
                         self.stage = next;
                     }
+                    return;
                 }
-            });
-        });
+                if self.stage == Stage::Region {
+                    if self.live && kit::button(ui, look, "Apagar el equipo").clicked() {
+                        self.power_prompt = true;
+                    }
+                } else if kit::button(ui, look, "Atrás").clicked() {
+                    self.confirmation.clear();
+                    self.error = None;
+                    self.stage = back;
+                    if back == Stage::Region {
+                        self.inventory = None;
+                        self.destination = None;
+                        self.account.clear();
+                    }
+                }
+            },
+        );
     }
 
-    fn page(&mut self, ui: &mut Ui, shell: &Shell) {
-        let look = &shell.look;
-        let accent = look.color(look.palette.accent_default);
-        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-        let step = track.width() / 5.0;
-        for i in 0..5 {
-            let x = track.left() + i as f32 * step;
-            let color = if i <= self.stage.index() {
-                accent
-            } else {
-                look.color(look.palette.control_bg_pressed)
-            };
-            ui.painter().rect_filled(
-                Rect::from_x_y_ranges(x..=x + step - 5.0, track.y_range()),
-                3,
-                color,
-            );
+    fn power(&mut self, action: &str) {
+        if !self.live || self.worker.is_some() || self.stage == Stage::Installing {
+            return;
         }
-        ui.label(
-            RichText::new(self.stage.heading())
-                .font(look.strong(28.0))
-                .color(look.ink()),
-        );
+        if !Command::new("/usr/bin/systemctl")
+            .arg(action)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            self.error =
+                Some("El sistema no pudo completar la solicitud. Vuelve a intentarlo.".into());
+        }
+    }
+
+    fn page(&mut self, ui: &mut Ui, shell: &Shell, compact: bool) {
+        let look = &shell.look;
+        let index = self.stage.index();
+        if compact {
+            let at = index.min(4);
+            ui.horizontal(|ui| {
+                kit::title(
+                    ui,
+                    look,
+                    &format!("Nodalix   ·   {} de 5   ·   {}", at + 1, STEPS_UI[at]),
+                );
+                kit::bar(ui, look, (at + 1) as f64 / 5., ui.available_width());
+            });
+        }
+        let title = if self.power_prompt {
+            "¿Apagar el equipo?"
+        } else {
+            self.stage.heading()
+        };
+        let description = match self.stage {
+            Stage::Region if self.power_prompt => {
+                "Se perderá la configuración de esta sesión. El disco no se modificará."
+            }
+            Stage::Region => "Personaliza el equipo y prepara la conexión a Internet.",
+            Stage::Disk => "Elige dónde instalar Nodalix y cómo repartir el espacio.",
+            Stage::Account => "Esta será la cuenta de administración del equipo.",
+            Stage::Confirm => "Comprueba el destino y los datos de tu cuenta antes de continuar.",
+            Stage::Installing => "Mantén el equipo conectado a la corriente y a Internet.",
+            Stage::Finished => "La instalación ha terminado.",
+        };
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.;
+            ui.label(
+                RichText::new(title)
+                    .font(look.strong(if compact { 26. } else { 34. }))
+                    .color(look.ink()),
+            );
+            ui.label(
+                RichText::new(description)
+                    .font(look.regular(15.))
+                    .color(look.quiet()),
+            );
+        });
         if !self.live {
             kit::banner(
                 ui,
@@ -718,6 +760,17 @@ impl Installer {
         }
         if let Some(error) = &self.error {
             kit::banner(ui, look, error);
+        }
+        if self.power_prompt && self.stage == Stage::Region && self.live {
+            ui.horizontal_wrapped(|ui| {
+                if kit::button(ui, look, "Volver al instalador").clicked() {
+                    self.power_prompt = false;
+                    self.error = None;
+                } else if kit::primary(ui, look, "Confirmar apagado").clicked() {
+                    self.power("poweroff");
+                }
+            });
+            return;
         }
         match self.stage {
             Stage::Region => self.region(ui, shell),
@@ -733,7 +786,7 @@ impl Installer {
             Stage::Account => self.credentials(ui, shell),
             Stage::Confirm => self.summary(ui, shell),
             Stage::Installing => {
-                kit::group(ui, look, "Mantén el equipo conectado", "", |rows| {
+                kit::group(ui, look, "Progreso", "", |rows| {
                     for (n, title) in STEPS.iter().enumerate() {
                         rows.row("", title, "", |ui| {
                             if self.progress == n {
@@ -756,17 +809,10 @@ impl Installer {
             Stage::Finished => {
                 kit::quiet(ui,look,"Retira el medio de instalación cuando el equipo se apague y entra con tu nueva cuenta.");
                 if kit::primary(ui, look, "Reiniciar").clicked() {
-                    match Command::new("/usr/bin/systemctl").arg("reboot").status() {
-                        Ok(s) if s.success() => {}
-                        _ => {
-                            self.error =
-                                Some("Usa el menú de apagado para reiniciar el equipo.".into())
-                        }
-                    }
+                    self.power("reboot");
                 }
             }
         }
-        self.navigate(ui, shell);
     }
 }
 
@@ -774,22 +820,79 @@ impl Screen for Installer {
     fn ui(&mut self, ui: &mut Ui, shell: &mut Shell) {
         self.receive();
         let look = &shell.look;
-        let (header, content) = window::frame(ui, look);
-        let stage = [
-            "1 de 5 · Equipo",
-            "2 de 5 · Disco",
-            "3 de 5 · Cuenta",
-            "4 de 5 · Revisión",
-            "5 de 5 · Instalación",
-            "Finalizado",
-        ][self.stage.index()];
-        window::header(ui, look, header, "Instalar Nodalix", stage, |_| {}, |_| {});
-        let mut body = ui.new_child(UiBuilder::new().max_rect(content));
-        kit::page(&mut body, stage, |ui| self.page(ui, shell));
-        window::edges(ui);
+        let content = setup::rail(ui, look, &STEPS_UI, self.stage.index());
+        let compact = content.left() == ui.ctx().content_rect().left();
+        let top = if compact {
+            10.
+        } else {
+            ((content.height() - 620.) * 0.35).clamp(22., 150.)
+        };
+        let mut area =
+            Rect::from_min_max(content.min + vec2(12., top), content.max - vec2(12., 10.));
+        // Reserve a finite action bar outside the scrolling form. On short
+        // screens the next step stays reachable without hiding any fields.
+        let actions = self.network.is_none()
+            && !self.power_prompt
+            && matches!(
+                self.stage,
+                Stage::Region | Stage::Disk | Stage::Account | Stage::Confirm
+            );
+        let mut footer = area;
+        if actions {
+            footer.min.y = area.bottom() - if compact { 52. } else { 88. };
+            footer.max.y = footer.top() + 48.;
+            footer = footer.shrink2(vec2(((area.width() - kit::COLUMN) * 0.5).max(8.), 0.));
+            area.max.y = footer.top() - 10.;
+        }
+        let mut body = ui.new_child(
+            UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        if let Some((label, settings)) = &mut self.network {
+            let mut leave = false;
+            body.horizontal(|ui| {
+                leave = kit::button(ui, look, "Atrás").clicked();
+                ui.label(
+                    RichText::new(*label)
+                        .font(look.strong(24.))
+                        .color(look.ink()),
+                );
+            });
+            body.add_space(16.);
+            if leave {
+                settings.close(shell);
+                self.network = None;
+            } else {
+                settings.embedded(&mut body, shell);
+            }
+            return;
+        }
+        let id = if self.power_prompt {
+            "power"
+        } else {
+            self.stage.heading()
+        };
+        body.set_clip_rect(body.clip_rect().intersect(area));
+        kit::page(&mut body, id, |ui| self.page(ui, shell, compact));
+        if actions && self.network.is_none() {
+            let mut buttons = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(footer)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            self.navigate(&mut buttons, shell);
+        }
     }
+
+    fn reply(&mut self, reply: Reply, shell: &mut Shell) {
+        if let Some((_, settings)) = &mut self.network {
+            settings.reply(reply, shell);
+        }
+    }
+
     fn close(&mut self, _shell: &mut Shell) -> bool {
-        self.stage != Stage::Installing
+        !self.live && self.stage != Stage::Installing
     }
     fn title(&self) -> String {
         "Instalar Nodalix".into()
@@ -798,6 +901,110 @@ impl Screen for Installer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_preview_outside_the_transaction_can_be_closed() {
+        let mut shell = Shell::detached(Default::default());
+        for stage in [
+            Stage::Region,
+            Stage::Disk,
+            Stage::Account,
+            Stage::Confirm,
+            Stage::Installing,
+            Stage::Finished,
+        ] {
+            let mut setup = Installer {
+                stage,
+                live: true,
+                ..Default::default()
+            };
+            assert!(!setup.close(&mut shell), "{stage:?}");
+            setup.live = false;
+            assert_eq!(setup.close(&mut shell), stage != Stage::Installing);
+        }
+    }
+
+    #[test]
+    fn setup_has_no_window_controls_or_exit_and_power_is_confirmed() {
+        use egui_kittest::{kittest::Queryable, Harness};
+        for size in [[600., 420.], [1440., 900.]] {
+            let mut screen = Harness::builder().with_size(size).build_ui_state(
+                |ui: &mut Ui, state: &mut (Installer, Option<Shell>)| {
+                    let shell = state
+                        .1
+                        .get_or_insert_with(|| Shell::detached(ui.ctx().clone()));
+                    state.0.ui(ui, shell);
+                },
+                (
+                    Installer {
+                        live: true,
+                        ..Default::default()
+                    },
+                    None,
+                ),
+            );
+            screen.run_steps(3);
+            screen.get_by_label("Bienvenido a Nodalix");
+            for unwanted in [
+                "Minimize",
+                "Maximize",
+                "Close",
+                "Minimizar",
+                "Maximizar",
+                "Cerrar",
+                "Probar Nodalix",
+                "Confirmar apagado",
+            ] {
+                assert!(screen.query_by_label(unwanted).is_none(), "{unwanted}");
+            }
+            {
+                screen.get_by_label("Apagar el equipo").click();
+                screen.run_steps(3);
+                screen.get_by_label("Confirmar apagado");
+                screen.get_by_label("Volver al instalador").click();
+                screen.run_steps(3);
+                assert!(!screen.state_mut().0.power_prompt);
+                screen.get_by_label("Elegir disco");
+            }
+        }
+    }
+
+    #[test]
+    fn both_network_pages_return_to_the_same_installation() {
+        use egui_kittest::{kittest::Queryable, Harness};
+        for (page, label) in [("wifi", "Wi-Fi"), ("network", "Red por cable")] {
+            let mut screen = Harness::builder().with_size([1100., 760.]).build_ui_state(
+                |ui: &mut Ui, state: &mut (Installer, Option<Shell>)| {
+                    let shell = state
+                        .1
+                        .get_or_insert_with(|| Shell::detached(ui.ctx().clone()));
+                    state.0.ui(ui, shell);
+                },
+                (
+                    Installer {
+                        live: true,
+                        computer: "portatil".into(),
+                        ..Default::default()
+                    },
+                    None,
+                ),
+            );
+            screen.run_steps(3);
+            let ctx = screen.state_mut().1.as_ref().unwrap().ctx.clone();
+            let (bg, toasts) = Bg::detached(ctx.clone());
+            let mut settings = Settings::with(bg, toasts, Icons::new(ctx));
+            settings.go(page);
+            assert_eq!(settings.current(), page);
+            screen.state_mut().0.network = Some((label, Box::new(settings)));
+            screen.run_steps(3);
+            assert!(screen.query_by_label("Elegir disco").is_none());
+            screen.get_by_label("Atrás").click();
+            screen.run_steps(3);
+            screen.get_by_label("Elegir disco");
+            assert!(screen.state_mut().0.network.is_none());
+            assert_eq!(screen.state_mut().0.computer, "portatil");
+        }
+    }
 
     #[test]
     fn the_host_label_is_optional_and_cannot_supply_extra_options() {

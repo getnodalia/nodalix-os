@@ -8,12 +8,20 @@ ISO deben pertenecer a la misma versión.
 
 ## Instalación gráfica en desarrollo para 0.8.0
 
-El arranque normal de la ISO inicia el compositor Wayland de Nodalix, la barra,
-el dock y el asistente de Ajustes en NodUI. «Probar Nodalix» cierra el asistente
-y deja el escritorio disponible. Para retomarlo, abre «Instalar Nodalix».
+El arranque normal de la ISO abre el instalador NodUI a pantalla completa en el
+compositor Wayland de Nodalix. No hay controles de ventana. Durante la instalación
+no se puede cerrar, minimizar ni apartar el asistente con atajos de escritorio.
+Puedes volver atrás y apagar el equipo desde el primer paso, con confirmación,
+antes de iniciar la escritura. Al terminar podrás reiniciar.
+
+Para probar el escritorio sin instalar, añade `nodalix.mode=desktop` a la línea
+del kernel en el menú de arranque. Desde esa sesión puedes abrir «Instalar
+Nodalix» cuando quieras empezar. La vista previa fuera de la ISO se puede cerrar
+y no permite escribir en el disco.
 
 1. Elige idioma, teclado y zona horaria. El nombre del equipo por omisión es
-   `nodalix`. Conecta el equipo a Internet para descargar las dependencias de Arch.
+   `nodalix`. Abre «Wi-Fi» o «Red por cable» para conectarte a Internet y pulsa
+   «Atrás» para volver a la configuración sin salir del asistente.
 2. Elige un disco interno completo. El asistente excluye el medio de arranque,
    los dispositivos extraíbles o USB y las unidades montadas o de solo lectura.
    El plan reserva 2 GiB para el arranque y al menos 32 GiB para el sistema.
