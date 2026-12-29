@@ -53,7 +53,8 @@ pub fn drives(json: &str) -> Result<Vec<Drive>, serde_json::Error> {
     let tree: Inventory = serde_json::from_str(json)?;
     let mut drives = Vec::new();
     for disk in tree.blockdevices {
-        if disk.kind != "disk"
+        let optical = disk.kind == "rom";
+        if !(disk.kind == "disk" || optical)
             || disk.size == 0
             || disk.name.is_empty()
             || !disk
@@ -65,6 +66,11 @@ pub fn drives(json: &str) -> Result<Vec<Drive>, serde_json::Error> {
         }
         let (mut mounted, mut live) = (false, false);
         disk.mounts(&mut mounted, &mut live);
+        // A virtual CD is the boot medium in ISO installs. Other optical
+        // drives do not belong in the list of disks to review.
+        if optical && !live {
+            continue;
+        }
         let model = disk
             .model
             .as_deref()
@@ -80,8 +86,8 @@ pub fn drives(json: &str) -> Result<Vec<Drive>, serde_json::Error> {
             name: disk.name,
             model,
             bytes: disk.size,
-            external: disk.rm || disk.tran.as_deref() == Some("usb"),
-            read_only: disk.ro,
+            external: !optical && (disk.rm || disk.tran.as_deref() == Some("usb")),
+            read_only: optical || disk.ro,
             mounted,
             live,
         });
@@ -198,6 +204,20 @@ mod tests {
         assert_eq!(disks[1].model, "NVMeTest");
         assert!(disks[2].read_only && !disks[2].mounted);
         assert_eq!(disks[2].model, "");
+    }
+
+    #[test]
+    fn an_iso_is_shown_as_boot_media_only_even_if_the_drive_is_writable() {
+        let json = r#"{"blockdevices":[
+          {"name":"sr0","type":"rom","size":3000000000,"ro":false,"rm":true,"mountpoints":["/run/archiso/bootmnt"]},
+          {"name":"sr1","type":"rom","size":12345,"ro":true,"rm":true,"mountpoints":["/run/archiso-other"]},
+          {"name":"loop0","type":"loop","size":999,"ro":true,"rm":false,"mountpoints":["/run/archiso/airootfs"]}
+        ]}"#;
+        let disks = drives(json).unwrap();
+        assert_eq!(disks.len(), 1);
+        let iso = &disks[0];
+        assert_eq!(iso.name, "sr0");
+        assert!(iso.live && iso.read_only && iso.mounted && !iso.external);
     }
 
     #[test]
