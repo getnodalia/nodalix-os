@@ -218,6 +218,10 @@ fn key(keysym: Keysym, ctrl: bool) -> Option<Key> {
         Keysym::End => Key::End,
         Keysym::F5 => Key::F5,
         Keysym::n | Keysym::N if ctrl => Key::N,
+        Keysym::f | Keysym::F if ctrl => Key::F,
+        Keysym::a | Keysym::A if ctrl => Key::A,
+        Keysym::z | Keysym::Z if ctrl => Key::Z,
+        Keysym::y | Keysym::Y if ctrl => Key::Y,
         _ => return None,
     })
 }
@@ -997,9 +1001,17 @@ mod tests {
     #[test]
     fn clock_shortcuts_do_not_steal_plain_text() {
         assert_eq!(key(Keysym::F5, false), Some(Key::F5));
-        for letter in [Keysym::n, Keysym::N] {
-            assert_eq!(key(letter, true), Some(Key::N));
-            assert_eq!(key(letter, false), None);
+        for (letters, expected) in [
+            ([Keysym::n, Keysym::N], Key::N),
+            ([Keysym::f, Keysym::F], Key::F),
+            ([Keysym::a, Keysym::A], Key::A),
+            ([Keysym::z, Keysym::Z], Key::Z),
+            ([Keysym::y, Keysym::Y], Key::Y),
+        ] {
+            for letter in letters {
+                assert_eq!(key(letter, true), Some(expected));
+                assert_eq!(key(letter, false), None);
+            }
         }
         let held = Modifiers::CTRL | Modifiers::COMMAND;
         assert_eq!(text(Some("n".into()), held), None);

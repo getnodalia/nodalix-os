@@ -920,17 +920,39 @@ mod tests {
         assert!(screen.find(Spot::Clear).is_some());
     }
 
-    #[test]
-    fn searching_owns_the_keyboard_and_a_new_notice_does_not_steal_selection() {
-        let mut screen = Screen::new(5);
-        screen.click(Spot::ShowAgenda);
-        screen.frame(vec![Event::Key {
-            key: Key::F,
+    fn shortcut(key: Key) -> Event {
+        Event::Key {
+            key,
             physical_key: None,
             pressed: true,
             repeat: false,
             modifiers: Modifiers::CTRL | Modifiers::COMMAND,
-        }]);
+        }
+    }
+
+    #[test]
+    fn editing_a_filter_can_be_undone_and_redone_without_changing_the_date() {
+        let mut screen = Screen::new(3);
+        screen.frame(vec![shortcut(Key::F)]);
+        screen.frame(vec![Event::Text("2".into())]);
+        assert!(screen.find(Spot::Open(2)).is_some());
+        screen.frame(vec![shortcut(Key::A)]);
+        screen.frame(vec![Event::Text("3".into())]);
+        assert!(screen.find(Spot::Open(3)).is_some());
+        assert!(screen.find(Spot::Open(2)).is_none());
+        screen.frame(vec![shortcut(Key::Z)]);
+        assert!(screen.find(Spot::Open(2)).is_some());
+        assert!(screen.find(Spot::Open(3)).is_none());
+        screen.frame(vec![shortcut(Key::Y)]);
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Activate(3));
+        assert_eq!(screen.view.selected, None);
+    }
+
+    #[test]
+    fn searching_owns_the_keyboard_and_a_new_notice_does_not_steal_selection() {
+        let mut screen = Screen::new(5);
+        screen.click(Spot::ShowAgenda);
+        screen.frame(vec![shortcut(Key::F)]);
         screen.frame(vec![Event::Text("correo".into())]);
         assert!(screen.find(Spot::ClearSearch).is_some());
         screen.frame(vec![press(Key::ArrowDown)]);
