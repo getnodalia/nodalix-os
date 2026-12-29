@@ -1,0 +1,14 @@
+#!/usr/bin/python -I
+"""Undo one pacman transaction as root. Polkit authorizes this path."""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/nodalix-nxpm/lib")
+
+from nxpm.cli import main  # noqa: E402
+
+# Only an id from pacman's own log is taken: never a file or a package name.
+if len(sys.argv) != 2:
+    print("usage: undo-change <id>", file=sys.stderr)
+    raise SystemExit(2)
+raise SystemExit(main(["privileged-undo", "--", sys.argv[1]]))

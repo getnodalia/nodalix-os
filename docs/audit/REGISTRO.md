@@ -61,10 +61,13 @@ que no termine frenaría los módulos siguientes (P3, sin reproducir).
 Leído sin cambios: zram con zswap desactivado, `power-profiles-daemon` activo, controladores Vulkan
 de AMD, Intel y Nouveau en la ISO, reserva de perfil que respeta el cambio manual del usuario.
 
-Por decidir (no se ha cambiado):
-- Impresoras de red: `avahi` no se activa. Activarlo abre mDNS en la red local.
-- Documentos de Office: no hay fuentes de métrica compatible (Liberation, Carlito, Caladea); sin
-  ellas cambia la maquetación. Choca con la preferencia de no añadir fuentes.
+Decidido por Daniel (2026-12-22):
+- Impresoras de red: `avahi` y `nss-mdns` se instalan y activan una sola vez. El equipo pasa a
+  anunciarse y escuchar mDNS en la red local; quien lo desactive lo conserva desactivado.
+- Documentos de Office: se instalan Liberation, Carlito y Caladea (excepción a «sin fuentes
+  extra»; la fuente de la interfaz no cambia).
+
+Sin probar con una impresora real ni con una instalación limpia.
 
 No evaluado: fotogramas y latencia en juegos, Steam/Proton/Heroic, NVIDIA propietario, VRR/HDR,
 arranque y memoria en reposo en hardware real, suspensión.
