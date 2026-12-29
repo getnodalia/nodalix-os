@@ -1,6 +1,6 @@
 [package]
 name = "nodalix-shell"
-description = "Nodalix's shell, drawn with Nodalia UI on the layer-shell protocol."
+description = "Nodalix's shell, drawn with NodUI on the layer-shell protocol."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,10 @@ async-io = "2"
 # The calculator's own arithmetic, for the sums typed in the application view.
 calculadora-core = { path = "../../apps/calculadora/crates/calculadora-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-# Nodalia UI keeps egui's crate names; the patch in the workspace hands these Nodalia's.
+# NodUI 0.4.0 still ships its retained tree and host under the original package names.
+# Keep these on the exact revision used by the workspace's egui patches.
+nodui-core = { package = "nodalia-ui-core", git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+nodui-egui = { package = "nodalia-ui-egui", git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
 egui = "0.37"
 egui_glow = "0.37"
 glow = "0.17"

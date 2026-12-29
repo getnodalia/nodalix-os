@@ -1472,6 +1472,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nodalia-ui-core"
+version = "0.1.0"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+
+[[package]]
+name = "nodalia-ui-egui"
+version = "0.1.0"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+dependencies = [
+ "egui",
+ "nodalia-ui-core",
+]
+
+[[package]]
 name = "nodalix-compositor"
 version = "0.8.0"
 dependencies = [
@@ -1497,6 +1511,8 @@ dependencies = [
  "glow",
  "glutin",
  "nodalia-theme",
+ "nodalia-ui-core",
+ "nodalia-ui-egui",
  "nonstick",
  "png",
  "raw-window-handle",
