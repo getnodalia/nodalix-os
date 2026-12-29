@@ -59,6 +59,12 @@ impl Page for Desktop {
                 look,
                 tr("Dock"),
                 vec![
+                    native.slider(
+                        "max-icon-size",
+                        tr("Icon size"),
+                        tr("Icons shrink to fit narrow screens"),
+                        (28.0, 64.0, 4.0),
+                    ),
                     native
                         .switch(
                             "magnify",

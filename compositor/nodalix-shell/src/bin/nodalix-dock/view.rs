@@ -12,24 +12,24 @@ use nodalia_theme::{Palette, for_egui::color};
 
 use crate::model::Item;
 
-/// The height of the pill.
-pub const HEIGHT: f32 = 60.0;
+/// Logical padding around each resting icon. Leave room below for running marks.
+const CELL_PADDING: f32 = 12.0;
+const HEIGHT_PADDING: f32 = 16.0;
 /// Room over the pill for the name of an application.
 const LABEL_ROOM: f32 = 40.0;
 /// Room beside the pill for a name longer than the icon it belongs to.
 const SIDE: f32 = 80.0;
-const CELL: f32 = 56.0;
-const ICON: f32 = 44.0;
 const ZOOM: f32 = 0.19;
 
 fn lifted(area: Rect, strength: f32, held: f32) -> Rect {
-    let base = (area.width() - 10.0).clamp(1.0, ICON);
+    let base = (area.height() - HEIGHT_PADDING)
+        .min(area.width() - 10.0)
+        .max(1.0);
     let side = (base * (1.0 + ZOOM * strength - 0.085 * held)).min(area.width());
-    let up = (8.0 * strength - 2.0 * held).min(LABEL_ROOM * 0.25);
-    Rect::from_center_size(
-        pos2(area.center().x, area.top() + 28.0 - up),
-        vec2(side, side),
-    )
+    let up = 8.0 * strength - 2.0 * held;
+    // Keep the largest magnified icon below the name chip.
+    let center = (area.height() * 0.5 - 2.0 - up).max(side * 0.5 - 6.0);
+    Rect::from_center_size(pos2(area.center().x, area.top() + center), vec2(side, side))
 }
 const PAD: f32 = 6.0;
 /// The room the line between pinned and other applications takes.
@@ -56,7 +56,7 @@ pub struct View {
     pub preferences: super::preferences::Preferences,
     pub width: Option<u32>,
     first: usize,
-    scale: u32,
+    texture_side: u32,
     /// The application whose menu is open.
     menu: Option<String>,
     icons: HashMap<String, Option<TextureHandle>>,
@@ -78,13 +78,14 @@ pub struct Layout {
     split: Option<usize>,
     side: f32,
     step: f32,
+    height: f32,
     arrow: f32,
     count: usize,
     width: f32,
 }
 
 impl Layout {
-    pub fn new(items: &[Item], limit: u32, offset: usize) -> Self {
+    pub fn new(items: &[Item], limit: u32, offset: usize, icon_size: u8) -> Self {
         let count = items.len();
         let limit = limit as f32;
         let split = split(items);
@@ -98,7 +99,8 @@ impl Layout {
         };
         let available = room - 2.0 * arrow;
         let visible = count.min(((available / 40.0) as usize).saturating_sub(1).max(1));
-        let step = (available / (visible + 1) as f32).min(CELL);
+        let step = (available / (visible + 1) as f32).min(f32::from(icon_size) + CELL_PADDING);
+        let height = (step - CELL_PADDING).floor().max(28.0) + HEIGHT_PADDING;
         let first = offset.min(count - visible);
         let width = step * (visible + 1) as f32 + 2.0 * (PAD + arrow) + gap;
         let side = ((limit - width).max(0.0) * 0.5).floor().min(SIDE);
@@ -108,6 +110,7 @@ impl Layout {
             split,
             side,
             step,
+            height,
             arrow,
             count,
             width,
@@ -125,17 +128,17 @@ impl Layout {
             0.0
         };
         let left = self.side + PAD + self.arrow + slot as f32 * self.step + past;
-        Rect::from_min_size(pos2(left, LABEL_ROOM), vec2(self.step, HEIGHT))
+        Rect::from_min_size(pos2(left, LABEL_ROOM), vec2(self.step, self.height))
     }
 
     pub fn pill(self) -> Rect {
-        Rect::from_min_size(pos2(self.side, LABEL_ROOM), vec2(self.width, HEIGHT))
+        Rect::from_min_size(pos2(self.side, LABEL_ROOM), vec2(self.width, self.height))
     }
 
     pub fn size(self) -> (u32, u32) {
         (
             (self.width + 2.0 * self.side).round() as u32,
-            (LABEL_ROOM + HEIGHT) as u32,
+            (LABEL_ROOM + self.height) as u32,
         )
     }
 
@@ -145,7 +148,7 @@ impl Layout {
         } else {
             self.side + PAD
         };
-        Rect::from_min_size(pos2(x, LABEL_ROOM), vec2(self.arrow, HEIGHT))
+        Rect::from_min_size(pos2(x, LABEL_ROOM), vec2(self.arrow, self.height))
     }
 
     fn can_pan(self, right: bool) -> bool {
@@ -199,7 +202,12 @@ impl View {
     }
 
     pub fn layout(&self, items: &[Item]) -> Layout {
-        Layout::new(items, self.width.unwrap_or(800), self.first)
+        Layout::new(
+            items,
+            self.width.unwrap_or(800),
+            self.first,
+            self.preferences.icon_size,
+        )
     }
 
     pub fn menu_open(&self) -> bool {
@@ -216,10 +224,13 @@ impl View {
         let layout = self.layout(items);
         self.first = layout.first;
         let pill = layout.pill();
-        let scale = ui.ctx().pixels_per_point().to_bits();
-        if self.scale != scale {
+        let side = ((layout.height - HEIGHT_PADDING) * (1.0 + ZOOM) * ui.ctx().pixels_per_point())
+            .ceil() as u32;
+        // Reuse the larger texture when shrinking. A slider drag should not
+        // rerasterize every icon at every intermediate pixel size.
+        if self.texture_side < side || self.texture_side > side.saturating_mul(2) {
             self.refresh_icons();
-            self.scale = scale;
+            self.texture_side = side;
         }
         ui.painter().add(nodalix_shell::theme::material(
             ui.ctx(),
@@ -413,7 +424,7 @@ impl View {
         draw: &mut Draw<'_>,
     ) {
         let texture = self.icons.entry(item.id.clone()).or_insert_with(|| {
-            let side = (ICON * (1.0 + ZOOM) * ui.ctx().pixels_per_point()).ceil() as u32;
+            let side = self.texture_side;
             let pixels = draw(item, side)?;
             let size = [side as usize, side as usize];
             let image = egui::ColorImage::from_rgba_premultiplied(size, &pixels);
@@ -433,7 +444,7 @@ impl View {
             picture.center(),
             Align2::CENTER_CENTER,
             item.name.chars().next().unwrap_or('?'),
-            FontId::proportional(22.0),
+            FontId::proportional(picture.width() * 0.5),
             color(palette.accent_text),
         );
     }
@@ -487,17 +498,20 @@ fn label(ui: &Ui, palette: &Palette, middle: f32, text: &str) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::DEFAULT_ICON;
+    const CELL: f32 = DEFAULT_ICON as f32 + CELL_PADDING;
+    const HEIGHT: f32 = DEFAULT_ICON as f32 + HEIGHT_PADDING;
     use egui::{Event, Modifiers, Pos2, RawInput};
     use nodalia_theme::{Accent, Mode};
 
     fn cell(items: &[Item], index: usize) -> Rect {
-        Layout::new(items, 800, 0).cell(index)
+        Layout::new(items, 800, 0, DEFAULT_ICON).cell(index)
     }
     fn pill(items: &[Item]) -> Rect {
-        Layout::new(items, 800, 0).pill()
+        Layout::new(items, 800, 0, DEFAULT_ICON).pill()
     }
     fn size(items: &[Item]) -> (u32, u32) {
-        Layout::new(items, 800, 0).size()
+        Layout::new(items, 800, 0, DEFAULT_ICON).size()
     }
 
     fn item(id: &str, pinned: bool) -> Item {
@@ -524,6 +538,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sizes_keep_the_launcher_clickable_and_the_zoom_clear_of_labels() {
+        let mut screen = Screen::new();
+        for size in [28, 44, 64, 32] {
+            screen.view.preferences.icon_size = size;
+            screen.frame(vec![]);
+            let layout = screen.view.layout(&screen.items);
+            let area = layout.cell(0);
+            let icon = lifted(area, 0.0, 0.0);
+            assert_eq!(icon.width(), f32::from(size));
+            assert_eq!(layout.pill().height(), f32::from(size) + HEIGHT_PADDING);
+            assert!(screen.view.texture_side >= (icon.width() * (1.0 + ZOOM)).ceil() as u32);
+            for phase in 0..=100 {
+                let zoomed = lifted(area, phase as f32 / 100.0, 0.0);
+                assert!(zoomed.top() >= LABEL_ROOM - 6.01);
+                assert!(zoomed.bottom() <= area.bottom() - 8.0);
+                assert!(zoomed.right() <= layout.cell(1).left());
+            }
+            let launcher = layout.cell(screen.items.len()).center();
+            assert_eq!(
+                screen.click(launcher, PointerButton::Primary),
+                Some(Click::Apps)
+            );
+            assert_eq!(
+                screen.click(area.center(), PointerButton::Primary),
+                Some(Click::Item(0))
+            );
+        }
+    }
+
+    #[test]
+    fn large_icons_fit_each_display_independently() {
+        let items: Vec<_> = (0..5).map(|i| item(&i.to_string(), true)).collect();
+        let wide = Layout::new(&items, 1920, 0, 64);
+        let narrow = Layout::new(&items, 260, 0, 64);
+        assert!(narrow.size().0 <= 260);
+        assert!(narrow.step >= 40.0);
+        assert_eq!(narrow.last, items.len());
+        assert!(narrow.height < wide.height);
+        assert_eq!(lifted(wide.cell(0), 0.0, 0.0).width(), 64.0);
+        assert!((lifted(narrow.cell(0), 0.0, 0.0).width() - 29.0).abs() < 0.001);
     }
 
     #[test]
@@ -639,7 +696,7 @@ mod tests {
                     .collect();
                 let mut next = 0;
                 loop {
-                    let frame = Layout::new(&items, width, next);
+                    let frame = Layout::new(&items, width, next, DEFAULT_ICON);
                     assert!(frame.size().0 <= width);
                     assert!(frame.step >= 40.0);
                     assert!(frame.cell(count).right() <= frame.pill().right() + 0.001);

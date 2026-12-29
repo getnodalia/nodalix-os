@@ -108,7 +108,9 @@ impl App for Dock {
     }
 
     fn available(&mut self, screen: Screen, width: u32) {
-        self.views.entry(screen).or_default().width = Some(width);
+        let view = self.views.entry(screen).or_default();
+        view.width = Some(width);
+        view.preferences = self.preferences;
     }
 
     fn forget(&mut self, screen: Screen) {
@@ -183,7 +185,7 @@ impl App for Dock {
     fn shape(&self) -> Option<Shape> {
         let items = self.items();
         let layout = self.views.get(&self.screen).map_or_else(
-            || view::Layout::new(&items, 800, 0),
+            || view::Layout::new(&items, 800, 0, self.preferences.icon_size),
             |view| view.layout(&items),
         );
         let pill = layout.pill();
@@ -201,13 +203,18 @@ impl App for Dock {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
-        if let Some((watch, channel)) =
-            nodalix_shell::watch::lines("gsettings", &preferences::MONITOR)
-        {
+        if let Some((watch, channel)) = nodalix_shell::watch::mapped(
+            "gsettings",
+            &preferences::MONITOR,
+            preferences::Change::monitor,
+        ) {
             match handle.insert_source(channel, |event, (), host: &mut Host| {
-                if let Event::Msg(()) = event {
-                    host.app.preferences = preferences::Preferences::read();
-                    host.redraw();
+                if let Event::Msg(change) = event {
+                    let before = host.app.preferences;
+                    host.app.preferences.apply(change);
+                    if host.app.preferences != before {
+                        host.redraw();
+                    }
                 }
             }) {
                 Ok(_) => self.settings_watch = Some(watch),

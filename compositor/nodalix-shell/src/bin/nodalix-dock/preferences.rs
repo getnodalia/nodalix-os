@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! One snapshot per change, shared by every output. Never run GSettings on a frame.
+//! Read one initial GSettings snapshot, then apply monitor events to every output.
 use std::process::Command;
 
+pub const DEFAULT_ICON: u8 = 44;
 const SCHEMA: &str = "os.nodalix.dock";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preferences {
+    pub icon_size: u8,
     pub magnify: bool,
     pub labels: bool,
     pub indicators: bool,
@@ -14,6 +16,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            icon_size: DEFAULT_ICON,
             magnify: true,
             labels: true,
             indicators: true,
@@ -21,7 +24,44 @@ impl Default for Preferences {
     }
 }
 
+pub enum Change {
+    IconSize(u8),
+    Magnify(bool),
+    Labels(bool),
+    Indicators(bool),
+}
+
+impl Change {
+    fn parse(key: &str, raw: &str) -> Option<Self> {
+        match key {
+            "max-icon-size" => raw
+                .parse()
+                .ok()
+                .filter(|v| (28..=64).contains(v))
+                .map(Self::IconSize),
+            "magnify" => raw.parse().ok().map(Self::Magnify),
+            "show-labels" => raw.parse().ok().map(Self::Labels),
+            "show-indicators" => raw.parse().ok().map(Self::Indicators),
+            _ => None,
+        }
+    }
+
+    pub fn monitor(line: &str) -> Option<Self> {
+        let (key, raw) = line.split_once(':')?;
+        Self::parse(key, raw.trim())
+    }
+}
+
 impl Preferences {
+    pub fn apply(&mut self, change: Change) {
+        match change {
+            Change::IconSize(v) => self.icon_size = v,
+            Change::Magnify(v) => self.magnify = v,
+            Change::Labels(v) => self.labels = v,
+            Change::Indicators(v) => self.indicators = v,
+        }
+    }
+
     fn parse(lines: &str) -> Self {
         let mut values = Self::default();
         for line in lines.lines() {
@@ -31,14 +71,8 @@ impl Preferences {
             else {
                 continue;
             };
-            let Ok(value) = raw.parse::<bool>() else {
-                continue;
-            };
-            match key {
-                "magnify" => values.magnify = value,
-                "show-labels" => values.labels = value,
-                "show-indicators" => values.indicators = value,
-                _ => {}
+            if let Some(change) = Change::parse(key, raw) {
+                values.apply(change);
             }
         }
         values
@@ -73,6 +107,27 @@ mod tests {
     }
 
     #[test]
+    fn monitor_keeps_unrelated_values_and_rejects_bad_sizes() {
+        let mut prefs = Preferences::parse("os.nodalix.dock max-icon-size 28");
+        assert_eq!(prefs.icon_size, 28);
+        for line in ["show-labels: false", "max-icon-size: 64", "magnify: false"] {
+            prefs.apply(Change::monitor(line).unwrap());
+        }
+        assert_eq!(prefs.icon_size, 64);
+        assert!(prefs.indicators && !prefs.labels && !prefs.magnify);
+        for bad in [
+            "max-icon-size: 27",
+            "max-icon-size: 65",
+            "max-icon-size: -1",
+            "max-icon-size: 44 px",
+            "max-icon-size: 512",
+            "unknown: true",
+        ] {
+            assert!(Change::monitor(bad).is_none());
+        }
+    }
+
+    #[test]
     fn toggles_are_independent() {
         let values = Preferences::parse(
             "os.nodalix.dock show-labels false\nos.nodalix.dock magnify true\nos.nodalix.dock show-indicators false",
@@ -82,7 +137,8 @@ mod tests {
             Preferences {
                 magnify: true,
                 labels: false,
-                indicators: false
+                indicators: false,
+                ..Default::default()
             }
         );
         let values = Preferences::parse("os.nodalix.dock magnify false");

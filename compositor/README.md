@@ -243,6 +243,12 @@ its own, and the application view and the cards open on the screen the pointer
 is on. On the real screens it starts with the engine; inside a
 window add `--spawn ./target/release/nodalix-dock`.
 
+In the native session, Settings → Desktop and dock controls the resting icon
+size (28–64 logical pixels, 44 by default), magnification, names and running
+marks. Each output fits that size to its width independently. The dock reads
+`os.nodalix.dock` once at startup and applies monitor events without starting
+another process for each slider step.
+
 The panel, dock, launcher and notifications reload theme artwork on a change
 between Glass, Flat or a custom theme. Dock targets stay put during hover and
 press, and the launcher staggers its first rows for at most 266 ms. The active

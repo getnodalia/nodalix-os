@@ -16,6 +16,7 @@ const ES: &[(&str, &str)] = &[
     ("Search settings", "Buscar en los ajustes"),
     ("Appearance", "Apariencia"),
     ("Updates", "Actualizaciones"),
+    ("Icons shrink to fit narrow screens", "Los iconos se reducen para caber en pantallas estrechas"),
     ("Magnify icons on hover", "Ampliar los iconos al pasar el puntero"),
     ("Respects the reduced motion setting", "Se desactiva al reducir el movimiento"),
     ("Show app names", "Mostrar los nombres de las aplicaciones"),

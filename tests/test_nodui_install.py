@@ -32,6 +32,20 @@ def profile_module():
 
 
 class SetupTests(unittest.TestCase):
+    def test_preflight_accepts_only_the_full_ack_and_redacts_unknown_output(self):
+        verify = runpy.run_path(str(ROOT/'tools/ci-live-native.py'))['verify_response']
+        verify(subprocess.CompletedProcess([], 0, 'verify\nverified\n'), 'ext4')
+        for status, output, reason in [
+                (1, 'verify\nerror profile\n', 'profile'),
+                (1, 'verify\nverified\n', 'unexpected response'),
+                (0, 'verified\n', 'unexpected response'),
+                (0, 'verify\nverified\nsecret-value\n', 'unexpected response'),
+                (1, 'error secret-value\n', 'unexpected response'),
+                (1, '', 'unexpected response')]:
+            with self.assertRaises(RuntimeError) as error:
+                verify(subprocess.CompletedProcess([], status, output, 'secret-value'), 'btrfs')
+            self.assertEqual(str(error.exception), f'Native setup preflight failed for btrfs ({reason})')
+
     def test_only_the_explicit_desktop_boot_skips_setup(self):
         script = (ROOT / 'iso/installer/nodalix-live-setup').read_text()
         with tempfile.TemporaryDirectory() as folder:

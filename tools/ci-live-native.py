@@ -19,6 +19,18 @@ def processes(uid):
     return found
 
 
+def verify_response(result, filesystem):
+    # Never echo helpers' raw output or the request containing credentials.
+    lines = result.stdout.splitlines()
+    if result.returncode == 0 and lines == ['verify', 'verified']:
+        return
+    known = {'request', 'confirm', 'account', 'encryption', 'disk', 'layout',
+             'config', 'profile', 'busy', 'network', 'incomplete', 'failed'}
+    code = lines[-1].removeprefix('error ') if lines and lines[-1].startswith('error ') else ''
+    reason = code if code in known else 'unexpected response'
+    raise RuntimeError(f'Native setup preflight failed for {filesystem} ({reason})')
+
+
 def check_plan():
     # Parse real model objects from the Archinstall version shipped by this ISO.
     # The root-only verification mode ends before network or filesystem operations.
@@ -33,8 +45,7 @@ def check_plan():
                   secrets.token_hex(18), secrets.token_hex(18) if encrypted else '']
         result = subprocess.run(['/usr/local/bin/nodalix-install', '--check-nodui'],
                                 input='\n'.join(fields)+'\n', text=True, capture_output=True, timeout=180)
-        if result.returncode or result.stdout.splitlines() != ['verify', 'verified']:
-            raise RuntimeError(f'Native setup preflight failed for {filesystem}')
+        verify_response(result, filesystem)
         if any(disk.glob('vda*')):
             raise RuntimeError('Preflight modified the virtual disk')
 
