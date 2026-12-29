@@ -4,6 +4,91 @@
 
 use serde::Deserialize;
 
+/// A read-only summary for the live installer. Disk names are display labels,
+/// never arguments to an installation command. Do not retain mount paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    pub name: String,
+    pub model: String,
+    pub bytes: u64,
+    pub external: bool,
+    pub read_only: bool,
+    pub mounted: bool,
+    pub live: bool,
+}
+
+#[derive(Deserialize)]
+struct Device {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    size: u64,
+    ro: bool,
+    rm: bool,
+    model: Option<String>,
+    tran: Option<String>,
+    mountpoints: Vec<Option<String>>,
+    #[serde(default)]
+    children: Vec<Device>,
+}
+
+impl Device {
+    fn mounts(&self, mounted: &mut bool, live: &mut bool) {
+        for path in self.mountpoints.iter().flatten().filter(|s| !s.is_empty()) {
+            *mounted = true;
+            *live |= std::path::Path::new(path).starts_with("/run/archiso");
+        }
+        for child in &self.children {
+            child.mounts(mounted, live);
+        }
+    }
+}
+
+/// Read the tree, not just the parent. The live medium is often a partition.
+pub fn drives(json: &str) -> Result<Vec<Drive>, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Inventory {
+        blockdevices: Vec<Device>,
+    }
+    let tree: Inventory = serde_json::from_str(json)?;
+    let mut drives = Vec::new();
+    for disk in tree.blockdevices {
+        if disk.kind != "disk"
+            || disk.size == 0
+            || disk.name.is_empty()
+            || !disk
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            continue;
+        }
+        let (mut mounted, mut live) = (false, false);
+        disk.mounts(&mut mounted, &mut live);
+        let model = disk
+            .model
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            .take(64)
+            .collect();
+        drives.push(Drive {
+            name: disk.name,
+            model,
+            bytes: disk.size,
+            external: disk.rm || disk.tran.as_deref() == Some("usb"),
+            read_only: disk.ro,
+            mounted,
+            live,
+        });
+    }
+    Ok(drives)
+}
+
 /// The kinds of thing that use space, in the order they are shown, with the icon of each.
 pub const CATEGORIES: [(&str, &str); 6] = [
     ("apps", "view-app-grid-symbolic"),
@@ -94,6 +179,38 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_media_and_nested_mounts_are_identified_without_exposing_paths() {
+        let json = r#"{"blockdevices":[
+          {"name":"sda","type":"disk","size":64000000000,"rm":false,"ro":false,"tran":"usb","mountpoints":[null],
+           "children":[{"name":"sda1","type":"part","size":32000000000,"ro":true,"rm":false,"mountpoints":["/run/archiso/bootmnt"]}]},
+          {"name":"nvme0n1","type":"disk","size":1000204886016,"rm":false,"ro":false,"model":"  NVMe\nTest  ","mountpoints":[null],
+           "children":[{"name":"nvme0n1p2","type":"part","size":40,"ro":false,"rm":false,"mountpoints":[null],
+            "children":[{"name":"home","type":"crypt","size":30,"ro":false,"rm":false,"mountpoints":["/run/archiso-other","/home"]}]}]},
+          {"name":"vda","type":"disk","size":80,"ro":true,"rm":false,"model":null,"mountpoints":[null]}
+        ]}"#;
+        let disks = drives(json).unwrap();
+        assert_eq!(disks.len(), 3);
+        assert!(disks[0].live && disks[0].external && disks[0].mounted);
+        assert!(disks[1].mounted && !disks[1].live && !disks[1].external);
+        assert_eq!(disks[1].bytes, 1_000_204_886_016);
+        assert_eq!(disks[1].model, "NVMeTest");
+        assert!(disks[2].read_only && !disks[2].mounted);
+        assert_eq!(disks[2].model, "");
+    }
+
+    #[test]
+    fn empty_slots_loop_devices_and_non_device_names_are_not_disks() {
+        let json = r#"{"blockdevices":[
+          {"name":"loop0","type":"loop","size":100,"ro":true,"rm":false,"mountpoints":[null]},
+          {"name":"sdb","type":"disk","size":0,"ro":false,"rm":true,"mountpoints":[null]},
+          {"name":"../sda","type":"disk","size":100,"ro":false,"rm":false,"mountpoints":[null]}
+        ]}"#;
+        assert!(drives(json).unwrap().is_empty());
+        assert!(drives("{}").is_err());
+        assert!(drives(r#"{"blockdevices":[{"type":"disk"}]}"#).is_err());
+    }
 
     const SAMPLE: &str = r#"{"volume":{"total":1000,"used":600,"free":400},
         "categories":{"documents":[{"name":"a.pdf","path":"/h/a.pdf","detail":"/h","size":50}],

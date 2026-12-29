@@ -226,16 +226,8 @@ def wait_renderer():
     raise AssertionError(('Real renderer did not become responsive',last))
 wait_renderer()
 print('Real renderer completed software graphics initialization')
-import shutil
-selected=video.with_name('nodalix-qa-selected.mp4')
-shutil.copyfile(video,selected)
-assert poster_for(selected).stat().st_size
-video=selected
-bus.call_sync('com.nodalix.Settings','/com/nodalix/Settings','com.nodalix.Settings1','SetWallpaper',GLib.Variant('(s)',(str(video),)),None,Gio.DBusCallFlags.NONE,10000,None)
-state=json.loads(bus.call_sync('com.nodalix.Settings','/com/nodalix/Settings','com.nodalix.Settings1','GetWallpaperState',None,None,Gio.DBusCallFlags.NONE,10000,None).unpack()[0])
-assert state['available'] and state['requested'] and state['path']==str(video),state
-wait_renderer()
-print('Animated wallpaper renderer active')
+# The renderer is already live. Check the portal before changing the login
+# image. SetWallpaper can raise a separate authentication dialog in this VM.
 # The serial verifier can inherit XDG_SESSION_TYPE=tty from PAM. The graphical
 # session has already populated the user manager; preserve its real environment.
 manager_environment=subprocess.check_output(['systemctl','--user','show-environment'],
@@ -315,11 +307,33 @@ result=bus.call_sync('org.freedesktop.portal.Desktop','/org/freedesktop/portal/d
 assert result==request
 GLib.timeout_add_seconds(90,lambda:(loop.quit(),False)[1]);loop.run()
 bus.signal_unsubscribe(subscription)
+if not responses:
+    print('No portal response in 90 seconds for',request,flush=True)
+    subprocess.run(['journalctl','--user','-b','--no-pager','-n','60',
+                    '-u','xdg-desktop-portal-gnome.service','-u','xdg-desktop-portal.service'],
+                   check=False,timeout=10)
 assert responses and responses[0][0]==0,responses
-from urllib.parse import urlparse,unquote
-screenshot=Path(unquote(urlparse(responses[0][1]['uri']).path))
-assert screenshot.read_bytes().startswith(bytes([137,80,78,71]))
+def verify_capture(uri):
+    from urllib.parse import urlparse,unquote
+    parsed=urlparse(uri)
+    assert parsed.scheme=='file' and parsed.netloc in ('','localhost') and parsed.path.startswith('/'),parsed
+    with Path(unquote(parsed.path)).open('rb') as image:
+        header=image.read(24)
+    assert len(header)==24 and header[:8]==bytes([137,80,78,71,13,10,26,10]),'Invalid PNG signature'
+    assert header[8:16]==bytes([0,0,0,13])+b'IHDR','Missing PNG image header'
+    assert int.from_bytes(header[16:20],'big') and int.from_bytes(header[20:24],'big'),'Empty screenshot'
+verify_capture(responses[0][1]['uri'])
 print('Real GNOME screenshot portal produced a PNG')
+import shutil
+selected=video.with_name('nodalix-qa-selected.mp4')
+shutil.copyfile(video,selected)
+assert poster_for(selected).stat().st_size
+video=selected
+bus.call_sync('com.nodalix.Settings','/com/nodalix/Settings','com.nodalix.Settings1','SetWallpaper',GLib.Variant('(s)',(str(video),)),None,Gio.DBusCallFlags.NONE,10000,None)
+state=json.loads(bus.call_sync('com.nodalix.Settings','/com/nodalix/Settings','com.nodalix.Settings1','GetWallpaperState',None,None,Gio.DBusCallFlags.NONE,10000,None).unpack()[0])
+assert state['available'] and state['requested'] and state['path']==str(video),state
+wait_renderer()
+print('Animated wallpaper renderer active')
 '''))
     if not LIVE:
         print(run('/usr/bin/python3','/usr/local/lib/nodalix/ci-native-shell-cycle.py'))

@@ -20,6 +20,44 @@ def load_diagnose():
     return scope['diagnose']
 
 
+def portal_script():
+    return next(node.value for node in ast.walk(ast.parse(SOURCE))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and "org.freedesktop.portal.Screenshot" in node.value)
+
+
+class PortalTests(unittest.TestCase):
+    def test_screenshot_runs_between_renderer_start_and_login_image_change(self):
+        script = portal_script()
+        compile(script, 'guest-session', 'exec')
+        self.assertLess(script.index('\nwait_renderer()\n'), script.index("'Screenshot',GLib.Variant"))
+        self.assertLess(script.index("assert responses and responses[0][0]==0"), script.index("verify_capture(responses"))
+        self.assertLess(script.index("verify_capture(responses"), script.index("'SetWallpaper'"))
+        self.assertIn('GLib.timeout_add_seconds(90,', script)
+
+    def test_capture_requires_a_local_png_with_dimensions(self):
+        tree = ast.parse(portal_script())
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name == 'verify_capture']
+        scope = {'Path': Path}
+        exec(compile(ast.Module(functions, []), 'guest-session', 'exec'), scope)
+        verify = scope['verify_capture']
+        head = bytes.fromhex('89504e470d0a1a0a0000000d49484452')
+        pixel = bytes.fromhex('0000000100000001')
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'screen proof.png'
+            path.write_bytes(head + pixel)
+            verify(path.as_uri())
+            for invalid in [head[:4], head, head + bytes(8), bytes(16) + pixel,
+                            head + pixel[:4] + bytes(4), head[:12] + b'junk' + pixel]:
+                path.write_bytes(invalid)
+                with self.assertRaises(AssertionError):
+                    verify(path.as_uri())
+            for uri in ['https://example.invalid/a.png', 'file://example.invalid/test', 'file:relative']:
+                with self.assertRaises(AssertionError):
+                    verify(uri)
+
+
 class DiagnosticsTests(unittest.TestCase):
     def test_reports_crashes_and_hung_threads_and_never_raises(self):
         commands = []
