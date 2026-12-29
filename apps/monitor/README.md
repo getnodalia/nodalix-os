@@ -1,7 +1,7 @@
 # Nodalix System Monitor
 
 The system monitor of Nodalix OS, written in Rust on
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui) in the
+[NodUI](https://github.com/getnodalia/nodui) in the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design).
 
 It replaces GNOME System Monitor and does the same three jobs:

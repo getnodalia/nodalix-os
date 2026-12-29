@@ -72,6 +72,8 @@ impl std::fmt::Display for Timing {
     }
 }
 
+/// Read the catalog and keep the connection until the next hardware rescan.
+pub const WATCH: &[u8; 8] = b"NXW1\0\0\0\0";
 pub const QUERY: &[u8; 4] = b"NXQ1";
 pub const CATALOG_LIMIT: usize = 64 * 1024;
 

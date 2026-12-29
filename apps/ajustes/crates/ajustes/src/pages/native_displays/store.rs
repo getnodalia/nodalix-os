@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 
+use super::watch::Watch;
+use crate::bg::Bg;
 use ajustes_core::screen_profile::{self, Align, Profile, Timing};
 
 pub(super) type Preview = (usize, (i32, i32), (i32, i32));
@@ -124,10 +126,10 @@ fn original(path: &Path) -> io::Result<Option<String>> {
 }
 
 impl Editor {
-    pub fn load() -> io::Result<Self> {
+    pub fn load(bg: &Bg) -> io::Result<(Self, Option<Watch>)> {
         let path = screen_profile::path().ok_or(io::ErrorKind::NotFound)?;
-        if let Ok(source) = super::live::catalog() {
-            return Self::from_catalog(path, &source);
+        if let Ok((source, watch)) = super::live::catalog(bg) {
+            return Ok((Self::from_catalog(path, &source)?, watch));
         }
         // Older compositors can still preview logical arrangements.
         let device = std::env::var("NODALIX_DRM_DEVICE").ok();
@@ -135,31 +137,50 @@ impl Editor {
             .as_ref()
             .and_then(|d| Path::new(d).file_name()?.to_str())
             .filter(|v| v.starts_with("card"));
-        Self::open(path, connected(Path::new("/sys/class/drm"), card)?)
+        let editor = Self::open(path, connected(Path::new("/sys/class/drm"), card)?)?;
+        Ok((editor, None))
     }
 
     fn from_catalog(path: PathBuf, source: &str) -> io::Result<Self> {
+        if source == "\n" {
+            return Self::open(path, Modes::new());
+        }
         let panels = parse_catalog(source).ok_or(io::ErrorKind::InvalidData)?;
         let modes = panels
             .iter()
             .map(|(port, p)| (port.clone(), (p.current.width, p.current.height)))
             .collect();
-        let mut editor = Self::open(path, modes)?;
+        // Saved connectors keep their positions. The rest follow the compositor,
+        // which also chooses the fallback display by connection order.
+        let order = source
+            .lines()
+            .filter_map(|line| line.split_whitespace().next());
+        let mut editor = Self::open_ordered(path, modes, order)?;
         editor.panels = Arc::new(panels);
         Ok(editor)
     }
 
     fn open(path: PathBuf, modes: Modes) -> io::Result<Self> {
+        Self::open_ordered(path, modes, std::iter::empty())
+    }
+
+    fn open_ordered<'a>(
+        path: PathBuf,
+        modes: Modes,
+        order: impl Iterator<Item = &'a str>,
+    ) -> io::Result<Self> {
         let text = original(&path)?;
         let mut draft = match &text {
             None => Profile::default(),
             Some(source) => Profile::parse(source).ok_or(io::ErrorKind::InvalidData)?,
         };
-        for port in modes.keys() {
+        let mut add = |port: &str| {
             if draft.rank(port) == draft.ports.len() {
-                draft.ports.push((port.clone(), None));
+                draft.ports.push((port.to_owned(), None));
             }
-        }
+        };
+        order.for_each(&mut add);
+        modes.keys().map(String::as_str).for_each(add);
         if draft.ports.len() > 64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -172,6 +193,68 @@ impl Editor {
             draft,
         })
     }
+    /// Keep a user's unconfirmed arrangement and scales. An unsupported
+    /// new mode must never reach the next preview. Retain the original file
+    /// snapshot while dirty so an external edit still fails check_original.
+    pub fn reconnect(&mut self, fresh: Self, selected: &mut usize) -> io::Result<bool> {
+        let focused = self.draft.ports.get(*selected).map(|p| p.0.clone());
+        let mut reset = false;
+        if self.dirty() {
+            let added: Vec<_> = fresh
+                .draft
+                .ports
+                .iter()
+                .filter(|(name, _)| {
+                    fresh.modes.contains_key(name)
+                        && self.draft.rank(name) == self.draft.ports.len()
+                })
+                .map(|(name, _)| (name.clone(), None))
+                .collect();
+            if self.draft.ports.len() + added.len() > 64 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.saved.ports.extend_from_slice(&added);
+            self.draft.ports.extend(added);
+            self.modes = fresh.modes;
+            self.panels = fresh.panels;
+            for (name, _) in &self.draft.ports {
+                let Some(mode) = self.draft.timings.get(name) else {
+                    continue;
+                };
+                if self.saved.timings.get(name) == Some(mode)
+                    || self
+                        .panels
+                        .get(name)
+                        .is_some_and(|p| p.choices.contains_key(mode))
+                {
+                    continue;
+                }
+                reset = true;
+                if let Some(saved) = self.saved.timings.get(name) {
+                    self.draft.timings.insert(name.clone(), *saved);
+                } else {
+                    self.draft.timings.remove(name);
+                }
+            }
+        } else {
+            *self = fresh;
+        }
+        *selected = self.selection(focused.as_deref());
+        Ok(reset)
+    }
+
+    pub fn selection(&self, port: Option<&str>) -> usize {
+        port.filter(|name| self.modes.contains_key(*name))
+            .map(|name| self.draft.rank(name))
+            .or_else(|| {
+                self.draft
+                    .ports
+                    .iter()
+                    .position(|(name, _)| self.modes.contains_key(name))
+            })
+            .unwrap_or(0)
+    }
+
     pub fn dirty(&self) -> bool {
         self.saved != self.draft
     }
@@ -400,6 +483,74 @@ mod tests {
         assert_eq!(reopened.size(0), Some((3840, 2160)));
         reopened.undo();
         assert_eq!(reopened.timing(0), next);
+    }
+
+    const LAPTOP: &str = "eDP-1 1920x1080@60000 1920x1080@60000 1920x1080@60000:1.5";
+    const EXTERNAL: &str =
+        "DP-1 3840x2160@60000 3840x2160@60000 3840x2160@60000:2 1920x1080@120000:1";
+    const NEW: &str = "HDMI-A-1 1280x720@60000 1280x720@60000 1280x720@60000:1";
+
+    #[test]
+    fn hotplug_retains_edits_and_focus_by_name_without_persisting() {
+        let dir = scratch("hotplug");
+        let path = dir.0.join("screens.conf");
+        let open = |source: &str| Editor::from_catalog(path.clone(), source).unwrap();
+        let pair = format!("{LAPTOP}\n{EXTERNAL}");
+        let mut editor = open(&pair);
+        assert_eq!(editor.draft.ports[0].0, "eDP-1");
+        editor.draft.vertical = true;
+        editor.draft.ports[0].1 = Some(1.75);
+        editor.set_timing(1, Timing::parse("1920x1080@120000"));
+        let mut selected = 1;
+        let more = format!("{pair}\n{NEW}");
+        assert!(!editor.reconnect(open(&more), &mut selected).unwrap());
+        assert_eq!(editor.draft.ports[selected].0, "DP-1");
+        assert_eq!(editor.layout().len(), 3);
+        assert!(editor.reconnect(open(LAPTOP), &mut selected).unwrap());
+        assert_eq!(selected, 0);
+        assert_eq!(editor.layout().len(), 1);
+        assert_eq!(editor.draft.ports[0].1, Some(1.75));
+        assert!(editor.draft.vertical);
+        assert!(editor.draft.timings.is_empty());
+        assert!(!path.exists());
+        editor.undo();
+        assert!(!editor.dirty());
+        assert!(!editor.draft.vertical);
+        assert_eq!(editor.draft.ports[0].1, None);
+    }
+
+    #[test]
+    fn monitor_replacement_keeps_the_file_conflict_guard() {
+        let dir = scratch("replug");
+        let path = dir.0.join("screens.conf");
+        let open = |source: &str| Editor::from_catalog(path.clone(), source).unwrap();
+        let mut editor = open(EXTERNAL);
+        editor.set_timing(0, Timing::parse("1920x1080@120000"));
+        editor.draft.align = Align::End;
+        fs::write(&path, "column start\n").unwrap();
+        let mut selected = 0;
+        let replacement = NEW.replace("HDMI-A-1", "DP-1");
+        assert!(editor.reconnect(open(&replacement), &mut selected).unwrap());
+        assert_eq!(editor.draft.align, Align::End);
+        assert_eq!(editor.size(0), Some((1280, 720)));
+        assert_eq!(
+            editor.checked_text().unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "column start\n");
+    }
+
+    #[test]
+    fn losing_the_last_display_and_reconnecting_keeps_a_clean_editor_clean() {
+        let dir = scratch("empty");
+        let open = |text| Editor::from_catalog(dir.0.join("screens.conf"), text).unwrap();
+        let mut editor = open(EXTERNAL);
+        let mut selected = 0;
+        editor.reconnect(open("\n"), &mut selected).unwrap();
+        assert!(editor.layout().is_empty());
+        editor.reconnect(open(LAPTOP), &mut selected).unwrap();
+        assert_eq!(editor.draft.ports[selected].0, "eDP-1");
+        assert!(!editor.dirty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Calendar
 
 The calendar of Nodalix OS (`os.nodalix.Calendar`, "Calendario"), in Rust with
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui).
+[NodUI](https://github.com/getnodalia/nodui).
 
 It keeps no data of its own. Calendars and events live in **Evolution Data Server**, the same store
 the shell's date menu reads and Nodalix's iCloud bridge fills, so what you see in one you see in

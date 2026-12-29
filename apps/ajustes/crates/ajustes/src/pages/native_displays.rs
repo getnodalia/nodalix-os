@@ -2,6 +2,7 @@
 //! Native Nodalix sessions have no Mutter DisplayConfig service.
 mod live;
 mod store;
+mod watch;
 
 use live::{Kept, Preview};
 use nodalix_nui::dialogs::{heading, sheet};
@@ -17,22 +18,31 @@ use ajustes_core::screen_profile::Align;
 use nodalix_nui::theme::Look;
 use nodalix_nui::ui::{self, vec2, Rect, Sense, Stroke, Ui, WidgetInfo};
 use store::Editor;
+use watch::Watch;
 
 pub fn active() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").as_deref() == Ok("Nodalix")
 }
 
 enum Reply {
-    Loaded(Option<Editor>),
+    Loaded(Option<(Editor, Option<Watch>)>),
     Ready(std::io::Result<Preview>),
     Kept(std::io::Result<Kept>),
+}
+
+enum Pending {
+    Idle,
+    Loading,
+    Starting,
+    Keeping,
 }
 
 pub struct Native {
     answers: Live<Option<Reply>>,
     editor: Option<Editor>,
-    pending: bool,
-    starting: bool,
+    pending: Pending,
+    watch: Option<Watch>,
+    reload: bool,
     trial: Option<Preview>,
     message: Option<&'static str>,
     selected: usize,
@@ -43,8 +53,9 @@ impl Native {
         let mut page = Self {
             answers: Live::new(bg, None),
             editor: None,
-            pending: false,
-            starting: false,
+            pending: Pending::Idle,
+            watch: None,
+            reload: false,
             trial: None,
             message: None,
             selected: 0,
@@ -53,10 +64,12 @@ impl Native {
         page
     }
     fn refresh(&mut self) {
-        self.pending = true;
+        self.watch = None;
+        self.reload = false;
+        self.pending = Pending::Loading;
         self.message = None;
         self.answers.run(|answers| async move {
-            let result = Editor::load().ok();
+            let result = Editor::load(&answers.bg).ok();
             answers.set(|slot| *slot = Some(Reply::Loaded(result)));
         });
     }
@@ -64,12 +77,33 @@ impl Native {
         let Some(answer) = self.answers.get().take() else {
             return;
         };
-        self.pending = false;
-        self.starting = false;
+        self.pending = Pending::Idle;
         match answer {
-            Reply::Loaded(editor) => {
-                self.selected = 0;
-                self.editor = editor;
+            Reply::Loaded(Some((fresh, watch))) => {
+                self.watch = watch;
+                if let Some(editor) = &mut self.editor {
+                    self.message = match editor.reconnect(fresh, &mut self.selected) {
+                        Ok(true) => Some(tr(
+                            "An unavailable display mode was reset. Other edits were kept.",
+                        )),
+                        Ok(false) => None,
+                        Err(_) => Some(tr(
+                            "Could not refresh the screens. Your edits are still here.",
+                        )),
+                    };
+                } else {
+                    self.selected = fresh.selection(None);
+                    self.editor = Some(fresh);
+                }
+            }
+            Reply::Loaded(None) => {
+                if self.editor.as_ref().is_some_and(Editor::dirty) {
+                    self.message = Some(tr(
+                        "Could not refresh the screens. Your edits are still here.",
+                    ));
+                } else {
+                    self.editor = None;
+                }
             }
             Reply::Ready(Ok(trial)) => {
                 self.trial = Some(trial);
@@ -96,11 +130,10 @@ impl Native {
     }
 
     fn abandon(&mut self) {
-        if self.starting {
+        if matches!(self.pending, Pending::Loading | Pending::Starting) {
             // A reply already in flight must close its connection even if the page is cached.
             self.answers = Live::new(&self.answers.bg, None);
-            self.pending = false;
-            self.starting = false;
+            self.pending = Pending::Idle;
         }
         if self.trial.take().is_some() {
             if let Some(editor) = &mut self.editor {
@@ -112,14 +145,26 @@ impl Native {
 }
 
 fn revert(editor: &mut Editor, selected: &mut usize) {
-    let name = editor.draft.ports[*selected].0.clone();
+    let name = editor.draft.ports.get(*selected).map(|p| p.0.clone());
     editor.undo();
-    *selected = editor.draft.rank(&name);
+    *selected = editor.selection(name.as_deref());
 }
 
-fn confirm(ctx: &ui::Context, look: &Look, trial: &mut Preview) -> Option<bool> {
-    let Some(left) = trial.remaining(Instant::now()) else {
-        return Some(false);
+enum Decision {
+    Keep,
+    Revert,
+    Interrupted,
+}
+
+fn confirm(ctx: &ui::Context, look: &Look, trial: &mut Preview) -> Option<Decision> {
+    let now = Instant::now();
+    let Some(left) = trial.remaining(now) else {
+        // The trial socket may close before the rescan event reaches the UI.
+        return Some(if trial.expired(now) {
+            Decision::Revert
+        } else {
+            Decision::Interrupted
+        });
     };
     let mut answer = None;
     let closed = sheet(
@@ -145,17 +190,17 @@ fn confirm(ctx: &ui::Context, look: &Look, trial: &mut Preview) -> Option<bool> 
             ui.add_space(16.);
             ui.horizontal_wrapped(|ui| {
                 if kit::button(ui, look, tr("Revert settings")).clicked() {
-                    answer = Some(false);
+                    answer = Some(Decision::Revert);
                 }
                 if kit::primary(ui, look, tr("Keep changes")).clicked() {
-                    answer = Some(true);
+                    answer = Some(Decision::Keep);
                 }
             });
         },
     );
     ctx.request_repaint_after(Duration::from_millis(200));
     if closed {
-        Some(false)
+        Some(Decision::Revert)
     } else {
         answer
     }
@@ -164,15 +209,23 @@ fn confirm(ctx: &ui::Context, look: &Look, trial: &mut Preview) -> Option<bool> 
 impl Page for Native {
     fn leave(&mut self) {
         self.abandon();
+        self.watch = None;
+        self.reload = true;
     }
     fn closing(&mut self) {
-        self.abandon();
+        self.leave();
     }
 
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         self.receive();
         let look = cx.look;
-        if self.pending {
+        if matches!(self.pending, Pending::Idle)
+            && (self.reload || self.watch.as_ref().is_some_and(Watch::changed))
+        {
+            self.trial = None;
+            self.refresh();
+        }
+        if !matches!(self.pending, Pending::Idle) {
             kit::spinner(ui, look);
             return;
         }
@@ -190,16 +243,20 @@ impl Page for Native {
         if let Some(trial) = &mut self.trial {
             ui.add_enabled_ui(false, |ui| controls(ui, look, editor, &mut self.selected));
             match confirm(ui.ctx(), look, trial) {
-                Some(true) => {
+                Some(Decision::Keep) => {
                     let trial = self.trial.take().unwrap();
                     let copy = editor.clone();
-                    self.pending = true;
+                    self.pending = Pending::Keeping;
                     self.answers.run(move |answers| async move {
                         let result = trial.keep(copy);
                         answers.set(|slot| *slot = Some(Reply::Kept(result)));
                     });
                 }
-                Some(false) => self.abandon(),
+                Some(Decision::Revert) => self.abandon(),
+                Some(Decision::Interrupted) => {
+                    self.trial = None;
+                    self.refresh();
+                }
                 None => return,
             }
             ui.ctx().request_repaint();
@@ -214,9 +271,8 @@ impl Page for Native {
             if editor.dirty() {
                 if kit::primary(ui, look, tr("Apply")).clicked() {
                     let copy = editor.clone();
-                    self.starting = true;
                     self.message = None;
-                    self.pending = true;
+                    self.pending = Pending::Starting;
                     self.answers.run(move |answers| async move {
                         let result = Preview::request(&copy);
                         answers.set(|slot| *slot = Some(Reply::Ready(result)));
@@ -274,6 +330,15 @@ fn resolution_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize
     }
 }
 
+fn decimal(value: f64, spanish: bool) -> String {
+    let digits = value.to_string();
+    if spanish && value.fract() != 0. {
+        digits.replace('.', ",")
+    } else {
+        digits
+    }
+}
+
 fn rate_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
     let (Some(panel), Some(mode)) = (editor.panel(index), editor.timing(index)) else {
         return;
@@ -287,7 +352,12 @@ fn rate_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
         .collect();
     let names: Vec<_> = rates
         .iter()
-        .map(|t| format!("{} Hz", f64::from(t.refresh) / 1000.))
+        .map(|t| {
+            format!(
+                "{} Hz",
+                decimal(f64::from(t.refresh) / 1000., nodalix_base::spanish())
+            )
+        })
         .collect();
     let labels: Vec<_> = names.iter().map(String::as_str).collect();
     if let Some(i) = kit::pick(
@@ -300,6 +370,22 @@ fn rate_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
         174.,
     ) {
         editor.set_timing(index, Some(rates[i]));
+    }
+}
+
+fn details(editor: &Editor, index: usize) -> String {
+    if let Some(t) = editor.timing(index) {
+        format!(
+            "{} × {} · {} Hz",
+            t.width,
+            t.height,
+            decimal(f64::from(t.refresh) / 1000., nodalix_base::spanish())
+        )
+    } else {
+        editor
+            .size(index)
+            .map(|(w, h)| format!("{w} × {h}"))
+            .unwrap_or_else(|| tr("Disconnected").to_owned())
     }
 }
 
@@ -358,10 +444,7 @@ fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize)
             .map(|(i, (port, _))| format!("{} · {port}", i + 1))
             .collect();
         let labels: Vec<_> = names.iter().map(String::as_str).collect();
-        let resolution = editor
-            .size(*selected)
-            .map(|(w, h)| format!("{w} × {h}"))
-            .unwrap_or_else(|| tr("Disconnected").to_owned());
+        let resolution = details(editor, *selected);
         rows.row("monitor", tr("Connector"), &resolution, |ui| {
             if let Some(i) = kit::pick(
                 ui,
@@ -415,7 +498,12 @@ fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize)
                 .map(|v| {
                     v.map_or_else(
                         || tr("Automatic").to_string(),
-                        |n| format!("{} %", (n * 10000.).round() / 100.),
+                        |n| {
+                            format!(
+                                "{} %",
+                                decimal((n * 10000.).round() / 100., nodalix_base::spanish())
+                            )
+                        },
                     )
                 })
                 .collect();
@@ -463,7 +551,8 @@ fn preview(ui: &mut Ui, look: &Look, editor: &Editor, selected: &mut usize) {
         );
         let port = &editor.draft.ports[i].0;
         let response = ui.interact(area, ui.scope_id().with(("preview", port)), Sense::click());
-        response.widget_info(|| WidgetInfo::labeled(ui::Role::Button, true, port));
+        let label = format!("{} · {port} · {}", i + 1, details(editor, i));
+        response.widget_info(|| WidgetInfo::labeled(ui::Role::Button, true, &label));
         if response.clicked() {
             *selected = i;
         }
@@ -516,13 +605,37 @@ fn preview(ui: &mut Ui, look: &Look, editor: &Editor, selected: &mut usize) {
                 look.ink(),
             );
         }
-        response.on_hover_text(port);
+        response.on_hover_text(label);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fractional_rates_and_custom_scales_use_the_display_language() {
+        assert_eq!(decimal(59.94, true), "59,94");
+        assert_eq!(decimal(59.941, false), "59.941");
+        assert_eq!(decimal(120., true), "120");
+        assert_eq!(decimal(112.5, true), "112,5");
+    }
+
+    #[test]
+    fn leaving_ignores_a_stale_catalog_and_keeps_unapplied_edits() {
+        let (bg, _) = Bg::detached(Default::default());
+        let mut page = Native::new(&bg);
+        let mut editor = Editor::example();
+        editor.draft.vertical = true;
+        page.editor = Some(editor);
+        page.answers
+            .set(|slot| *slot = Some(Reply::Loaded(Some((Editor::example(), None)))));
+        page.leave();
+        page.receive();
+        assert!(page.reload);
+        assert!(page.editor.unwrap().draft.vertical);
+        assert!(matches!(page.pending, Pending::Idle));
+    }
+
     #[test]
     fn choosing_the_second_monitor_only_changes_the_inspector() {
         let ctx = ui::Context::default();

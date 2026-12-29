@@ -1,7 +1,7 @@
 # Archivador
 
 The file manager of Nodalix OS, written in Rust on
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia apps, with the
+[NodUI](https://github.com/getnodalia/nodui), the framework of the Nodalia apps, with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design). No GTK widgets draw it and
 it is not a theme over Nautilus: it is its own app that follows Nautilus where Nautilus is right
 (trash layout, behaviour of cut and paste, sorting) and goes its own way elsewhere.
