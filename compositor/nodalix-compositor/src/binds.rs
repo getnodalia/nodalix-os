@@ -105,6 +105,9 @@ pub fn media(keysym: Keysym) -> Option<&'static str> {
         Keysym::XF86_AudioMicMute => "mic-mute",
         Keysym::XF86_MonBrightnessUp => "light-up",
         Keysym::XF86_MonBrightnessDown => "light-down",
+        Keysym::XF86_KbdBrightnessUp => "keyboard-up",
+        Keysym::XF86_KbdBrightnessDown => "keyboard-down",
+        Keysym::XF86_KbdLightOnOff => "keyboard-toggle",
         Keysym::XF86_AudioPlay | Keysym::XF86_AudioPause => "play-pause",
         Keysym::XF86_AudioNext => "next",
         Keysym::XF86_AudioPrev => "previous",
@@ -116,7 +119,7 @@ pub fn media(keysym: Keysym) -> Option<&'static str> {
 pub fn repeats(word: &str) -> bool {
     matches!(
         word,
-        "volume-up" | "volume-down" | "light-up" | "light-down"
+        "volume-up" | "volume-down" | "light-up" | "light-down" | "keyboard-up" | "keyboard-down"
     )
 }
 
@@ -354,6 +357,9 @@ mod tests {
         assert_eq!(media(Keysym::XF86_AudioMicMute), Some("mic-mute"));
         assert_eq!(media(Keysym::XF86_MonBrightnessUp), Some("light-up"));
         assert_eq!(media(Keysym::XF86_MonBrightnessDown), Some("light-down"));
+        assert_eq!(media(Keysym::XF86_KbdBrightnessUp), Some("keyboard-up"));
+        assert_eq!(media(Keysym::XF86_KbdBrightnessDown), Some("keyboard-down"));
+        assert_eq!(media(Keysym::XF86_KbdLightOnOff), Some("keyboard-toggle"));
         assert_eq!(media(Keysym::XF86_AudioPlay), Some("play-pause"));
         assert_eq!(media(Keysym::XF86_AudioNext), Some("next"));
         assert_eq!(media(Keysym::XF86_AudioPrev), Some("previous"));
@@ -364,6 +370,9 @@ mod tests {
     fn only_the_steps_repeat_while_held() {
         assert!(repeats("volume-up"));
         assert!(repeats("light-down"));
+        assert!(repeats("keyboard-up"));
+        assert!(repeats("keyboard-down"));
+        assert!(!repeats("keyboard-toggle"));
         assert!(!repeats("mute"));
         assert!(!repeats("play-pause"));
     }

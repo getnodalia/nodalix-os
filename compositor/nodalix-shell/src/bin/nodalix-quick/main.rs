@@ -70,6 +70,7 @@ fn read() -> Status {
         sharing: nodalix_shell::share::active(),
         volume: volume(),
         brightness: system::backlight(Path::new("/sys/class/backlight")),
+        keyboard: devices::keyboard_backlight(Path::new(devices::LEDS)),
         wifi: has_wifi
             .then(|| answer("nmcli", &["radio", "wifi"]))
             .flatten()
@@ -107,9 +108,11 @@ fn carry_out(action: &Action) {
         Action::Power(Power::Lock) => nodalix_shell::open_view("nodalix-lock"),
         // Locked first, so that it wakes up asking for the password.
         Action::Power(Power::Suspend) => {
-            nodalix_shell::open_view("nodalix-lock");
-            thread::sleep(Duration::from_secs(1));
-            nodalix_shell::launch(&words);
+            if let Err(error) =
+                nodalix_shell::locking::when_locked(|| nodalix_shell::launch(&words))
+            {
+                tracing::warn!(%error, "suspend cancelled because the lock was not confirmed");
+            }
         }
         // These live on after this view has gone.
         Action::Settings | Action::Power(_) => nodalix_shell::launch(&words),
@@ -197,6 +200,17 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<Action>, JoinHandle<()>) {
                     Action::Look(_) | Action::Join(..) | Action::Connect(..) => {
                         let told = told.clone();
                         slow.push(thread::spawn(move || take_time(&action, &told)));
+                    }
+                    Action::KeyboardLight(device, value) => {
+                        if let Err(error) = devices::set_keyboard_light(&device, value) {
+                            tracing::warn!(%error, "could not change the keyboard light");
+                            let current = devices::keyboard_backlight(Path::new(devices::LEDS));
+                            let _ = told.send(News::KeyboardFailed {
+                                device,
+                                value,
+                                current,
+                            });
+                        }
                     }
                     Action::Sharing(on) => {
                         let (state, failed) = nodalix_shell::share::switch(on);

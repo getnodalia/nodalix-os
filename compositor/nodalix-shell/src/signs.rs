@@ -42,6 +42,29 @@ pub const POWER: Symbol = symbol("actions/system-shutdown", "Apag.");
 pub const MORE: Symbol = symbol("ui/pan-end", "›");
 pub const EXPANDED: Symbol = symbol("ui/pan-down", "⌄");
 
+/// A small keyboard with a space bar and three light rays, at logical size.
+pub fn keyboard(ui: &Ui, area: Rect, ink: Rgba) {
+    let painter = ui.painter();
+    let ink = color(ink);
+    let at = |x, y| area.center() + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.5, ink);
+    painter.rect_stroke(
+        Rect::from_min_max(at(-11.0, -4.5), at(11.0, 9.0)),
+        3.0,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    for x in [-7.0, -3.5, 0.0, 3.5, 7.0] {
+        for y in [-0.5, 2.5] {
+            painter.circle_filled(at(x, y), 0.9, ink);
+        }
+    }
+    painter.line_segment([at(-4.5, 5.5), at(4.5, 5.5)], stroke);
+    for i in [-1.0, 0.0, 1.0] {
+        painter.line_segment([at(4.0 * i, -7.0), at(5.5 * i, -10.0)], stroke);
+    }
+}
+
 pub fn profile(name: &str) -> Symbol {
     match name {
         "power-saver" => symbol("status/power-profile-power-saver", "Eco"),

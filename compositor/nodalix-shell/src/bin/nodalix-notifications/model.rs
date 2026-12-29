@@ -159,6 +159,11 @@ pub type Past = (u32, String, String, String, i64);
 pub struct History(Vec<Past>);
 
 impl History {
+    /// A small reply for the panel without cloning message contents.
+    pub fn newest(&self) -> i64 {
+        self.0.iter().map(|past| past.4).max().unwrap_or_default()
+    }
+
     pub fn list(&self) -> Vec<Past> {
         self.0.clone()
     }
@@ -333,6 +338,21 @@ mod tests {
         // Nothing left has a time.
         assert_eq!(queue.next(now), None);
         assert_eq!(queue.list().count(), 1);
+    }
+
+    #[test]
+    fn the_unread_timestamp_follows_replacements_removal_and_clear() {
+        let mut history = History::default();
+        assert_eq!(history.newest(), 0);
+        history.add(&notice(1), 15);
+        history.add(&notice(2), 10);
+        assert_eq!(history.newest(), 15);
+        history.add(&notice(1), 5);
+        assert_eq!(history.newest(), 10);
+        history.remove(2);
+        assert_eq!(history.newest(), 5);
+        history.clear();
+        assert_eq!(history.newest(), 0);
     }
 
     #[test]

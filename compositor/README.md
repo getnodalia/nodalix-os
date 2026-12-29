@@ -52,6 +52,14 @@ connected, the sound or that it is silenced, "do not disturb", and the battery
 with its number. A dot beside the time says that a notification has come since
 the clock's menu was last opened. A sign with nothing to tell is left out.
 
+Panel sources share a bounded wakeup. An audio event reads only the
+volume. Changes to "do not disturb" and notifications have separate signals.
+The panel asks the current Nodalix notification service for the newest
+timestamp, falling back to History only with an older service. The clock
+menu still gets the full list. Monitored commands have a one-minute safety
+refresh. If a monitor exits its source returns to a five-second check.
+Battery, network and Bluetooth keep their separate five-second schedule.
+
 The grid remembers the view in the user state directory. Ctrl+1 shows all apps and
 Ctrl+2 groups them by desktop categories. Enter opens a folder, Esc or Backspace goes back
 and typing searches across folders. Super+M minimises the focused window. Activate it
@@ -62,8 +70,10 @@ the full application grid (`nodalix-launcher --grid`). Both use installed
 desktop entries and the same icon cache and calculator. The engine looks
 for the launcher beside its own program. Set `NODALIX_LAUNCHER` to override it.
 
-Use the arrows, Return and Escape in Spotlight. It matches applications and
-local file names. On demand, a worker inspects at most 12,000 entries under
+Use the arrows, Page Up, Page Down, Return and Escape in Spotlight.
+It matches applications and local file names. You can enter words in any
+order. Prefixes and contiguous phrases come first. The file shortlist holds
+up to three matches for search or 80 for sending. On demand, a worker inspects at most 12,000 entries under
 home, descending four directory levels and skipping hidden entries, build
 trees and symlinks. It keeps names in memory only for this invocation.
 Selecting a document opens it with xdg-open. Return on a calculation copies
@@ -160,6 +170,11 @@ does not have is not shown. Restarting and powering off take a second press,
 also inside a window, where they act on the real computer. Logging out is only
 offered when the engine is the session.
 
+On short screens the controls scroll below the fixed Settings and power buttons.
+Use the wheel, Page Up, Page Down, Home or End. Opening the power menu shows
+its first entry. The password field scrolls into view when first requested or
+after a refused connection.
+
 The arrows open the lists. Next to the volume, where the sound goes and comes
 from. On Wi-Fi, the networks in reach: one that needs nothing is joined with a
 press, a new one asks for its password, which goes straight to NetworkManager
@@ -203,10 +218,18 @@ Changing months or closing the menu stops the reader. No service is kept alive.
 
 ## Media keys
 
-The keys of volume, microphone, screen light and playback are taken by the
+The keys of volume, microphone, screen and keyboard light, and playback are taken by the
 engine, which starts `nodalix-osd` with what was asked. It turns the sound with
 `wpctl`, the light through logind and the player over MPRIS, and shows a pill
 with the new level for a moment. Holding volume or light goes on stepping.
+
+The keyboard light also has a quick settings slider and an on/off button.
+Only a readable `kbd_backlight` or `*:kbd_backlight` LED with a positive maximum
+enables it. If several qualify, the first by name wins. The two brightness keys
+step through hardware levels and the switch toggles once between off and full.
+The keyboard can go all the way to zero. On the display, quick settings always
+keep at least one hardware step. Both go through the active session's logind
+interface. No direct writes to sysfs or additional privileges are needed.
 
 ## The lock screen
 
@@ -217,7 +240,11 @@ keys still work. If the lock's program dies the screen stays locked and the
 engine starts another, up to three times, after which Super+L starts it again.
 The password is checked by PAM with the rules of `data/nodalix-lock.pam`, to be
 installed as `/etc/pam.d/nodalix-lock`, and with those of logging in where they
-are not. "Suspender" locks first.
+are not. Quick settings asks for suspend only after the lock client confirms that
+the compositor has covered the screen. A missing client, an early exit, an
+unexpected reply or three seconds without confirmation cancels the request.
+A late lock can still cover the screen. It cannot trigger a late suspend.
+The separate logind delay inhibitor for external sleep requests is time limited.
 
 `nodalix-idle`, which draws nothing, looks after an unattended computer. After
 the time of `org.gnome.desktop.session idle-delay` with nobody there (0 is
@@ -253,8 +280,14 @@ The files that tie this together are in `data/portal/`: `nodalix.portal` goes to
 ## Switching windows
 
 Alt+Tab (and Super+Tab) shows every window of every workspace small and named,
-the last used first; a quick tap goes straight to the previous one. The arrows
-and the pointer also move the mark.
+the last used first. A quick tap goes straight to the previous one. The
+card fits its output, with up to six columns and four rows. When more windows
+are open, only the selected page draws previews. A counter shows the position
+in the full list. The arrow keys follow the rows. Home, End, Page Up and Page
+Down move through the list. The wheel or a vertical trackpad gesture changes
+the selection without scrolling the application underneath. Releasing Alt
+or Super accepts the choice. Escape, a click outside the card, locking the
+session or unplugging its display dismisses the switcher.
 
 ## Overview
 
@@ -352,7 +385,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 ## What is missing
 
 A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, the keys of the keyboard's light, animated wallpapers and the global menu.
+suspend, animated wallpapers and the global menu.
 
 ## What only the shell may do
 
