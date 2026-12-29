@@ -177,6 +177,9 @@ impl State {
         for output in self.space.outputs().cloned().collect::<Vec<_>>() {
             self.fit_snapped(&output);
         }
+        for window in self.space.elements() {
+            self.refresh_window_scale(window);
+        }
         self.focus_topmost();
         self.sync_overview_workspace();
         self.queue_redraw();

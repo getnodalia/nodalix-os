@@ -185,6 +185,10 @@ impl State {
             return;
         };
         if !sent {
+            let scale = output.current_scale().fractional_scale();
+            layer.with_surfaces(|_, states| {
+                with_fractional_scale(states, |s| s.set_preferred_scale(scale))
+            });
             layer.layer_surface().send_configure();
         }
         drop(map);
@@ -654,9 +658,56 @@ impl DmabufHandler for State {
     }
 }
 
+impl State {
+    // Smithay only sends an event when the preferred scale changes. Include
+    // popups and subsurfaces so menus follow the same output as the window.
+    pub fn refresh_window_scale(&self, window: &Window) {
+        if let Some(output) = self.output_of(window) {
+            let scale = output.current_scale().fractional_scale();
+            window.with_surfaces(|_, states| {
+                with_fractional_scale(states, |s| s.set_preferred_scale(scale));
+            });
+        }
+    }
+
+    pub fn refresh_output_scales(&self) {
+        for window in self.space.elements() {
+            self.refresh_window_scale(window);
+        }
+        for output in self.space.outputs() {
+            let scale = output.current_scale().fractional_scale();
+            for layer in layer_map_for_output(output).layers() {
+                layer.with_surfaces(|_, states| {
+                    with_fractional_scale(states, |s| s.set_preferred_scale(scale));
+                });
+            }
+        }
+    }
+}
+
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let Some(output) = self.space.outputs().next() else {
+        let mut root = surface.clone();
+        while let Some(parent) = compositor::get_parent(&root) {
+            root = parent;
+        }
+        let assigned = self
+            .window_for(&root)
+            .and_then(|w| self.output_of(&w))
+            .or_else(|| {
+                self.space
+                    .outputs()
+                    .find(|output| {
+                        layer_map_for_output(output)
+                            .layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)
+                            .is_some()
+                    })
+                    .cloned()
+            });
+        let Some(output) = assigned
+            .or_else(|| self.pointer_output())
+            .or_else(|| self.space.outputs().next().cloned())
+        else {
             return;
         };
         let scale = output.current_scale().fractional_scale();

@@ -122,12 +122,28 @@ graphics card are used.
 
 In a native session open Settings → Displays (`nodalix-settings display`).
 Select a screen in the diagram or by connector. Choose the order, alignment
-and scale, then save for the next sign-in. Revert cancels all edits made
-since the last save. Reload refreshes the connector list when there are no
-unsaved edits. GNOME sessions keep using Mutter and its timed confirmation.
+and scale. Pick a resolution and refresh rate for each connected screen.
+Apply previews the changes immediately and opens a 20-second
+confirmation. Keep changes commits the live layout and saves it for later
+sessions. Escape, closing the page or choosing Revert settings cancels the
+preview. Reload refreshes the connector list when there are no unsaved edits.
+GNOME sessions keep using Mutter and its timed confirmation.
 
-The diagram uses the first advertised DRM mode, with 100% as an estimate
-for automatic scales. The editor keeps disconnected entries, custom scales
+The native compositor owns the deadline. It restores the previous profile
+and connector order on timeout, disconnect, screen lock, seat switch or a
+hardware rescan. A private Unix socket beside the Wayland display carries a
+bounded profile and the decision on the same connection. It accepts a single
+trial at a time. Only a pending trial needs a timer. The compositor reads no
+paths from clients. Settings checks the original file before previewing and
+before confirming. A write failure after confirmation leaves the new layout
+active for the session and shows a warning.
+
+The compositor reports the available resolutions, refresh rates and automatic
+scale per mode. The diagram follows the selection. Automatic resolution uses
+the preferred mode. Changing resolution selects the nearest available rate.
+With an older compositor the editor falls back to the first advertised DRM
+size and estimates the automatic scale at 100%. This fallback only edits
+logical arrangements. The editor keeps disconnected entries, custom scales
 and comments. It leaves malformed and symlinked files alone and checks for
 external edits before replacing a profile. If two cards use the same port
 name, select a card with `NODALIX_DRM_DEVICE` before editing the layout.
@@ -139,7 +155,7 @@ a laptop on the left and a denser external display on the right follows.
 ```text
 row center
 eDP-1 auto
-DP-1 1.5
+DP-1 1.5 3840x2160@59940
 ```
 
 The first line chooses `row` (left to right) or `column` (top to bottom),
@@ -150,8 +166,17 @@ from 0.5 to 4 takes precedence over `NODALIX_SCALE`. With `auto` or no
 scale the global setting or the DPI estimate applies. Blank lines and
 comments beginning with `#` are ignored. Invalid entries, duplicates, files
 over 16 KiB or more than 64 ports discard the whole profile. Without a usable
-profile the default is `row start` in connection order. Changes apply at
-the next login. The preferred hardware mode and refresh rate are untouched.
+profile the default is `row start` in connection order. Hand edits load
+at login. The optional third field specifies physical pixels and integer
+millihertz. For example, 59940 means 59.94 Hz. Omit it for the preferred
+mode. An unavailable saved timing falls back to the preferred mode at login.
+
+A preview only accepts timings advertised by the connected monitors. The
+compositor stages lighter modes first and unwinds partial failures. A new
+timing must produce a frame with the requested mode within three seconds
+before the confirmation countdown can begin. A failed trial restores the
+actual previous modes, including when a saved mode was unavailable. The
+screen may briefly go dark during a physical mode switch.
 
 Super+Ctrl+Arrow moves the focused window to the adjacent display on the
 native desktop. In the overview this moves the selected window. The shortcut
@@ -426,8 +451,8 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 ## What is missing
 
-A second graphics card, a graphical editor for screen layouts, mode and refresh selection,
-suspend, animated wallpapers and the global menu.
+A second graphics card, arbitrary monitor positions, suspend, animated
+wallpapers and the global menu.
 
 ## What only the shell may do
 

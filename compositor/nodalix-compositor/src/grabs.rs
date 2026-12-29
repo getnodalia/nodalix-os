@@ -323,6 +323,11 @@ impl PointerGrab<State> for DragGrab {
                 toplevel.send_pending_configure();
             }
         }
+        match &self.drag {
+            Drag::Move { window, .. }
+            | Drag::Resize { window, .. }
+            | Drag::Mosaic { window, .. } => data.refresh_window_scale(window),
+        }
         data.carried = None;
         data.preview = None;
         data.cursor = CursorImageStatus::default_named();

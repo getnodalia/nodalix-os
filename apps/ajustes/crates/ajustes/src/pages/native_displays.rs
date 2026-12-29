@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native Nodalix sessions have no Mutter DisplayConfig service.
+mod live;
 mod store;
+
+use live::{Kept, Preview};
+use nodalix_nui::dialogs::{heading, sheet};
+use std::time::{Duration, Instant};
 
 use crate::{
     app::{Cx, Page},
@@ -19,13 +24,16 @@ pub fn active() -> bool {
 
 enum Reply {
     Loaded(Option<Editor>),
-    Saved(Result<Editor, std::io::Error>),
+    Ready(std::io::Result<Preview>),
+    Kept(std::io::Result<Kept>),
 }
 
 pub struct Native {
     answers: Live<Option<Reply>>,
     editor: Option<Editor>,
     pending: bool,
+    starting: bool,
+    trial: Option<Preview>,
     message: Option<&'static str>,
     selected: usize,
 }
@@ -36,6 +44,8 @@ impl Native {
             answers: Live::new(bg, None),
             editor: None,
             pending: false,
+            starting: false,
+            trial: None,
             message: None,
             selected: 0,
         };
@@ -55,27 +65,110 @@ impl Native {
             return;
         };
         self.pending = false;
+        self.starting = false;
         match answer {
             Reply::Loaded(editor) => {
                 self.selected = 0;
                 self.editor = editor;
             }
-            Reply::Saved(Ok(editor)) => {
-                self.editor = Some(editor);
-                self.message = Some(tr("Saved for your next sign-in"));
+            Reply::Ready(Ok(trial)) => {
+                self.trial = Some(trial);
+                self.message = None;
             }
-            Reply::Saved(Err(error)) => {
+            Reply::Kept(Ok(Kept::Saved(editor))) => {
+                self.editor = Some(editor);
+                self.message = None;
+                self.answers.bg.toast(tr("Screen layout applied and saved"));
+            }
+            Reply::Kept(Ok(Kept::SessionOnly)) => {
+                self.message = Some(tr(
+                    "Applied for this session only. The profile could not be saved.",
+                ));
+            }
+            Reply::Ready(Err(error)) | Reply::Kept(Err(error)) => {
                 self.message = Some(if error.kind() == std::io::ErrorKind::AlreadyExists {
                     tr("The file changed. Revert your edits and reload before saving.")
                 } else {
-                    tr("Could not save the screen layout")
+                    tr("The display change was not confirmed. Check the screens and try again.")
                 });
             }
         }
     }
+
+    fn abandon(&mut self) {
+        if self.starting {
+            // A reply already in flight must close its connection even if the page is cached.
+            self.answers = Live::new(&self.answers.bg, None);
+            self.pending = false;
+            self.starting = false;
+        }
+        if self.trial.take().is_some() {
+            if let Some(editor) = &mut self.editor {
+                revert(editor, &mut self.selected);
+            }
+            self.message = None;
+        }
+    }
+}
+
+fn revert(editor: &mut Editor, selected: &mut usize) {
+    let name = editor.draft.ports[*selected].0.clone();
+    editor.undo();
+    *selected = editor.draft.rank(&name);
+}
+
+fn confirm(ctx: &ui::Context, look: &Look, trial: &mut Preview) -> Option<bool> {
+    let Some(left) = trial.remaining(Instant::now()) else {
+        return Some(false);
+    };
+    let mut answer = None;
+    let closed = sheet(
+        ctx,
+        look,
+        ui::Id::unique("native display trial"),
+        420.,
+        |ui| {
+            heading(ui, look, tr("Keep these display settings?"));
+            kit::quiet(
+                ui,
+                look,
+                &tr("The previous settings come back in %d seconds")
+                    .replace("%d", &left.to_string()),
+            );
+            ui.add_space(12.);
+            kit::bar(
+                ui,
+                look,
+                left as f64 / ajustes_core::screen_profile::PREVIEW.as_secs_f64(),
+                ui.available_width(),
+            );
+            ui.add_space(16.);
+            ui.horizontal_wrapped(|ui| {
+                if kit::button(ui, look, tr("Revert settings")).clicked() {
+                    answer = Some(false);
+                }
+                if kit::primary(ui, look, tr("Keep changes")).clicked() {
+                    answer = Some(true);
+                }
+            });
+        },
+    );
+    ctx.request_repaint_after(Duration::from_millis(200));
+    if closed {
+        Some(false)
+    } else {
+        answer
+    }
 }
 
 impl Page for Native {
+    fn leave(&mut self) {
+        self.abandon();
+    }
+    fn closing(&mut self) {
+        self.abandon();
+    }
+
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         self.receive();
         let look = cx.look;
@@ -94,28 +187,43 @@ impl Page for Native {
             }
             return;
         };
-        controls(ui, look, editor, &mut self.selected);
-        if editor.dirty() && self.message == Some(tr("Saved for your next sign-in")) {
-            self.message = None;
+        if let Some(trial) = &mut self.trial {
+            ui.add_enabled_ui(false, |ui| controls(ui, look, editor, &mut self.selected));
+            match confirm(ui.ctx(), look, trial) {
+                Some(true) => {
+                    let trial = self.trial.take().unwrap();
+                    let copy = editor.clone();
+                    self.pending = true;
+                    self.answers.run(move |answers| async move {
+                        let result = trial.keep(copy);
+                        answers.set(|slot| *slot = Some(Reply::Kept(result)));
+                    });
+                }
+                Some(false) => self.abandon(),
+                None => return,
+            }
+            ui.ctx().request_repaint();
+            return;
         }
+        controls(ui, look, editor, &mut self.selected);
         if let Some(text) = self.message {
             kit::banner(ui, look, text);
         }
         let mut reload = false;
         ui.horizontal_wrapped(|ui| {
             if editor.dirty() {
-                if kit::primary(ui, look, tr("Save layout")).clicked() {
-                    let mut copy = editor.clone();
+                if kit::primary(ui, look, tr("Apply")).clicked() {
+                    let copy = editor.clone();
+                    self.starting = true;
+                    self.message = None;
                     self.pending = true;
                     self.answers.run(move |answers| async move {
-                        let result = copy.save().map(|()| copy);
-                        answers.set(|slot| *slot = Some(Reply::Saved(result)));
+                        let result = Preview::request(&copy);
+                        answers.set(|slot| *slot = Some(Reply::Ready(result)));
                     });
                 }
                 if kit::button(ui, look, tr("Revert")).clicked() {
-                    let name = editor.draft.ports[self.selected].0.clone();
-                    editor.undo();
-                    self.selected = editor.draft.rank(&name);
+                    revert(editor, &mut self.selected);
                     self.message = None;
                 }
             } else {
@@ -128,6 +236,73 @@ impl Page for Native {
     }
 }
 
+fn resolution_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
+    let (Some(panel), Some(mode)) = (editor.panel(index), editor.timing(index)) else {
+        return;
+    };
+    let mut sizes: Vec<_> = panel
+        .choices
+        .keys()
+        .rev()
+        .map(|m| (m.width, m.height))
+        .collect();
+    sizes.dedup();
+    let mut names = vec![tr("Automatic").to_string()];
+    names.extend(sizes.iter().map(|(w, h)| format!("{w} × {h}")));
+    let labels: Vec<_> = names.iter().map(String::as_str).collect();
+    let port = &editor.draft.ports[index].0;
+    let selected = match editor.draft.timings.get(port) {
+        Some(t) if panel.choices.contains_key(t) => sizes
+            .iter()
+            .position(|&size| size == (mode.width, mode.height))
+            .map(|i| i + 1),
+        _ => Some(0),
+    };
+    if let Some(i) = kit::pick(
+        ui,
+        look,
+        "native-resolution",
+        tr("Resolution"),
+        &labels,
+        selected,
+        174.,
+    ) {
+        let choice = i
+            .checked_sub(1)
+            .and_then(|i| panel.nearest(sizes[i], mode.refresh));
+        editor.set_timing(index, choice);
+    }
+}
+
+fn rate_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize) {
+    let (Some(panel), Some(mode)) = (editor.panel(index), editor.timing(index)) else {
+        return;
+    };
+    let rates: Vec<_> = panel
+        .choices
+        .keys()
+        .rev()
+        .copied()
+        .filter(|t| t.width == mode.width && t.height == mode.height)
+        .collect();
+    let names: Vec<_> = rates
+        .iter()
+        .map(|t| format!("{} Hz", f64::from(t.refresh) / 1000.))
+        .collect();
+    let labels: Vec<_> = names.iter().map(String::as_str).collect();
+    if let Some(i) = kit::pick(
+        ui,
+        look,
+        "native-refresh",
+        tr("Refresh rate"),
+        &labels,
+        rates.iter().position(|t| *t == mode),
+        174.,
+    ) {
+        editor.set_timing(index, Some(rates[i]));
+    }
+}
+
 fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize) {
     if editor.draft.ports.is_empty() {
         kit::quiet(ui, look, tr("No screens detected"));
@@ -137,10 +312,10 @@ fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize)
         ui,
         look,
         tr("Arrangement"),
-        if editor.draft.ports.iter().any(|(_, scale)| scale.is_none()) {
-            tr("Changes take effect next time you sign in. The preview estimates automatic scaling.")
+        if editor.estimates_scale() {
+            tr("Apply to try the layout for 20 seconds. The preview estimates automatic scaling.")
         } else {
-            tr("Changes take effect next time you sign in.")
+            tr("Apply to try the layout for 20 seconds.")
         },
         |rows| {
             preview(rows.next(), look, editor, selected);
@@ -217,6 +392,14 @@ fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize)
                     editor.draft.ports.insert(to, port);
                     *selected = to;
                 }
+            });
+        }
+        if editor.panel(*selected).is_some() {
+            rows.row("", tr("Resolution"), "", |ui| {
+                resolution_picker(ui, look, editor, *selected);
+            });
+            rows.row("", tr("Refresh rate"), "", |ui| {
+                rate_picker(ui, look, editor, *selected);
             });
         }
         rows.row("", tr("Scale"), "", |ui| {
