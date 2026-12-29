@@ -255,6 +255,26 @@ impl Editor {
             .unwrap_or(0)
     }
 
+    /// Insert the dragged screen at a visible destination. Offline connectors
+    /// retain their slots, and modes stay attached to connector names.
+    pub fn move_screen(&mut self, port: &str, to: usize) -> Option<usize> {
+        let from = self.draft.rank(port);
+        if from == to || self.size(from).is_none() || self.size(to).is_none() {
+            return None;
+        }
+        let mut last = from;
+        while last != to {
+            let next = if last < to {
+                (last + 1..=to).find(|&i| self.size(i).is_some())?
+            } else {
+                (to..last).rev().find(|&i| self.size(i).is_some())?
+            };
+            self.draft.ports.swap(last, next);
+            last = next;
+        }
+        Some(to)
+    }
+
     pub fn dirty(&self) -> bool {
         self.saved != self.draft
     }
@@ -489,6 +509,30 @@ mod tests {
     const EXTERNAL: &str =
         "DP-1 3840x2160@60000 3840x2160@60000 3840x2160@60000:2 1920x1080@120000:1";
     const NEW: &str = "HDMI-A-1 1280x720@60000 1280x720@60000 1280x720@60000:1";
+
+    #[test]
+    fn drag_orders_live_ports_without_moving_an_offline_slot_or_saving() {
+        let dir = scratch("drag");
+        let path = dir.0.join("screens.conf");
+        let initial = "row center\neDP-1 1.25\nDP-2 2\nDP-1 1.5 1920x1080@120000\nHDMI-A-1 auto\n";
+        fs::write(&path, initial).unwrap();
+        let mut editor =
+            Editor::from_catalog(path.clone(), &format!("{LAPTOP}\n{EXTERNAL}\n{NEW}")).unwrap();
+        assert_eq!(editor.move_screen("DP-2", 0), None);
+        assert_eq!(editor.move_screen("DP-1", 1), None);
+        assert_eq!(editor.move_screen("eDP-1", 99), None);
+        assert_eq!(editor.move_screen("gone", 0), None);
+        assert!(!editor.dirty());
+        assert_eq!(editor.move_screen("eDP-1", 3), Some(3));
+        assert_eq!(editor.draft.ports[0], ("DP-1".to_owned(), Some(1.5)));
+        assert_eq!(editor.timing(0), Timing::parse("1920x1080@120000"));
+        assert_eq!(editor.draft.ports[1], ("DP-2".to_owned(), Some(2.)));
+        assert_eq!(editor.draft.ports[3], ("eDP-1".to_owned(), Some(1.25)));
+        assert!(editor.dirty());
+        assert_eq!(editor.move_screen("eDP-1", 0), Some(0));
+        assert!(!editor.dirty());
+        assert_eq!(fs::read_to_string(path).unwrap(), initial);
+    }
 
     #[test]
     fn hotplug_retains_edits_and_focus_by_name_without_persisting() {

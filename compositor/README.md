@@ -60,6 +60,10 @@ menu still gets the full list. Monitored commands have a one-minute safety
 refresh. If a monitor exits its source returns to a five-second check.
 Battery, network and Bluetooth keep their separate five-second schedule.
 
+Keyboard repeats belong to the surface that received the press. Detaching
+a monitor or switching focus clears pressed keys and modifiers. The shell
+also accepts ISO Left Tab for backwards keyboard navigation.
+
 The grid remembers the view in the user state directory. Ctrl+1 shows all apps and
 Ctrl+2 groups them by desktop categories. Enter opens a folder, Esc or Backspace goes back
 and typing searches across folders. Super+M minimises the focused window. Activate it
@@ -139,7 +143,11 @@ before confirming. A write failure after confirmation leaves the new layout
 active for the session and shows a warning.
 
 The compositor reports the available resolutions, refresh rates and automatic
-scale per mode. The diagram follows the selection. Automatic resolution uses
+scale per mode. Drag one display onto another in the diagram to reorder
+connected screens.
+Escape cancels the drag. The Position selector also works with the keyboard.
+Disconnected ports keep their slots when dragging. Apply starts the trial.
+The diagram follows the selection. Automatic resolution uses
 the preferred mode. Changing resolution selects the nearest available rate.
 While the page is open, a hardware rescan refreshes the diagram and mode
 choices without a restart or a polling timer. Settings follows the selected

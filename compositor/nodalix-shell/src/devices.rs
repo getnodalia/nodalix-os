@@ -7,7 +7,9 @@ use std::path::Path;
 pub fn volume(answer: &str) -> Option<(f32, bool)> {
     let rest = answer.trim().strip_prefix("Volume:")?;
     let level: f32 = rest.split_whitespace().next()?.parse().ok()?;
-    Some((level.clamp(0.0, 1.0), rest.contains("[MUTED]")))
+    level
+        .is_finite()
+        .then(|| (level.clamp(0.0, 1.0), rest.contains("[MUTED]")))
 }
 
 /// The first backlight of a folder like `/sys/class/backlight`.
@@ -78,6 +80,8 @@ mod tests {
     fn the_volume_is_read_with_its_silence() {
         assert_eq!(volume("Volume: 0.45\n"), Some((0.45, false)));
         assert_eq!(volume("Volume: 1.20 [MUTED]"), Some((1.0, true)));
+        assert_eq!(volume("Volume: NaN [MUTED]"), None);
+        assert_eq!(volume("Volume: inf"), None);
         assert_eq!(volume("error"), None);
         assert_eq!(volume(""), None);
     }

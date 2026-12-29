@@ -523,12 +523,27 @@ fn controls(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize)
     });
 }
 
-fn preview(ui: &mut Ui, look: &Look, editor: &Editor, selected: &mut usize) {
+struct DraggedScreen(String);
+
+fn preview(ui: &mut Ui, look: &Look, editor: &mut Editor, selected: &mut usize) {
     let layout = editor.layout();
+    let can_move = layout.len() > 1
+        && ui.is_enabled()
+        && ui.input(|i| {
+            i.focused
+                && !i
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, ui::Event::WindowFocused(false)))
+        });
+    if !can_move && ui::DragAndDrop::has_payload_of_type::<DraggedScreen>(ui.ctx()) {
+        ui::DragAndDrop::clear_payload(ui.ctx());
+    }
     if layout.is_empty() {
         kit::quiet(ui, look, tr("No screens detected"));
         return;
     }
+    let mut dropped = None;
     let width = layout
         .iter()
         .map(|(_, (x, _), (w, _))| x + w)
@@ -550,14 +565,34 @@ fn preview(ui: &mut Ui, look: &Look, editor: &Editor, selected: &mut usize) {
             vec2(w as f32, h as f32) * k,
         );
         let port = &editor.draft.ports[i].0;
-        let response = ui.interact(area, ui.scope_id().with(("preview", port)), Sense::click());
+        let sense = if can_move {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let response = ui.interact(area, ui.scope_id().with(("preview", port)), sense);
+        if can_move && response.drag_started_by(ui::PointerButton::Primary) {
+            response.dnd_set_drag_payload(DraggedScreen(port.clone()));
+        }
+        let target = can_move
+            && response
+                .dnd_hover_payload::<DraggedScreen>()
+                .is_some_and(|source| source.0 != *port);
+        if target && ui.input(|i| i.pointer.button_released(ui::PointerButton::Primary)) {
+            dropped = response
+                .dnd_release_payload::<DraggedScreen>()
+                .map(|source| (source, i));
+        }
+        if can_move && response.hovered() {
+            ui.ctx().set_cursor_icon(ui::CursorIcon::Grab);
+        }
         let label = format!("{} · {port} · {}", i + 1, details(editor, i));
         response.widget_info(|| WidgetInfo::labeled(ui::Role::Button, true, &label));
         if response.clicked() {
             *selected = i;
         }
         let active = i == *selected;
-        let ink = if active {
+        let ink = if active || target {
             look.color(look.palette.accent_default)
         } else {
             look.quiet()
@@ -567,7 +602,9 @@ fn preview(ui: &mut Ui, look: &Look, editor: &Editor, selected: &mut usize) {
         paint.rect_filled(
             rect,
             8,
-            ink.gamma_multiply(if active || response.hovered() {
+            ink.gamma_multiply(if target {
+                0.28
+            } else if active || response.hovered() {
                 0.16
             } else {
                 0.07
@@ -577,7 +614,9 @@ fn preview(ui: &mut Ui, look: &Look, editor: &Editor, selected: &mut usize) {
             rect,
             8,
             Stroke::new(
-                if active || response.has_focus() {
+                if target {
+                    3.
+                } else if active || response.has_focus() {
                     2.2
                 } else {
                     1.
@@ -606,6 +645,19 @@ fn preview(ui: &mut Ui, look: &Look, editor: &Editor, selected: &mut usize) {
             );
         }
         response.on_hover_text(label);
+    }
+    if let Some((source, to)) = dropped {
+        if let Some(new_index) = editor.move_screen(&source.0, to) {
+            *selected = new_index;
+            ui.ctx().request_repaint();
+        }
+    }
+    if can_move {
+        kit::quiet(
+            ui,
+            look,
+            tr("Drag a screen onto another to change its position."),
+        );
     }
 }
 
@@ -637,10 +689,60 @@ mod tests {
     }
 
     #[test]
+    fn dragging_selects_the_moved_monitor_unless_escape_or_focus_loss_cancels() {
+        for interrupt in [
+            Some(ui::Event::WindowFocused(false)),
+            Some(ui::Event::Key {
+                key: ui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: ui::Modifiers::NONE,
+            }),
+            None,
+        ] {
+            let ctx = ui::Context::default();
+            let shell = nodalix_nui::Shell::detached(ctx.clone());
+            let mut editor = Editor::example();
+            let mut selected = 0;
+            let mut frame = |events| {
+                let input = ui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(ui::Pos2::ZERO, vec2(440., 220.))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    preview(ui, &shell.look, &mut editor, &mut selected)
+                });
+                out.textures_delta.clear();
+            };
+            let press = |pos, pressed| ui::Event::PointerButton {
+                pos,
+                button: ui::PointerButton::Primary,
+                pressed,
+                modifiers: ui::Modifiers::NONE,
+            };
+            let from = ui::pos2(95., 86.);
+            let to = ui::pos2(300., 86.);
+            frame(vec![]);
+            frame(vec![ui::Event::PointerMoved(from), press(from, true)]);
+            frame(vec![ui::Event::PointerMoved(to)]);
+            let cancel = interrupt.is_some();
+            if let Some(event) = interrupt {
+                frame(vec![event]);
+            }
+            frame(vec![press(to, false)]);
+            assert_eq!(selected, usize::from(!cancel));
+            assert_eq!(editor.draft.ports[selected].0, "eDP-1");
+            assert_eq!(editor.dirty(), !cancel);
+        }
+    }
+
+    #[test]
     fn choosing_the_second_monitor_only_changes_the_inspector() {
         let ctx = ui::Context::default();
         let shell = nodalix_nui::Shell::detached(ctx.clone());
-        let editor = Editor::example();
+        let mut editor = Editor::example();
         let mut selected = 0;
         let mut frame = |events| {
             let input = ui::RawInput {
@@ -648,8 +750,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut frame =
-                ctx.run_ui(input, |ui| preview(ui, &shell.look, &editor, &mut selected));
+            let mut frame = ctx.run_ui(input, |ui| {
+                preview(ui, &shell.look, &mut editor, &mut selected)
+            });
             frame.textures_delta.clear();
         };
         frame(vec![]);

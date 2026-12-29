@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the clock's menu looks like: the past notifications and the month, under the date.
 
+mod history;
+
 use crate::agenda::State;
 use chrono::{Datelike, Months, NaiveDate, NaiveDateTime};
 use egui::{
@@ -29,6 +31,8 @@ pub enum Spot {
     Open(u32),
     Remove(u32),
     Clear,
+    Search,
+    ClearSearch,
     Before,
     After,
     Today,
@@ -68,6 +72,7 @@ pub struct View {
     pub card: Option<(Rect, Rect)>,
     /// How many months away from today's the calendar is.
     month: i32,
+    history: history::History,
     selected: Option<NaiveDate>,
     tab: Option<Spot>,
     pub agenda: State,
@@ -88,13 +93,23 @@ impl View {
         let whole = ui.max_rect();
         let outside = ui.interact(whole, ui.scope_id().with("outside"), Sense::click());
         if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            return Outcome::Close;
+            if self.tab == Some(Spot::ShowHistory) && self.history.searching() {
+                self.history.reset();
+                self.history.focus();
+                ui.ctx().request_repaint();
+            } else {
+                return Outcome::Close;
+            }
+        }
+        if !past.is_empty() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+            self.tab = Some(Spot::ShowHistory);
+            self.history.focus();
         }
         let today = now.date();
         if ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::N)) {
             return Outcome::Draft(self.selected.unwrap_or(today));
         }
-        if self.keys(ui, today) {
+        if !self.history.focused(ui) && self.keys(ui, today) {
             return Outcome::Calendar(self.selected.unwrap_or(today));
         }
         let size = (whole.size() - vec2(MARGIN * 2.0, MARGIN * 2.0))
@@ -177,6 +192,9 @@ impl View {
                 today,
             );
         }
+        if active != Spot::ShowHistory || past.is_empty() {
+            self.history.hide(ui);
+        }
         let mut outcome = match active {
             Spot::ShowMonth => {
                 self.calendar(ui, palette, left, today);
@@ -229,6 +247,7 @@ impl View {
     ) -> Outcome {
         let mut outcome = Outcome::Stay;
         if past.is_empty() {
+            self.history.reset();
             ui.painter().text(
                 area.center(),
                 Align2::CENTER_CENTER,
@@ -238,31 +257,59 @@ impl View {
             );
             return outcome;
         }
-        ui.painter().text(
-            area.left_top() + vec2(4.0, 16.0),
-            Align2::LEFT_CENTER,
-            "Avisos",
-            FontId::proportional(16.0),
-            color(palette.text_primary),
-        );
-        let clear = Rect::from_min_size(pos2(area.right() - 72.0, area.top()), vec2(72.0, 32.0));
-        if self.words(ui, palette, Spot::Clear, clear, "Borrar") {
+        let tools = Rect::from_min_size(pos2(area.right() - 72.0, area.top()), vec2(72.0, 32.0));
+        let search = Rect::from_min_max(area.min, pos2(tools.left() - 4.0, tools.bottom()));
+        self.spots.push((Spot::Search, search));
+        let results = self.history.filter(ui, search, palette, past);
+        if self.history.focused(ui) {
+            self.tab = Some(Spot::ShowHistory);
+        }
+        if self.history.searching() {
+            // Deleting all history is never offered while some entries are hidden.
+            if self.words(ui, palette, Spot::ClearSearch, tools, "Limpiar") {
+                self.history.reset();
+                self.history.focus();
+                ui.ctx().request_repaint();
+            }
+        } else if self.words(ui, palette, Spot::Clear, tools, "Borrar") {
             outcome = Outcome::Clear;
         }
+        if let Some(id) = results.activate {
+            return Outcome::Activate(id);
+        }
         let list = Rect::from_min_max(area.min + vec2(0.0, 32.0 + GAP), area.max);
+        if results.items.is_empty() {
+            self.history.keep(&[]);
+            ui.painter().text(
+                list.center(),
+                Align2::CENTER_CENTER,
+                "Sin coincidencias",
+                FontId::proportional(14.0),
+                color(palette.text_secondary),
+            );
+            return Outcome::Stay;
+        }
         let mut child = ui.new_child(UiBuilder::new().max_rect(list));
         child.set_clip_rect(list.intersect(ui.clip_rect()));
+        let mut visible = Vec::new();
         ScrollArea::vertical()
             .id_salt("notices")
+            .min_scrolled_height(0.0)
+            .animated(false)
             .auto_shrink(false)
             .show(&mut child, |ui| {
                 let seen = ui.clip_rect();
-                for notice in past {
-                    let size = vec2(list.width(), NOTICE);
+                for notice in results.items {
+                    let size = vec2(ui.available_width(), NOTICE);
                     let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let selected = results.highlighted == Some(notice.id);
+                    if selected && results.reveal {
+                        ui.scroll_to_rect(row, None);
+                    }
                     if !row.intersects(seen) {
                         continue;
                     }
+                    visible.push(notice.id);
                     // What is scrolled out of sight cannot be pressed.
                     let shown = row.intersect(seen);
                     let open = self.spot(ui, Spot::Open(notice.id), shown);
@@ -272,7 +319,15 @@ impl View {
                         palette.control_bg
                     };
                     ui.painter().rect_filled(row, 12.0, color(fill));
-                    words_of(ui, palette, row, notice, now);
+                    if selected {
+                        ui.painter().rect_stroke(
+                            row,
+                            12.0,
+                            Stroke::new(1.5, color(palette.accent_default)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    self.history.paint(ui, row, notice, now);
                     let cross = Rect::from_min_size(
                         pos2(row.right() - 30.0, row.top() + 6.0),
                         vec2(24.0, 24.0),
@@ -296,6 +351,7 @@ impl View {
                     }
                 }
             });
+        self.history.keep(&visible);
         outcome
     }
 
@@ -618,37 +674,6 @@ impl View {
     }
 }
 
-/// What a past notification says: its program and time, its summary and the start of the body.
-fn words_of(ui: &Ui, palette: &Palette, row: Rect, notice: &Past, now: NaiveDateTime) {
-    let painter = ui.painter().with_clip_rect(
-        Rect::from_min_max(row.min, pos2(row.right() - 34.0, row.bottom()))
-            .intersect(ui.clip_rect()),
-    );
-    let ago = model::ago(now, notice.at);
-    let from = if notice.app.is_empty() {
-        ago
-    } else {
-        format!("{} · {ago}", notice.app)
-    };
-    let lines = [
-        (from, 11.0, palette.text_tertiary, 8.0),
-        (notice.summary.clone(), 14.0, palette.text_primary, 24.0),
-        (
-            notice.body.replace('\n', " "),
-            12.0,
-            palette.text_secondary,
-            44.0,
-        ),
-    ];
-    for (says, size, ink, down) in lines {
-        // One line each, ended with an ellipsis when it does not fit.
-        let mut line = LayoutJob::simple_singleline(says, FontId::proportional(size), color(ink));
-        line.wrap = TextWrapping::truncate_at_width(row.width() - 46.0);
-        let line = painter.layout_job(line);
-        painter.galley(row.min + vec2(12.0, down), line, color(ink));
-    }
-}
-
 /// The cross that takes one away.
 fn times(ui: &Ui, palette: &Palette, centre: egui::Pos2) {
     let ink = Stroke::new(1.5, color(palette.text_secondary));
@@ -869,6 +894,123 @@ mod tests {
         assert_eq!(screen.click(Spot::Open(2)), Outcome::Activate(2));
         assert_eq!(screen.click(Spot::Remove(1)), Outcome::Remove(1));
         assert_eq!(screen.click(Spot::Clear), Outcome::Clear);
+    }
+
+    fn press(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn search_matches_app_title_and_body_and_never_deletes_hidden_items() {
+        let mut screen = Screen::new(4);
+        screen.past[2].body = "Reunión mañana".into();
+        screen.click(Spot::Search);
+        screen.frame(vec![Event::Text("BUZON 3 reunion".into())]);
+        assert!(screen.find(Spot::Open(3)).is_some());
+        assert!(screen.find(Spot::Open(1)).is_none());
+        assert!(screen.find(Spot::Clear).is_none());
+        assert_eq!(screen.click(Spot::ClearSearch), Outcome::Stay);
+        assert!(screen.find(Spot::Open(1)).is_some());
+        assert!(screen.find(Spot::Clear).is_some());
+    }
+
+    fn shortcut(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+        }
+    }
+
+    #[test]
+    fn editing_a_filter_can_be_undone_and_redone_without_changing_the_date() {
+        let mut screen = Screen::new(3);
+        screen.frame(vec![shortcut(Key::F)]);
+        screen.frame(vec![Event::Text("2".into())]);
+        assert!(screen.find(Spot::Open(2)).is_some());
+        screen.frame(vec![shortcut(Key::A)]);
+        screen.frame(vec![Event::Text("3".into())]);
+        assert!(screen.find(Spot::Open(3)).is_some());
+        assert!(screen.find(Spot::Open(2)).is_none());
+        screen.frame(vec![shortcut(Key::Z)]);
+        assert!(screen.find(Spot::Open(2)).is_some());
+        assert!(screen.find(Spot::Open(3)).is_none());
+        screen.frame(vec![shortcut(Key::Y)]);
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Activate(3));
+        assert_eq!(screen.view.selected, None);
+    }
+
+    #[test]
+    fn searching_owns_the_keyboard_and_a_new_notice_does_not_steal_selection() {
+        let mut screen = Screen::new(5);
+        screen.click(Spot::ShowAgenda);
+        screen.frame(vec![shortcut(Key::F)]);
+        screen.frame(vec![Event::Text("correo".into())]);
+        assert!(screen.find(Spot::ClearSearch).is_some());
+        screen.frame(vec![press(Key::ArrowDown)]);
+        assert_eq!(screen.view.selected, None);
+        let mut arrived = screen.past[0].clone();
+        arrived.id = 42;
+        screen.past.insert(0, arrived);
+        screen.frame(vec![]);
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Activate(2));
+        screen.frame(vec![Event::Text(" sin resultados".into())]);
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Stay);
+        assert!(screen.find(Spot::Open(1)).is_none());
+        assert_eq!(screen.frame(vec![press(Key::Escape)]), Outcome::Stay);
+        assert!(screen.find(Spot::Open(42)).is_some());
+        assert_eq!(screen.frame(vec![press(Key::Escape)]), Outcome::Close);
+    }
+
+    #[test]
+    fn keyboard_scroll_reaches_the_last_result_and_resets_to_the_first() {
+        let mut screen = Screen::new(40);
+        screen.click(Spot::Search);
+        for _ in 0..45 {
+            screen.frame(vec![press(Key::ArrowDown)]);
+        }
+        screen.frame(vec![]);
+        assert!(screen.find(Spot::Open(40)).is_some());
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Activate(40));
+        screen.frame(vec![Event::Text("Correo 2".into())]);
+        screen.frame(vec![]);
+        assert!(screen.find(Spot::Open(2)).is_some());
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Activate(2));
+    }
+
+    #[test]
+    fn removing_the_highlighted_notice_never_redirects_enter() {
+        let mut screen = Screen::new(4);
+        screen.click(Spot::Search);
+        screen.frame(vec![press(Key::ArrowDown)]);
+        screen.past.remove(1);
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Stay);
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Activate(1));
+    }
+
+    #[test]
+    fn narrowing_the_menu_preserves_search_and_hides_calendar_shortcuts() {
+        let mut screen = Screen::new(9);
+        screen.click(Spot::Search);
+        screen.frame(vec![Event::Text("9".into())]);
+        screen.size = vec2(240.0, 300.0);
+        screen.frame(vec![]);
+        assert!(screen.find(Spot::Open(9)).is_some());
+        assert!(screen.find(Spot::Open(1)).is_none());
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Activate(9));
+        screen.click(Spot::ShowMonth);
+        assert_eq!(
+            screen.frame(vec![press(Key::Enter)]),
+            Outcome::Calendar(now().date())
+        );
     }
 
     #[test]
