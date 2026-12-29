@@ -514,7 +514,11 @@ impl State {
         let Some(window) = self.selected_window() else {
             return;
         };
-        let Some(current) = self.output_of(&window) else {
+        self.send_window_to_screen(&window, direction);
+    }
+
+    pub fn send_window_to_screen(&mut self, window: &Window, direction: Direction) {
+        let Some(current) = self.output_of(window) else {
             return;
         };
         // A monitor may be empty. Use output geometry, not the window grid.
@@ -528,7 +532,7 @@ impl State {
         if let Some(from) = outputs.iter().position(|o| *o == current)
             && let Some(to) = adjacent_screen(&places, from, direction)
         {
-            self.move_to_output(&window, &outputs[to]);
+            self.move_to_output(window, &outputs[to]);
         }
     }
 

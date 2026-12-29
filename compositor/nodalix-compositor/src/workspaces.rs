@@ -80,6 +80,11 @@ impl<T> Workspaces<T> {
         self.list.iter().flatten()
     }
 
+    /// Rehome off-screen windows without changing workspace or stacking order.
+    pub fn parked_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.list.iter_mut().flatten()
+    }
+
     /// The workspace that holds the first parked item `wanted` picks.
     pub fn index_of(&self, wanted: impl Fn(&T) -> bool) -> Option<usize> {
         self.list
@@ -236,6 +241,23 @@ mod tests {
         assert_eq!(spaces.count(), 1);
         spaces.tidy(true);
         assert_eq!((spaces.active(), spaces.count()), (0, 2));
+    }
+
+    #[test]
+    fn rehoming_parked_windows_preserves_keys_and_order() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        let first = spaces.key();
+        assert!(spaces.switch(1, vec![1, 2]).is_empty());
+        spaces.tidy(true);
+        let second = spaces.key();
+        assert!(spaces.switch(2, vec![3]).is_empty());
+        for item in spaces.parked_mut() {
+            *item += 10;
+        }
+        assert_eq!(spaces.by_key(first), &[11, 12]);
+        assert_eq!(spaces.by_key(second), &[13]);
+        assert_eq!(spaces.active(), 2);
     }
 
     #[test]

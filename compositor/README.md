@@ -118,6 +118,36 @@ sets the size by hand (`1.25`), `NODALIX_DRM_DEVICE` chooses the graphics card
 picture, for hardware that shows it wrongly. Only the screens wired to one
 graphics card are used.
 
+### Per-monitor layout for the native session
+
+At login the compositor looks for `nodalix/screens.conf` under the absolute
+`XDG_CONFIG_HOME` directory, defaulting to `~/.config`. An example with
+a laptop on the left and a denser external display on the right follows.
+
+```text
+row center
+eDP-1 auto
+DP-1 1.5
+```
+
+The first line chooses `row` (left to right) or `column` (top to bottom),
+then `start`, `center` or `end` on the other axis. The first connected port
+in the list is the fallback screen. Additional displays follow in connection
+order. Use the connector names logged by the compositor. A numeric scale
+from 0.5 to 4 takes precedence over `NODALIX_SCALE`. With `auto` or no
+scale the global setting or the DPI estimate applies. Blank lines and
+comments beginning with `#` are ignored. Invalid entries, duplicates, files
+over 16 KiB or more than 64 ports discard the whole profile. Without a usable
+profile the default is `row start` in connection order. Changes apply at
+the next login. The preferred hardware mode and refresh rate are untouched.
+
+Super+Ctrl+Arrow moves the focused window to the adjacent display on the
+native desktop. In the overview this moves the selected window. The shortcut
+is left to applications on a single screen. Reconnecting displays updates
+positions of visible, minimized and parked windows and their saved floating
+rectangles. The pointer follows a surviving monitor. A removed monitor's
+windows return to the first work area, keeping local offsets where they fit.
+
 ## X11 programs
 
 Games and older applications that only speak X11 open through
@@ -384,7 +414,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 ## What is missing
 
-A second graphics card, settings for the screens (place, size, refresh rate),
+A second graphics card, a graphical editor for screen layouts, mode and refresh selection,
 suspend, animated wallpapers and the global menu.
 
 ## What only the shell may do

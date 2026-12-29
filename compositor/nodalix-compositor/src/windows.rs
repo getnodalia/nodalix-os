@@ -86,11 +86,20 @@ impl State {
 
     /// The screen a window is mostly on.
     pub fn output_of(&self, window: &Window) -> Option<Output> {
-        self.space
-            .outputs_for_element(window)
-            .into_iter()
-            .next()
-            .or_else(|| self.space.outputs().next().cloned())
+        let mut outputs = self.space.outputs();
+        let first = outputs.next()?;
+        if outputs.next().is_none() {
+            return Some(first.clone());
+        }
+        let visible = self.space.element_geometry(window).and_then(|area| {
+            crate::screens::owner(
+                area,
+                self.space
+                    .outputs()
+                    .filter_map(|output| Some((output, self.space.output_geometry(output)?))),
+            )
+        });
+        Some(visible.unwrap_or(first).clone())
     }
 
     /// The screen the pointer is on.
@@ -200,6 +209,12 @@ impl State {
                 at = geometry::placement(self.usable_area(output), size.w, size.h, 0).into();
             }
             self.space.map_element(window.clone(), at, false);
+            let (snap, fullscreen) = memory(window, |m| (m.snap, m.fullscreen));
+            if fullscreen {
+                self.set_fullscreen(window, true);
+            } else if let Some(snap) = snap {
+                self.snap(window, snap);
+            }
             self.unfold(window);
         }
         // Focusing a window on another workspace goes there first.

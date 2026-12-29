@@ -147,6 +147,9 @@ impl State {
                     key.raw_latin_sym_or_raw_current_sym()
                         .and_then(|sym| binds::action(state.modifier, mods, sym))
                 });
+                let action = action.filter(|a| {
+                    !matches!(a, Action::SendToScreen(_)) || state.space.outputs().nth(1).is_some()
+                });
                 // While the switcher is up, the keys are its own.
                 let action = if state.switcher_open()
                     && !sym.is_modifier_key()
@@ -203,6 +206,7 @@ impl State {
                 | Action::Lock
                 | Action::Quit => {}
                 // The window marked, not the one that was being written to.
+                Action::SendToScreen(dir) => return self.overview_press(Press::SendToScreen(dir)),
                 Action::Close => return self.overview_press(Press::CloseWindow),
                 Action::PreviousWorkspace => return self.overview_press(Press::PreviousWorkspace),
                 Action::NextWorkspace => return self.overview_press(Press::NextWorkspace),
@@ -256,6 +260,7 @@ impl State {
             (Action::MoveToNextWorkspace, Some(window)) => {
                 self.move_to_workspace(&window, self.workspaces.active() + 1);
             }
+            (Action::SendToScreen(dir), Some(window)) => self.send_window_to_screen(&window, dir),
             (Action::Minimize, Some(window)) => self.minimize(&window),
             (Action::Close, Some(window)) => self.close(&window),
             (Action::Maximize, Some(window)) => self.snap(&window, Snap::Maximized),

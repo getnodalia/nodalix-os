@@ -3,7 +3,10 @@
 
 use smithay::input::keyboard::{Keysym, ModifiersState};
 
-use crate::{overview::Press, switcher};
+use crate::{
+    overview::{Direction, Press},
+    switcher,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -40,6 +43,7 @@ pub enum Action {
     NextWorkspace,
     MoveToPreviousWorkspace,
     MoveToNextWorkspace,
+    SendToScreen(Direction),
     Quit,
     Lock,
     /// A key of sound, light or playback, by its word.
@@ -146,6 +150,15 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
     if let Some(shot) = shot(modifier, mods, keysym) {
         return Some(Action::Capture(shot));
     }
+    if mods.ctrl && mods.logo && !mods.shift && !mods.alt && modifier == Modifier::Super {
+        return match keysym {
+            Keysym::Left => Some(Action::SendToScreen(Direction::Left)),
+            Keysym::Right => Some(Action::SendToScreen(Direction::Right)),
+            Keysym::Up => Some(Action::SendToScreen(Direction::Up)),
+            Keysym::Down => Some(Action::SendToScreen(Direction::Down)),
+            _ => None,
+        };
+    }
     if !modifier.held(mods) || mods.ctrl {
         return None;
     }
@@ -199,6 +212,36 @@ mod tests {
             shift,
             ..ModifiersState::default()
         }
+    }
+
+    #[test]
+    fn monitor_shortcuts_leave_the_nested_desktop_and_tiling_combinations_alone() {
+        let mut held = mods(true, false, false);
+        held.ctrl = true;
+        for (key, dir) in [
+            (Keysym::Left, Direction::Left),
+            (Keysym::Right, Direction::Right),
+            (Keysym::Up, Direction::Up),
+            (Keysym::Down, Direction::Down),
+        ] {
+            assert_eq!(
+                action(Modifier::Super, &held, key),
+                Some(Action::SendToScreen(dir))
+            );
+            assert_eq!(action(Modifier::Alt, &held, key), None);
+        }
+        held.shift = true;
+        assert_eq!(action(Modifier::Super, &held, Keysym::Up), None);
+        held.ctrl = false;
+        assert_eq!(
+            action(Modifier::Super, &held, Keysym::Up),
+            Some(Action::Corner { upper: true })
+        );
+        held.shift = false;
+        assert_eq!(
+            action(Modifier::Super, &held, Keysym::Left),
+            Some(Action::SnapLeft)
+        );
     }
 
     #[test]
