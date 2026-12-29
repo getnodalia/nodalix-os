@@ -139,6 +139,27 @@ class SetupTests(unittest.TestCase):
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
             BUILDER['stage_native_session'](profile, stage)
             self.assertEqual(len(native_files(payload, root)), 20)
+            # pacman installs Archivador after archiso populated airootfs.
+            # Both D-Bus activations and their portal filenames must coexist.
+            share = root/'usr/share'
+            chooser = ROOT/'apps/archivador/data'
+            for folder, name in [('xdg-desktop-portal/portals', 'nodalix.portal'),
+                                 ('dbus-1/services', 'org.freedesktop.impl.portal.desktop.nodalix.service')]:
+                with (share/folder/name).open('xb') as dest:
+                    dest.write((chooser/name).read_bytes())
+            portal = share/'xdg-desktop-portal'
+            prefs = (portal/'nodalix-portals.conf').read_text().splitlines()
+            for backend, interface, executable in [
+                    ('nodalix', 'FileChooser', '/usr/bin/nodalix-archivador'),
+                    ('nodalix-capture', 'Screenshot', '/usr/lib/nodalix/shell/nodalix-capture')]:
+                self.assertIn(f'org.freedesktop.impl.portal.{interface}={backend}', prefs)
+                config = (portal/'portals'/f'{backend}.portal').read_text().splitlines()
+                self.assertIn(f'Interfaces=org.freedesktop.impl.portal.{interface}', config)
+                bus = next(line.split('=', 1)[1] for line in config if line.startswith('DBusName='))
+                service = (share/'dbus-1/services'/f'{bus}.service').read_text().splitlines()
+                self.assertIn('Name='+bus, service)
+                self.assertIn(f'Exec={executable} --portal', service)
+            self.assertEqual(len(native_files(payload, root)), 20)
             (root/'usr/lib/nodalix/shell/nodalix-panel').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 native_files(payload, root)

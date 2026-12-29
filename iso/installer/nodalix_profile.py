@@ -132,9 +132,9 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
     records = json.loads((payload / "native-session.json").read_text(encoding="utf-8"))
     allowed = {
         "usr/lib/systemd/user/nodalix-share.service", "etc/pam.d/nodalix-lock",
-        "usr/share/xdg-desktop-portal/portals/nodalix.portal",
+        "usr/share/xdg-desktop-portal/portals/nodalix-capture.portal",
         "usr/share/xdg-desktop-portal/nodalix-portals.conf",
-        "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.service",
+        "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.capture.service",
         "etc/xdg/xdg-desktop-portal-wlr/Nodalix",
         "usr/share/glib-2.0/schemas/30-nodalix-native.gschema.override",
         "usr/share/wayland-sessions/nodalix-native.desktop",
