@@ -2,6 +2,7 @@
 //! The clock's menu: the past notifications and the month. It opens over the windows from the
 //! date of the bar and leaves once it is done with.
 
+mod agenda;
 mod view;
 
 use std::{sync::mpsc, thread};
@@ -14,7 +15,7 @@ use nodalix_shell::{
         reexports::{
             calloop::{
                 LoopHandle,
-                channel::{Channel, Event, channel},
+                channel::{Channel, Event, Sender, channel},
             },
             client::protocol::wl_seat,
         },
@@ -29,11 +30,18 @@ type Host = host::Host<Clock>;
 /// A past notification as the notifications' program tells it.
 type Told = (u32, String, String, String, i64);
 
+enum Update {
+    History(Vec<Past>),
+    Agenda(agenda::Reply),
+}
+
 struct Clock {
     past: Vec<Past>,
     view: View,
     doer: mpsc::Sender<Outcome>,
-    read: Option<Channel<Vec<Past>>>,
+    read: Option<Channel<Update>>,
+    tell: Sender<Update>,
+    reader: agenda::Reader,
 }
 
 fn past((id, app, summary, body, at): Told) -> Past {
@@ -71,7 +79,7 @@ fn carry_out(outcome: Outcome) {
         Outcome::Remove(id) => ask("Remove", &id),
         Outcome::Activate(id) => ask("Activate", &id),
         Outcome::Clear => ask("Clear", &()),
-        Outcome::Stay | Outcome::Close => return,
+        Outcome::Stay | Outcome::Close | Outcome::Calendar(_) => return,
     };
     if let Err(error) = done {
         tracing::warn!(%error, "the notifications were not told");
@@ -84,7 +92,28 @@ impl App for Clock {
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let now = Local::now().naive_local();
         let outcome = self.view.show(ui, palette, now, &self.past);
+        let tell = self.tell.clone();
+        let first = self.view.first(now.date());
+        self.reader
+            .update(ui.ctx(), first, &mut self.view.agenda, move |reply| {
+                let _ = tell.send(Update::Agenda(reply));
+            });
         match outcome {
+            Outcome::Calendar(day) => {
+                let mut calendar = std::process::Command::new("/usr/bin/nodalix-calendar");
+                // Earlier versions interpret all arguments as files to import.
+                if std::path::Path::new(agenda::HELPER).is_file() {
+                    calendar.arg("--day").arg(day.format("%Y%m%d").to_string());
+                }
+                match calendar.spawn() {
+                    Ok(_) => return false,
+                    Err(_) => {
+                        self.view.open_failed = true;
+                        ui.ctx().request_repaint();
+                        return true;
+                    }
+                }
+            }
             Outcome::Stay => return true,
             Outcome::Close => return false,
             Outcome::Remove(id) => self.past.retain(|notice| notice.id != id),
@@ -109,8 +138,12 @@ impl App for Clock {
             return;
         };
         let added = handle.insert_source(read, |event, (), host: &mut Host| {
-            if let Event::Msg(past) = event {
-                host.app.past = past;
+            if let Event::Msg(update) = event {
+                let app = &mut host.app;
+                match update {
+                    Update::History(past) => app.past = past,
+                    Update::Agenda(reply) => app.reader.receive(reply, &mut app.view.agenda),
+                }
                 host.redraw();
             }
         });
@@ -125,10 +158,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    let (told, past) = channel();
+    let (tell, past) = channel();
+    let told = tell.clone();
     thread::spawn(move || match read() {
         // Nobody is left to tell if the menu has already closed.
-        Ok(past) => drop(told.send(past)),
+        Ok(past) => drop(told.send(Update::History(past))),
         Err(error) => tracing::warn!(%error, "no past notifications"),
     });
     let (doer, asked) = mpsc::channel::<Outcome>();
@@ -138,6 +172,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         view: View::default(),
         doer,
         read: Some(past),
+        tell,
+        reader: agenda::Reader::default(),
     };
     let surface = Surface {
         namespace: "clock",

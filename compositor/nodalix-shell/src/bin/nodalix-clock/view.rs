@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the clock's menu looks like: the past notifications and the month, under the date.
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime};
+use crate::agenda::State;
+use chrono::{Datelike, Months, NaiveDate, NaiveDateTime};
 use egui::{
     Align2, CursorIcon, FontId, Key, Modifiers, Rect, Response, ScrollArea, Sense, Stroke, Ui,
     UiBuilder, pos2,
@@ -31,6 +32,11 @@ pub enum Spot {
     Before,
     After,
     Today,
+    Day(NaiveDate),
+    ShowMonth,
+    ShowHistory,
+    ShowAgenda,
+    OpenCalendar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,11 +46,12 @@ pub enum Outcome {
     Remove(u32),
     Clear,
     Activate(u32),
+    Calendar(NaiveDate),
 }
 
 const LIST: f32 = 360.0;
 const WIDTH: f32 = LIST + 290.0;
-const HEIGHT: f32 = 360.0;
+const HEIGHT: f32 = 362.0;
 const MARGIN: f32 = 8.0;
 const PAD: f32 = 16.0;
 const GAP: f32 = 8.0;
@@ -57,6 +64,10 @@ pub struct View {
     pub card: Option<(Rect, Rect)>,
     /// How many months away from today's the calendar is.
     month: i32,
+    selected: Option<NaiveDate>,
+    tab: Option<Spot>,
+    pub agenda: State,
+    pub open_failed: bool,
     /// Where each thing was on the last frame.
     pub spots: Vec<(Spot, Rect)>,
 }
@@ -75,23 +86,98 @@ impl View {
         if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             return Outcome::Close;
         }
+        let today = now.date();
+        if self.keys(ui, today) {
+            return Outcome::Calendar(self.selected.unwrap_or(today));
+        }
+        let size = (whole.size() - vec2(MARGIN * 2.0, MARGIN * 2.0))
+            .min(vec2(WIDTH, HEIGHT))
+            .max(vec2(1.0, 1.0));
         let card = Rect::from_min_size(
-            pos2(whole.center().x - WIDTH / 2.0, whole.top() + MARGIN),
-            vec2(WIDTH, HEIGHT.min(whole.height() - 2.0 * MARGIN)),
+            pos2(whole.center().x - size.x / 2.0, whole.top() + MARGIN),
+            size,
         );
         self.card = Some((card, whole));
         ui.painter()
             .add(nodalix_shell::theme::card(ui.ctx(), card, palette));
-        let split = card.left() + LIST;
-        ui.painter().vline(
-            split,
-            card.shrink(PAD).y_range(),
-            Stroke::new(1.0, color(palette.border_subtle)),
-        );
-        let left = Rect::from_min_max(card.min, pos2(split, card.bottom())).shrink(PAD);
-        let right = Rect::from_min_max(pos2(split, card.top()), card.max).shrink(PAD);
-        let mut outcome = self.notices(ui, palette, left, now, past);
-        self.calendar(ui, palette, right, now.date());
+        let compact = card.width() < 564.0;
+        let split = card.left() + LIST.min(card.width() - 268.0);
+        let mut left = if compact {
+            card
+        } else {
+            ui.painter().vline(
+                split,
+                card.shrink(PAD).y_range(),
+                Stroke::new(1.0, color(palette.border_subtle)),
+            );
+            Rect::from_min_max(card.min, pos2(split, card.bottom()))
+        }
+        .shrink(if compact { 10.0 } else { PAD });
+        if left.width() < 156.0 || left.height() < 100.0 {
+            return if outside.clicked() {
+                Outcome::Close
+            } else {
+                Outcome::Stay
+            };
+        }
+        let tab = self.tab.unwrap_or({
+            if compact {
+                Spot::ShowMonth
+            } else if past.is_empty() {
+                Spot::ShowAgenda
+            } else {
+                Spot::ShowHistory
+            }
+        });
+        let mut active = if !compact && tab == Spot::ShowMonth {
+            Spot::ShowAgenda
+        } else {
+            tab
+        };
+        let buttons = [
+            (Spot::ShowAgenda, "Agenda".to_owned()),
+            (
+                Spot::ShowHistory,
+                if past.is_empty() || left.width() < 252.0 {
+                    "Avisos".into()
+                } else {
+                    format!("Avisos · {}", past.len())
+                },
+            ),
+            (Spot::ShowMonth, "Mes".to_owned()),
+        ];
+        let count = if compact { 3 } else { 2 };
+        let width = (left.width() + 4.0) / count as f32;
+        for (i, (spot, name)) in buttons.iter().take(count).enumerate() {
+            let at = left.min + vec2(i as f32 * width, 0.0);
+            let area = Rect::from_min_size(at, vec2(width - 4.0, 30.0));
+            if *spot == active {
+                ui.painter()
+                    .rect_filled(area, 9.0, color(palette.control_bg_pressed));
+            }
+            if self.words(ui, palette, *spot, area, name) {
+                active = *spot;
+                self.tab = Some(active);
+                ui.ctx().request_repaint();
+            }
+        }
+        left.min.y += 39.0;
+        if !compact {
+            self.calendar(
+                ui,
+                palette,
+                Rect::from_min_max(pos2(split, card.top()), card.max).shrink(PAD),
+                today,
+            );
+        }
+        let mut outcome = match active {
+            Spot::ShowMonth => {
+                self.calendar(ui, palette, left, today);
+                Outcome::Stay
+            }
+            Spot::ShowHistory => self.notices(ui, palette, left, now, past),
+            _ => self.events(ui, palette, left, today),
+        };
         let beyond = |at: egui::Pos2| !card.contains(at);
         if outside.clicked() && outside.interact_pointer_pos().is_some_and(beyond) {
             outcome = Outcome::Close;
@@ -158,7 +244,9 @@ impl View {
         }
         let list = Rect::from_min_max(area.min + vec2(0.0, 32.0 + GAP), area.max);
         let mut child = ui.new_child(UiBuilder::new().max_rect(list));
+        child.set_clip_rect(list.intersect(ui.clip_rect()));
         ScrollArea::vertical()
+            .id_salt("notices")
             .auto_shrink(false)
             .show(&mut child, |ui| {
                 let seen = ui.clip_rect();
@@ -204,11 +292,196 @@ impl View {
         outcome
     }
 
+    pub fn first(&self, today: NaiveDate) -> NaiveDate {
+        let start = model::month_from(today, self.month);
+        start
+            .checked_sub_days(chrono::Days::new(
+                start.weekday().num_days_from_monday().into(),
+            ))
+            .unwrap_or(start)
+    }
+
+    fn select(&mut self, today: NaiveDate, day: NaiveDate) {
+        if !(2..=9998).contains(&day.year()) {
+            return;
+        }
+        self.month = (day.year() - today.year()) * 12 + day.month0() as i32 - today.month0() as i32;
+        self.selected = (day != today).then_some(day);
+        self.tab = Some(Spot::ShowAgenda);
+        self.open_failed = false;
+    }
+
+    fn turn(&mut self, today: NaiveDate, next: bool) {
+        let from = self.selected.unwrap_or(today);
+        let day = if next {
+            from.checked_add_months(Months::new(1))
+        } else {
+            from.checked_sub_months(Months::new(1))
+        };
+        if let Some(day) = day {
+            let tab = self.tab;
+            self.select(today, day);
+            self.tab = tab;
+        }
+    }
+
+    fn keys(&mut self, ui: &Ui, today: NaiveDate) -> bool {
+        let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+        for (key, step) in [
+            (Key::ArrowLeft, -1),
+            (Key::ArrowRight, 1),
+            (Key::ArrowUp, -7),
+            (Key::ArrowDown, 7),
+        ] {
+            if pressed(key) {
+                if let Some(day) = self
+                    .selected
+                    .unwrap_or(today)
+                    .checked_add_signed(chrono::Duration::days(step))
+                {
+                    self.select(today, day);
+                }
+                ui.ctx().request_repaint();
+                return false;
+            }
+        }
+        if pressed(Key::Home) {
+            self.select(today, today);
+        } else if pressed(Key::PageUp) {
+            self.turn(today, false);
+        } else if pressed(Key::PageDown) {
+            self.turn(today, true);
+        } else {
+            return pressed(Key::Enter);
+        }
+        ui.ctx().request_repaint();
+        false
+    }
+
+    fn events(&mut self, ui: &mut Ui, palette: &Palette, area: Rect, today: NaiveDate) -> Outcome {
+        let day = self.selected.unwrap_or(today);
+        let action = Rect::from_min_size(
+            pos2(area.left(), area.bottom() - 30.0),
+            vec2(area.width(), 30.0),
+        );
+        if self.words(ui, palette, Spot::OpenCalendar, action, "Abrir Calendario") {
+            return Outcome::Calendar(day);
+        }
+        let title = if day == today {
+            match &self.agenda {
+                State::Ready(page) if !page.partial => match page.on(day).len() {
+                    0 => "Hoy".into(),
+                    1 => "Hoy · 1 evento".into(),
+                    count => format!("Hoy · {count} eventos"),
+                },
+                _ => "Hoy".into(),
+            }
+        } else {
+            model::day_name(day)
+        };
+        let text = |at, label: &str, size, ink| {
+            let mut job = LayoutJob::simple_singleline(
+                label.to_owned(),
+                FontId::proportional(size),
+                color(ink),
+            );
+            job.wrap = TextWrapping::truncate_at_width(area.width() - 10.0);
+            let line = ui.painter().layout_job(job);
+            ui.painter().galley(at, line, color(ink));
+        };
+        text(
+            area.min + vec2(4.0, 3.0),
+            &title,
+            16.0,
+            palette.text_primary,
+        );
+        let (items, message) = match &self.agenda {
+            State::Loading => (&[][..], "Consultando Calendario…"),
+            State::Unavailable => (&[][..], "Calendario no disponible"),
+            State::Ready(page) => (
+                page.on(day),
+                if page.partial {
+                    "Agenda incompleta"
+                } else {
+                    "Sin eventos"
+                },
+            ),
+        };
+        let partial = matches!(&self.agenda, State::Ready(page) if page.partial);
+        let warning = if self.open_failed {
+            Some("No se pudo abrir Calendario")
+        } else if partial && !items.is_empty() {
+            Some(message)
+        } else {
+            None
+        };
+        let mut list = Rect::from_min_max(
+            area.min + vec2(0.0, 30.0),
+            action.right_top() - vec2(0.0, 4.0),
+        );
+        if let Some(label) = warning {
+            list.max.y -= 20.0;
+            text(
+                list.left_bottom() + vec2(4.0, 2.0),
+                label,
+                12.0,
+                palette.text_secondary,
+            );
+        }
+        if list.height() < 20.0 {
+            return Outcome::Stay;
+        }
+        if items.is_empty() {
+            text(
+                list.left_center() + vec2(4.0, -8.0),
+                message,
+                14.0,
+                palette.text_secondary,
+            );
+            return Outcome::Stay;
+        }
+        let mut child = ui.new_child(UiBuilder::new().max_rect(list));
+        child.set_clip_rect(list.intersect(ui.clip_rect()));
+        ScrollArea::vertical()
+            .id_salt(("events", day))
+            .auto_shrink(false)
+            .show(&mut child, |ui| {
+                for event in items {
+                    let (row, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 49.0), Sense::hover());
+                    if !row.intersects(ui.clip_rect()) {
+                        continue;
+                    }
+                    let paint = ui.painter();
+                    paint.rect_filled(row, 10.0, color(palette.control_bg));
+                    paint.rect_filled(
+                        Rect::from_min_size(row.min + vec2(9.0, 9.0), vec2(3.0, 31.0)),
+                        1.5,
+                        color(palette.accent_default),
+                    );
+                    for (line, y, size, ink) in [
+                        (&event.time, 6.0, 12.0, palette.text_secondary),
+                        (&event.title, 22.0, 14.0, palette.text_primary),
+                    ] {
+                        let mut job = LayoutJob::simple_singleline(
+                            line.clone(),
+                            FontId::proportional(size),
+                            color(ink),
+                        );
+                        job.wrap = TextWrapping::truncate_at_width(row.width() - 30.0);
+                        let galley = paint.layout_job(job);
+                        paint.galley(row.min + vec2(20.0, y), galley, color(ink));
+                    }
+                }
+            });
+        Outcome::Stay
+    }
+
     fn calendar(&mut self, ui: &Ui, palette: &Palette, area: Rect, today: NaiveDate) {
         let month = model::month_from(today, self.month);
         let title = Rect::from_min_size(area.min, vec2(area.width(), 32.0));
         if self.words(ui, palette, Spot::Today, title, &model::day_name(today)) {
-            self.month = 0;
+            self.select(today, today);
             ui.ctx().request_repaint();
         }
         let top = title.bottom() + GAP;
@@ -225,12 +498,16 @@ impl View {
             (Spot::After, arrow(area.right() - 32.0), "›", 1),
         ] {
             if self.words(ui, palette, spot, at, says) {
-                self.month = self.month.saturating_add(by);
+                self.turn(today, by > 0);
                 ui.ctx().request_repaint();
             }
         }
         let cell = area.width() / 7.0;
         let top = top + 32.0 + GAP;
+        let height = ((area.bottom() - top - 24.0) / 6.0).clamp(0.0, DAY);
+        if height < 14.0 {
+            return;
+        }
         let small = FontId::proportional(12.0);
         for (column, letter) in ["L", "M", "X", "J", "V", "S", "D"].iter().enumerate() {
             ui.painter().text(
@@ -244,22 +521,48 @@ impl View {
         for (place, day) in model::weeks(month).into_iter().enumerate() {
             let centre = pos2(
                 area.left() + ((place % 7) as f32 + 0.5) * cell,
-                top + 24.0 + ((place / 7) as f32 + 0.5) * DAY,
+                top + 24.0 + ((place / 7) as f32 + 0.5) * height,
             );
-            let ink = if day == today {
+            let response = self.spot(
+                ui,
+                Spot::Day(day),
+                Rect::from_center_size(centre, vec2(cell, height)),
+            );
+            if response.clicked() {
+                self.select(today, day);
+                ui.ctx().request_repaint();
+            }
+            let chosen = self.selected.unwrap_or(today) == day;
+            let radius = height.min(cell) * 0.48;
+            let ink = if chosen {
                 ui.painter()
-                    .circle_filled(centre, DAY / 2.0 - 1.0, color(palette.accent_default));
+                    .circle_filled(centre, radius, color(palette.accent_default));
                 palette.text_on_accent
+            } else if day == today {
+                palette.accent_default
             } else if day.month() == month.month() {
                 palette.text_primary
             } else {
                 palette.text_tertiary
             };
+            if response.hovered() && !chosen {
+                ui.painter()
+                    .circle_filled(centre, radius, color(palette.control_bg_hover));
+            }
+            if self.agenda.has(day) && height >= 20.0 {
+                let dot = if chosen {
+                    palette.text_on_accent
+                } else {
+                    palette.accent_default
+                };
+                ui.painter()
+                    .circle_filled(centre + vec2(0.0, radius - 3.5), 1.8, color(dot));
+            }
             ui.painter().text(
-                centre,
+                centre - vec2(0.0, 1.5),
                 Align2::CENTER_CENTER,
                 day.day(),
-                FontId::proportional(13.0),
+                FontId::proportional(13.0_f32.min(height * 0.52)),
                 color(ink),
             );
         }
@@ -316,6 +619,7 @@ mod tests {
         ctx: egui::Context,
         view: View,
         past: Vec<Past>,
+        size: egui::Vec2,
     }
 
     fn now() -> NaiveDateTime {
@@ -340,6 +644,7 @@ mod tests {
                 ctx: egui::Context::default(),
                 view: View::default(),
                 past,
+                size: vec2(1280.0, 720.0),
             };
             screen.frame(Vec::new());
             screen
@@ -348,7 +653,7 @@ mod tests {
         fn frame(&mut self, events: Vec<Event>) -> Outcome {
             let palette = Mode::Light.palette_with(Accent::Nodalix);
             let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
                 ..RawInput::default()
             };
@@ -383,6 +688,95 @@ mod tests {
             let at = self.find(spot).expect("on screen").center();
             self.click_at(at)
         }
+    }
+
+    #[test]
+    fn selecting_a_day_opens_calendar_and_preserves_history() {
+        let mut screen = Screen::new(4);
+        let picked = now().date().succ_opt().unwrap();
+        assert_eq!(screen.click(Spot::Day(picked)), Outcome::Stay);
+        assert!(screen.find(Spot::Clear).is_none());
+        assert_eq!(screen.click(Spot::OpenCalendar), Outcome::Calendar(picked));
+        screen.click(Spot::ShowHistory);
+        assert_eq!(screen.click(Spot::Open(1)), Outcome::Activate(1));
+        screen.click(Spot::ShowAgenda);
+        assert_eq!(screen.click(Spot::OpenCalendar), Outcome::Calendar(picked));
+    }
+
+    #[test]
+    fn six_weeks_fit_and_all_tabs_work_on_narrow_displays() {
+        for (width, height) in [
+            (240.0, 300.0),
+            (336.0, 380.0),
+            (479.0, 400.0),
+            (578.0, 360.0),
+            (600.0, 340.0),
+            (1280.0, 720.0),
+        ] {
+            let mut screen = Screen::new(20);
+            screen.size = vec2(width, height);
+            screen.frame(Vec::new());
+            screen.frame(Vec::new());
+            let (card, whole) = screen.view.card.unwrap();
+            assert!(whole.contains_rect(card));
+            assert_eq!(
+                screen
+                    .view
+                    .spots
+                    .iter()
+                    .filter(|(s, _)| matches!(s, Spot::Day(_)))
+                    .count(),
+                42
+            );
+            for (s, r) in &screen.view.spots {
+                assert!(
+                    card.expand(0.1).contains_rect(*r),
+                    "{s:?} {r:?} outside {card:?}"
+                );
+            }
+            screen.click(Spot::Day(now().date()));
+            assert_eq!(
+                screen.click(Spot::OpenCalendar),
+                Outcome::Calendar(now().date())
+            );
+            screen.click(Spot::ShowHistory);
+            assert_eq!(screen.click(Spot::Clear), Outcome::Clear);
+            if width < 580.0 {
+                screen.click(Spot::ShowMonth);
+                assert!(screen.find(Spot::Today).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn the_keyboard_crosses_new_year_and_resets_to_today() {
+        let mut screen = Screen::new(0);
+        let press = |key| {
+            vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]
+        };
+        screen.frame(press(Key::ArrowDown));
+        screen.frame(press(Key::ArrowRight));
+        let jan = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert_eq!(screen.view.selected, Some(jan));
+        assert_eq!(
+            screen.view.first(now().date()),
+            NaiveDate::from_ymd_opt(2026, 12, 28).unwrap()
+        );
+        assert_eq!(screen.frame(press(Key::Enter)), Outcome::Calendar(jan));
+        screen.frame(press(Key::PageDown));
+        assert_eq!(screen.view.selected, NaiveDate::from_ymd_opt(2027, 2, 1));
+        screen.frame(press(Key::Home));
+        assert_eq!(screen.view.month, 0);
+        assert_eq!(
+            screen.frame(press(Key::Enter)),
+            Outcome::Calendar(now().date())
+        );
     }
 
     #[test]

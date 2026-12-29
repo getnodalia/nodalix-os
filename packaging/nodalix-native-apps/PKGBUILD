@@ -310,6 +310,7 @@ package_nodalix-calendar() {
   depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
            "adwaita-fonts" "xdg-desktop-portal" "evolution-data-server")
   _app nodalix-calendar calendario os.nodalix.Calendar
+  install -Dm755 "$srcdir/target/release/nodalix-agenda" "$pkgdir/usr/lib/nodalix/agenda"
   _licenses
   _nui_licenses
 }

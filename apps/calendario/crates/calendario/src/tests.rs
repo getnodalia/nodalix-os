@@ -113,6 +113,39 @@ fn window() -> (Window, Sent) {
     window_with(sample())
 }
 
+#[test]
+fn clock_requests_visit_a_day_without_importing_files_or_changing_the_preference() {
+    let (mut window, sent) = window();
+    let state = window.state_mut();
+    let shell = state.shell.as_mut().unwrap();
+    let before = sent.borrow().len();
+    let requested = Date::new(2028, 2, 29).unwrap();
+    // The second launch is sent through org.freedesktop.Application.Open.
+    use gio::prelude::FileExt;
+    let uri = gio::File::for_commandline_arg("nodalix-calendar:day/20280229").uri();
+    let forwarded = nodalix_nui::desktop::absolute(&uri);
+    assert_eq!(forwarded, "nodalix-calendar:day/20280229");
+    state.calendar.open(&[forwarded], shell);
+    assert_eq!(state.calendar.date, requested);
+    assert_eq!(state.calendar.mode, Mode::Day);
+    for bad in [
+        "20270229",
+        "20280229T100000",
+        "--help",
+        " 2028022",
+        "20281301",
+    ] {
+        state
+            .calendar
+            .open(&[format!("nodalix-calendar:day/{bad}")], shell);
+        assert_eq!(state.calendar.date, requested);
+        assert!(crate::app::day_argument(bad).is_none());
+    }
+    assert_eq!(sent.borrow().len(), before);
+    settle(&mut window);
+    assert_eq!(window.state().calendar.date, requested);
+}
+
 fn settle(harness: &mut Window) {
     for _ in 0..6 {
         harness.step();
