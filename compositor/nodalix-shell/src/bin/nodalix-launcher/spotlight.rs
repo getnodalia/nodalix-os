@@ -480,16 +480,25 @@ impl Spotlight {
                 .clamp(self.selected.saturating_sub(rows - 1), self.selected);
             let start = self.first;
             let mut chosen = None;
+            // A late file scan can move Web or Ask under a held pointer. Only
+            // finish a click on the same query, result and on-screen slot.
+            let results_id = ui.scope_id().with(("results", &grid.query));
             for (i, hit) in self.hits.iter().enumerate().skip(start).take(rows) {
                 let row = Rect::from_min_size(pos2(x + 9.0, top), vec2(width - 18.0, 44.0));
-                let button = ui.interact(row, ui.scope_id().with(("hit", hit)), Sense::click());
+                let button = ui.interact(row, results_id.with((i - start, hit)), Sense::click());
                 if button.hovered() && ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO) {
                     self.selected = i;
                 }
-                if button.clicked() {
+                if button.clicked()
+                    && button
+                        .interact_pointer_pos()
+                        .is_none_or(|at| row.contains(at))
+                {
                     chosen = Some(hit.clone());
                 }
-                let amount = theme::emphasis(ui.ctx(), button.id, self.selected == i);
+                // Keep animation state bounded by the visible rows while typing.
+                let highlight = ui.scope_id().with(("highlight", i - start));
+                let amount = theme::emphasis(ui.ctx(), highlight, self.selected == i);
                 ui.painter()
                     .rect_filled(row, 11.0, color(p.accent_subtle).gamma_multiply(amount));
                 let point = row.left_center() + vec2(23.0, 0.0);
@@ -865,6 +874,66 @@ mod tests {
                 }
             }
             assert!(hint_right.unwrap() < count_left.unwrap());
+        }
+    }
+
+    #[test]
+    fn late_files_and_edits_do_not_redirect_a_held_click() {
+        for (arrive, edit, expected) in [
+            (1, false, Outcome::Open(PathBuf::from("/d/Ángulo.pdf"))),
+            (2, false, Outcome::Stay),
+            (3, false, Outcome::Stay),
+            (4, false, Outcome::Stay),
+            (5, false, Outcome::Search("angulo".into())),
+            (5, true, Outcome::Stay),
+        ] {
+            let ctx = egui::Context::default();
+            let palette = Mode::Light.palette_with(Accent::Nodalix);
+            let mut grid = Grid::new(true, true);
+            grid.query = "angulo".into();
+            let (send, receive) = mpsc::channel();
+            let mut view = Spotlight {
+                scanning: Some(receive),
+                ..Default::default()
+            };
+            for frame in 0..=5 {
+                if frame == arrive {
+                    send.send(vec![file("/d/Ángulo.pdf")]).unwrap();
+                }
+                if edit && frame == 3 {
+                    grid.query = "perfil".into();
+                }
+                let mut events = Vec::new();
+                if let Some((card, _)) = view.card {
+                    let pos = card.min + vec2(92., 92.);
+                    if frame == 1 {
+                        events.push(Event::PointerMoved(pos));
+                    } else if frame == 2 || frame == 4 {
+                        events.push(Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: frame == 2,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                }
+                let mut action = Outcome::Stay;
+                let input = RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    action = view.show(ui, &palette, &mut grid, &[], &mut |_, _| None);
+                });
+                output.textures_delta.clear();
+                assert!(view.waiting.is_none());
+                if frame == 4 {
+                    assert_eq!(action, expected, "arrival {arrive}, edit {edit}");
+                } else {
+                    assert_eq!(action, Outcome::Stay);
+                }
+            }
         }
     }
 
