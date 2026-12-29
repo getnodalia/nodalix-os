@@ -202,6 +202,7 @@ pub struct Session {
     scanner: DrmScanner,
     profile: Profile,
     trial: Option<Trial>,
+    watchers: live::Watchers,
     sequence: u64,
     /// Profile order first, then unlisted connectors in arrival order.
     screens: Vec<Screen>,
@@ -386,6 +387,7 @@ pub fn init(
         scanner: DrmScanner::new(),
         profile: Profile::load(),
         trial: None,
+        watchers: live::Watchers::default(),
         sequence: 0,
         screens: Vec::new(),
         cursors: Cursors::new(),
@@ -556,13 +558,7 @@ impl State {
         let Some(session) = self.session() else {
             return;
         };
-        if !session.active
-            || session.trial.is_some()
-            || !session
-                .screens
-                .iter()
-                .any(|s| s.picture.is_some() && !s.off)
-        {
+        if !session.active || session.trial.is_some() {
             return;
         }
         let Ok(trial) = Trial::new(stream, Instant::now()) else {
@@ -609,12 +605,16 @@ impl State {
                 return false;
             }
             Step::Stop => {}
-            Step::Query => {
+            action @ (Step::Query | Step::Watch) => {
                 let mut text = String::new();
                 for screen in &session.screens {
                     screen.catalog(&mut text);
                 }
-                if let Err(error) = trial.catalog(&text) {
+                let sent = match action {
+                    Step::Watch => session.watchers.subscribe(trial, &text),
+                    _ => trial.catalog(&text),
+                };
+                if let Err(error) = sent {
                     tracing::debug!(%error, "could not send the screen modes");
                 }
             }
@@ -627,6 +627,14 @@ impl State {
                 }
             }
             Step::Apply(profile) => {
+                if !session
+                    .screens
+                    .iter()
+                    .any(|s| s.picture.is_some() && !s.off)
+                {
+                    session.trial = None;
+                    return false;
+                }
                 let previous = Previous {
                     profile: session.profile.clone(),
                     order: session.screens.iter().map(|s| s.port.clone()).collect(),
@@ -725,6 +733,7 @@ impl State {
         let profile = &session.profile;
         session.screens.sort_by_key(|s| profile.rank(&s.port));
         self.lay_out(&session, before);
+        session.watchers.changed();
         self.backend = Some(Backend::Session(session));
         self.wallpaper_source.resize(self.largest_screen());
         self.queue_redraw();
