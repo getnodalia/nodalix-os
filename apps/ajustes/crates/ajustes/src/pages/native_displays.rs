@@ -256,8 +256,7 @@ fn resolution_picker(ui: &mut Ui, look: &Look, editor: &mut Editor, index: usize
             .iter()
             .position(|&size| size == (mode.width, mode.height))
             .map(|i| i + 1),
-        Some(_) => None,
-        None => Some(0),
+        _ => Some(0),
     };
     if let Some(i) = kit::pick(
         ui,

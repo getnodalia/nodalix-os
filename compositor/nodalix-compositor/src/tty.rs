@@ -55,7 +55,7 @@ use crate::{
     screens::{
         self, Bounds, Desktop, Profile, Route, Timing,
         live::{self, Previous, Step, Trial},
-        modes::{self, Change},
+        modes::{self, Change, Proof},
     },
     state::Backend,
     windows,
@@ -72,13 +72,6 @@ type Picture =
 
 /// 8 bits a colour, which every screen takes.
 const FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Proof {
-    Ready,
-    AwaitDraw,
-    AwaitFlip,
-}
 
 fn timing(mode: DrmMode) -> Timing {
     let mode = Mode::from(mode);
@@ -221,24 +214,39 @@ pub struct Session {
 
 impl Session {
     fn prepare_modes(&mut self, profile: &Profile, restore: Option<&Previous>) -> bool {
+        if restore.is_none() {
+            for (port, mode) in &profile.timings {
+                if self.profile.timings.get(port) != Some(mode)
+                    && !self
+                        .screens
+                        .iter()
+                        .any(|s| s.port == *port && s.picture.is_some())
+                {
+                    return false;
+                }
+            }
+        }
         let mut changes = Vec::new();
         for (index, screen) in self.screens.iter().enumerate() {
             let next = match restore {
                 Some(old) => old.actual.get(&screen.port).copied().unwrap_or(screen.active),
-                None => profile
-                    .timings
-                    .get(&screen.port)
-                    .copied()
-                    .unwrap_or_else(|| timing(screen.timings[0])),
+                None => {
+                    let Some(next) = modes::target(
+                        screen.active,
+                        timing(screen.timings[0]),
+                        self.profile.timings.get(&screen.port).copied(),
+                        profile.timings.get(&screen.port).copied(),
+                        |t| screen.timings.iter().any(|&item| timing(item) == t),
+                    ) else {
+                        return false;
+                    };
+                    next
+                }
             };
             if screen.active == next {
                 continue;
             }
-            if restore.is_none()
-                && (screen.off
-                    || screen.picture.is_none()
-                    || !screen.timings.iter().any(|&item| timing(item) == next))
-            {
+            if restore.is_none() && (screen.off || screen.picture.is_none()) {
                 return false;
             }
             changes.push(Change {
@@ -1026,9 +1034,7 @@ impl State {
         tracing::trace!(screen = output.name(), queued, "drew");
         self.serve_captures(renderer, &output, queued);
         if queued {
-            if screen.proof == Proof::AwaitDraw {
-                screen.proof = Proof::AwaitFlip;
-            }
+            screen.proof.queued();
             self.lock_drawn();
             self.send_frames(&output);
             return;
@@ -1057,8 +1063,8 @@ impl State {
                     Err(error) => tracing::warn!(%error, "a picture was lost"),
                     Ok(_) if screen.proof == Proof::AwaitFlip => {
                         let current = picture.with_compositor(|c| c.current_mode());
-                        if timing(current) == screen.active {
-                            screen.proof = Proof::Ready;
+                        if current.hsync().2 != 0 && current.vsync().2 != 0 {
+                            screen.proof.presented(timing(current), screen.active);
                         }
                     }
                     Ok(_) => {}
