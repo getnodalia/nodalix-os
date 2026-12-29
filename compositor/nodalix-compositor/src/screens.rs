@@ -4,165 +4,35 @@
 
 use crate::geometry;
 use smithay::utils::{Logical, Point, Rectangle, Size};
-use std::{io::Read, path::PathBuf};
-
+#[path = "../../../apps/ajustes/crates/ajustes-core/src/screen_profile.rs"]
+mod profile;
+#[cfg(test)]
+use profile::LIMIT;
+pub use profile::{Profile, valid_scale};
 pub type Bounds = Rectangle<i32, Logical>;
-
-#[derive(Default, PartialEq, Eq)]
-enum Align {
-    #[default]
-    Start,
-    Center,
-    End,
-}
-
-#[derive(Default)]
-pub struct Profile {
-    vertical: bool,
-    align: Align,
-    ports: Vec<(String, Option<f64>)>,
-}
-
-const LIMIT: u64 = 16 * 1024;
 
 impl Profile {
     pub fn load() -> Self {
-        let absolute = |key| {
-            std::env::var_os(key)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-        };
-        let Some(root) =
-            absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|p| p.join(".config")))
-        else {
+        let Some(path) = profile::path() else {
             return Self::default();
         };
-        let path = root.join("nodalix/screens.conf");
-        let read = || -> Option<Self> {
-            let meta = path.metadata().ok()?;
-            if !meta.is_file() || meta.len() > LIMIT {
-                return None;
+        match profile::read(&path) {
+            Ok(None) => return Self::default(),
+            Ok(Some(input)) => {
+                if let Some(layout) = Self::parse(&input) {
+                    return layout;
+                }
             }
-            let mut input = String::new();
-            std::fs::File::open(&path)
-                .ok()?
-                .take(LIMIT + 1)
-                .read_to_string(&mut input)
-                .ok()?;
-            Self::parse(&input)
-        };
-        read().unwrap_or_else(|| {
-            if path.exists() {
-                tracing::warn!(?path, "cannot use screen layout, using automatic placement");
-            }
-            Self::default()
-        })
+            Err(error) => tracing::warn!(%error, "cannot read screen profile"),
+        }
+        tracing::warn!(?path, "cannot use screen layout, using automatic placement");
+        Self::default()
     }
 
-    /// Reject the whole file on error so a typo cannot reorder just one port.
-    fn parse(input: &str) -> Option<Self> {
-        if input.len() as u64 > LIMIT {
-            return None;
-        }
-        let mut lines = input
-            .lines()
-            .map(|line| line.split('#').next().unwrap_or_default().trim())
-            .filter(|line| !line.is_empty());
-        let mut header = lines.next()?.split_whitespace();
-        let vertical = match header.next()? {
-            "row" => false,
-            "column" => true,
-            _ => return None,
-        };
-        let align = match header.next()? {
-            "start" => Align::Start,
-            "center" => Align::Center,
-            "end" => Align::End,
-            _ => return None,
-        };
-        if header.next().is_some() {
-            return None;
-        }
-        let mut ports: Vec<(String, Option<f64>)> = Vec::new();
-        for line in lines {
-            let mut fields = line.split_whitespace();
-            let name = fields.next()?;
-            if name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-                || ports.len() >= 64
-                || ports.iter().any(|(port, _)| port == name)
-            {
-                return None;
-            }
-            let scale = match fields.next() {
-                None | Some("auto") => None,
-                Some(value) => Some(valid_scale(value)?),
-            };
-            if fields.next().is_some() {
-                return None;
-            }
-            ports.push((name.to_owned(), scale));
-        }
-        Some(Self {
-            vertical,
-            align,
-            ports,
-        })
-    }
-
-    pub fn rank(&self, name: &str) -> usize {
-        self.ports
-            .iter()
-            .position(|(port, _)| port == name)
-            .unwrap_or(self.ports.len())
-    }
-    pub fn scale(&self, name: &str) -> Option<f64> {
-        self.ports
-            .get(self.rank(name))
-            .and_then(|(_, scale)| *scale)
-    }
-
-    /// Work in the compositor's already rounded logical sizes. Adjacent
-    /// screens share an edge even with different fractional scales.
     pub fn origins(&self, sizes: &[Size<i32, Logical>]) -> Vec<Point<i32, Logical>> {
-        let dimensions = |s: &Size<i32, Logical>| {
-            if self.vertical {
-                (s.h, s.w)
-            } else {
-                (s.w, s.h)
-            }
-        };
-        let span = sizes.iter().map(|s| dimensions(s).1).max().unwrap_or(0);
-        let mut offset = 0;
-        sizes
-            .iter()
-            .map(|s| {
-                let (length, cross) = dimensions(s);
-                let spare = span - cross;
-                let gap = match self.align {
-                    Align::Start => 0,
-                    Align::Center => spare / 2,
-                    Align::End => spare,
-                };
-                let at = if self.vertical {
-                    (gap, offset)
-                } else {
-                    (offset, gap)
-                };
-                offset += length;
-                at.into()
-            })
-            .collect()
+        let sizes: Vec<_> = sizes.iter().map(|s| (s.w, s.h)).collect();
+        self.offsets(&sizes).into_iter().map(Point::from).collect()
     }
-}
-
-pub fn valid_scale(value: &str) -> Option<f64> {
-    value
-        .parse::<f64>()
-        .ok()
-        .filter(|scale| (0.5..=4.0).contains(scale))
 }
 
 /// A screen before a topology change and its destination. A removed

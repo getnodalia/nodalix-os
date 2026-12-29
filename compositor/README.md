@@ -120,6 +120,18 @@ graphics card are used.
 
 ### Per-monitor layout for the native session
 
+In a native session open Settings → Displays (`nodalix-settings display`).
+Select a screen in the diagram or by connector. Choose the order, alignment
+and scale, then save for the next sign-in. Revert cancels all edits made
+since the last save. Reload refreshes the connector list when there are no
+unsaved edits. GNOME sessions keep using Mutter and its timed confirmation.
+
+The diagram uses the first advertised DRM mode, with 100% as an estimate
+for automatic scales. The editor keeps disconnected entries, custom scales
+and comments. It leaves malformed and symlinked files alone and checks for
+external edits before replacing a profile. If two cards use the same port
+name, select a card with `NODALIX_DRM_DEVICE` before editing the layout.
+
 At login the compositor looks for `nodalix/screens.conf` under the absolute
 `XDG_CONFIG_HOME` directory, defaulting to `~/.config`. An example with
 a laptop on the left and a denser external display on the right follows.
