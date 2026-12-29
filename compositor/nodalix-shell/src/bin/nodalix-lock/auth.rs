@@ -31,7 +31,7 @@ impl ConversationAdapter for Password<'_> {
     }
 
     fn error_msg(&self, message: impl AsRef<OsStr>) {
-        tracing::warn!(message = ?message.as_ref(), "the system says");
+        tracing::warn!(pam_error = ?message.as_ref(), "authentication error");
     }
 
     fn info_msg(&self, _: impl AsRef<OsStr>) {}

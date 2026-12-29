@@ -10,7 +10,7 @@ use std::{
         fd::{AsFd, AsRawFd},
         linux::net::SocketAddrExt,
         unix::{
-            fs::PermissionsExt,
+            fs::{DirBuilderExt, MetadataExt},
             net::{SocketAddr, UnixListener},
             process::CommandExt,
         },
@@ -41,14 +41,36 @@ struct Display {
     files: [PathBuf; 2],
 }
 
+// A shared X11 directory belongs to the system. Never chmod a path in /tmp:
+// use the system directory as provided, or create a private one under a
+// private root (for nested tests). The Wayland session can run without X11.
+fn socket_directory(root: &Path) -> io::Result<PathBuf> {
+    let sockets = root.join(".X11-unix");
+    let parent = fs::metadata(root)?;
+    if parent.mode() & 0o022 == 0
+        && let Err(error) = fs::DirBuilder::new().mode(0o700).create(&sockets)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    let dir = fs::symlink_metadata(&sockets)?;
+    let writable_by_others = dir.mode() & 0o022 != 0;
+    if !dir.is_dir()
+        || dir.uid() != parent.uid()
+        || (writable_by_others && dir.mode() & 0o1000 == 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "untrusted X11 socket directory",
+        ));
+    }
+    Ok(sockets)
+}
+
 impl Display {
     /// The first number nobody holds, under `root` (`/tmp`, except in tests).
     fn claim(root: &Path) -> io::Result<Display> {
-        let sockets = root.join(".X11-unix");
-        if !sockets.is_dir() {
-            fs::create_dir_all(&sockets)?;
-            fs::set_permissions(&sockets, fs::Permissions::from_mode(0o1777))?;
-        }
+        let sockets = socket_directory(root)?;
         for number in 0..64 {
             let lock = root.join(format!(".X{number}-lock"));
             let Ok(mut file) = fs::File::create_new(&lock) else {
@@ -233,6 +255,23 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_directory_is_private_and_never_follows_a_link() {
+        let root = std::env::temp_dir().join(format!("nodalix-x11-dir-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let sockets = socket_directory(&root).unwrap();
+        assert_eq!(fs::metadata(&sockets).unwrap().mode() & 0o077, 0);
+        assert_eq!(socket_directory(&root).unwrap(), sockets);
+        fs::remove_dir(&sockets).unwrap();
+        std::os::unix::fs::symlink(&root, &sockets).unwrap();
+        assert_eq!(
+            socket_directory(&root).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_file(sockets).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn takes_a_free_number_and_gives_it_back() {
