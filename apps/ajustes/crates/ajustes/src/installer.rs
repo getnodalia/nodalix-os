@@ -98,6 +98,15 @@ fn describe(drive: &Drive) -> String {
     parts.join(" · ")
 }
 
+fn disk_hint(state: &Inventory) -> &'static str {
+    if let Inventory::Ready(disks) = state {
+        if !disks.is_empty() && disks.iter().all(|d| d.live || d.read_only || d.mounted) {
+            return "No se ve ningún disco libre para instalar. Conecta otro disco y actualiza la lista.";
+        }
+    }
+    "La selección del destino se hace en Archinstall."
+}
+
 pub fn run() -> ExitCode {
     nodalix_nui::run(
         Spec {
@@ -139,46 +148,42 @@ impl Installer {
             inventory
         });
         let state = inventory.get().clone();
-        kit::group(
-            ui,
-            look,
-            "Discos detectados",
-            "La selección del destino se hace en Archinstall.",
-            |rows| {
-                match &state {
-                    Inventory::Loading => rows.row("database", "Buscando discos…", "", |_| {}),
-                    Inventory::Unavailable => rows.row(
-                        "database",
-                        "No se pudieron consultar los discos",
-                        "Puedes revisarlos en Archinstall.",
-                        |_| {},
-                    ),
-                    Inventory::Ready(disks) if disks.is_empty() => rows.row(
-                        "database",
-                        "No se detectaron discos",
-                        "Comprueba la conexión y actualiza la lista.",
-                        |_| {},
-                    ),
-                    Inventory::Ready(disks) => {
-                        for disk in disks.iter() {
-                            let label = if disk.model.is_empty() {
-                                "Disco"
-                            } else {
-                                &disk.model
-                            };
-                            rows.row("database", label, &describe(disk), |ui| {
-                                kit::value(ui, look, &monitor_core::format_bytes(disk.bytes));
-                            });
-                        }
+        kit::group(ui, look, "Discos detectados", disk_hint(&state), |rows| {
+            match &state {
+                Inventory::Loading => rows.row("database", "Buscando discos…", "", |_| {}),
+                Inventory::Unavailable => rows.row(
+                    "database",
+                    "No se pudieron consultar los discos",
+                    "Puedes revisarlos en Archinstall.",
+                    |_| {},
+                ),
+                Inventory::Ready(disks) if disks.is_empty() => rows.row(
+                    "database",
+                    "No se detectaron discos",
+                    "Comprueba la conexión y actualiza la lista.",
+                    |_| {},
+                ),
+                Inventory::Ready(disks) => {
+                    for disk in disks.iter() {
+                        let label = if disk.live {
+                            "Nodalix Live"
+                        } else if disk.model.is_empty() {
+                            "Disco"
+                        } else {
+                            &disk.model
+                        };
+                        rows.row("database", label, &describe(disk), |ui| {
+                            kit::value(ui, look, &monitor_core::format_bytes(disk.bytes));
+                        });
                     }
                 }
-                if !matches!(state, Inventory::Loading)
-                    && rows.link("", "Actualizar discos", "").clicked()
-                {
-                    scan(inventory);
-                }
-            },
-        );
+            }
+            if !matches!(state, Inventory::Loading)
+                && rows.link("", "Actualizar discos", "").clicked()
+            {
+                scan(inventory);
+            }
+        });
     }
 
     fn options(&self) -> [&'static str; 3] {
@@ -396,6 +401,39 @@ mod tests {
     }
 
     #[test]
+    fn disk_hint_distinguishes_busy_disks_from_missing_or_incomplete_scans() {
+        let normal = "La selección del destino se hace en Archinstall.";
+        assert_eq!(disk_hint(&Inventory::Loading), normal);
+        assert_eq!(disk_hint(&Inventory::Unavailable), normal);
+        assert_eq!(disk_hint(&Inventory::Ready(vec![].into())), normal);
+        let mut disk = Drive {
+            name: "vda".into(),
+            model: String::new(),
+            bytes: 64000000000,
+            live: false,
+            mounted: false,
+            read_only: false,
+            external: false,
+        };
+        let hint = |drive: &Drive| disk_hint(&Inventory::Ready(vec![drive.clone()].into()));
+        assert_eq!(hint(&disk), normal);
+        disk.mounted = true;
+        assert_ne!(hint(&disk), normal);
+        disk.mounted = false;
+        disk.read_only = true;
+        assert_ne!(hint(&disk), normal);
+        disk.read_only = false;
+        disk.live = true;
+        assert_ne!(hint(&disk), normal);
+        let mut second = disk.clone();
+        second.live = false;
+        assert_eq!(
+            disk_hint(&Inventory::Ready(vec![disk, second].into())),
+            normal
+        );
+    }
+
+    #[test]
     fn reviewing_a_live_drive_uses_display_data_without_starting_a_worker() {
         use egui_kittest::kittest::Queryable;
         use egui_kittest::Harness;
@@ -435,6 +473,7 @@ mod tests {
         screen.run_steps(3);
         screen.get_by_label("torre-2");
         screen.get_by_label("Discos detectados");
+        screen.get_by_label("Nodalix Live");
     }
 
     #[test]
