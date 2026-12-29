@@ -22,6 +22,17 @@ the others.
 Not done yet: adding accounts (use Settings), invitations and guests, dragging an event's edge to
 change how long it lasts, the icon of its own.
 
+## From the clock
+
+`nodalix-calendar --day YYYYMMDD` opens the day even with a window already running.
+The second launch sends a single `nodalix-calendar:day/YYYYMMDD` URI through the desktop.
+The reader uses one-shot calendar connections without live views. It still fetches the
+full contents of each visible source, one at a time, to check privacy across a series.
+It retains at most 32 display slots per day, marking an incomplete page.
+
+On Linux the clock integration test needs Xvfb, dbus-run-session, gdbus, timeout and
+Evolution Data Server. It starts its own display, session bus and temporary home.
+
 ## Layout
 
 | Crate | What it is |

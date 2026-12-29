@@ -30,6 +30,8 @@ use crate::week;
 /// Width of the sidebar.
 const SIDEBAR: f32 = 236.0;
 
+pub const DAY_URI: &str = "nodalix-calendar:day/";
+
 pub fn day_argument(value: &str) -> Option<Date> {
     if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -1166,18 +1168,16 @@ impl Screen for Calendar {
     }
 
     fn open(&mut self, arguments: &[String], _shell: &mut Shell) {
-        if arguments.first().is_some_and(|flag| flag == "--day") {
-            if let [_, value] = arguments {
+        for argument in arguments {
+            if let Some(value) = argument.strip_prefix(DAY_URI) {
                 if let Some(day) = day_argument(value) {
                     // This visit must not change the preferred view on next launch.
                     self.mode = Mode::Day;
                     self.scroll_hours = true;
                     self.go(day);
                 }
+                continue;
             }
-            return;
-        }
-        for argument in arguments {
             if self.loaded {
                 (self.send)(Job::ReadFile(argument.clone()));
             } else {

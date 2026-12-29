@@ -23,8 +23,8 @@ fn main() -> ExitCode {
         size: [1100.0, 720.0],
         min_size: [760.0, 520.0],
     };
-    // File arguments still follow the normal desktop path resolution. A request
-    // for a day is forwarded verbatim, including to a window already running.
+    // The desktop hands a second launch to the first as URIs. A naked flag
+    // and date would both become local file names before reaching the window.
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|flag| flag == "--day") {
         let Some(day) = args.next().and_then(|s| s.into_string().ok()) else {
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         return nodalix_nui::run_with(
             spec,
             nodalix_nui::Start::default(),
-            vec!["--day".into(), day],
+            vec![format!("{}{day}", app::DAY_URI)],
             app::Calendar::new,
         );
     }

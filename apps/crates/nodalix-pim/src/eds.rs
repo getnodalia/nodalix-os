@@ -91,6 +91,7 @@ pub struct Eds {
     bus: gio::DBusConnection,
     sources: String,
     factory: String,
+    subscribe: bool,
     opened: Mutex<HashMap<(Kind, String), Opened>>,
 }
 
@@ -208,8 +209,17 @@ impl Eds {
             sources: newest(&names, "Sources").ok_or_else(missing)?,
             factory: newest(&names, "Calendar").ok_or_else(missing)?,
             bus,
+            subscribe: true,
             opened: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// One-shot readers never start live views or receive the initial stream of objects.
+    /// Use [Self::connect] for a client which also calls [Self::watch].
+    pub fn connect_once() -> Result<Self, Error> {
+        let mut reader = Self::connect()?;
+        reader.subscribe = false;
+        Ok(reader)
     }
 
     /// The calendars or task lists that are switched on, sorted by account and name.
@@ -372,20 +382,22 @@ impl Eds {
             list.chunks(2)
                 .any(|pair| pair[0] == "writable" && pair.get(1).is_some_and(|v| v == "true"))
         });
-        // A view is what makes the server say when something changes.
-        if let Ok(view) = call(
-            &self.bus,
-            (&bus, &path, &interface),
-            "GetView",
-            Some(&("#t",).to_variant()),
-        ) {
-            if let Some(view_path) = view.child_value(0).str() {
-                let _ = call(
-                    &self.bus,
-                    (&bus, view_path, &format!("{PREFIX}.CalendarView")),
-                    "Start",
-                    None,
-                );
+        if self.subscribe {
+            // A view is what makes the server say when something changes.
+            if let Ok(view) = call(
+                &self.bus,
+                (&bus, &path, &interface),
+                "GetView",
+                Some(&("#t",).to_variant()),
+            ) {
+                if let Some(view_path) = view.child_value(0).str() {
+                    let _ = call(
+                        &self.bus,
+                        (&bus, view_path, &format!("{PREFIX}.CalendarView")),
+                        "Start",
+                        None,
+                    );
+                }
             }
         }
         let opened = Opened {

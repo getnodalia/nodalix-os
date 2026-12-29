@@ -2,12 +2,13 @@
 //! The parent sets a deadline. Neither the output nor errors contain account identifiers.
 use std::process::ExitCode;
 
-use calendario_core::{occurrences, OnDay};
+use calendario_core::OnDay;
 use glib::TimeZone;
 use nodalix_pim::date::Date;
 use nodalix_pim::eds::{Eds, Kind, Source};
 use nodalix_pim::event::{self, Event};
 use nodalix_pim::when::When;
+use std::cmp::Reverse;
 
 const DAYS: usize = 42;
 // Day index, minutes from/to, all-day flag and safe display text. A null title
@@ -31,60 +32,80 @@ fn read(
     first: Date,
     zone: &TimeZone,
 ) -> (bool, Vec<Row>) {
-    let mut partial = false;
-    let mut entries = Vec::new();
-    for source in sources.iter().filter(|s| s.shown) {
-        if let Some(items) = objects(&source.uid) {
-            entries.extend(events(&source.uid, &items));
-        } else {
-            partial = true;
-        }
-    }
-    // A changed instance must not reveal a private series, or vice versa.
-    let mut busy = std::collections::HashSet::new();
-    for entry in &entries {
-        if entry.master.iter().chain(&entry.overrides).any(|c| {
-            let class = c.text("CLASS");
-            !class.is_empty() && !class.eq_ignore_ascii_case("PUBLIC")
-        }) {
-            busy.insert((&entry.calendar, &entry.uid));
-        }
-    }
+    // Keep only the best 32 slots of each day, independently of source order.
+    // Order matches Calendar's banners, start and descending end. Private
+    // summaries play no part in the ordering, even for simultaneous events.
+    type Slot = (bool, i64, Reverse<i64>, Option<String>, u16, u16, bool);
+    let mut days: [Vec<Slot>; DAYS] = std::array::from_fn(|_| Vec::new());
     let last = first.plus_days(DAYS as i64 - 1);
-    let mut counts = [0; DAYS];
-    let mut rows = Vec::new();
-    for item in occurrences(&entries, first, last, zone) {
-        let title = (!busy.contains(&(&item.calendar, &item.uid))).then(|| {
-            item.summary
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .filter(|c| {
-                    !c.is_control()
-                        && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                })
-                .take(120)
-                .collect::<String>()
-        });
-        let start = item.first.max(first).number() - first.number();
-        let end = item.last.min(last).number() - first.number();
-        for index in start..=end {
-            let count = &mut counts[index as usize];
-            if *count >= 32 {
-                partial = true;
-                continue;
+    let mut partial = false;
+    for source in sources.iter().filter(|s| s.shown) {
+        let Some(items) = objects(&source.uid) else {
+            partial = true;
+            continue;
+        };
+        let entries = events(&source.uid, &items);
+        drop(items);
+        for entry in entries {
+            // A changed instance must not reveal a private series, or vice versa.
+            let busy = entry.master.iter().chain(&entry.overrides).any(|c| {
+                let class = c.text("CLASS");
+                !class.is_empty() && !class.eq_ignore_ascii_case("PUBLIC")
+            });
+            for item in entry.occurrences(first, last, zone) {
+                let title = (!busy).then(|| display_title(&item.summary));
+                let start = item.first.max(first).number() - first.number();
+                let end = item.last.min(last).number() - first.number();
+                for index in start..=end {
+                    let slots = &mut days[index as usize];
+                    let (from, to) = if item.all_day {
+                        (0, 1440)
+                    } else {
+                        item.minutes(first.plus_days(index))
+                    };
+                    let slot = (
+                        !item.is_banner(),
+                        item.start,
+                        Reverse(item.end),
+                        title.clone(),
+                        from,
+                        to,
+                        item.all_day,
+                    );
+                    let pos = slots.partition_point(|other| other <= &slot);
+                    if slots.len() == 32 {
+                        partial = true;
+                        if pos == 32 {
+                            continue;
+                        }
+                        slots.pop();
+                    }
+                    slots.insert(pos, slot);
+                }
             }
-            *count += 1;
-            let (from, to) = if item.all_day {
-                (0, 1440)
-            } else {
-                item.minutes(first.plus_days(index))
-            };
-            rows.push((index as usize, from, to, item.all_day, title.clone()));
         }
     }
+    let rows = days
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, slots)| {
+            slots
+                .into_iter()
+                .map(move |(_, _, _, title, from, to, all_day)| (index, from, to, all_day, title))
+        })
+        .collect();
     (partial, rows)
+}
+
+fn display_title(text: &str) -> String {
+    text.split_whitespace()
+        .enumerate()
+        .flat_map(|(i, word)| (i > 0).then_some(' ').into_iter().chain(word.chars()))
+        .filter(|c| {
+            !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(120)
+        .collect()
 }
 
 fn main() -> ExitCode {
@@ -101,7 +122,7 @@ fn main() -> ExitCode {
     if first.plus_days(DAYS as i64 - 1).year > 9999 {
         return ExitCode::FAILURE;
     }
-    let Ok(eds) = Eds::connect() else {
+    let Ok(eds) = Eds::connect_once() else {
         return ExitCode::FAILURE;
     };
     let Ok(sources) = eds.sources(Kind::Events) else {
@@ -204,6 +225,37 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.4.is_none()));
         assert!(!serde_json::to_string(&rows).unwrap().contains("Hello"));
+    }
+
+    #[test]
+    fn late_sources_can_displace_later_slots_but_never_fill_over_the_cap() {
+        let mut second = source();
+        second.uid = "second".into();
+        let (partial, rows) = read(
+            &[source(), second],
+            |uid| {
+                if uid == "second" {
+                    Some(vec![item("early", "DTSTART:20261228T080000Z")])
+                } else {
+                    Some(
+                        (0..32)
+                            .map(|i| item(&i.to_string(), "DTSTART:20261228T130000Z"))
+                            .collect(),
+                    )
+                }
+            },
+            first(),
+            &TimeZone::utc(),
+        );
+        assert!(partial);
+        assert_eq!(rows.len(), 32);
+        assert_eq!(rows[0].1, 480);
+        assert_eq!(rows[31].1, 780);
+        assert_eq!(
+            display_title(" Día\n\tde  \u{202e}prueba "),
+            "Día de prueba"
+        );
+        assert_eq!(display_title(&"á".repeat(300)).chars().count(), 120);
     }
 
     #[test]
