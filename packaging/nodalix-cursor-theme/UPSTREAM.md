@@ -1,19 +1,18 @@
 # Nodalix cursor sources
 
 The maintained artwork and cursor builder are centralized in
-[Nodalix icon theme](https://github.com/danielmigueltejedor/nodalix-icon-theme/tree/main/cursors/nodalix).
+[Nodalix icon theme](https://github.com/getnodalia/nodalix-icon-theme/tree/main/cursors/nodalix).
 Both Nodalix icon and cursor packages pin the same repository revision and
 verify the source archive SHA-256.
 
-The default Nodalix cursor theme uses the dark artwork from
-[Capitaine Cursors r4](https://github.com/keeferrourke/capitaine-cursors/tree/r4)
-by Keefer Rourke and contributors, based on KDE Breeze and licensed under
-LGPL-3.0-or-later.
+The cursors are original artwork of Nodalia under GPL-3.0. Up to release 6 of
+this package they were Capitaine Cursors; nothing of that theme is kept.
 
-The package builds from the original SVGs, hotspots and animation timings.
-The scalable format is used by GNOME Shell 51 and the Xcursor format includes
-an exact 30 px rendition for applications using raster cursors. The stable
-Nodalix theme identifier preserves the existing default selection on upgrades.
+The package builds from the SVGs, hotspots and animation timings in that
+repository. The scalable format is used by GNOME Shell 51 and the Xcursor
+format includes an exact 30 px rendition for applications using raster cursors.
+The stable Nodalix theme identifier preserves the existing default selection on
+upgrades.
 
 ## Layout in Nodalix OS
 

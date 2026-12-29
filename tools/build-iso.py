@@ -265,6 +265,7 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
         "nodalix-integrations",
         "nodalix-wallpapers",
         "nodalix-cursor-theme",
+        "nodalix-fonts",
         "nodalix-colloid-icons",
         "nodalix-phone-link",
         "nodalix-ofono",

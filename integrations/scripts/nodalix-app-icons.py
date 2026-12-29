@@ -23,6 +23,11 @@ THEME_VARIANTS = (
 
 
 FIRST_PARTY_ICON_PREFIX = 'os.nodalix.'
+# The system's own applications with another prefix. They keep the icon's name, never a file of
+# the default theme, so they follow the drawing chosen in Settings.
+FIRST_PARTY_ICONS = {
+    'dev.danielmiguelt.Brujula', 'dev.danielmiguelt.Buzon', 'nodalix-phone-link', 'nodalix-logo',
+}
 
 
 def digest(text):
@@ -37,7 +42,8 @@ def candidates(identifier, entry):
         return []
     # Nodalix's own apps name their own icon (os.nodalix.Monitor...). A Colloid icon that
     # matches by the command or the name ("monitor") would replace it with a generic one.
-    if entry.get('Icon', '').startswith(FIRST_PARTY_ICON_PREFIX):
+    icon = entry.get('Icon', '')
+    if icon.startswith(FIRST_PARTY_ICON_PREFIX) or icon in FIRST_PARTY_ICONS:
         return []
     names = [entry.get('Icon', ''), identifier.removesuffix('.desktop')]
     try:

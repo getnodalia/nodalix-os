@@ -98,20 +98,40 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !name.starts_with('.')
 }
 
+/// The icon theme chosen for the desktop; empty where there is no such setting.
+fn desktop_theme() -> String {
+    use gio::prelude::SettingsExt;
+    const SCHEMA: &str = "org.gnome.desktop.interface";
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA, true))
+        .map(|_| gio::Settings::new(SCHEMA).string("icon-theme").to_string())
+        .unwrap_or_default()
+}
+
+/// The theme to look in before `THEME`: the desktop's, when it is another drawing of Nodalix's
+/// own apps, which holds only those.
+fn style(chosen: &str) -> Option<&str> {
+    let rest = chosen.strip_prefix(THEME)?;
+    (rest.starts_with('-') && plain(chosen)).then_some(chosen)
+}
+
 /// Where the Nodalix theme keeps its drawing of an app.
 pub fn nodalix_icon(name: &str) -> Option<PathBuf> {
     if !plain(name) {
         return None;
     }
-    [glib::user_data_dir(), PathBuf::from("/usr/share")]
-        .iter()
-        .map(|root| {
-            root.join("icons")
-                .join(THEME)
-                .join("apps/scalable")
-                .join(format!("{name}.svg"))
-        })
-        .find(|p| p.is_file())
+    let chosen = desktop_theme();
+    let roots = [glib::user_data_dir(), PathBuf::from("/usr/share")];
+    for theme in [style(&chosen), Some(THEME)].into_iter().flatten() {
+        for root in &roots {
+            let folder = root.join("icons").join(theme).join("apps/scalable");
+            let file = folder.join(format!("{name}.svg"));
+            if file.is_file() {
+                return Some(file);
+            }
+        }
+    }
+    None
 }
 
 /// The drawing as it can be rendered here, or nothing if it would come out wrong: letters need
@@ -360,6 +380,15 @@ mod tests {
         let lettered = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><text x="0" y="12">C</text></svg>"##;
         assert!(draw(lettered).is_none());
         assert!(nodalix_icon("../etc/passwd").is_none());
+    }
+
+    #[test]
+    fn only_another_drawing_of_nodalix_comes_before_its_theme() {
+        assert_eq!(style("Nodalix-Icons-Flat"), Some("Nodalix-Icons-Flat"));
+        assert_eq!(style("Nodalix-Icons"), None);
+        assert_eq!(style("Nodalix-IconsCopy"), None);
+        assert_eq!(style("Adwaita"), None);
+        assert_eq!(style("Nodalix-Icons-/../x"), None);
     }
 
     #[test]

@@ -18,6 +18,7 @@ use nodalix_nui::Spec;
 pub const APP_ID: &str = "os.nodalix.Screenshot";
 
 fn main() -> ExitCode {
+    nodalix_nui::adopt_locale();
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())

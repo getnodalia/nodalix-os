@@ -208,6 +208,16 @@ class CandidateSafetyTests(unittest.TestCase):
         dependencies.assert_not_called();install.assert_not_called()
 
 class IconPreferenceTests(unittest.TestCase):
+    def test_symbol_migration_leaves_the_chosen_style_of_nodalix_alone(self):
+        import os
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);commands=root/'bin';commands.mkdir();log=root/'set.log'
+            p=commands/'gsettings';p.write_text(f"#!/bin/sh\nif [ \"$1\" = get ]; then echo \"'Nodalix-Icons-Flat'\"; else echo \"$@\" >> '{log}'; fi\n");p.chmod(0o755)
+            installed=root/'data/icons/Nodalix-Icons';installed.mkdir(parents=True);(installed/'index.theme').write_text('[Icon Theme]\n')
+            env={**os.environ,'PATH':str(commands)+':'+os.environ['PATH'],'XDG_DATA_HOME':str(root/'data')}
+            subprocess.run(['/usr/bin/python3',str(ROOT/'gnome/session/nodalix-shell-symbols')],env=env,check=True,capture_output=True)
+            self.assertFalse(log.exists())
+            self.assertFalse((root/'data/icons/Nodalix-Adwaita-Symbols').exists())
     def test_symbol_migration_keeps_existing_application_theme(self):
         import os,configparser,shutil
         with tempfile.TemporaryDirectory() as temp:

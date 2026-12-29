@@ -55,14 +55,20 @@ _APP_ICONS = {
     "com.apple.facetime": "call-start-symbolic",
 }
 
+# Nodalix's own drawing first; Adwaita covers a system without the icon package.
+_SYSTEM_THEMES = (
+    Path("/usr/share/icons/Nodalix-Icons/symbolic"),
+    Path("/usr/share/icons/Adwaita/symbolic"),
+)
+
 _SYSTEM_ICONS = {
-    "phone-symbolic": "/usr/share/icons/Adwaita/symbolic/devices/phone-symbolic.svg",
-    "chat-message-new-symbolic": "/usr/share/icons/Adwaita/symbolic/actions/chat-message-new-symbolic.svg",
-    "mail-unread-symbolic": "/usr/share/icons/Adwaita/symbolic/status/mail-unread-symbolic.svg",
-    "call-incoming-symbolic": "/usr/share/icons/Adwaita/symbolic/status/call-incoming-symbolic.svg",
-    "call-outgoing-symbolic": "/usr/share/icons/Adwaita/symbolic/status/call-outgoing-symbolic.svg",
-    "call-start-symbolic": "/usr/share/icons/Adwaita/symbolic/actions/call-start-symbolic.svg",
-    "calendar-app-symbolic": "/usr/share/icons/Adwaita/symbolic/mimetypes/x-office-calendar-symbolic.svg",
+    "phone-symbolic": "devices/phone-symbolic.svg",
+    "chat-message-new-symbolic": "actions/chat-message-new-symbolic.svg",
+    "mail-unread-symbolic": "status/mail-unread-symbolic.svg",
+    "call-incoming-symbolic": "status/call-incoming-symbolic.svg",
+    "call-outgoing-symbolic": "status/call-outgoing-symbolic.svg",
+    "call-start-symbolic": "actions/call-start-symbolic.svg",
+    "calendar-app-symbolic": "mimetypes/x-office-calendar-symbolic.svg",
 }
 
 
@@ -75,7 +81,10 @@ def _icon(icon_name: str) -> str:
     if app_icon.is_file():
         return str(app_icon)
     system_icon = _SYSTEM_ICONS.get(icon_name, _SYSTEM_ICONS["phone-symbolic"])
-    return system_icon if Path(system_icon).is_file() else "phone-symbolic"
+    for theme in _SYSTEM_THEMES:
+        if (theme / system_icon).is_file():
+            return str(theme / system_icon)
+    return "phone-symbolic"
 
 
 def _event_icon(event: AncsEvent) -> str:

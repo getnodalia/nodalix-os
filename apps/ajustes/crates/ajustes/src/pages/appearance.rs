@@ -3,6 +3,7 @@
 
 use ajustes_core::themes::{self, Theme};
 use gio::prelude::*;
+use nodalix_icons::{roots, Icons, Lookup};
 use nodalix_nui::dialogs::{heading, sheet};
 use nodalix_nui::theme::{focus_ring, Look};
 use nodalix_nui::ui::{self, pos2, vec2, CornerRadius, Id, Rect, Sense, Stroke, Ui, WidgetInfo};
@@ -84,6 +85,8 @@ fn installed_themes() -> Vec<Theme> {
     for dir in glib::system_data_dirs() {
         roots.push(dir.join("icons"));
     }
+    let languages = glib::language_names();
+    let languages: Vec<&str> = languages.iter().map(|l| l.as_str()).collect();
     let mut out = Vec::new();
     for root in roots {
         let Ok(entries) = std::fs::read_dir(&root) else {
@@ -97,7 +100,9 @@ fn installed_themes() -> Vec<Theme> {
             let Some(id) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if let Some(theme) = themes::classify(id, &index, path.join("cursors").is_dir()) {
+            if let Some(theme) =
+                themes::classify(id, &index, path.join("cursors").is_dir(), &languages)
+            {
                 out.push(theme);
             }
         }
@@ -278,6 +283,45 @@ impl FontPicker {
     }
 }
 
+/// The outline of a preview card, which says whether it is the chosen one, and its name below.
+fn card_frame(
+    ui: &Ui,
+    look: &Look,
+    rect: Rect,
+    preview: Rect,
+    response: &ui::Response,
+    chosen: bool,
+    label: &str,
+) {
+    let round = CornerRadius::same(10);
+    let (width, color) = if chosen {
+        (3.0, look.color(look.palette.accent_default))
+    } else {
+        (1.0, look.color(look.palette.border_subtle))
+    };
+    ui.painter().rect_stroke(
+        preview,
+        round,
+        Stroke::new(width, color),
+        ui::StrokeKind::Outside,
+    );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            preview.expand(3.0),
+            round,
+            focus_ring(look),
+            ui::StrokeKind::Outside,
+        );
+    }
+    ui.painter().text(
+        pos2(rect.center().x, rect.bottom() - 10.0),
+        ui::Align2::CENTER_CENTER,
+        label,
+        look.regular(13.0),
+        look.ink(),
+    );
+}
+
 /// The two style choices as preview cards: what each would look like.
 fn style_cards(ui: &mut Ui, look: &Look, interface: &gio::Settings) {
     const CARD: ui::Vec2 = ui::Vec2::new(148.0, 116.0);
@@ -308,34 +352,100 @@ fn style_cards(ui: &mut Ui, look: &Look, interface: &gio::Settings) {
                     },
                     widgets::hex(bar),
                 );
-                let (width, color) = if chosen {
-                    (3.0, look.color(look.palette.accent_default))
-                } else {
-                    (1.0, look.color(look.palette.border_subtle))
-                };
-                ui.painter().rect_stroke(
-                    preview,
-                    round,
-                    Stroke::new(width, color),
-                    ui::StrokeKind::Outside,
-                );
-                if response.has_focus() {
-                    ui.painter().rect_stroke(
-                        preview.expand(3.0),
-                        round,
-                        focus_ring(look),
-                        ui::StrokeKind::Outside,
-                    );
-                }
-                ui.painter().text(
-                    pos2(rect.center().x, rect.bottom() - 10.0),
-                    ui::Align2::CENTER_CENTER,
-                    tr(label),
-                    look.regular(13.0),
-                    look.ink(),
-                );
+                card_frame(ui, look, rect, preview, &response, chosen, tr(label));
                 if response.clicked() && !chosen {
                     let _ = interface.set_string("color-scheme", value);
+                }
+            }
+        });
+    });
+}
+
+/// One drawing of the system's own applications: its theme and the files of its samples.
+struct IconStyle {
+    theme: Theme,
+    samples: Vec<String>,
+}
+
+/// The applications that show what a style looks like.
+const SAMPLES: [&str; 6] = [
+    "os.nodalix.Notes",
+    "os.nodalix.Calendar",
+    "os.nodalix.Weather",
+    "dev.danielmiguelt.Brujula",
+    "os.nodalix.Settings",
+    "os.nodalix.Store",
+];
+
+/// The styles there are to choose from; none when there is only the one.
+fn icon_styles(themes: &[Theme]) -> Vec<IconStyle> {
+    let styles = themes::styles(themes);
+    if styles.len() < 2 {
+        return Vec::new();
+    }
+    styles
+        .into_iter()
+        .map(|theme| {
+            let lookup = Lookup::new(&theme.id, roots());
+            let samples = SAMPLES
+                .iter()
+                .filter_map(|name| lookup.find(name, 64)?.to_str().map(str::to_owned))
+                .collect();
+            IconStyle { theme, samples }
+        })
+        .collect()
+}
+
+/// The styles of the system's applications as cards with some of their icons.
+fn icon_cards(
+    ui: &mut Ui,
+    look: &Look,
+    interface: &gio::Settings,
+    icons: &mut Icons,
+    styles: &[IconStyle],
+) {
+    const CARD: ui::Vec2 = ui::Vec2::new(196.0, 156.0);
+    const GAP: f32 = 16.0;
+    const ICON: f32 = 48.0;
+    const STEP: f32 = 56.0;
+    let current = interface.string("icon-theme");
+    ui.add_enabled_ui(interface.is_writable("icon-theme"), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+            let used = styles.len() as f32 * (CARD.x + GAP) - GAP;
+            ui.add_space(((ui.available_width() - used) / 2.0).max(0.0));
+            for style in styles {
+                let (rect, response) = ui.allocate_exact_size(CARD, Sense::click());
+                let chosen = style.theme.id == current.as_str();
+                response.widget_info(|| {
+                    WidgetInfo::selected(ui::Role::RadioButton, true, chosen, &style.theme.name)
+                });
+                let preview = Rect::from_min_size(
+                    rect.min + vec2(4.0, 6.0),
+                    vec2(CARD.x - 8.0, CARD.y - 32.0),
+                );
+                ui.painter().rect_filled(
+                    preview,
+                    CornerRadius::same(10),
+                    look.color(look.palette.surface_sunken),
+                );
+                let first = preview.center() - vec2(STEP + ICON / 2.0, (STEP + ICON) / 2.0);
+                for (at, file) in style.samples.iter().enumerate() {
+                    let place = vec2((at % 3) as f32, (at / 3) as f32) * STEP;
+                    let place = Rect::from_min_size(first + place, ui::Vec2::splat(ICON));
+                    icons.paint(ui, place, file);
+                }
+                card_frame(
+                    ui,
+                    look,
+                    rect,
+                    preview,
+                    &response,
+                    chosen,
+                    &style.theme.name,
+                );
+                if response.clicked() && !chosen {
+                    let _ = interface.set_string("icon-theme", &style.theme.id);
                 }
             }
         });
@@ -406,6 +516,7 @@ pub struct Appearance {
     interface: Option<Gs>,
     icon_themes: Vec<Theme>,
     cursor_themes: Vec<Theme>,
+    icon_styles: Vec<IconStyle>,
     backgrounds: Backgrounds,
     font: Option<FontPicker>,
 }
@@ -415,6 +526,7 @@ impl Appearance {
         let all = installed_themes();
         Self {
             interface: gs::open(SCHEMA),
+            icon_styles: icon_styles(&all),
             icon_themes: themes::sorted(all.clone(), false),
             cursor_themes: themes::sorted(all, true),
             backgrounds: Backgrounds::new(bg),
@@ -441,6 +553,13 @@ impl Page for Appearance {
         }
         if interface.has("accent-color") {
             accent_swatches(ui, look, settings);
+        }
+
+        if !self.icon_styles.is_empty() && interface.has("icon-theme") {
+            ui.vertical(|ui| {
+                kit::title(ui, look, tr("App icons"));
+                icon_cards(ui, look, settings, &mut cx.parts.icons, &self.icon_styles);
+            });
         }
 
         // Backgrounds: still pictures, the lock screen and animated ones.
@@ -571,7 +690,8 @@ mod tests {
             .iter()
             .map(|(label, _)| *label)
             .chain(ACCENTS.iter().map(|(label, ..)| *label))
-            .chain(FONTS.iter().map(|(_, label, _)| *label));
+            .chain(FONTS.iter().map(|(_, label, _)| *label))
+            .chain(["App icons"]);
         for label in labels {
             assert!(crate::i18n::has_translation(label), "{label}");
         }

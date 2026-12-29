@@ -1,7 +1,7 @@
 //! The Nodalia Design Language on Nodalia UI, set up for Nodalix OS: the system font, the
 //! system's light or dark and text size, and the colours from the NDL tokens.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{
@@ -35,7 +35,7 @@ fn forced() -> egui::Id {
 
 impl Look {
     pub(crate) fn install(ctx: &Context, system: System) -> Self {
-        ctx.set_fonts(fonts());
+        ctx.set_fonts(fonts(Path::new(ARCO)));
         ctx.add_font_provider(Arc::new(
             egui_system_font_provider::SystemFontProvider::new(),
         ));
@@ -154,67 +154,114 @@ fn find(file: &str, pattern: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// Adwaita Sans and Mono, as the rest of Nodalix uses, with Nodalia UI's own fonts behind them
-/// for symbols and emoji. Nothing is shipped with the apps: a system without them still reads.
-fn fonts() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
-    let fallback = |fonts: &FontDefinitions, family: &FontFamily| {
-        fonts.families.get(family).cloned().unwrap_or_default()
+/// Where `nodalix-fonts` puts Nodalia Arco.
+const ARCO: &str = "/usr/share/fonts/nodalia";
+
+/// A face of the interface: its file in [`ARCO`], and the Adwaita one that stands in for it.
+struct Face {
+    name: &'static str,
+    family: FontFamily,
+    arco: Option<&'static str>,
+    adwaita: &'static str,
+    pattern: &'static str,
+    /// Arco has a file for each weight; Adwaita Sans is one variable file set to this one.
+    weight: Option<f32>,
+}
+
+fn faces() -> [Face; 5] {
+    let sans = |name, family, arco, pattern, weight| Face {
+        name,
+        family,
+        arco: Some(arco),
+        adwaita: "AdwaitaSans-Regular.ttf",
+        pattern,
+        weight,
     };
-    let proportional = fallback(&fonts, &FontFamily::Proportional);
-    let monospace = fallback(&fonts, &FontFamily::Monospace);
-    let read = |file: &str, pattern: &str| find(file, pattern).and_then(|p| std::fs::read(p).ok());
-    let faces = [
-        (
+    let named = |name: &str| FontFamily::Name(name.into());
+    [
+        sans(
             "sans",
-            read("AdwaitaSans-Regular.ttf", "Adwaita Sans"),
-            vec![(FontFamily::Proportional, None)],
+            FontFamily::Proportional,
+            "NodaliaArco-Regular.ttf",
+            "Adwaita Sans",
+            None,
         ),
-        (
+        sans(
             MEDIUM,
-            read("AdwaitaSans-Regular.ttf", "Adwaita Sans:weight=medium"),
-            vec![(FontFamily::Name(MEDIUM.into()), Some(500.0))],
+            named(MEDIUM),
+            "NodaliaArco-Medium.ttf",
+            "Adwaita Sans:weight=medium",
+            Some(500.0),
         ),
-        (
+        sans(
             STRONG,
-            read("AdwaitaSans-Regular.ttf", "Adwaita Sans:weight=semibold"),
-            vec![(FontFamily::Name(STRONG.into()), Some(650.0))],
+            named(STRONG),
+            "NodaliaArco-SemiBold.ttf",
+            "Adwaita Sans:weight=semibold",
+            Some(650.0),
         ),
-        (
-            ITALIC,
-            read("AdwaitaSans-Italic.ttf", "Adwaita Sans:style=italic"),
-            vec![(FontFamily::Name(ITALIC.into()), None)],
-        ),
-        (
-            "mono",
-            read("AdwaitaMono-Regular.ttf", "Adwaita Mono,monospace"),
-            vec![(FontFamily::Monospace, None)],
-        ),
-    ];
-    for (name, data, families) in faces {
-        let found = data.is_some();
-        if let Some(data) = data {
-            let weight = families.first().and_then(|(_, w)| *w);
-            let mut data = FontData::from_owned(data);
-            if let Some(weight) = weight {
-                data = data.tweak(FontTweak {
-                    coords: VariationCoords::new([("wght", weight)]),
-                    ..Default::default()
-                });
-            }
-            fonts.font_data.insert(name.to_string(), Arc::new(data));
+        Face {
+            adwaita: "AdwaitaSans-Italic.ttf",
+            ..sans(
+                ITALIC,
+                named(ITALIC),
+                "NodaliaArco-Italic.ttf",
+                "Adwaita Sans:style=italic",
+                None,
+            )
+        },
+        Face {
+            name: "mono",
+            family: FontFamily::Monospace,
+            arco: None,
+            adwaita: "AdwaitaMono-Regular.ttf",
+            pattern: "Adwaita Mono,monospace",
+            weight: None,
+        },
+    ]
+}
+
+impl Face {
+    /// Arco's file when `arco` has it, else Adwaita's at the face's weight.
+    fn read(&self, arco: &Path) -> Option<FontData> {
+        if let Some(data) = self
+            .arco
+            .and_then(|file| std::fs::read(arco.join(file)).ok())
+        {
+            return Some(FontData::from_owned(data));
         }
-        for (family, _) in families {
-            let mut list = if family == FontFamily::Monospace {
-                monospace.clone()
-            } else {
-                proportional.clone()
-            };
-            if found {
-                list.insert(0, name.to_string());
-            }
-            fonts.families.insert(family, list);
+        let data = FontData::from_owned(std::fs::read(find(self.adwaita, self.pattern)?).ok()?);
+        Some(match self.weight {
+            Some(weight) => data.tweak(FontTweak {
+                coords: VariationCoords::new([("wght", weight)]),
+                ..Default::default()
+            }),
+            None => data,
+        })
+    }
+}
+
+/// Nodalia Arco and Adwaita Mono, as the rest of Nodalix uses, with Nodalia UI's own fonts behind
+/// them for symbols and emoji. Nothing is shipped with the apps: a system without Arco reads in
+/// Adwaita Sans, and one without either still reads.
+fn fonts(arco: &Path) -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    let behind = |family: &FontFamily| fonts.families.get(family).cloned().unwrap_or_default();
+    let proportional = behind(&FontFamily::Proportional);
+    let monospace = behind(&FontFamily::Monospace);
+    for face in faces() {
+        let mut list = if face.family == FontFamily::Monospace {
+            monospace.clone()
+        } else {
+            proportional.clone()
+        };
+        if let Some(data) = face.read(arco) {
+            fonts
+                .font_data
+                .insert(face.name.to_string(), Arc::new(data));
+            list.insert(0, face.name.to_string());
         }
+        fonts.families.insert(face.family, list);
     }
     fonts
 }
@@ -237,7 +284,7 @@ mod tests {
 
     #[test]
     fn every_face_has_something_to_draw_with() {
-        let fonts = fonts();
+        let fonts = fonts(Path::new("/nowhere"));
         for family in [
             FontFamily::Proportional,
             FontFamily::Monospace,
@@ -248,6 +295,26 @@ mod tests {
             let list = fonts.families.get(&family).expect("the family");
             assert!(!list.is_empty(), "{family:?}");
             assert!(list.iter().all(|f| fonts.font_data.contains_key(f)));
+        }
+    }
+
+    #[test]
+    fn arco_leads_every_text_face_where_it_is_installed() {
+        let dir = std::env::temp_dir().join(format!("nodalix-arco-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        for file in faces().iter().filter_map(|f| f.arco) {
+            std::fs::write(dir.join(file), file).expect("a face");
+        }
+        let fonts = fonts(&dir);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+        for face in faces() {
+            let Some(file) = face.arco else { continue };
+            assert_eq!(fonts.families[&face.family][0], face.name);
+            let data = &fonts.font_data[face.name];
+            let bytes: &[u8] = (*data.font).as_ref();
+            assert_eq!(bytes, file.as_bytes());
+            // Each file is already at its weight: asking for one again would do nothing.
+            assert_eq!(data.tweak, FontTweak::default());
         }
     }
 }
