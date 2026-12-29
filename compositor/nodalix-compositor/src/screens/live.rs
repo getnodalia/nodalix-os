@@ -64,10 +64,35 @@ pub struct Trial {
 pub enum Step {
     Wait,
     Query,
+    Watch,
     Apply(Profile),
     Verify,
     Keep,
     Stop,
+}
+
+/// Bounded, one-shot subscriptions. There is no timer while the desktop is
+/// idle. A rescan closes the streams after the complete layout is installed.
+#[derive(Default)]
+pub struct Watchers(Vec<UnixStream>);
+
+impl Watchers {
+    pub fn subscribe(&mut self, trial: &mut Trial, text: &str) -> io::Result<()> {
+        self.0.retain_mut(
+            |s| matches!(s.read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock),
+        );
+        if self.0.len() >= 16 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let stream = trial.stream.try_clone()?;
+        trial.catalog(if text.is_empty() { "\n" } else { text })?;
+        self.0.push(stream);
+        Ok(())
+    }
+
+    pub fn changed(&mut self) {
+        self.0.clear();
+    }
 }
 
 impl Trial {
@@ -116,6 +141,9 @@ impl Trial {
             }
             if self.input.len() < 8 {
                 continue;
+            }
+            if self.input.as_slice() == profile::WATCH {
+                return Step::Watch;
             }
             if !self.input.starts_with(profile::VERSION) {
                 return Step::Stop;
@@ -194,6 +222,50 @@ mod tests {
             profile: Profile::default(),
             order: vec!["eDP-1".into(), "DP-1".into()],
             actual: Default::default(),
+        }
+    }
+
+    #[test]
+    fn watches_are_idle_until_rescan_and_do_not_own_the_trial() {
+        let mut watchers = Watchers::default();
+        let (mut client, mut request, now) = pair();
+        client.write_all(&profile::WATCH[..4]).unwrap();
+        assert!(matches!(request.step(now), Step::Wait));
+        client.write_all(&profile::WATCH[4..]).unwrap();
+        assert!(matches!(request.step(now), Step::Watch));
+        watchers.subscribe(&mut request, "").unwrap();
+        assert!(request.previous.is_none());
+        drop(request);
+        let mut buf = [0; 5];
+        client.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"\0\0\0\x01\n");
+        client.set_nonblocking(true).unwrap();
+        assert_eq!(
+            client.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        watchers.changed();
+        assert_eq!(client.read(&mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn abandoned_watches_are_reclaimed_and_the_limit_never_evicts_a_client() {
+        let mut watchers = Watchers::default();
+        let mut clients = Vec::new();
+        for _ in 0..16 {
+            let (mut client, mut trial, _) = pair();
+            watchers.subscribe(&mut trial, "x").unwrap();
+            client.read_exact(&mut [0; 5]).unwrap();
+            clients.push(client);
+        }
+        let (_next, mut trial, _) = pair();
+        assert!(watchers.subscribe(&mut trial, "x").is_err());
+        clients.pop();
+        watchers.subscribe(&mut trial, "x").unwrap();
+        assert_eq!(watchers.0.len(), 16);
+        watchers.changed();
+        for mut client in clients {
+            assert_eq!(client.read(&mut [0]).unwrap(), 0);
         }
     }
 

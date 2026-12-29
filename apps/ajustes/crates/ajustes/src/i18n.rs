@@ -164,6 +164,8 @@ const ES: &[(&str, &str)] = &[
     ("Password and other accounts", "Contraseña y otras cuentas"),
     ("Change the password, add or remove accounts", "Cambiar la contraseña, añadir o quitar cuentas"),
     ("Screens", "Pantallas"),
+    ("An unavailable display mode was reset. Other edits were kept.", "Se ha restablecido un modo de pantalla que ya no está disponible. Se conservan los demás cambios."),
+    ("Could not refresh the screens. Your edits are still here.", "No se han podido actualizar las pantallas. Se conservan tus cambios."),
     ("Screen layout applied and saved", "Disposición aplicada y guardada"),
     ("The file changed. Revert your edits and reload before saving.", "El archivo ha cambiado. Deshaz tus cambios y vuelve a cargarlo antes de guardar."),
     ("Applied for this session only. The profile could not be saved.", "Los cambios solo se han aplicado en esta sesión. No se ha podido guardar el perfil."),

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The connection is a lease on the preview. Closing it is the cancel operation.
-use ajustes_core::screen_profile::{endpoint, CATALOG_LIMIT, PREVIEW, QUERY, VERSION};
+use ajustes_core::screen_profile::{endpoint, CATALOG_LIMIT, PREVIEW, QUERY, VERSION, WATCH};
 use std::{
     io::{self, Read, Write},
     os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
 
-use super::store::Editor;
+use super::{store::Editor, watch::Watch};
+use crate::bg::Bg;
 const WAIT: Duration = Duration::from_secs(5);
 
 fn connect() -> io::Result<UnixStream> {
@@ -15,14 +16,20 @@ fn connect() -> io::Result<UnixStream> {
     UnixStream::connect(endpoint(&name)?)
 }
 
-pub(super) fn catalog() -> io::Result<String> {
-    read_catalog(connect()?)
+pub(super) fn catalog(bg: &Bg) -> io::Result<(String, Option<Watch>)> {
+    let mut stream = connect()?;
+    // Subscribe and read a snapshot in the same compositor turn. An older
+    // session rejects the extended request and still accepts a plain query.
+    match read_catalog(&mut stream, WATCH) {
+        Ok(source) => Ok((source, Watch::new(stream, bg))),
+        Err(_) => Ok((read_catalog(&mut connect()?, QUERY)?, None)),
+    }
 }
 
-fn read_catalog(mut stream: UnixStream) -> io::Result<String> {
+fn read_catalog(stream: &mut UnixStream, request: &[u8]) -> io::Result<String> {
     stream.set_write_timeout(Some(WAIT))?;
     stream.set_read_timeout(Some(WAIT))?;
-    stream.write_all(QUERY)?;
+    stream.write_all(request)?;
     let mut header = [0; 4];
     stream.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header) as usize;
@@ -73,6 +80,10 @@ impl Preview {
         })
     }
 
+    pub fn expired(&self, now: Instant) -> bool {
+        now >= self.until
+    }
+
     /// The UI never waits on the compositor. EOF also covers hotplug, a seat switch or a lock.
     pub fn remaining(&mut self, now: Instant) -> Option<u64> {
         let left = self.until.checked_duration_since(now)?;
@@ -112,16 +123,30 @@ mod tests {
     #[test]
     fn short_and_oversized_catalogs_are_rejected() {
         for size in [0u32, 33, u32::MAX] {
-            let (client, mut server) = UnixStream::pair().unwrap();
+            let (mut client, mut server) = UnixStream::pair().unwrap();
             let reply = thread::spawn(move || {
                 let mut query = [0; 4];
                 server.read_exact(&mut query).unwrap();
                 assert_eq!(&query, b"NXQ1");
                 server.write_all(&size.to_be_bytes()).unwrap();
             });
-            assert!(read_catalog(client).is_err());
+            assert!(read_catalog(&mut client, QUERY).is_err());
             reply.join().unwrap();
         }
+    }
+
+    #[test]
+    fn losing_the_preview_connection_is_distinct_from_expiry() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        server.write_all(b"P").unwrap();
+        let mut preview = Preview::begin(client, "row start").unwrap();
+        let mut sent = [0; 17];
+        server.read_exact(&mut sent).unwrap();
+        drop(server);
+        let now = preview.until - PREVIEW;
+        assert!(preview.remaining(now).is_none());
+        assert!(!preview.expired(now));
+        assert!(preview.expired(preview.until));
     }
 
     #[test]

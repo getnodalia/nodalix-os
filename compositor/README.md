@@ -141,7 +141,16 @@ active for the session and shows a warning.
 The compositor reports the available resolutions, refresh rates and automatic
 scale per mode. The diagram follows the selection. Automatic resolution uses
 the preferred mode. Changing resolution selects the nearest available rate.
-With an older compositor the editor falls back to the first advertised DRM
+While the page is open, a hardware rescan refreshes the diagram and mode
+choices without a restart or a polling timer. Settings follows the selected
+connector if still connected. It keeps pending layout and scale edits and
+resets only new timings the hardware can no longer display. A rescan during
+a trial cancels it. Applying the remaining edits requires confirmation again.
+The compositor sends a snapshot and registers the watch together. It closes
+up to 16 one-shot subscriptions after a scan, even with no screens left.
+
+Older sessions can answer a manual query. Without a mode catalog, Settings
+falls back to the first advertised DRM
 size and estimates the automatic scale at 100%. This fallback only edits
 logical arrangements. The editor keeps disconnected entries, custom scales
 and comments. It leaves malformed and symlinked files alone and checks for
