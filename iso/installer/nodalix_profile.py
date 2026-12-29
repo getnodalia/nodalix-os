@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -149,6 +150,8 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
         source = root / name
         if source.is_symlink() or not source.is_file() or sha256(source) != digest:
             raise ValueError(f"Native session checksum failed: {name}")
+        if name.startswith("usr/lib/nodalix/shell/") and stat.S_IMODE(source.stat().st_mode) != 0o755:
+            raise ValueError(f"Invalid native executable permissions: {name}")
         files.append((name, source))
     return files
 

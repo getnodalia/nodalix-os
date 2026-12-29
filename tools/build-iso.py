@@ -14,6 +14,10 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SESSION_PARTS = (
+    "compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
+    "capture", "clock", "notifications", "idle", "osd",
+)
 
 
 def sha256(path: Path) -> str:
@@ -479,8 +483,7 @@ def stage_native_session(profile: Path, stage: Path) -> None:
     """Keep the live and installed copies identical without copying the live home."""
     root = profile / "airootfs"
     shell = stage / "usr/lib/nodalix/shell"
-    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
-                 "capture", "clock", "notifications", "idle", "osd"):
+    for part in SESSION_PARTS:
         binary = shell / f"nodalix-{part}"
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError(f"Incomplete native session: {part}")
@@ -501,6 +504,15 @@ def stage_native_session(profile: Path, stage: Path) -> None:
         records[str(name)] = sha256(target)
     manifest = root / "usr/share/nodalix-installer/native-session.json"
     manifest.write_text(json.dumps(records, sort_keys=True), encoding="utf-8")
+
+    # mkarchiso copies airootfs with --no-preserve=ownership,mode. copy2's
+    # execute bits alone never reach the live user or the installed system.
+    # Only emit fixed executable names, never paths supplied by the stage.
+    with (profile / "profiledef.sh").open("a", encoding="utf-8") as definition:
+        definition.write("\nfile_permissions+=(\n")
+        for part in SESSION_PARTS:
+            definition.write(f' ["/usr/lib/nodalix/shell/nodalix-{part}"]="0:0:755"\n')
+        definition.write(")\n")
 
 
 def main() -> None:
