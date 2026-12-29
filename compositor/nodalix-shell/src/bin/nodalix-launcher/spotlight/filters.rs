@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use egui::{Event, Modifiers, PointerButton, RawInput};
+use nodalia_theme::{Accent, Mode};
+
+fn key(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn ctrl(key_code: Key) -> Event {
+    key(key_code, Modifiers::CTRL | Modifiers::COMMAND)
+}
+
+fn file(name: &str) -> File {
+    File {
+        path: PathBuf::from("/datos").join(name),
+        key: apps::plain(name),
+    }
+}
+
+#[derive(Default)]
+struct Screen {
+    ctx: egui::Context,
+    view: Spotlight,
+    grid: Grid,
+    list: Vec<Entry>,
+}
+
+impl Screen {
+    fn frame(&mut self, events: Vec<Event>) -> Outcome {
+        let mut action = Outcome::Stay;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320., 240.))),
+            events,
+            ..Default::default()
+        };
+        let palette = Mode::Light.palette_with(Accent::Nodalix);
+        let mut output = self.ctx.run_ui(input, |ui| {
+            action = self
+                .view
+                .show(ui, &palette, &mut self.grid, &self.list, &mut |_, _| None);
+        });
+        output.textures_delta.clear();
+        let (card, screen) = self.view.card.unwrap();
+        assert!(screen.contains_rect(card), "{card:?} in {screen:?}");
+        action
+    }
+
+    fn click(&mut self, offset: egui::Vec2) {
+        let pos = self.view.card.unwrap().0.min + offset;
+        self.frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            assert_eq!(
+                self.frame(vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }]),
+                Outcome::Stay
+            );
+        }
+    }
+}
+
+#[test]
+fn filters_keep_text_but_reset_the_page_and_never_submit_a_local_query() {
+    let mut s = Screen::default();
+    s.grid.web = true;
+    s.list = (0..10)
+        .map(|i| {
+            apps::parse(
+                &format!("[Desktop Entry]\nType=Application\nName=Ángulo {i}\nExec=angulo"),
+                "es",
+            )
+            .unwrap()
+        })
+        .collect();
+    s.frame(vec![ctrl(Key::Num2)]);
+    s.frame(vec![Event::Text("angulo".into())]);
+    assert_eq!(s.view.hits, (0..10).map(Hit::App).collect::<Vec<_>>());
+    assert!(s.view.scanning.is_none() && s.view.files.is_none());
+    s.frame(vec![key(Key::PageDown, Modifiers::NONE)]);
+    assert!(s.view.first > 0);
+    assert_eq!(s.frame(vec![ctrl(Key::Enter)]), Outcome::Stay);
+    s.view.files = Some(
+        (0..120)
+            .map(|i| file(&format!("Ángulo {i:03}.pdf")))
+            .collect(),
+    );
+    s.frame(vec![ctrl(Key::Num3)]);
+    assert_eq!(s.grid.query, "angulo");
+    assert_eq!((s.view.first, s.view.selected), (0, 0));
+    assert_eq!(s.view.hits, (0..80).map(Hit::File).collect::<Vec<_>>());
+    assert_eq!(s.frame(vec![ctrl(Key::Enter)]), Outcome::Stay);
+    s.frame(vec![key(Key::PageDown, Modifiers::NONE)]);
+    let i = s.view.selected;
+    assert!(i > 0);
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Open(PathBuf::from(format!("/datos/Ángulo {i:03}.pdf")))
+    );
+    s.frame(vec![ctrl(Key::Num1)]);
+    assert_eq!(s.view.hits.len(), 8);
+    assert_eq!(s.view.hits[6..], [Hit::Web, Hit::Ask]);
+    assert_eq!(
+        s.frame(vec![ctrl(Key::Enter)]),
+        Outcome::Search("angulo".into())
+    );
+}
+
+#[test]
+fn pointer_filter_preserves_editing_and_local_questions_are_literal() {
+    let mut s = Screen::default();
+    s.view.files = Some(vec![file("? Dónde.pdf")]);
+    s.grid.web = true;
+    s.frame(vec![]);
+    s.frame(vec![Event::Text("consulta".into())]);
+    s.click(vec2(238., 72.));
+    assert_eq!(s.view.scope, Scope::Files);
+    s.frame(vec![ctrl(Key::A), Event::Text("? donde".into())]);
+    assert_eq!(s.grid.query, "? donde");
+    assert_eq!(s.view.hits, [Hit::File(0)]);
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Open(PathBuf::from("/datos/? Dónde.pdf"))
+    );
+    s.frame(vec![ctrl(Key::Z)]);
+    assert_eq!(s.grid.query, "consulta");
+    s.frame(vec![ctrl(Key::Y)]);
+    assert_eq!(s.grid.query, "? donde");
+    s.click(vec2(145., 72.));
+    assert_eq!(s.view.scope, Scope::Apps);
+    assert!(s.view.hits.is_empty());
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Stay
+    );
+    assert!(s.view.waiting.is_none());
+}
+
+#[test]
+fn scan_finishing_with_enter_cannot_open_an_unseen_file() {
+    let mut s = Screen::default();
+    let (tx, rx) = mpsc::channel();
+    s.view.scanning = Some(rx);
+    s.grid.query = "ala".into();
+    s.frame(vec![]);
+    assert_eq!(s.view.hits, [Hit::Ask]);
+    tx.send(vec![file("Ala.pdf")]).unwrap();
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Stay
+    );
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Open(PathBuf::from("/datos/Ala.pdf"))
+    );
+    assert!(s.view.waiting.is_none());
+}
+
+#[test]
+fn late_scan_is_cached_in_apps_and_local_send_has_no_scope_switcher() {
+    let mut s = Screen::default();
+    let (tx, rx) = mpsc::channel();
+    s.view.scanning = Some(rx);
+    s.frame(vec![ctrl(Key::Num2)]);
+    tx.send(vec![file("Ala.pdf")]).unwrap();
+    s.frame(vec![]);
+    assert!(s.view.hits.is_empty());
+    s.frame(vec![ctrl(Key::Num3)]);
+    assert_eq!(s.view.hits, [Hit::File(0)]);
+    assert!(s.view.scanning.is_none());
+
+    let mut s = Screen {
+        view: Spotlight::new(true),
+        ..Screen::default()
+    };
+    s.view.files = Some(vec![file("Ala.pdf")]);
+    s.grid.web = true;
+    s.frame(vec![ctrl(Key::Num2)]);
+    assert!(s.view.filters.is_none());
+    assert_eq!(s.view.hits, [Hit::File(0)]);
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Send(PathBuf::from("/datos/Ala.pdf"))
+    );
+}
+
+#[test]
+fn the_opening_key_is_delivered_once_and_clear_preserves_the_scope() {
+    let mut s = Screen::default();
+    s.view.files = Some(vec![file("Avión.pdf"), file("Perfil.pdf")]);
+    s.frame(vec![ctrl(Key::Num3), Event::Text("avión".into())]);
+    assert_eq!(s.grid.query, "avión");
+    assert_eq!(s.view.hits, [Hit::File(0)]);
+    s.frame(vec![]);
+    s.click(vec2(264., 32.));
+    assert!(s.grid.query.is_empty());
+    assert_eq!(s.view.scope, Scope::Files);
+    assert_eq!(s.view.hits, [Hit::File(0), Hit::File(1)]);
+    s.frame(vec![ctrl(Key::Z)]);
+    assert_eq!(s.grid.query, "avión");
+    s.frame(vec![ctrl(Key::A), Event::Paste("ñ".repeat(1200))]);
+    assert_eq!(s.grid.query, "ñ".repeat(1024));
+}
+
+#[test]
+fn a_scope_switch_cannot_turn_enter_into_a_web_search_or_question() {
+    let mut s = Screen::default();
+    s.grid.web = true;
+    s.view.files = Some(Vec::new());
+    s.frame(vec![ctrl(Key::Num3), Event::Text("local".into())]);
+    assert_eq!(
+        s.frame(vec![ctrl(Key::Num1), ctrl(Key::Enter)]),
+        Outcome::Stay
+    );
+    s.frame(vec![
+        ctrl(Key::Num2),
+        ctrl(Key::A),
+        Event::Text("? texto".into()),
+    ]);
+    assert_eq!(
+        s.frame(vec![ctrl(Key::Num1), key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Stay
+    );
+    assert!(s.view.waiting.is_none());
+}

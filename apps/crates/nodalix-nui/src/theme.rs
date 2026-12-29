@@ -221,6 +221,14 @@ fn faces() -> [Face; 5] {
     ]
 }
 
+// Fontconfig may match a web font when Adwaita isn't installed. Passing a
+// compressed WOFF container to the native text renderer panics on first paint.
+fn fallback_font(bytes: Vec<u8>) -> Option<FontData> {
+    let signature = bytes.get(..4)?;
+    matches!(signature, b"\x00\x01\x00\x00" | b"OTTO" | b"ttcf" | b"true")
+        .then(|| FontData::from_owned(bytes))
+}
+
 impl Face {
     /// Arco's file when `arco` has it, else Adwaita's at the face's weight.
     fn read(&self, arco: &Path) -> Option<FontData> {
@@ -230,7 +238,7 @@ impl Face {
         {
             return Some(FontData::from_owned(data));
         }
-        let data = FontData::from_owned(std::fs::read(find(self.adwaita, self.pattern)?).ok()?);
+        let data = fallback_font(std::fs::read(find(self.adwaita, self.pattern)?).ok()?)?;
         Some(match self.weight {
             Some(weight) => data.tweak(FontTweak {
                 coords: VariationCoords::new([("wght", weight)]),
@@ -281,6 +289,17 @@ pub fn focus_ring(look: &Look) -> egui::Stroke {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_web_font_match_falls_back_to_the_embedded_face() {
+        for bytes in [b"wOF2".as_slice(), b"wOFF", b"OT", b""] {
+            assert!(fallback_font(bytes.to_vec()).is_none());
+        }
+        let defaults = FontDefinitions::default();
+        let name = &defaults.families[&FontFamily::Proportional][0];
+        let font = &defaults.font_data[name];
+        assert!(fallback_font(font.font.as_ref().as_ref().to_vec()).is_some());
+    }
 
     #[test]
     fn every_face_has_something_to_draw_with() {
