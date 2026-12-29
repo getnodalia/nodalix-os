@@ -158,3 +158,32 @@ pub fn valid_scale(value: &str) -> Option<f64> {
         .ok()
         .filter(|scale| (0.5..=4.0).contains(scale))
 }
+
+/// A preview belongs to a single native Wayland session. Use the same
+/// timeout as Settings' Mutter page. Nothing is written during a preview.
+pub const PREVIEW: std::time::Duration = std::time::Duration::from_secs(20);
+pub const VERSION: &[u8; 4] = b"NXS1";
+
+pub fn endpoint(display: &std::ffi::OsStr) -> io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or(io::ErrorKind::NotFound)?;
+    let dir = root.symlink_metadata()?;
+    if !dir.is_dir() || dir.mode() & 0o077 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(target_os = "linux")]
+    if dir.uid() != std::fs::metadata("/proc/self")?.uid() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let display = Path::new(display);
+    let name = display.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    if display != Path::new(name) && display != root.join(name) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut filename = name.to_owned();
+    filename.push(".screens");
+    Ok(root.join(filename))
+}

@@ -185,6 +185,7 @@ impl SessionLockHandler for State {
         if !self.lock.locked {
             self.lock.restarts = 0;
         }
+        self.cancel_screen_trial();
         self.lock.holder = Some(confirmation.ext_session_lock().clone());
         self.lock.surfaces.clear();
         self.lock.locked = true;

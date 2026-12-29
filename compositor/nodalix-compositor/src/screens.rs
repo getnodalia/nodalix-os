@@ -2,6 +2,9 @@
 //! Logical coordinates for a connected row or column of displays. The
 //! hardware mode is always the one the connector already prefers.
 
+#[path = "screens/live.rs"]
+pub mod live;
+
 use crate::geometry;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 #[path = "../../../apps/ajustes/crates/ajustes-core/src/screen_profile.rs"]

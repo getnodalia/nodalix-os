@@ -169,6 +169,18 @@ impl Editor {
         Ok(text)
     }
 
+    pub fn check_original(&self) -> io::Result<()> {
+        if original(&self.path)? != self.text {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(())
+    }
+
+    pub fn checked_text(&self) -> io::Result<String> {
+        self.check_original()?;
+        self.encode()
+    }
+
     pub fn save(&mut self) -> io::Result<()> {
         let text = self.encode()?;
         let dir = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -185,9 +197,7 @@ impl Editor {
         let result = (|| -> io::Result<()> {
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
-            if original(&self.path)? != self.text {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
+            self.check_original()?;
             if self.text.is_none() {
                 fs::hard_link(&tmp, &self.path)
             } else {
@@ -206,6 +216,12 @@ impl Editor {
 
 #[cfg(test)]
 impl Editor {
+    pub fn example_at(path: PathBuf) -> Self {
+        Self {
+            path,
+            ..Self::example()
+        }
+    }
     pub fn example() -> Self {
         let saved = Profile::parse("row center\neDP-1 1.25\nDP-1 1.5\n").unwrap();
         Self {

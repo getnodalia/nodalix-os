@@ -156,6 +156,7 @@ impl State {
             m.id = id;
         });
         self.space.map_element(window.clone(), at, true);
+        self.refresh_window_scale(window);
         // A window may ask to be maximised or full screen before it first draws.
         let (snap, fullscreen) = memory(window, |m| (m.snap, m.fullscreen));
         if fullscreen {
@@ -215,6 +216,7 @@ impl State {
             } else if let Some(snap) = snap {
                 self.snap(window, snap);
             }
+            self.refresh_window_scale(window);
             self.unfold(window);
         }
         // Focusing a window on another workspace goes there first.
@@ -318,6 +320,7 @@ impl State {
         self.start_morph(window, to);
         if self.space.element_location(window).is_some() {
             self.space.map_element(window.clone(), to.loc, false);
+            self.refresh_window_scale(window);
         }
         self.queue_redraw();
     }

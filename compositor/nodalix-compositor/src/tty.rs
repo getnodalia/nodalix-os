@@ -3,7 +3,10 @@
 //!
 //! One graphics card draws, and the screens wired to it are the ones used.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -28,7 +31,8 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale},
     reexports::{
         calloop::{
-            EventLoop, LoopHandle,
+            EventLoop, Interest, LoopHandle, Mode as Trigger, PostAction,
+            generic::Generic,
             timer::{TimeoutAction, Timer},
         },
         drm::control::{ModeTypeFlags, connector, crtc},
@@ -47,7 +51,10 @@ use crate::{
     dock,
     pace::Pace,
     render::{BACKGROUND, Frame},
-    screens::{self, Bounds, Desktop, Profile, Route},
+    screens::{
+        self, Bounds, Desktop, Profile, Route,
+        live::{self, Previous, Step, Trial},
+    },
     state::Backend,
     windows,
 };
@@ -66,6 +73,7 @@ const FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
 
 struct Screen {
     port: String,
+    auto_scale: f64,
     crtc: crtc::Handle,
     connector: connector::Handle,
     output: Output,
@@ -116,6 +124,8 @@ pub struct Session {
     manager: Manager,
     scanner: DrmScanner,
     profile: Profile,
+    trial: Option<Trial>,
+    sequence: u64,
     /// Profile order first, then unlisted connectors in arrival order.
     screens: Vec<Screen>,
     cursors: Cursors,
@@ -247,6 +257,8 @@ pub fn init(
         manager,
         scanner: DrmScanner::new(),
         profile: Profile::load(),
+        trial: None,
+        sequence: 0,
         screens: Vec::new(),
         cursors: Cursors::new(),
         handle: event_loop.handle(),
@@ -277,6 +289,21 @@ pub fn init(
         .udev_assign_seat(&seat)
         .map_err(|()| "could not read the keyboard and mouse")?;
     let handle = event_loop.handle();
+    match live::listen(&state.socket_name) {
+        Ok((listener, cleanup)) => {
+            handle.insert_source(
+                Generic::new(listener, Interest::READ, Trigger::Level),
+                move |_, listener, state| {
+                    let _guard = &cleanup;
+                    if let Ok((stream, _)) = listener.accept() {
+                        state.start_screen_trial(stream);
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )?;
+        }
+        Err(error) => tracing::warn!(%error,"live display settings unavailable"),
+    }
     handle.insert_source(
         LibinputInputBackend::new(libinput.clone()),
         |mut event, _, state| {
@@ -288,6 +315,7 @@ pub fn init(
     )?;
     handle.insert_source(session_events, move |event, &mut (), state| match event {
         SessionEvent::PauseSession => {
+            state.cancel_screen_trial();
             libinput.suspend();
             if let Some(Backend::Session(session)) = &mut state.backend {
                 session.active = false;
@@ -382,20 +410,147 @@ impl State {
         self.scan_screens();
     }
 
-    /// Finds out what is plugged in and lays the screens out again.
-    fn scan_screens(&mut self) {
-        // Taken out while working, which also needs the rest of the engine.
-        let Some(mut session) = self.take_session() else {
-            return;
-        };
-        let before: Vec<_> = session
+    fn output_bounds(&self, session: &Session) -> Vec<(String, Bounds)> {
+        session
             .screens
             .iter()
             .filter_map(|screen| {
                 let output = &screen.output;
                 Some((screen.port.clone(), self.space.output_geometry(output)?))
             })
-            .collect();
+            .collect()
+    }
+
+    fn start_screen_trial(&mut self, stream: std::os::unix::net::UnixStream) {
+        if self.lock.locked {
+            return;
+        }
+        let Some(session) = self.session() else {
+            return;
+        };
+        if !session.active
+            || session.trial.is_some()
+            || !session
+                .screens
+                .iter()
+                .any(|s| s.picture.is_some() && !s.off)
+        {
+            return;
+        }
+        let Ok(trial) = Trial::new(stream, Instant::now()) else {
+            return;
+        };
+        session.trial = Some(trial);
+        session.sequence = session.sequence.wrapping_add(1);
+        let seq = session.sequence;
+        // Only a live transaction owns a timer. No polling between edits.
+        let result = session.handle.insert_source(
+            Timer::from_duration(Duration::ZERO),
+            move |_, _, state| {
+                if state.advance_screen_trial(seq) {
+                    TimeoutAction::ToDuration(Duration::from_millis(50))
+                } else {
+                    TimeoutAction::Drop
+                }
+            },
+        );
+        if let Err(error) = result {
+            session.trial = None;
+            tracing::warn!(%error,"could not start a screen preview");
+        }
+    }
+
+    fn advance_screen_trial(&mut self, seq: u64) -> bool {
+        if self.lock.locked {
+            self.cancel_screen_trial();
+            return false;
+        }
+        let Some(session) = self.session() else {
+            return false;
+        };
+        if session.sequence != seq {
+            return false;
+        }
+        let Some(trial) = session.trial.as_mut() else {
+            return false;
+        };
+        match trial.step(Instant::now()) {
+            Step::Wait => return true,
+            Step::Keep => {
+                session.trial = None;
+                return false;
+            }
+            Step::Stop => {}
+            Step::Apply(profile) => {
+                let previous = Previous {
+                    profile: session.profile.clone(),
+                    order: session.screens.iter().map(|s| s.port.clone()).collect(),
+                };
+                self.install_profile(profile, None);
+                if let Some(trial) = self.session().and_then(|s| s.trial.as_mut())
+                    && trial.started(previous, Instant::now()).is_ok()
+                {
+                    return true;
+                }
+            }
+        }
+        self.cancel_screen_trial();
+        false
+    }
+
+    pub(crate) fn cancel_screen_trial(&mut self) {
+        if let Some(previous) = self
+            .session()
+            .and_then(|s| s.trial.take())
+            .and_then(|t| t.previous)
+        {
+            self.install_profile(previous.profile, Some(&previous.order));
+        }
+    }
+
+    // Only the logical layout changes. No modeset, seat switch or new DRM buffers.
+    fn install_profile(&mut self, profile: Profile, restore: Option<&[String]>) {
+        let Some(mut session) = self.take_session() else {
+            return;
+        };
+        let before = self.output_bounds(&session);
+        session.screens.sort_by_key(|s| match restore {
+            Some(ports) => ports
+                .iter()
+                .position(|name| name == &s.port)
+                .unwrap_or(ports.len()),
+            None => profile.rank(&s.port),
+        });
+        for screen in &session.screens {
+            let scale = profile.scale(&screen.port).unwrap_or(screen.auto_scale);
+            if screen.output.current_scale().fractional_scale() != scale {
+                screen.output.change_current_state(
+                    None,
+                    None,
+                    Some(Scale::Fractional(scale)),
+                    None,
+                );
+                if let Some(picture) = &screen.picture {
+                    picture.reset_buffers();
+                }
+            }
+        }
+        session.profile = profile;
+        self.lay_out(&session, before);
+        self.backend = Some(Backend::Session(session));
+        self.wallpaper_source.resize(self.largest_screen());
+        self.refresh_pointer();
+        self.queue_redraw();
+    }
+
+    /// Finds out what is plugged in and lays the screens out again.
+    fn scan_screens(&mut self) {
+        self.cancel_screen_trial();
+        // Taken out while working, which also needs the rest of the engine.
+        let Some(mut session) = self.take_session() else {
+            return;
+        };
+        let before = self.output_bounds(&session);
         match session.scanner.scan_connectors(session.manager.device()) {
             Ok(events) => {
                 for event in events {
@@ -472,10 +627,8 @@ impl State {
             }
         };
         let chosen = std::env::var("NODALIX_SCALE").ok();
-        let scale = session
-            .profile
-            .scale(&name)
-            .unwrap_or_else(|| scale_for(mode.size.w, width_mm, chosen.as_deref()));
+        let auto_scale = scale_for(mode.size.w, width_mm, chosen.as_deref());
+        let scale = session.profile.scale(&name).unwrap_or(auto_scale);
         output.set_preferred(mode);
         output.change_current_state(
             Some(mode),
@@ -514,6 +667,7 @@ impl State {
         tracing::info!(name, ?mode, scale, "screen connected");
         session.screens.push(Screen {
             port: name,
+            auto_scale,
             crtc,
             connector: connector.handle(),
             output,
@@ -642,6 +796,7 @@ impl State {
         for screen in &session.screens {
             self.fit_snapped(&screen.output);
         }
+        self.refresh_output_scales();
         if let Some(pointer) = self.seat.get_pointer() {
             pointer.set_location(desktop.pointer(pointer.current_location()));
         }

@@ -122,9 +122,20 @@ graphics card are used.
 
 In a native session open Settings → Displays (`nodalix-settings display`).
 Select a screen in the diagram or by connector. Choose the order, alignment
-and scale, then save for the next sign-in. Revert cancels all edits made
-since the last save. Reload refreshes the connector list when there are no
-unsaved edits. GNOME sessions keep using Mutter and its timed confirmation.
+and scale. Apply previews the layout immediately and opens a 20-second
+confirmation. Keep changes commits the live layout and saves it for later
+sessions. Escape, closing the page or choosing Revert settings cancels the
+preview. Reload refreshes the connector list when there are no unsaved edits.
+GNOME sessions keep using Mutter and its timed confirmation.
+
+The native compositor owns the deadline. It restores the previous profile
+and connector order on timeout, disconnect, screen lock, seat switch or a
+hardware rescan. A private Unix socket beside the Wayland display carries a
+bounded profile and the decision on the same connection. It accepts a single
+trial at a time. Only a pending trial needs a timer. The compositor reads no
+paths from clients. Settings checks the original file before previewing and
+before confirming. A write failure after confirmation leaves the new layout
+active for the session and shows a warning.
 
 The diagram uses the first advertised DRM mode, with 100% as an estimate
 for automatic scales. The editor keeps disconnected entries, custom scales
@@ -150,8 +161,8 @@ from 0.5 to 4 takes precedence over `NODALIX_SCALE`. With `auto` or no
 scale the global setting or the DPI estimate applies. Blank lines and
 comments beginning with `#` are ignored. Invalid entries, duplicates, files
 over 16 KiB or more than 64 ports discard the whole profile. Without a usable
-profile the default is `row start` in connection order. Changes apply at
-the next login. The preferred hardware mode and refresh rate are untouched.
+profile the default is `row start` in connection order. Hand edits load
+at login. The preferred hardware mode and refresh rate are untouched.
 
 Super+Ctrl+Arrow moves the focused window to the adjacent display on the
 native desktop. In the overview this moves the selected window. The shortcut
