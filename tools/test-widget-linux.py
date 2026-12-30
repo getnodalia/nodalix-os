@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import subprocess as sp
@@ -169,6 +170,16 @@ def check(name, panel, root):
             raise RuntimeError("The launch changed the project")
 
 
+def panel_output(target, binary):
+    # Cargo can use either the deps layout or a per-unit build directory.
+    match = re.fullmatch(r"nodalix_panel-([a-f0-9]{16})", binary.name)
+    if not match:
+        return False
+    unit = match.group(1)
+    debug = target / "debug"
+    return binary.parent in (debug / "deps", debug / "build" / "nodalix-shell" / unit / "out")
+
+
 def main():
     manifest = Path(os.environ["RUNNER_TEMP"]) / "panel.jsonl"
     if sys.argv[1:] != [str(manifest)] or manifest.is_symlink():
@@ -182,7 +193,7 @@ def main():
                                 "--format-version=1"], cwd=workspace, timeout=30)
     target = Path(json.loads(metadata)["target_directory"]).resolve()
     binary = Path(panel).resolve(strict=True)
-    if not binary.is_relative_to(target) or binary.parent.name != "deps" or not os.access(binary, os.X_OK):
+    if not panel_output(target, binary) or not os.access(binary, os.X_OK):
         raise ValueError(f"Expected a locally built panel under {target}, got {binary}")
     print("Panel executable", binary, flush=True)
     failures = []
