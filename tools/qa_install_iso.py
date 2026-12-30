@@ -368,6 +368,13 @@ def native_session(rows):
     return 'nodalixcompositorsession' in text or ('nodalixcompositor' in text and 'session' in text)
 
 
+def desktop_panel(rows):
+    # The Spanish Shell draws its search button at the left of the top bar.
+    # A match in a window or in the centre of the greeter is not sufficient.
+    return any(word == 'buscar' and 8 <= x < 100 and 0 <= y < 36
+               for word, x, y in rows)
+
+
 def terminal_prompt(rows):
     # The panel and the tab can already show the user@host title while
     # the shell is still starting. Wait for the prompt in the terminal body.
@@ -436,6 +443,9 @@ def first_boot(vm, password):
     vm.key('ret')
     time.sleep(7)
     vm.record(8)
+    # Under software emulation GDM may still own the keyboard after the
+    # initial recording. Wait for a visible Shell before issuing the shortcut.
+    observe('installed desktop panel', desktop_panel, 180)
     # Verify the active session from a terminal launched by its own shortcut.
     vm.key('meta_l', 'ret')
     probe_terminal(vm)
