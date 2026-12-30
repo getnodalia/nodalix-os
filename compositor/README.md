@@ -69,6 +69,26 @@ Calendar. Focus uses a monotonic deadline and notifies once at the end of the
 session, even when folded. The two-minute CPU and memory histories open Monitor.
 Sampling pauses while the group is folded or the performance widget is disabled.
 
+Hoy, Trabajo and Juego each remember their own cards and order. The profiles
+only change the desktop layout. They leave clocks, power policy and notification
+preferences alone. Use the sliders, then Programas to pin any installed launcher.
+Its widget uses the current desktop file and up to two declared quick actions.
+Only launcher identifiers are saved. The profile shelf suggests up to four apps
+from the relevant categories. On smaller displays, page arrows and wheel or
+trackpad scrolling keep entire cards together. Each monitor has its own page.
+
+Tiempo uses the same city, units and cached forecast as the clock. Recientes
+respects the session's file history setting and reveals a document in Archivador.
+The Git card reads local checkout heads in common source folders such as
+`~/Proyectos`, `~/Projects` and `~/Code`. Select a project to open the folder,
+or the terminal icon to start a shell there. The GPU history uses DRM counters
+or the NVIDIA driver utility when available. Missing metrics stay blank.
+The desktop shares provider workers between outputs. Folding the group or
+removing a card stops new requests for it.
+
+The compositor clips the blurred wallpaper to the widget group. Cards and the
+dock use cached gradients. Set `NODALIX_BLUR=0` for opaque surfaces.
+
 Panel sources share a bounded wakeup. A sink volume event reads only the
 volume. Changes to "do not disturb" and notifications have separate signals.
 The panel asks the current Nodalix notification service for the newest

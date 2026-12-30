@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Desktop widgets. The host supplies the date, monotonic clock and sampled data.
+pub mod feeds;
 mod model;
+mod tiles;
 use chrono::{Datelike, Days, NaiveDate};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use feeds::Data;
 pub use model::{Focus, History, Kind, Layout};
 use model::{KINDS, SAMPLES};
+use model::{PROFILES, Profile};
 use nodalia_theme::{Palette, for_egui::color};
 use nodalix_shell::{dates, signs, theme};
 use std::{collections::VecDeque, time::Instant};
@@ -15,6 +19,11 @@ pub struct Board {
     pub editing: bool,
     pub focus: Focus,
     pub history: History,
+    pub data: Data,
+    pub art: tiles::Artwork,
+    pub gpu_samples: VecDeque<f32>,
+    pub page: usize,
+    pub programs: bool,
 }
 
 const MARGIN: f32 = 20.;
@@ -22,18 +31,39 @@ const HEADER: f32 = 70.;
 const GAP: f32 = 10.;
 
 impl Kind {
-    fn name(self) -> &'static str {
+    fn name(&self) -> &str {
         match self {
             Self::Week => "Semana",
             Self::Focus => "Concentración",
             Self::Usage => "Rendimiento",
+            Self::Weather => "Tiempo",
+            Self::Gpu => "Tarjeta gráfica",
+            Self::Git => "Proyectos Git",
+            Self::Recent => "Archivos recientes",
+            Self::Shelf => "Apps del perfil",
+            Self::App(id) => id,
         }
     }
-    fn height(self) -> f32 {
+    fn height(&self, data: &Data) -> f32 {
         match self {
             Self::Week => 66.,
             Self::Focus => 98.,
             Self::Usage => 128.,
+            Self::Weather => 112.,
+            Self::Gpu => 104.,
+            Self::Git | Self::Recent => 122.,
+            Self::Shelf => 76.,
+            Self::App(id) => {
+                if data
+                    .apps
+                    .iter()
+                    .any(|a| a.id == *id && !a.actions.is_empty())
+                {
+                    90.
+                } else {
+                    56.
+                }
+            }
         }
     }
 }
@@ -55,7 +85,7 @@ fn hit(ui: &Ui, palette: &Palette, rect: Rect, key: impl egui::AsIdSalt) -> bool
         ui.painter().rect_filled(
             rect,
             12.,
-            color(palette.control_bg_hover).gamma_multiply(t * 0.7),
+            color(palette.accent_default).gamma_multiply(t * 0.12),
         );
     }
     response.clicked()
@@ -258,25 +288,32 @@ fn usage(ui: &Ui, palette: &Palette, r: Rect, h: &History) {
     }
 }
 
-fn editor(ui: &Ui, palette: &Palette, area: Rect, layout: &mut Layout) {
+fn editor(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, order: &[Kind]) {
+    let layout = &mut board.layout;
     let ink = color(palette.text_primary);
-    let mut order = layout.order.clone();
-    order.extend(KINDS.into_iter().filter(|k| !layout.order.contains(k)));
-    for (i, kind) in order.into_iter().enumerate() {
+    for (i, kind) in order.iter().enumerate() {
         let row = Rect::from_min_size(area.min + vec2(0., i as f32 * 48.), vec2(area.width(), 44.));
-        let enabled = layout.order.contains(&kind);
+        let enabled = layout.order.contains(kind);
         let mut toggle = row;
         toggle.min.x += 42.;
         if hit(ui, palette, toggle, ("toggle", kind)) {
-            layout.toggle(kind);
+            layout.toggle(kind.clone());
         }
-        label(
-            ui,
-            toggle.left_center() + vec2(5., 0.),
-            kind.name(),
-            14.,
-            ink,
-        );
+        let mut title = kind.name();
+        let mut at = toggle.left_center() + vec2(5., 0.);
+        if let Kind::App(id) = kind
+            && let Some(app) = board.data.apps.iter().find(|p| p.id == *id)
+        {
+            title = &app.name;
+            board.art.icon(
+                ui,
+                palette,
+                app,
+                Rect::from_center_size(at + vec2(13., 0.), vec2(26., 26.)),
+            );
+            at.x += 32.;
+        }
+        tiles::line(ui, at, row.right() - at.x - 55., title, 14., ink);
         let switch = Rect::from_center_size(row.right_center() - vec2(28., 0.), vec2(34., 20.));
         let bg = if enabled {
             palette.accent_default
@@ -289,10 +326,10 @@ fn editor(ui: &Ui, palette: &Palette, area: Rect, layout: &mut Layout) {
             7.,
             Color32::WHITE,
         );
-        if enabled && i > 0 {
+        if enabled && !board.programs && layout.order.first() != Some(kind) {
             let up = Rect::from_center_size(row.left_center() + vec2(20., 0.), vec2(36., 36.));
             if hit(ui, palette, up, ("raise", kind)) {
-                layout.raise(kind);
+                layout.raise(kind.clone());
             }
             ui.painter().text(
                 up.center(),
@@ -305,6 +342,145 @@ fn editor(ui: &Ui, palette: &Palette, area: Rect, layout: &mut Layout) {
     }
 }
 
+/// Page breaks never cut a graph or split a touch target.
+fn pages(
+    kinds: &[Kind],
+    available: f32,
+    editing: bool,
+    data: &Data,
+) -> Vec<std::ops::Range<usize>> {
+    let mut result = Vec::new();
+    let mut first = 0;
+    let mut height = 0.;
+    for (i, kind) in kinds.iter().enumerate() {
+        let next = if editing {
+            48.
+        } else {
+            kind.height(data) + GAP
+        };
+        if i > first && height + next > available {
+            result.push(first..i);
+            first = i;
+            height = 0.;
+        }
+        height += next;
+    }
+    result.push(first..kinds.len());
+    result
+}
+
+/// Keep scrolling local to the output under the pointer. Smooth trackpads
+/// produce many events per swipe, so accumulate distance and debounce pages.
+#[derive(Clone, Copy, Default)]
+struct Scroll {
+    distance: f32,
+    last: f64,
+    ready: f64,
+}
+
+impl Scroll {
+    fn page(&mut self, current: usize, count: usize, delta: f32, now: f64) -> usize {
+        if now < self.ready || delta == 0. {
+            return current;
+        }
+        if now - self.last > 0.3 || self.distance.signum() != delta.signum() {
+            self.distance = 0.;
+        }
+        self.last = now;
+        self.distance += delta;
+        if self.distance.abs() < 12. {
+            return current;
+        }
+        self.ready = now + 0.22;
+        self.distance = 0.;
+        if delta < 0. {
+            (current + 1).min(count - 1)
+        } else {
+            current.saturating_sub(1)
+        }
+    }
+}
+
+fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: usize) {
+    let p = ui.painter();
+    let width = area.width() - if count > 1 { 76. } else { 0. };
+    let names = if board.editing {
+        vec!["Widgets", "Programas"]
+    } else {
+        PROFILES.into_iter().map(Profile::name).collect()
+    };
+    let step = width / names.len() as f32;
+    let chosen = if board.editing {
+        usize::from(board.programs)
+    } else {
+        board.layout.profile as usize
+    };
+    p.rect_filled(
+        Rect::from_min_size(area.min, vec2(width, area.height())),
+        15.,
+        color(palette.control_bg_pressed).gamma_multiply(0.55),
+    );
+    for (i, name) in names.into_iter().enumerate() {
+        let slot = Rect::from_min_size(
+            area.min + vec2(i as f32 * step, 0.),
+            vec2(step, area.height()),
+        );
+        if chosen == i {
+            p.rect_filled(slot.shrink(2.), 13., color(palette.surface_raised));
+        }
+        let ink = if chosen == i {
+            palette.accent_text
+        } else {
+            palette.text_primary
+        };
+        p.text(
+            slot.center(),
+            Align2::CENTER_CENTER,
+            name,
+            FontId::proportional(12.),
+            color(ink),
+        );
+        if hit(ui, palette, slot, ("choose", name)) {
+            if board.editing {
+                board.programs = i == 1;
+            } else {
+                board.layout.select(PROFILES[i]);
+            }
+            board.page = 0;
+            ui.ctx().request_repaint();
+        }
+    }
+    if count > 1 {
+        let middle = area.right_center() - vec2(36., 0.);
+        p.text(
+            middle,
+            Align2::CENTER_CENTER,
+            format!("{}/{}", board.page + 1, count),
+            FontId::proportional(11.),
+            color(palette.text_primary),
+        );
+        for (dir, caption) in [(-1., "‹"), (1., "›")] {
+            let at = middle + vec2(dir * 24., 0.);
+            let slot = Rect::from_center_size(at, vec2(24., area.height()));
+            p.text(
+                at,
+                Align2::CENTER_CENTER,
+                caption,
+                FontId::proportional(21.),
+                color(palette.text_primary),
+            );
+            if hit(ui, palette, slot, ("page", caption)) {
+                board.page = if dir > 0. {
+                    (board.page + 1) % count
+                } else {
+                    (board.page + count - 1) % count
+                };
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
+
 impl Board {
     pub fn show(
         &mut self,
@@ -312,26 +488,90 @@ impl Board {
         palette: &Palette,
         today: NaiveDate,
         now: Instant,
-    ) -> (Rect, Option<&'static str>) {
+    ) -> (Rect, Option<Vec<String>>) {
         let max = ui.max_rect();
         let start = max.min + vec2(MARGIN, MARGIN);
         let width = (max.width() - 2. * MARGIN).clamp(1., 312.);
-        let folded = self.layout.folded || width < 260. || max.height() < 270.;
+        let folded = self.layout.folded || width < 260. || max.height() < 272.;
+        let editing = self.editing;
+        let mut kinds = self.layout.order.clone();
+        if self.editing {
+            if self.programs {
+                kinds = self
+                    .data
+                    .apps
+                    .iter()
+                    .map(|app| Kind::App(app.id.clone()))
+                    .collect();
+            } else {
+                kinds.extend(KINDS.into_iter().filter(|k| !self.layout.order.contains(k)));
+            }
+        }
+        // Keep the bottom controls clear of the largest dock and the panel.
+        let budget = (max.height() - MARGIN - HEADER - 46. - 92.).max(138.);
+        let groups = pages(&kinds, budget, self.editing, &self.data);
+        self.page = self.page.min(groups.len() - 1);
+        if !folded && groups.len() > 1 {
+            let (now, dy) = ui.input(|input| {
+                let dy = input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                        _ => None,
+                    })
+                    .sum::<f32>();
+                (input.time, dy)
+            });
+            if dy != 0. {
+                let id = ui.scope_id().with((
+                    "widget-scroll",
+                    self.editing,
+                    self.programs,
+                    self.layout.profile as usize,
+                ));
+                self.page = ui.ctx().data_mut(|d| {
+                    d.get_temp_mut_or_default::<Scroll>(id)
+                        .page(self.page, groups.len(), dy, now)
+                });
+            }
+        }
+        let visible = &kinds[groups[self.page].clone()];
         let content = if self.editing {
-            154.
-        } else {
-            self.layout
-                .order
+            let count = groups
                 .iter()
-                .map(|kind| kind.height() + GAP)
+                .map(std::ops::Range::len)
+                .max()
+                .unwrap_or_default();
+            48. * count.max(1) as f32
+        } else if groups.len() > 1 {
+            groups
+                .iter()
+                .map(|g| {
+                    kinds[g.clone()]
+                        .iter()
+                        .map(|k| k.height(&self.data) + GAP)
+                        .sum::<f32>()
+                })
+                .fold(0., f32::max)
+        } else {
+            visible
+                .iter()
+                .map(|k| k.height(&self.data) + GAP)
                 .sum::<f32>()
+                .max(48.)
         };
-        let h = if folded { 40. } else { HEADER + content + 2. };
+        let h = if folded { 40. } else { HEADER + content + 40. };
         let desired = vec2(if folded { width.min(148.) } else { width }, h);
         let body = Rect::from_min_size(start, desired).intersect(max);
         let p = ui.painter();
         let ink = color(palette.text_primary);
-        p.add(theme::card(ui.ctx(), body, palette));
+        p.add(theme::floating(
+            ui.ctx(),
+            body,
+            palette,
+            theme::Finish::Desktop,
+        ));
         if folded {
             let caption = if self.focus.running() {
                 let s = self.focus.seconds(now);
@@ -376,6 +616,8 @@ impl Board {
             let done = Rect::from_center_size(center - vec2(18., 0.), vec2(68., 32.));
             if hit(ui, palette, done, "done") {
                 self.editing = false;
+                self.page = 0;
+                self.programs = false;
                 ui.ctx().request_repaint();
             }
             p.text(
@@ -390,6 +632,8 @@ impl Board {
             let button = |point| Rect::from_center_size(point, vec2(32., 32.));
             if hit(ui, palette, button(edit), "edit") {
                 self.editing = true;
+                self.page = 0;
+                self.programs = false;
                 ui.ctx().request_repaint();
             }
             if hit(ui, palette, button(center), "fold") {
@@ -404,44 +648,46 @@ impl Board {
             p.line_segment([center - vec2(6., 0.), center + vec2(6., 0.)], line);
             let hot = Rect::from_min_max(inner.min + vec2(0., 6.), edit + vec2(-20., 26.));
             if hit(ui, palette, hot, "calendar") {
-                launch = Some("nodalix-calendar");
+                launch = Some(vec!["nodalix-calendar".into()]);
             }
         }
-        let mut top = body.top() + HEADER - 4.;
-        if self.editing {
-            let area = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), 144.));
-            editor(ui, palette, area, &mut self.layout);
+        let mut top = body.top() + HEADER + 36.;
+        if visible.is_empty() {
+            label(
+                ui,
+                pos2(inner.left() + 10., top + 20.),
+                if self.programs {
+                    "Sin aplicaciones disponibles"
+                } else {
+                    "Añade widgets desde Personalizar"
+                },
+                13.,
+                color(palette.text_secondary),
+            );
+        } else if editing {
+            editor(
+                ui,
+                palette,
+                Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), content)),
+                self,
+                visible,
+            );
         } else {
-            for &kind in &self.layout.order {
+            for kind in visible {
                 let area = Rect::from_min_size(
                     pos2(inner.left(), top),
-                    vec2(inner.width(), kind.height()),
+                    vec2(inner.width(), kind.height(&self.data)),
                 );
                 top += area.height() + GAP;
-                if area.bottom() > body.bottom() {
-                    break;
-                }
-                p.rect_filled(
-                    area,
-                    16.,
-                    color(palette.control_bg_hover).gamma_multiply(0.52),
-                );
-                match kind {
-                    Kind::Week => {
-                        if hit(ui, palette, area, "week") {
-                            launch = Some("nodalix-calendar");
-                        }
-                        week(ui, palette, area, today);
-                    }
-                    Kind::Focus => focus(ui, palette, area, &mut self.focus, now),
-                    Kind::Usage => {
-                        if hit(ui, palette, area, "usage") {
-                            launch = Some("nodalix-monitor");
-                        }
-                        usage(ui, palette, area, &self.history);
-                    }
-                }
+                launch = tiles::card(ui, palette, area, self, kind, today, now).or(launch);
             }
+        }
+        let tabs = Rect::from_min_size(
+            pos2(inner.left(), body.top() + HEADER - 4.),
+            vec2(inner.width(), 30.),
+        );
+        if self.editing == editing {
+            selector(ui, palette, tabs, self, groups.len());
         }
         (body, launch)
     }
@@ -453,14 +699,12 @@ mod tests {
     use egui::{Context, Event, Modifiers, PointerButton, RawInput};
     use nodalia_theme::Mode;
 
-    #[test]
-    fn cards_launch_their_apps_and_customization_survives_folding() {
+    fn screen(height: f32) -> impl Fn(&mut Board, f32, f32) -> Option<Vec<String>> {
         let ctx = Context::default();
         let palette = theme::install(&ctx, Mode::Light, None);
-        let mut board = Board::default();
         let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
         let now = Instant::now();
-        let click = |board: &mut Board, x, y| {
+        move |board, x, y| {
             let pos = pos2(x, y);
             let mut action = None;
             for pressed in [None, Some(true), Some(false), None] {
@@ -473,7 +717,7 @@ mod tests {
                         modifiers: Modifiers::NONE,
                     });
                 }
-                let rect = Rect::from_min_size(Pos2::ZERO, vec2(352., 600.));
+                let rect = Rect::from_min_size(Pos2::ZERO, vec2(352., height));
                 let mut frame = ctx.run_ui(
                     RawInput {
                         screen_rect: Some(rect),
@@ -483,22 +727,129 @@ mod tests {
                     |ui| {
                         let (body, next) = board.show(ui, &palette, today, now);
                         assert!(rect.contains_rect(body));
-                        action = next.or(action);
+                        action = next.or(action.take());
                     },
                 );
                 frame.textures_delta.clear();
             }
             action
-        };
-        assert_eq!(click(&mut board, 80., 116.), Some("nodalix-calendar"));
-        assert_eq!(click(&mut board, 80., 330.), Some("nodalix-monitor"));
-        assert_eq!(click(&mut board, 279., 198.), None);
+        }
+    }
+
+    #[test]
+    fn trackpad_scroll_does_not_skip_pages_or_wrap_the_catalogue() {
+        let mut scroll = Scroll::default();
+        assert_eq!(scroll.page(0, 3, -7., 1.), 0);
+        assert_eq!(scroll.page(0, 3, -6., 1.02), 1);
+        assert_eq!(scroll.page(1, 3, -20., 1.04), 1);
+        assert_eq!(scroll.page(1, 3, -20., 1.35), 2);
+        assert_eq!(scroll.page(2, 3, -20., 1.7), 2);
+        assert_eq!(scroll.page(2, 3, 20., 2.2), 1);
+        assert_eq!(scroll.page(0, 3, 20., 2.7), 0);
+    }
+
+    #[test]
+    fn all_presets_fit_at_720p_and_small_displays_page_by_whole_cards() {
+        let mut layout = Layout::initial();
+        let data = Data::default();
+        for profile in PROFILES {
+            layout.select(profile);
+            let budget = 720. - 32. - MARGIN - HEADER - 46. - 92.;
+            assert_eq!(pages(&layout.order, budget, false, &data).len(), 1);
+            let groups = pages(&layout.order, 150., false, &data);
+            assert!(groups.len() > 1);
+            assert_eq!(
+                groups.into_iter().flatten().collect::<Vec<_>>(),
+                (0..layout.order.len()).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn installed_programs_are_pinned_to_one_profile_and_resolved_at_click_time() {
+        let click = screen(688.);
+        let mut board = Board::default();
+        board.data.apps.push(feeds::Program {
+            id: "browser".into(),
+            name: "Browser".into(),
+            icon: String::new(),
+            group: "Internet".into(),
+            exec: vec!["browser".into()],
+            actions: vec![("Privada".into(), vec!["browser".into(), "--private".into()])],
+        });
+        click(&mut board, 272., 101.);
+        assert_eq!(board.layout.profile, Profile::Play);
+        click(&mut board, 267., 52.);
+        click(&mut board, 220., 101.);
+        assert!(board.editing && board.programs);
+        click(&mut board, 288., 148.);
+        click(&mut board, 279., 52.);
+        let key = Kind::App("browser".into());
+        assert!(board.layout.order.contains(&key));
+        assert_eq!(click(&mut board, 115., 490.), Some(vec!["browser".into()]));
+        assert_eq!(
+            click(&mut board, 115., 533.),
+            Some(vec!["browser".into(), "--private".into()])
+        );
+        click(&mut board, 74., 101.);
+        assert!(!board.layout.order.contains(&key));
+        board.data.apps.clear();
+        click(&mut board, 272., 101.);
+        assert!(board.layout.order.contains(&key));
+        assert_eq!(click(&mut board, 115., 490.), None);
+    }
+
+    #[test]
+    fn work_links_keep_paths_as_single_arguments_and_reveal_documents() {
+        let click = screen(688.);
+        let mut board = Board::default();
+        board.data.projects.push(feeds::Project {
+            dir: "/Code/a b".into(),
+            branch: "main".into(),
+        });
+        board.data.files.push("/Documentos/test.pdf".into());
+        click(&mut board, 174., 101.);
+        assert_eq!(
+            click(&mut board, 290., 257.),
+            Some(vec![
+                "nodalix-terminal".into(),
+                "--working-directory".into(),
+                "/Code/a b".into()
+            ])
+        );
+        assert_eq!(
+            click(&mut board, 84., 257.),
+            Some(vec!["nodalix-archivador".into(), "/Code/a b".into()])
+        );
+        assert_eq!(
+            click(&mut board, 160., 388.),
+            Some(vec![
+                "nodalix-archivador".into(),
+                "--select".into(),
+                "/Documentos/test.pdf".into()
+            ])
+        );
+    }
+
+    #[test]
+    fn cards_launch_their_apps_and_customization_survives_folding() {
+        let mut board = Board::default();
+        let click = screen(600.);
+        assert_eq!(
+            click(&mut board, 80., 156.),
+            Some(vec!["nodalix-calendar".into()])
+        );
+        assert_eq!(
+            click(&mut board, 80., 370.),
+            Some(vec!["nodalix-monitor".into()])
+        );
+        assert_eq!(click(&mut board, 279., 238.), None);
         assert!(board.focus.running());
         click(&mut board, 267., 52.);
         assert!(board.editing);
-        click(&mut board, 50., 156.);
+        click(&mut board, 50., 196.);
         assert_eq!(board.layout.order, [Kind::Focus, Kind::Week, Kind::Usage]);
-        click(&mut board, 292., 202.);
+        click(&mut board, 292., 242.);
         assert_eq!(board.layout.order, [Kind::Focus, Kind::Week]);
         click(&mut board, 279., 52.);
         assert!(!board.editing);

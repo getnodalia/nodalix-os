@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One bottom-layer surface per output. No exclusive zone or keyboard focus.
-use crate::widgets::{Board, Kind, Layout};
+use crate::widgets::{
+    Board, Kind, Layout,
+    feeds::{Feed, Reply},
+};
 use nodalia_theme::Palette;
 use nodalix_shell::{
     host::{self, App, Screen, Shape, Surface},
@@ -8,6 +11,7 @@ use nodalix_shell::{
         reexports::{
             calloop::{
                 LoopHandle,
+                channel::{self, Event},
                 timer::{TimeoutAction, Timer},
             },
             client::protocol::wl_seat,
@@ -93,11 +97,19 @@ struct Desktop {
     board: Board,
     screen: Screen,
     bounds: HashMap<Screen, Shape>,
+    pages: HashMap<Screen, usize>,
     changed: bool,
+    pending: Vec<Feed>,
+    due: [u64; 5],
+    tick: u64,
 }
 
 impl App for Desktop {
     const LASTS: bool = true;
+    fn icons_changed(&mut self) {
+        self.board.art.refresh();
+        self.due[Feed::Catalog as usize] = 0;
+    }
     fn turn_to(&mut self, screen: Screen) {
         self.screen = screen;
     }
@@ -113,21 +125,23 @@ impl App for Desktop {
     }
     fn forget(&mut self, screen: Screen) {
         self.bounds.remove(&screen);
+        self.pages.remove(&screen);
     }
     fn shape(&self) -> Option<Shape> {
         self.bounds.get(&self.screen).copied()
     }
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let before = self.board.layout.clone();
-        let editing = self.board.editing;
+        let editing = (self.board.editing, self.board.programs);
+        self.board.page = self.pages.get(&self.screen).copied().unwrap_or_default();
         let (body, launch) = self.board.show(
             ui,
             palette,
             chrono::Local::now().date_naive(),
             Instant::now(),
         );
-        if let Some(name) = launch {
-            nodalix_shell::launch(&[name.into()]);
+        if let Some(args) = launch {
+            nodalix_shell::launch(&args);
         }
         if before != self.board.layout {
             if let Err(error) = save(&self.board.layout) {
@@ -135,7 +149,13 @@ impl App for Desktop {
             }
             self.changed = true;
         }
-        self.changed |= editing != self.board.editing;
+        if editing != (self.board.editing, self.board.programs)
+            || before.profile != self.board.layout.profile
+        {
+            self.pages.clear();
+            self.changed = true;
+        }
+        self.pages.insert(self.screen, self.board.page);
         let area = body.intersect(ui.max_rect());
         if let Some(shape) = self.bounds.get_mut(&self.screen) {
             shape.body = [
@@ -148,12 +168,77 @@ impl App for Desktop {
         true
     }
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
-        let mut tick = 0_u32;
+        let (sender, results) = channel::channel();
+        if let Err(error) = handle.insert_source(results, |event, (), host: &mut Host| {
+            if let Event::Msg((kind, reply)) = event {
+                host.app.pending.retain(|other| *other != kind);
+                let board = &mut host.app.board;
+                if !wanted(board, kind) && !matches!(kind, Feed::Catalog | Feed::Weather) {
+                    return;
+                }
+                let data = &mut board.data;
+                match reply {
+                    Reply::Catalog(programs) => data.apps = programs,
+                    Reply::Weather(weather) => {
+                        host.app.due[Feed::Weather as usize] =
+                            host.app.tick + if weather.hours.is_empty() { 60 } else { 900 };
+                        data.weather = weather;
+                    }
+                    Reply::Recent(files) => data.files = files,
+                    Reply::Git(projects) => data.projects = projects,
+                    Reply::Gpu(sample) => {
+                        if let Some(busy) = sample.as_ref().and_then(|gpu| gpu.busy) {
+                            if board.gpu_samples.len() >= 40 {
+                                board.gpu_samples.pop_front();
+                            }
+                            board.gpu_samples.push_back(busy as f32 / 100.);
+                        } else {
+                            board.gpu_samples.clear();
+                        }
+                        data.gpu = sample;
+                    }
+                }
+                host.redraw();
+            }
+        }) {
+            tracing::warn!(%error,"desktop providers unavailable");
+        }
         let timer = Timer::from_duration(Duration::ZERO);
         if let Err(error) = handle.insert_source(timer, move |_, (), host: &mut Host| {
+            let tick = host.app.tick;
             let board = &mut host.app.board;
             let visible =
                 !board.layout.folded && !board.editing && board.layout.order.contains(&Kind::Usage);
+            // At most one outstanding request of each kind, shared across
+            // monitors. A slow forecast cannot starve the UI or the GPU.
+            for (feed, every) in [
+                (Feed::Catalog, 60),
+                (Feed::Weather, 900),
+                (Feed::Recent, 15),
+                (Feed::Git, 20),
+                (Feed::Gpu, 3),
+            ] {
+                let due = &mut host.app.due[feed as usize];
+                if !wanted(board, feed) {
+                    if !matches!(feed, Feed::Catalog | Feed::Weather) {
+                        *due = 0;
+                    }
+                    if feed == Feed::Recent {
+                        board.data.files.clear();
+                    }
+                    if feed == Feed::Gpu {
+                        board.gpu_samples.clear();
+                        board.data.gpu = None;
+                    }
+                } else if tick >= *due && !host.app.pending.contains(&feed) {
+                    host.app.pending.push(feed);
+                    *due = tick + every;
+                    let reply = sender.clone();
+                    std::thread::spawn(move || {
+                        let _ = reply.send((feed, feed.read()));
+                    });
+                }
+            }
             let sample = visible && tick.is_multiple_of(3);
             if sample {
                 board.history.record(
@@ -171,12 +256,36 @@ impl App for Desktop {
                 host.app.changed = false;
                 host.redraw();
             }
-            tick = tick.wrapping_add(1);
+            host.app.tick = tick.wrapping_add(1);
             TimeoutAction::ToDuration(Duration::from_secs(1))
         }) {
             tracing::warn!(%error,"widget timer unavailable");
         }
     }
+}
+
+fn wanted(board: &Board, feed: Feed) -> bool {
+    if board.layout.folded {
+        return false;
+    }
+    if feed == Feed::Catalog {
+        return board.editing
+            || board
+                .layout
+                .order
+                .iter()
+                .any(|k| matches!(k, Kind::Shelf | Kind::App(_)));
+    }
+    if board.editing {
+        return false;
+    }
+    board.layout.order.contains(&match feed {
+        Feed::Weather => Kind::Weather,
+        Feed::Recent => Kind::Recent,
+        Feed::Git => Kind::Git,
+        Feed::Gpu => Kind::Gpu,
+        Feed::Catalog => return false,
+    })
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -192,6 +301,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     host::run_everywhere(surface, |_, _| {
         let mut desktop = Desktop::default();
+        desktop.board.layout = Layout::initial();
+        desktop.board.art.refresh();
         if let Some(text) = config().and_then(|file| fs::read_to_string(file).ok()) {
             desktop.board.layout = Layout::parse(&text);
         }
