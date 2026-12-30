@@ -180,6 +180,32 @@ class RoundtripTests(unittest.TestCase):
                     check = QA['has'](*target)
                     self.assertFalse(check(reader(b'raw', check)))
 
+    def test_desktop_requires_search_in_the_top_left_panel(self):
+        ready = QA['desktop_panel']
+        self.assertFalse(ready([]))
+        self.assertFalse(ready([('marina', 667, 398), ('buscar', 700, 16),
+                                ('buscar', 45, 80), ('buscando', 46, 16)]))
+        self.assertTrue(ready([('buscar', 46, 16)]))
+
+    def test_first_boot_does_not_send_shortcut_to_a_slow_greeter(self):
+        from unittest.mock import Mock, call, patch
+        login = [('marina', 667, 398)]
+        password = [('contrasena', 656, 478)]
+        for visible in (False, True):
+            with self.subTest(visible=visible), patch('time.sleep'):
+                vm = Mock()
+                vm.wait.side_effect = [login, password,
+                                       [('buscar', 46, 16)] if visible else TimeoutError('panel'),
+                                       TimeoutError('prompt')]
+                with self.assertRaisesRegex(TimeoutError, 'prompt' if visible else 'panel'):
+                    QA['first_boot'](vm, 'disposable')
+                self.assertIs(vm.wait.call_args_list[2].args[1], QA['desktop_panel'])
+                keys = [call('ret')]
+                if visible:
+                    keys.append(call('meta_l', 'ret'))
+                self.assertEqual(vm.key.call_args_list, keys)
+                vm.type_text.assert_called_once_with('disposable')
+
     def test_terminal_requires_a_shell_prompt_not_the_panel_or_tab_title(self):
         prompt = QA['terminal_prompt']
         titles = [('marinanodalix', 227, 16), ('marinanodalix', 390, 212)]
