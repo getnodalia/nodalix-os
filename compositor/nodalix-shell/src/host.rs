@@ -97,6 +97,11 @@ pub trait App: Sized + 'static {
         None
     }
 
+    /// Independent, non-contiguous parts of a single surface, such as desktop widgets.
+    fn islands(&self) -> &[[i32; 4]] {
+        &[]
+    }
+
     /// Lets the part listen to something of its own.
     fn watch(&mut self, _: &LoopHandle<'static, Host<Self>>) {}
 }
@@ -158,6 +163,7 @@ struct View {
     layer: LayerSurface,
     /// What the compositor was last told of the part's shape.
     shape: Option<Shape>,
+    islands: Vec<[i32; 4]>,
     ui: egui::Context,
     events: Vec<Event>,
     size: [u32; 2],
@@ -246,11 +252,16 @@ impl View {
 
     /// Tells the compositor when the part's size or the place it answers to has changed. It
     /// goes with the next frame.
-    fn reshape(&mut self, shape: Option<Shape>, compositor: &CompositorState) {
+    fn reshape(
+        &mut self,
+        shape: Option<Shape>,
+        islands: &[[i32; 4]],
+        compositor: &CompositorState,
+    ) {
         let Some(shape) = shape else {
             return;
         };
-        if self.shape == Some(shape) {
+        if self.shape == Some(shape) && self.islands == islands {
             return;
         }
         if self.shape.is_none_or(|told| told.size != shape.size) {
@@ -258,8 +269,10 @@ impl View {
         }
         match Region::new(compositor) {
             Ok(region) => {
-                for [left, top, width, height] in
-                    [Some(shape.body), shape.extra].into_iter().flatten()
+                for [left, top, width, height] in [Some(shape.body), shape.extra]
+                    .into_iter()
+                    .flatten()
+                    .chain(islands.iter().copied())
                 {
                     region.add(left, top, width, height);
                 }
@@ -270,6 +283,8 @@ impl View {
             Err(error) => tracing::warn!(%error, "could not limit where the part answers"),
         }
         self.shape = Some(shape);
+        self.islands.clear();
+        self.islands.extend_from_slice(islands);
     }
 }
 
@@ -340,6 +355,7 @@ impl<A: App> Host<A> {
             gl: None,
             layer,
             shape: None,
+            islands: Vec::new(),
             ui,
             events: Vec::new(),
             size: [0, 0],
@@ -456,7 +472,7 @@ impl<A: App> Host<A> {
             .get(&ViewportId::ROOT)
             .and_then(|port| Instant::now().checked_add(port.repaint_delay));
         self.done |= !open;
-        view.reshape(self.app.shape(), &self.compositor);
+        view.reshape(self.app.shape(), self.app.islands(), &self.compositor);
 
         let surface = view.layer.wl_surface();
         surface.frame(queue, FrameCallbackData(surface.clone()));

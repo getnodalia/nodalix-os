@@ -134,6 +134,31 @@ pub fn places(surface: &LayerSurface, whole: Area) -> (Area, Area) {
     (body, added.fold(body, Area::merge))
 }
 
+/// Independent blur masks. Never turn a full-size desktop into a frosted
+/// overlay. Bound both the number and size of hints from a layer client.
+pub fn widget_bodies(surface: &LayerSurface, whole: Area) -> Vec<Area> {
+    compositor::with_states(surface.wl_surface(), |states| {
+        let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+        let region = attributes.current().input_region.as_ref();
+        region
+            .into_iter()
+            .flat_map(|r| &r.rects)
+            .take(32)
+            .filter(|(kind, r)| {
+                matches!(kind, RectangleKind::Add) && (2..=360).contains(&r.size.w) && r.size.h >= 2
+            })
+            .filter(|(_, r)| {
+                r.loc.x >= 0
+                    && r.loc.y >= 0
+                    && r.loc.x.saturating_add(r.size.w) <= whole.size.w
+                    && r.loc.y.saturating_add(r.size.h) <= whole.size.h
+            })
+            .map(|(_, r)| Rectangle::new(r.loc + whole.loc, r.size))
+            .filter(|r| *r != whole)
+            .collect()
+    })
+}
+
 impl State {
     /// The dock's body and where it answers on a screen, if it is there.
     pub fn dock_places(&self, output: &Output) -> Option<(Area, Area)> {

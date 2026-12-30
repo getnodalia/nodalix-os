@@ -137,7 +137,7 @@ fn weather(ui: &Ui, palette: &Palette, r: Rect, w: &Weather) {
         });
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
     p.add(Shape::Rect(
-        egui::epaint::RectShape::filled(r, 16, Color32::WHITE).with_texture(tex.id(), uv),
+        egui::epaint::RectShape::filled(r, 20, Color32::WHITE).with_texture(tex.id(), uv),
     ));
     let white = Color32::WHITE;
     let soft = Color32::from_white_alpha(225);
@@ -551,16 +551,10 @@ pub(super) fn card(
         Kind::Gpu => Color32::from_rgb(67, 205, 158),
         _ => color(palette.accent_default),
     };
-    ui.painter().add(theme::material(
-        ui.ctx(),
-        r,
-        16,
-        palette.surface_raised,
-        theme::Finish::Widget,
-        1.,
-    ));
     ui.painter()
-        .rect_filled(r, 16., accent.gamma_multiply(0.052));
+        .add(theme::floating(ui.ctx(), r, palette, theme::Finish::Widget));
+    ui.painter()
+        .rect_filled(r, 20., accent.gamma_multiply(0.045));
     match kind {
         Kind::Week => {
             week(ui, palette, r, today);

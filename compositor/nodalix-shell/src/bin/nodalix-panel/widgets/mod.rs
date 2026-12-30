@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Desktop widgets. The host supplies the date, monotonic clock and sampled data.
+mod canvas;
+mod controls;
 pub mod feeds;
 mod model;
+pub mod policy;
 mod tiles;
 use chrono::{Datelike, Days, NaiveDate};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -24,11 +27,15 @@ pub struct Board {
     pub gpu_samples: VecDeque<f32>,
     pub page: usize,
     pub programs: bool,
+    pub settings: bool,
+    pub status: policy::Status,
+    pub change: policy::Change,
+    pub applying: bool,
+    pub islands: Vec<[i32; 4]>,
 }
 
 const MARGIN: f32 = 20.;
 const HEADER: f32 = 70.;
-const GAP: f32 = 10.;
 
 impl Kind {
     fn name(&self) -> &str {
@@ -342,33 +349,6 @@ fn editor(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, order: &[Ki
     }
 }
 
-/// Page breaks never cut a graph or split a touch target.
-fn pages(
-    kinds: &[Kind],
-    available: f32,
-    editing: bool,
-    data: &Data,
-) -> Vec<std::ops::Range<usize>> {
-    let mut result = Vec::new();
-    let mut first = 0;
-    let mut height = 0.;
-    for (i, kind) in kinds.iter().enumerate() {
-        let next = if editing {
-            48.
-        } else {
-            kind.height(data) + GAP
-        };
-        if i > first && height + next > available {
-            result.push(first..i);
-            first = i;
-            height = 0.;
-        }
-        height += next;
-    }
-    result.push(first..kinds.len());
-    result
-}
-
 /// Keep scrolling local to the output under the pointer. Smooth trackpads
 /// produce many events per swipe, so accumulate distance and debounce pages.
 #[derive(Clone, Copy, Default)]
@@ -405,13 +385,17 @@ fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: us
     let p = ui.painter();
     let width = area.width() - if count > 1 { 76. } else { 0. };
     let names = if board.editing {
-        vec!["Widgets", "Programas"]
+        vec!["Widgets", "Apps", "Perfil"]
     } else {
         PROFILES.into_iter().map(Profile::name).collect()
     };
     let step = width / names.len() as f32;
     let chosen = if board.editing {
-        usize::from(board.programs)
+        if board.settings {
+            2
+        } else {
+            usize::from(board.programs)
+        }
     } else {
         board.layout.profile as usize
     };
@@ -443,8 +427,14 @@ fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: us
         if hit(ui, palette, slot, ("choose", name)) {
             if board.editing {
                 board.programs = i == 1;
+                board.settings = i == 2;
             } else {
                 board.layout.select(PROFILES[i]);
+                board.change = policy::Change {
+                    power: true,
+                    banners: true,
+                };
+                board.applying = true;
             }
             board.page = 0;
             ui.ctx().request_repaint();
@@ -489,14 +479,18 @@ impl Board {
         today: NaiveDate,
         now: Instant,
     ) -> (Rect, Option<Vec<String>>) {
+        self.islands.clear();
         let max = ui.max_rect();
         let start = max.min + vec2(MARGIN, MARGIN);
         let width = (max.width() - 2. * MARGIN).clamp(1., 312.);
         let folded = self.layout.folded || width < 260. || max.height() < 272.;
+        let settings = self.settings && self.editing;
         let editing = self.editing;
         let mut kinds = self.layout.order.clone();
         if self.editing {
-            if self.programs {
+            if settings {
+                kinds.clear();
+            } else if self.programs {
                 kinds = self
                     .data
                     .apps
@@ -509,9 +503,20 @@ impl Board {
         }
         // Keep the bottom controls clear of the largest dock and the panel.
         let budget = (max.height() - MARGIN - HEADER - 46. - 92.).max(138.);
-        let groups = pages(&kinds, budget, self.editing, &self.data);
-        self.page = self.page.min(groups.len() - 1);
-        if !folded && groups.len() > 1 {
+        let per_page = (budget / 48.).floor() as usize;
+        let bounds = canvas::bounds(max);
+        let mut layouts = if folded || editing {
+            Vec::new()
+        } else {
+            canvas::pages(bounds, width, &kinds, &self.data)
+        };
+        let page_count = if layouts.is_empty() {
+            kinds.len().div_ceil(per_page).max(1)
+        } else {
+            layouts.len()
+        };
+        self.page = self.page.min(page_count - 1);
+        if !folded && page_count > 1 {
             let (now, dy) = ui.input(|input| {
                 let dy = input
                     .events
@@ -532,38 +537,34 @@ impl Board {
                 ));
                 self.page = ui.ctx().data_mut(|d| {
                     d.get_temp_mut_or_default::<Scroll>(id)
-                        .page(self.page, groups.len(), dy, now)
+                        .page(self.page, page_count, dy, now)
                 });
             }
         }
-        let visible = &kinds[groups[self.page].clone()];
-        let content = if self.editing {
-            let count = groups
-                .iter()
-                .map(std::ops::Range::len)
-                .max()
-                .unwrap_or_default();
-            48. * count.max(1) as f32
-        } else if groups.len() > 1 {
-            groups
-                .iter()
-                .map(|g| {
-                    kinds[g.clone()]
-                        .iter()
-                        .map(|k| k.height(&self.data) + GAP)
-                        .sum::<f32>()
-                })
-                .fold(0., f32::max)
+        let visible = if editing {
+            &kinds[self.page * per_page..((self.page + 1) * per_page).min(kinds.len())]
         } else {
-            visible
-                .iter()
-                .map(|k| k.height(&self.data) + GAP)
-                .sum::<f32>()
-                .max(48.)
+            &[][..]
         };
-        let h = if folded { 40. } else { HEADER + content + 40. };
-        let desired = vec2(if folded { width.min(148.) } else { width }, h);
-        let body = Rect::from_min_size(start, desired).intersect(max);
+        let content = if settings {
+            budget.min(284.)
+        } else {
+            48. * kinds.len().clamp(1, per_page) as f32
+        };
+        let mut tiles = if layouts.is_empty() {
+            Vec::new()
+        } else {
+            layouts.swap_remove(self.page)
+        };
+        let moving = canvas::place(ui, self, &mut tiles, bounds);
+        let body = if folded {
+            Rect::from_min_size(start, vec2(width.min(148.), 40.))
+        } else if editing {
+            Rect::from_min_size(start, vec2(width, HEADER + content + 40.))
+        } else {
+            tiles[0].rect
+        }
+        .intersect(max);
         let p = ui.painter();
         let ink = color(palette.text_primary);
         p.add(theme::floating(
@@ -601,16 +602,25 @@ impl Board {
             let name = day.split(',').next().unwrap_or("");
             let mut letters = name.chars();
             let first = letters.next().unwrap_or_default().to_uppercase();
-            format!("{first}{} {}", letters.as_str(), today.day())
+            let month = dates::month_name(today)
+                .chars()
+                .take(3)
+                .collect::<String>()
+                .to_lowercase();
+            format!("{first}{} {} {month}", letters.as_str(), today.day())
         };
-        let sub = if self.editing {
-            "Elige y ordena los widgets".to_owned()
+        label(ui, anchor, title, 20., ink);
+        if editing {
+            anchor.y += 23.;
+            let caption = if settings {
+                format!("Perfil de {}", self.layout.profile.name())
+            } else {
+                format!("{} · Elige y ordena tarjetas", self.layout.profile.name())
+            };
+            label(ui, anchor, caption, 12., color(palette.text_secondary));
         } else {
-            dates::month_name(today)
-        };
-        label(ui, anchor, title, 21., ink);
-        anchor.y += 23.;
-        label(ui, anchor, sub, 13., color(palette.text_secondary));
+            controls::status(ui, palette, body, self);
+        }
         let center = pos2(inner.right() - 19., body.top() + 32.);
         if self.editing {
             let done = Rect::from_center_size(center - vec2(18., 0.), vec2(68., 32.));
@@ -618,6 +628,7 @@ impl Board {
                 self.editing = false;
                 self.page = 0;
                 self.programs = false;
+                self.settings = false;
                 ui.ctx().request_repaint();
             }
             p.text(
@@ -634,6 +645,7 @@ impl Board {
                 self.editing = true;
                 self.page = 0;
                 self.programs = false;
+                self.settings = false;
                 ui.ctx().request_repaint();
             }
             if hit(ui, palette, button(center), "fold") {
@@ -646,40 +658,48 @@ impl Board {
                 p.circle_filled(edit + vec2(dy, dy), 2.6, line.color);
             }
             p.line_segment([center - vec2(6., 0.), center + vec2(6., 0.)], line);
-            let hot = Rect::from_min_max(inner.min + vec2(0., 6.), edit + vec2(-20., 26.));
+            let hot = Rect::from_min_max(inner.min + vec2(0., 4.), edit + vec2(-20., 4.));
             if hit(ui, palette, hot, "calendar") {
                 launch = Some(vec!["nodalix-calendar".into()]);
             }
+            let status = Rect::from_min_max(
+                pos2(hot.left(), hot.bottom()),
+                pos2(hot.right(), body.top() + 62.),
+            );
+            if hit(ui, palette, status, "status") {
+                self.settings = true;
+                self.editing = true;
+                self.programs = false;
+                self.page = 0;
+                ui.ctx().request_repaint();
+            }
         }
-        let mut top = body.top() + HEADER + 36.;
-        if visible.is_empty() {
-            label(
-                ui,
-                pos2(inner.left() + 10., top + 20.),
-                if self.programs {
-                    "Sin aplicaciones disponibles"
-                } else {
-                    "Añade widgets desde Personalizar"
-                },
-                13.,
-                color(palette.text_secondary),
-            );
+        let area = Rect::from_min_size(
+            pos2(inner.left(), body.top() + HEADER + 36.),
+            vec2(inner.width(), content),
+        );
+        if settings {
+            controls::settings(ui, palette, area, self);
         } else if editing {
-            editor(
-                ui,
-                palette,
-                Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), content)),
-                self,
-                visible,
-            );
-        } else {
-            for kind in visible {
-                let area = Rect::from_min_size(
-                    pos2(inner.left(), top),
-                    vec2(inner.width(), kind.height(&self.data)),
+            if visible.is_empty() {
+                label(
+                    ui,
+                    area.min + vec2(10., 20.),
+                    "Sin aplicaciones disponibles",
+                    13.,
+                    color(palette.text_secondary),
                 );
-                top += area.height() + GAP;
-                launch = tiles::card(ui, palette, area, self, kind, today, now).or(launch);
+            }
+            editor(ui, palette, area, self, visible);
+        } else {
+            canvas::grip(ui, palette, body, moving == Some(0));
+            let mut cards: Vec<_> = tiles.iter().enumerate().skip(1).collect();
+            cards.sort_by_key(|(i, _)| Some(*i) == moving);
+            for (i, tile) in cards {
+                if let Some(kind) = &tile.kind {
+                    launch = tiles::card(ui, palette, tile.rect, self, kind, today, now).or(launch);
+                    canvas::grip(ui, palette, tile.rect, moving == Some(i));
+                }
             }
         }
         let tabs = Rect::from_min_size(
@@ -687,9 +707,9 @@ impl Board {
             vec2(inner.width(), 30.),
         );
         if self.editing == editing {
-            selector(ui, palette, tabs, self, groups.len());
+            selector(ui, palette, tabs, self, page_count);
         }
-        (body, launch)
+        (body, launch.filter(|_| moving.is_none()))
     }
 }
 
@@ -754,15 +774,43 @@ mod tests {
         let data = Data::default();
         for profile in PROFILES {
             layout.select(profile);
-            let budget = 720. - 32. - MARGIN - HEADER - 46. - 92.;
-            assert_eq!(pages(&layout.order, budget, false, &data).len(), 1);
-            let groups = pages(&layout.order, 150., false, &data);
+            let screen =
+                |height| canvas::bounds(Rect::from_min_size(Pos2::ZERO, vec2(352., height)));
+            let normal = canvas::pages(screen(720. - 32.), 312., &layout.order, &data);
+            assert_eq!(normal.len(), 1);
+            let groups = canvas::pages(screen(320.), 312., &layout.order, &data);
             assert!(groups.len() > 1);
             assert_eq!(
-                groups.into_iter().flatten().collect::<Vec<_>>(),
-                (0..layout.order.len()).collect::<Vec<_>>()
+                groups
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| t.kind)
+                    .collect::<Vec<_>>(),
+                layout.order
             );
         }
+    }
+
+    #[test]
+    fn opening_the_profile_does_not_change_settings_and_reset_is_local() {
+        let click = screen(688.);
+        let mut board = Board::default();
+        board.layout.positions[1].insert("git".into(), [1, 2]);
+        click(&mut board, 100., 69.);
+        assert!(board.settings && board.editing && !board.change.any());
+        click(&mut board, 176., 172.);
+        assert!(board.change.power && !board.change.banners);
+        assert_eq!(
+            board.layout.plans[0].mode,
+            policy::Mode::Fixed(policy::Power::Saver)
+        );
+        click(&mut board, 266., 270.);
+        assert_eq!(board.layout.plans[0].banners, Some(false));
+        assert!(board.change.banners);
+        board.layout.positions[0].insert("week".into(), [10, 20]);
+        click(&mut board, 155., 353.);
+        assert!(board.layout.positions[0].is_empty());
+        assert_eq!(board.layout.positions[1]["git"], [1, 2]);
     }
 
     #[test]
@@ -780,7 +828,7 @@ mod tests {
         click(&mut board, 272., 101.);
         assert_eq!(board.layout.profile, Profile::Play);
         click(&mut board, 267., 52.);
-        click(&mut board, 220., 101.);
+        click(&mut board, 170., 101.);
         assert!(board.editing && board.programs);
         click(&mut board, 288., 148.);
         click(&mut board, 279., 52.);
@@ -788,7 +836,7 @@ mod tests {
         assert!(board.layout.order.contains(&key));
         assert_eq!(click(&mut board, 115., 490.), Some(vec!["browser".into()]));
         assert_eq!(
-            click(&mut board, 115., 533.),
+            click(&mut board, 115., 551.),
             Some(vec!["browser".into(), "--private".into()])
         );
         click(&mut board, 74., 101.);
@@ -822,7 +870,7 @@ mod tests {
             Some(vec!["nodalix-archivador".into(), "/Code/a b".into()])
         );
         assert_eq!(
-            click(&mut board, 160., 388.),
+            click(&mut board, 160., 405.),
             Some(vec![
                 "nodalix-archivador".into(),
                 "--select".into(),

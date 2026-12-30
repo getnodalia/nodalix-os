@@ -69,9 +69,28 @@ Calendar. Focus uses a monotonic deadline and notifies once at the end of the
 session, even when folded. The two-minute CPU and memory histories open Monitor.
 Sampling pauses while the group is folded or the performance widget is disabled.
 
-Hoy, Trabajo and Juego each remember their own cards and order. The profiles
-only change the desktop layout. They leave clocks, power policy and notification
-preferences alone. Use the sliders, then Programas to pin any installed launcher.
+Hoy, Trabajo and Juego each remember their cards, order and positions.
+Drag any card, including the date, to move it. Release it near an edge to
+align it. Overlapping drops use the nearest open space. Positions are relative
+to the available area on each output. Changing resolution preserves the
+original layout. Select Perfil → Restablecer posiciones for automatic columns.
+Only the header and visible cards receive input and wallpaper blur.
+
+Click the energy and bell indicators below the date to configure the current
+profile. Trabajo defaults to balanced on mains and power saver on battery.
+Juego requests performance on supported hardware while plugged in and balanced
+on battery. At or below 20% on battery, managed modes use power saver. Both
+profiles keep critical alerts and suppress other banners. The history remains
+available. Choose Sistema to restore the prior value for either setting.
+This is the default in Hoy. Changing the setting directly in Quick Settings
+takes precedence until a profile is selected again.
+
+The controls use powerprofilesctl and the existing show-banners preference.
+A single worker serializes requests, reads the actual state back and keeps
+a private recovery record next to the layout in `widget-overrides`. The first
+read on a new installation leaves both settings unchanged.
+
+Use the sliders, then Apps to pin any installed launcher.
 Its widget uses the current desktop file and up to two declared quick actions.
 Only launcher identifiers are saved. The profile shelf suggests up to four apps
 from the relevant categories. On smaller displays, page arrows and wheel or
@@ -86,8 +105,7 @@ or the NVIDIA driver utility when available. Missing metrics stay blank.
 The desktop shares provider workers between outputs. Folding the group or
 removing a card stops new requests for it.
 
-The compositor clips the blurred wallpaper to the widget group. Cards and the
-dock use cached gradients. Set `NODALIX_BLUR=0` for opaque surfaces.
+Each card and the dock use cached gradients and a soft shadow. Set `NODALIX_BLUR=0` for opaque surfaces.
 
 Panel sources share a bounded wakeup. A sink volume event reads only the
 volume. Changes to "do not disturb" and notifications have separate signals.

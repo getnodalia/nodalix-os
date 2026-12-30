@@ -414,13 +414,12 @@ impl State {
                     self.dock_covered(output),
                 )
             } else if name == "widgets" {
-                // A desktop surface extends to the bottom of its output. Only
-                // the visible group takes input and receives the soft backdrop.
-                let body = dock::places(surface, place).0;
-                if body == place || body.size.w < 2 || body.size.h < 2 {
-                    continue;
+                for tile in dock::widget_bodies(surface, place) {
+                    if let Some(region) = Backdrop::new(tile, screen, 20) {
+                        elements.extend(self.rounded_wallpaper(renderer, output, region, opacity));
+                    }
                 }
-                (body, 20, false)
+                continue;
             } else if card {
                 let body = dock::places(surface, place).0;
                 // An older shell has no body hint. Never obscure the entire desktop.

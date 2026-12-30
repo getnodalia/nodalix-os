@@ -246,7 +246,7 @@ fn drm(root: &Path) -> Option<Gpu> {
 
 // Only known, small, non-interactive queries. A stalled provider cannot pin a
 // worker indefinitely, and a full output pipe also triggers the deadline.
-fn query(command: &str, args: &[&str], seconds: u64) -> Option<Vec<u8>> {
+pub(super) fn query(command: &str, args: &[&str], seconds: u64) -> Option<Vec<u8>> {
     let mut process = Command::new(command)
         .args(args)
         .stdin(Stdio::null())
