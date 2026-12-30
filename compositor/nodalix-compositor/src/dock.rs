@@ -145,7 +145,7 @@ pub fn widget_bodies(surface: &LayerSurface, whole: Area) -> Vec<Area> {
             .flat_map(|r| &r.rects)
             .take(32)
             .filter(|(kind, r)| {
-                matches!(kind, RectangleKind::Add) && (2..=360).contains(&r.size.w) && r.size.h >= 2
+                matches!(kind, RectangleKind::Add) && (2..=540).contains(&r.size.w) && r.size.h >= 2
             })
             .filter(|(_, r)| {
                 r.loc.x >= 0

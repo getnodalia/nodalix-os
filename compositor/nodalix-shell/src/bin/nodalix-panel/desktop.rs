@@ -103,7 +103,7 @@ struct Desktop {
     pages: HashMap<Screen, usize>,
     changed: bool,
     pending: Vec<Feed>,
-    due: [u64; 5],
+    due: [u64; 6],
     tick: u64,
 }
 
@@ -187,6 +187,7 @@ impl App for Desktop {
                     }
                     Reply::Recent(files) => data.files = files,
                     Reply::Git(projects) => data.projects = projects,
+                    Reply::Vinilo(player) => data.vinilo = player,
                     Reply::Gpu(sample) => {
                         if let Some(busy) = sample.as_ref().and_then(|gpu| gpu.busy) {
                             if board.gpu_samples.len() >= 40 {
@@ -253,9 +254,17 @@ impl App for Desktop {
                 (Feed::Recent, 15),
                 (Feed::Git, 20),
                 (Feed::Gpu, 3),
+                (Feed::Vinilo, 3),
             ] {
                 let due = &mut host.app.due[feed as usize];
+                if feed == Feed::Vinilo && board.transport.is_some() {
+                    *due = 0;
+                }
                 if !wanted(board, feed) {
+                    if feed == Feed::Vinilo {
+                        board.data.vinilo = None;
+                        board.transport = None;
+                    }
                     if !matches!(feed, Feed::Catalog | Feed::Weather) {
                         *due = 0;
                     }
@@ -270,8 +279,13 @@ impl App for Desktop {
                     host.app.pending.push(feed);
                     *due = tick + every;
                     let reply = sender.clone();
+                    let action = if feed == Feed::Vinilo {
+                        board.transport.take()
+                    } else {
+                        None
+                    };
                     std::thread::spawn(move || {
-                        let _ = reply.send((feed, feed.read()));
+                        let _ = reply.send((feed, feed.read(action)));
                     });
                 }
             }
@@ -317,7 +331,9 @@ fn wanted(board: &Board, feed: Feed) -> bool {
     }
     board.layout.order.contains(&match feed {
         Feed::Weather => Kind::Weather,
+        Feed::Recent if board.needs_files() => return true,
         Feed::Recent => Kind::Recent,
+        Feed::Vinilo => return board.needs_vinilo(),
         Feed::Git => Kind::Git,
         Feed::Gpu => Kind::Gpu,
         Feed::Catalog => return false,

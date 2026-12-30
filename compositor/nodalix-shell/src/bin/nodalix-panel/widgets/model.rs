@@ -85,6 +85,7 @@ pub struct Layout {
     pub plans: [Plan; 3],
     // Normalized travel for each axis, separately for every profile.
     pub positions: [BTreeMap<String, [u16; 2]>; 3],
+    pub sizes: [BTreeMap<String, [u16; 2]>; 3],
     // The active profile always lives in order, never in two places.
     saved: [Vec<Kind>; 3],
 }
@@ -98,6 +99,7 @@ impl Default for Layout {
             profile: Profile::Today,
             plans: policy::DEFAULTS,
             positions: Default::default(),
+            sizes: Default::default(),
             saved: [
                 vec![],
                 vec![Shelf, Git, Recent, Focus],
@@ -143,10 +145,14 @@ impl Layout {
             [(usize, Option<bool>); 3],
             [BTreeMap<String, [u16; 2]>; 3],
         );
-        if let Some(data) = raw.strip_prefix("v3 ") {
-            let Ok((index, folded, rows, plans, mut positions)) =
-                serde_json::from_str::<Saved>(data)
-            else {
+        type Sizes = [BTreeMap<String, [u16; 2]>; 3];
+        if raw.starts_with("v3 ") || raw.starts_with("v4 ") {
+            let parsed = if let Some(data) = raw.strip_prefix("v4 ") {
+                serde_json::from_str::<(Saved, Sizes)>(data)
+            } else {
+                serde_json::from_str::<Saved>(&raw[3..]).map(|v| (v, Sizes::default()))
+            };
+            let Ok(((index, folded, rows, plans, mut positions), mut sizes)) = parsed else {
                 return Self::default();
             };
             let Some(&profile) = PROFILES.get(index) else {
@@ -156,6 +162,13 @@ impl Layout {
             for (keys, points) in saved.iter().zip(&mut positions) {
                 points.retain(|key, _| key == "header" || keys.iter().any(|k| k.key() == *key));
             }
+            for (keys, dimensions) in saved.iter().zip(&mut sizes) {
+                dimensions.retain(|key, size| {
+                    keys.iter().any(|k| k.key() == *key)
+                        && (260..=540).contains(&size[0])
+                        && (52..=320).contains(&size[1])
+                });
+            }
             let order = std::mem::take(&mut saved[index]);
             return Self {
                 order,
@@ -164,6 +177,7 @@ impl Layout {
                 saved,
                 plans: plans.map(Plan::parse),
                 positions,
+                sizes,
             };
         }
         type Stored = (usize, bool, [Vec<String>; 3]);
@@ -199,8 +213,10 @@ impl Layout {
 
     pub fn encode(&self) -> String {
         // Preserve the original single-profile format for old configurations.
-        let custom =
-            self.plans != policy::DEFAULTS || self.positions.iter().any(|map| !map.is_empty());
+        let resized = self.sizes.iter().any(|map| !map.is_empty());
+        let custom = resized
+            || self.plans != policy::DEFAULTS
+            || self.positions.iter().any(|map| !map.is_empty());
         if !custom
             && self.profile == Profile::Today
             && self.saved == Self::default().saved
@@ -223,16 +239,18 @@ impl Layout {
             kinds.iter().map(Kind::key).collect::<Vec<_>>()
         });
         if custom {
-            return format!(
-                "v3 {}",
-                serde_json::json!([
-                    self.profile as usize,
-                    self.folded,
-                    rows,
-                    self.plans.map(Plan::encode),
-                    self.positions
-                ])
-            );
+            let layout = serde_json::json!([
+                self.profile as usize,
+                self.folded,
+                rows,
+                self.plans.map(Plan::encode),
+                self.positions
+            ]);
+            return if resized {
+                format!("v4 {}", serde_json::json!([layout, self.sizes]))
+            } else {
+                format!("v3 {layout}")
+            };
         }
         format!(
             "v2 {}",
@@ -243,6 +261,7 @@ impl Layout {
     pub fn toggle(&mut self, kind: Kind) {
         if let Some(i) = self.order.iter().position(|k| *k == kind) {
             self.positions[self.profile as usize].remove(&kind.key());
+            self.sizes[self.profile as usize].remove(&kind.key());
             self.order.remove(i);
         } else {
             self.order.push(kind);

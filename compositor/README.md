@@ -69,11 +69,16 @@ Calendar. Focus uses a monotonic deadline and notifies once at the end of the
 session, even when folded. The two-minute CPU and memory histories open Monitor.
 Sampling pauses while the group is folded or the performance widget is disabled.
 
-Hoy, Trabajo and Juego each remember their cards, order and positions.
+Hoy, Trabajo and Juego each remember their cards, order, positions and sizes.
 Drag any card, including the date, to move it. Release it near an edge to
 align it. Overlapping drops use the nearest open space. Positions are relative
 to the available area on each output. Changing resolution preserves the
-original layout. Select Perfil → Restablecer posiciones for automatic columns.
+original layout. Drag either lower corner to resize a widget. The date bar
+keeps its controls at a fixed size. Neighbours move as you drag. Release to save the new size.
+When a page is full, an impossible resize leaves the previous layout intact.
+Select Perfil → Restablecer tamaño y posición for automatic columns.
+Expanding the week reveals a full month. Larger cards show hourly weather
+icons, taller performance graphs, focus progress and up to six files or projects.
 Only the header and visible cards receive input and wallpaper blur.
 
 Click the energy and bell indicators below the date to configure the current
@@ -92,8 +97,14 @@ read on a new installation leaves both settings unchanged.
 
 Use the sliders, then Apps to pin any installed launcher.
 Its widget uses the current desktop file and up to two declared quick actions.
-Only launcher identifiers are saved. The profile shelf suggests up to four apps
-from the relevant categories. On smaller displays, page arrows and wheel or
+Ábaco adds a local calculator. Vinilo uses the current MPRIS player's
+advertised controls and verifies the owner before sending commands.
+Pluma, Lienzo, Lámina, Forja, Torno, Vortia, Trama, Ánima, Código, Celdas,
+Letra and Papel filter the latest 32 visible documents by extension.
+A file click reveals it in Archivador. The header opens the app.
+The shell respects the session file history preference and never records
+paths, commands, calculations or track titles in the widget configuration.
+The profile shelf suggests up to eight apps in two rows when expanded. On smaller displays, page arrows and wheel or
 trackpad scrolling keep entire cards together. Each monitor has its own page.
 
 Tiempo uses the same city, units and cached forecast as the clock. Recientes

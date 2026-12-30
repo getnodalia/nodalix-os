@@ -92,7 +92,7 @@ fn player(owner: String, name: String, mut props: Fields) -> Option<Source> {
     })
 }
 
-fn players(bus: &Connection) -> zbus::Result<Vec<Source>> {
+fn players(bus: &Connection, vinilo_only: bool) -> zbus::Result<Vec<Source>> {
     let dbus = DBusProxy::new(bus)?;
     let names = dbus.list_names()?;
     let read = |name: &str| -> zbus::Result<Option<Source>> {
@@ -125,6 +125,7 @@ fn players(bus: &Connection) -> zbus::Result<Vec<Source>> {
     let mut list: Vec<_> = names
         .iter()
         .filter(|name| name.starts_with("org.mpris.MediaPlayer2."))
+        .filter(|name| !vinilo_only || is_vinilo(name.as_str()))
         .filter_map(|name| read(name.as_str()).ok().flatten())
         .collect();
     list.sort_by(|a, b| {
@@ -134,6 +135,34 @@ fn players(bus: &Connection) -> zbus::Result<Vec<Source>> {
     });
     list.dedup_by(|a, b| a.owner == b.owner);
     Ok(list)
+}
+
+fn is_vinilo(name: &str) -> bool {
+    name.strip_prefix("org.mpris.MediaPlayer2.")
+        .is_some_and(|id| {
+            id.split('.')
+                .next()
+                .is_some_and(|part| part.eq_ignore_ascii_case("vinilo"))
+        })
+}
+
+/// The desktop uses its own worker, independent of the panel. Never send a
+/// command to a replacement player, even if it has the same well-known name.
+pub fn vinilo(action: Option<(String, Transport)>) -> Option<Source> {
+    let bus = Builder::session()
+        .and_then(|b| b.method_timeout(Duration::from_millis(650)).build())
+        .ok()?;
+    let player = players(&bus, true).ok()?.into_iter().next()?;
+    if let Some((owner, key)) = action
+        && owner == player.owner
+        && player.allows(key)
+    {
+        if let Err(error) = control(&bus, &owner, key) {
+            tracing::warn!(%error,"Vinilo playback control failed");
+        }
+        return players(&bus, true).ok()?.into_iter().next();
+    }
+    Some(player)
 }
 
 fn stream_names(bytes: &[u8]) -> Vec<String> {
@@ -224,7 +253,7 @@ pub fn follow(tell: impl Fn(Vec<Source>) -> bool + Send + 'static) -> SyncSender
                 inputs = streams();
                 scan = Instant::now() + Duration::from_secs(30);
             }
-            let sources = match session.as_ref().map(players) {
+            let sources = match session.as_ref().map(|bus| players(bus, false)) {
                 Some(Ok(list)) => list,
                 _ => {
                     session = None;
@@ -313,6 +342,13 @@ mod tests {
         assert!(source.playing && source.toggle);
     }
 
+    #[test]
+    fn vinilo_filter_rejects_similar_player_names() {
+        assert!(is_vinilo("org.mpris.MediaPlayer2.Vinilo.instance1"));
+        assert!(!is_vinilo("org.mpris.MediaPlayer2.notvinilo"));
+        assert!(!is_vinilo("org.mpris.MediaPlayer2.firefox"));
+        assert!(!is_vinilo("org.mpris.MediaPlayer2.other.vinilo"));
+    }
     #[test]
     fn capabilities_and_state_determine_real_controls() {
         let props = |state: &'static str, can: bool| {

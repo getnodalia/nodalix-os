@@ -169,15 +169,18 @@ fn weather(ui: &Ui, palette: &Palette, r: Rect, w: &Weather) {
     let step = (r.width() - 16.) / w.hours.len() as f32;
     for (i, hour) in w.hours.iter().enumerate() {
         let x = r.left() + 8. + step * (i as f32 + 0.5);
+        if r.height() >= 158. && !hour.icon.is_empty() {
+            sky(ui, pos2(x, r.center().y - 5.), &hour.icon);
+        }
         p.text(
-            pos2(x, r.top() + 62.),
+            pos2(x, r.bottom() - 50.),
             Align2::CENTER_CENTER,
             &hour.time,
             FontId::proportional(11.),
             soft,
         );
         p.text(
-            pos2(x, r.top() + 80.),
+            pos2(x, r.bottom() - 32.),
             Align2::CENTER_CENTER,
             &hour.temperature,
             FontId::proportional(14.),
@@ -186,14 +189,14 @@ fn weather(ui: &Ui, palette: &Palette, r: Rect, w: &Weather) {
     }
     line(
         ui,
-        at + vec2(0., 101.),
-        r.width() - 142.,
+        pos2(at.x + 8., r.bottom() - 11.),
+        r.width() - 164.,
         &w.note,
         10.,
         soft,
     );
     p.text(
-        pos2(r.right() - 12., r.top() + 101.),
+        pos2(r.right() - 24., r.bottom() - 11.),
         Align2::RIGHT_CENTER,
         "MET Norway · CC BY 4.0",
         FontId::proportional(10.),
@@ -230,7 +233,7 @@ fn gpu(ui: &Ui, palette: &Palette, r: Rect, gpu: Option<&Gpu>, series: &VecDeque
         .map(|v| format!("{v} %"))
         .or_else(|| g.mhz.map(|v| format!("{v} MHz")))
         .unwrap_or_else(|| "—".into());
-    label(ui, at + vec2(0., 52.), value, 23., ink);
+    label(ui, pos2(at.x, r.center().y), value, 23., ink);
     graph(
         ui,
         Rect::from_min_max(at + vec2(126., 34.), r.right_bottom() - vec2(15., 34.)),
@@ -249,7 +252,7 @@ fn gpu(ui: &Ui, palette: &Palette, r: Rect, gpu: Option<&Gpu>, series: &VecDeque
         .unwrap_or_default();
     line(
         ui,
-        at + vec2(0., 87.),
+        pos2(at.x, r.bottom() - 17.),
         r.width() - 106.,
         &mem,
         11.,
@@ -307,14 +310,14 @@ fn listing(ui: &Ui, palette: &Palette, r: Rect, data: &Data, git: bool) -> Optio
         };
         line(
             ui,
-            r.min + vec2(14., 62.),
+            r.min + vec2(14., r.height().min(88.) - 20.),
             r.width() - 28.,
             message,
             13.,
             secondary,
         );
     }
-    for i in 0..count.min(3) {
+    for i in 0..count.min(((r.height() - 30.) / 30.) as usize) {
         let row = Rect::from_min_size(
             r.min + vec2(6., 30. + 30. * i as f32),
             vec2(r.width() - 12., 29.),
@@ -451,9 +454,19 @@ fn shelf(ui: &Ui, palette: &Palette, r: Rect, board: &Board) -> Option<Vec<Strin
         );
         return None;
     }
-    let width = r.width() / programs.len() as f32;
-    for (i, app) in programs.into_iter().enumerate() {
-        let slot = Rect::from_min_size(r.min + vec2(width * i as f32, 0.), vec2(width, r.height()));
+    let columns = programs.len().min(4);
+    let rows = if programs.len() > 4 && r.height() >= 140. {
+        2
+    } else {
+        1
+    };
+    let width = r.width() / columns as f32;
+    let height = r.height() / rows as f32;
+    for (i, app) in programs.into_iter().take(columns * rows).enumerate() {
+        let slot = Rect::from_min_size(
+            r.min + vec2(width * (i % columns) as f32, height * (i / columns) as f32),
+            vec2(width, height),
+        );
         if hit(ui, palette, slot, ("open-shelf", &app.id)) {
             return Some(app.exec.clone());
         }
@@ -475,7 +488,13 @@ fn shelf(ui: &Ui, palette: &Palette, r: Rect, board: &Board) -> Option<Vec<Strin
     None
 }
 
-fn app_tile(ui: &Ui, palette: &Palette, r: Rect, board: &Board, id: &str) -> Option<Vec<String>> {
+fn app_tile(
+    ui: &Ui,
+    palette: &Palette,
+    r: Rect,
+    board: &mut Board,
+    id: &str,
+) -> Option<Vec<String>> {
     let Some(app) = board.data.apps.iter().find(|p| p.id == id) else {
         line(
             ui,
@@ -487,7 +506,14 @@ fn app_tile(ui: &Ui, palette: &Palette, r: Rect, board: &Board, id: &str) -> Opt
         );
         return None;
     };
-    let head = Rect::from_min_size(r.min, vec2(r.width(), 55.));
+    let role = nodalia::role(id);
+    let bottom = r.bottom() - if app.actions.is_empty() { 0. } else { 34. };
+    let head_h = if matches!(role, nodalia::Role::Generic) {
+        bottom - r.top()
+    } else {
+        55.
+    };
+    let head = Rect::from_min_size(r.min, vec2(r.width(), head_h));
     board.art.icon(
         ui,
         palette,
@@ -506,7 +532,7 @@ fn app_tile(ui: &Ui, palette: &Palette, r: Rect, board: &Board, id: &str) -> Opt
         ui,
         head.left_center() + vec2(60., 10.),
         head.width() - 76.,
-        &app.group,
+        role.subtitle().unwrap_or(&app.group),
         11.,
         color(palette.text_secondary),
     );
@@ -516,7 +542,7 @@ fn app_tile(ui: &Ui, palette: &Palette, r: Rect, board: &Board, id: &str) -> Opt
     for (i, (name, exec)) in app.actions.iter().enumerate() {
         let width = (r.width() - 12.) / app.actions.len() as f32;
         let action = Rect::from_min_size(
-            r.min + vec2(6. + width * i as f32, 55.),
+            pos2(r.left() + 6. + width * i as f32, bottom),
             vec2(width - 2., 28.),
         );
         ui.painter()
@@ -533,7 +559,8 @@ fn app_tile(ui: &Ui, palette: &Palette, r: Rect, board: &Board, id: &str) -> Opt
             return Some(exec.clone());
         }
     }
-    None
+    let content = Rect::from_min_max(head.left_bottom(), pos2(r.right(), bottom));
+    nodalia::body(ui, palette, content, id, role, board)
 }
 
 pub(super) fn card(

@@ -130,8 +130,11 @@ fn main() -> ExitCode {
     match arguments.first().map(String::as_str) {
         // The file chooser the desktop asks for, started by D-Bus: see `portal`.
         Some("--portal") => portal::run(),
-        Some("--widget-recent") if arguments.len() == 1 => {
-            let paths = widget::documents(&system::recent_list());
+        Some(mode @ ("--widget-recent" | "--widget-library")) if arguments.len() == 1 => {
+            let paths = widget::documents(
+                &system::recent_list(),
+                if mode == "--widget-recent" { 3 } else { 32 },
+            );
             println!("{}", serde_json::json!(paths));
             ExitCode::SUCCESS
         }

@@ -113,7 +113,7 @@ pub(super) fn pages(bounds: Rect, width: f32, kinds: &[Kind], data: &Data) -> Ve
         let mut col = 0;
         let first = index;
         while let Some(kind) = kinds.get(index) {
-            let h = kind.height(data);
+            let h = kind.height(data).min(bounds.height() - RAIL - GAP);
             if count > 1 && index - first == 2 && kinds.len() - index <= 2 && col == 0 {
                 col = 1;
             }
@@ -143,23 +143,44 @@ pub(super) fn pages(bounds: Rect, width: f32, kinds: &[Kind], data: &Data) -> Ve
     all
 }
 
-fn restore(tiles: &mut [Tile], bounds: Rect, positions: &Positions) {
-    if positions.is_empty() {
-        return;
+fn restore(
+    tiles: &mut [Tile],
+    bounds: Rect,
+    positions: &Positions,
+    sizes: &Positions,
+    data: &Data,
+) -> bool {
+    if positions.is_empty() && sizes.is_empty() {
+        return true;
     }
     let mut used = Vec::new();
     let mut result = Vec::new();
     let mut order: Vec<_> = (0..tiles.len()).collect();
-    order.sort_by_key(|i| !positions.contains_key(&tiles[*i].key()));
+    order.sort_by_key(|i| {
+        let key = tiles[*i].key();
+        (!sizes.contains_key(&key), !positions.contains_key(&key))
+    });
     for index in order {
         let tile = &tiles[index];
-        let desired = positions
-            .get(&tile.key())
-            .map_or(tile.rect, |point| decode(bounds, tile.rect.size(), *point));
+        let key = tile.key();
+        let size = match (&tile.kind, sizes.get(&key)) {
+            (Some(kind), Some([w, h])) => {
+                clamp_size(kind, vec2(f32::from(*w), f32::from(*h)), bounds, data)
+            }
+            _ => tile.rect.size(),
+        };
+        let desired = decode(
+            bounds,
+            size,
+            positions
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| encode(bounds, tile.rect)),
+        );
         // A much smaller display can make the saved arrangement impossible.
         // Fall back to the automatic columns without losing the saved positions.
         let Some(r) = fit(desired, bounds, &used) else {
-            return;
+            return false;
         };
         result.push((index, r));
         used.push(r);
@@ -167,6 +188,31 @@ fn restore(tiles: &mut [Tile], bounds: Rect, positions: &Positions) {
     for (i, r) in result {
         tiles[i].rect = r
     }
+    true
+}
+
+fn clamp_size(kind: &Kind, requested: Vec2, bounds: Rect, data: &Data) -> Vec2 {
+    let (min, max) = kind.height_range(data);
+    let hi = bounds.size().min(vec2(540., max));
+    requested.round().clamp(vec2(260., min).min(hi), hi)
+}
+
+fn corner(rect: Rect, left: bool) -> Rect {
+    let at = if left {
+        rect.left_bottom() + vec2(12., -12.)
+    } else {
+        rect.right_bottom() - vec2(12., 12.)
+    };
+    Rect::from_center_size(at, vec2(24., 24.))
+}
+
+fn resize_origin(rect: Rect, size: Vec2, left: bool, bounds: Rect) -> Rect {
+    let origin = if left {
+        rect.right_top() - vec2(size.x, 0.)
+    } else {
+        rect.min
+    };
+    limit(Rect::from_min_size(origin, size), bounds)
 }
 
 #[derive(Clone)]
@@ -175,13 +221,19 @@ struct Drag {
     start: Pos2,
     origin: Rect,
     moved: bool,
+    resize: Option<bool>,
 }
 
 /// Moving a card and clicking its controls share the same pointer. A press
 /// remains a click until it has travelled beyond the normal drag threshold.
 pub(super) fn place(ui: &Ui, board: &mut Board, tiles: &mut [Tile], bounds: Rect) -> Option<usize> {
-    let positions = &mut board.layout.positions[board.layout.profile as usize];
-    restore(tiles, bounds, positions);
+    let profile = board.layout.profile as usize;
+    let positions = &mut board.layout.positions[profile];
+    let sizes = &mut board.layout.sizes[profile];
+    let automatic = tiles.to_vec();
+    if !restore(tiles, bounds, positions, sizes, &board.data) {
+        restore(tiles, bounds, positions, &Positions::new(), &board.data);
+    }
     let id = ui
         .scope_id()
         .with(("moving-tile", board.layout.profile as usize, board.page));
@@ -202,6 +254,13 @@ pub(super) fn place(ui: &Ui, board: &mut Board, tiles: &mut [Tile], bounds: Rect
             start,
             origin: tiles[i].rect,
             moved: false,
+            resize: (i != 0)
+                .then(|| {
+                    [false, true]
+                        .into_iter()
+                        .find(|left| corner(tiles[i].rect, *left).contains(start))
+                })
+                .flatten(),
         });
     }
     let mut moving = None;
@@ -213,8 +272,34 @@ pub(super) fn place(ui: &Ui, board: &mut Board, tiles: &mut [Tile], bounds: Rect
         state.moved |= delta.length_sq() > 36.;
         if state.moved && (down || released) {
             moving = Some(index);
-            let area = limit(state.origin.translate(delta), bounds);
-            if released {
+            let area = if let (Some(left), Some(kind)) = (state.resize, tiles[index].kind.as_ref())
+            {
+                let wanted =
+                    state.origin.size() + vec2(if left { -delta.x } else { delta.x }, delta.y);
+                let size = clamp_size(kind, wanted, bounds, &board.data);
+                resize_origin(state.origin, size, left, bounds)
+            } else {
+                limit(state.origin.translate(delta), bounds)
+            };
+            if state.resize.is_some() {
+                let mut candidate = automatic;
+                let mut resized = sizes.clone();
+                let mut placed = positions.clone();
+                resized.insert(
+                    state.key.clone(),
+                    [area.width() as u16, area.height() as u16],
+                );
+                placed.insert(state.key.clone(), encode(bounds, area));
+                // Reflow neighbouring cards as a single transaction. A full
+                // page that cannot fit the requested size keeps its layout.
+                if restore(&mut candidate, bounds, &placed, &resized, &board.data) {
+                    tiles.clone_from_slice(&candidate);
+                    if released {
+                        *sizes = resized;
+                        *positions = placed;
+                    }
+                }
+            } else if released {
                 let obstacles: Vec<_> = tiles
                     .iter()
                     .enumerate()
@@ -225,12 +310,15 @@ pub(super) fn place(ui: &Ui, board: &mut Board, tiles: &mut [Tile], bounds: Rect
                     tiles[index].rect = rect;
                     positions.insert(state.key.clone(), encode(bounds, rect));
                 }
-                ui.ctx().request_repaint();
             } else {
                 tiles[index].rect = area;
             }
+            if released {
+                ui.ctx().request_repaint();
+            }
         }
     }
+    let resizing = drag.as_ref().and_then(|d| d.resize);
     ui.ctx().data_mut(|d| {
         if let Some(state) = drag.filter(|_| down) {
             d.insert_temp(id, state);
@@ -238,7 +326,13 @@ pub(super) fn place(ui: &Ui, board: &mut Board, tiles: &mut [Tile], bounds: Rect
             d.remove::<Drag>(id);
         }
     });
-    if moving.is_some() {
+    if let Some(left) = resizing {
+        ui.ctx().set_cursor_icon(if left {
+            egui::CursorIcon::ResizeNeSw
+        } else {
+            egui::CursorIcon::ResizeNwSe
+        });
+    } else if moving.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
     for (i, tile) in tiles.iter().enumerate() {
@@ -269,6 +363,47 @@ pub(super) fn grip(ui: &Ui, palette: &Palette, r: Rect, moving: bool) {
             1.5,
             color(ink).gamma_multiply(if moving { 0.95 } else { 0.48 }),
         );
+    }
+}
+
+/// Keep the handles out of the picture until the pointer enters the card.
+pub(super) fn handles(ui: &Ui, palette: &Palette, r: Rect, kind: &Kind, moving: bool) {
+    if !moving && !ui.rect_contains_pointer(r) {
+        return;
+    }
+    if moving {
+        ui.painter().rect_stroke(
+            r.shrink(1.),
+            19.,
+            Stroke::new(1.5, color(palette.accent_default)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    for left in [false, true] {
+        let grip = corner(r, left);
+        let inside = ui.rect_contains_pointer(grip);
+        let id = ui.scope_id().with(("resize-widget", kind, left));
+        ui.interact(grip, id, Sense::click_and_drag())
+            .on_hover_cursor(if left {
+                egui::CursorIcon::ResizeNeSw
+            } else {
+                egui::CursorIcon::ResizeNwSe
+            });
+        let c = grip.center();
+        let ink = if *kind == Kind::Weather {
+            Color32::WHITE
+        } else if inside || moving {
+            color(palette.accent_text)
+        } else {
+            color(palette.text_secondary).gamma_multiply(0.65)
+        };
+        let side = if left { -1. } else { 1. };
+        for n in [0., 4.] {
+            ui.painter().line_segment(
+                [c + vec2((-4. + n) * side, 5.), c + vec2(5. * side, -4. + n)],
+                Stroke::new(1.6, ink),
+            );
+        }
     }
 }
 
@@ -337,8 +472,7 @@ mod tests {
         assert!(fit(first, first, &[first]).is_none());
     }
 
-    #[test]
-    fn dragging_a_clickable_card_moves_it_without_opening_it() {
+    fn drag(start: Pos2, end: Pos2) -> Board {
         use egui::{Context, Event, Modifiers, PointerButton, RawInput};
         let ctx = Context::default();
         let palette = theme::install(&ctx, nodalia_theme::Mode::Dark, None);
@@ -348,8 +482,7 @@ mod tests {
         };
         let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(1280., 688.));
-        let start = pos2(150., 177.);
-        let end = pos2(620., 388.);
+
         for (pos, button) in [
             (start, None),
             (start, Some(true)),
@@ -379,6 +512,74 @@ mod tests {
             );
             frame.textures_delta.clear();
         }
+        board
+    }
+
+    #[test]
+    fn both_corners_resize_without_launching_and_restore_per_profile() {
+        let mut board = drag(pos2(323., 241.), pos2(511., 305.));
+        assert_eq!(board.islands[0], [20, 138, 500, 176]);
+        assert_eq!(board.layout.sizes[0]["weather"], [500, 176]);
+        let encoded = board.layout.encode();
+        assert!(encoded.starts_with("v4 "));
+        let saved = Layout::parse(&encoded);
+        assert_eq!(saved, board.layout);
+        let b = bounds(Rect::from_min_size(Pos2::ZERO, vec2(1280., 688.)));
+        let mut tiles = pages(b, 312., &saved.order, &board.data).remove(0);
+        assert!(restore(
+            &mut tiles,
+            b,
+            &saved.positions[0],
+            &saved.sizes[0],
+            &board.data
+        ));
+        for (i, tile) in tiles.iter().enumerate() {
+            assert!(b.contains_rect(tile.rect));
+            assert!(
+                tiles[..i]
+                    .iter()
+                    .all(|other| !other.rect.intersects(tile.rect))
+            );
+        }
+        assert_eq!(tiles[1].rect.size(), vec2(500., 176.));
+        board.layout.select(Profile::Play);
+        assert!(board.layout.sizes[2].is_empty());
+        board.layout.select(Profile::Today);
+        board.layout.toggle(Kind::Weather);
+        assert!(board.layout.sizes[0].is_empty());
+        let board = drag(pos2(29., 241.), pos2(125., 80.));
+        assert_eq!(board.islands[0], [72, 138, 260, 112]);
+        assert_eq!(board.layout.sizes[0]["weather"], [260, 112]);
+    }
+
+    #[test]
+    fn invalid_or_unplaceable_sizes_do_not_hide_cards() {
+        let mut layout = Layout::initial();
+        layout.sizes[0].insert("weather".into(), [65535, 105]);
+        layout.sizes[0].insert("missing".into(), [312, 112]);
+        assert!(Layout::parse(&layout.encode()).sizes[0].is_empty());
+        let b = bounds(Rect::from_min_size(Pos2::ZERO, vec2(352., 272.)));
+        let data = Data::default();
+        let mut tiles = pages(b, 312., &layout.order, &data).remove(0);
+        let initial = tiles[1].rect;
+        layout.sizes[0].insert("weather".into(), [540, 184]);
+        assert!(!restore(
+            &mut tiles,
+            b,
+            &layout.positions[0],
+            &layout.sizes[0],
+            &data
+        ));
+        assert_eq!(tiles[1].rect, initial);
+        assert_eq!(
+            clamp_size(&Kind::Weather, vec2(980., 800.), b, &data),
+            vec2(312., 184.)
+        );
+    }
+
+    #[test]
+    fn dragging_a_clickable_card_moves_it_without_opening_it() {
+        let board = drag(pos2(150., 177.), pos2(620., 388.));
         assert_eq!(board.islands[0], [490, 349, 312, 112]);
         assert_eq!(board.islands.len(), 4);
         let saved = Layout::parse(&board.layout.encode());

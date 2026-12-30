@@ -4,6 +4,7 @@ mod canvas;
 mod controls;
 pub mod feeds;
 mod model;
+mod nodalia;
 pub mod policy;
 mod tiles;
 use chrono::{Datelike, Days, NaiveDate};
@@ -23,6 +24,7 @@ pub struct Board {
     pub focus: Focus,
     pub history: History,
     pub data: Data,
+    pub transport: Option<(String, crate::media::Transport)>,
     pub art: tiles::Artwork,
     pub gpu_samples: VecDeque<f32>,
     pub page: usize,
@@ -51,6 +53,21 @@ impl Kind {
             Self::App(id) => id,
         }
     }
+    fn height_range(&self, data: &Data) -> (f32, f32) {
+        match self {
+            Self::Week => (66., 214.),
+            Self::Focus => (98., 144.),
+            Self::Usage => (110., 244.),
+            Self::Gpu => (96., 224.),
+            Self::Weather => (112., 184.),
+            Self::Git | Self::Recent => (64., 218.),
+            Self::Shelf => (76., 152.),
+            Self::App(id) => {
+                let (min, _, max) = nodalia::dimensions(data, id);
+                (min, max)
+            }
+        }
+    }
     fn height(&self, data: &Data) -> f32 {
         match self {
             Self::Week => 66.,
@@ -60,17 +77,7 @@ impl Kind {
             Self::Gpu => 104.,
             Self::Git | Self::Recent => 122.,
             Self::Shelf => 76.,
-            Self::App(id) => {
-                if data
-                    .apps
-                    .iter()
-                    .any(|a| a.id == *id && !a.actions.is_empty())
-                {
-                    90.
-                } else {
-                    56.
-                }
-            }
+            Self::App(id) => nodalia::dimensions(data, id).1,
         }
     }
 }
@@ -100,6 +107,66 @@ fn hit(ui: &Ui, palette: &Palette, rect: Rect, key: impl egui::AsIdSalt) -> bool
 
 fn week(ui: &Ui, palette: &Palette, r: Rect, today: NaiveDate) {
     let painter = ui.painter();
+    if r.height() >= 157. {
+        let first = today.with_day(1).unwrap_or(today);
+        let offset = first.weekday().num_days_from_monday() as usize;
+        let title = if r.height() >= 184. {
+            label(
+                ui,
+                r.min + vec2(15., 17.),
+                dates::month_name(today),
+                14.,
+                color(palette.text_primary),
+            );
+            24.
+        } else {
+            0.
+        };
+        let rows = (offset
+            + first
+                .iter_days()
+                .take_while(|d| d.month() == today.month())
+                .count())
+        .div_ceil(7);
+        let step = (r.height() - 32. - title) / rows as f32;
+        let x = |i: usize| r.left() + r.width() * (i as f32 + 0.5) / 7.;
+        for (i, day) in ["L", "M", "X", "J", "V", "S", "D"].into_iter().enumerate() {
+            painter.text(
+                pos2(x(i), r.top() + title + 15.),
+                Align2::CENTER_CENTER,
+                day,
+                FontId::proportional(11.),
+                color(palette.text_secondary),
+            );
+        }
+        for (i, day) in first
+            .iter_days()
+            .take_while(|d| d.month() == today.month())
+            .enumerate()
+        {
+            let slot = i + offset;
+            let at = pos2(
+                x(slot % 7),
+                r.top() + title + 25. + step * ((slot / 7) as f32 + 0.5),
+            );
+            let ink = if day == today {
+                painter.circle_filled(at, step.min(25.) / 2., color(palette.accent_default));
+                palette.surface_panel
+            } else if slot % 7 >= 5 {
+                palette.text_secondary
+            } else {
+                palette.text_primary
+            };
+            painter.text(
+                at,
+                Align2::CENTER_CENTER,
+                day.day().to_string(),
+                FontId::proportional(13.),
+                color(ink),
+            );
+        }
+        return;
+    }
     let current = today.weekday().num_days_from_monday() as usize;
     let start = today
         .checked_sub_days(Days::new(current as u64))
@@ -154,6 +221,26 @@ fn focus(ui: &Ui, palette: &Palette, r: Rect, timer: &mut Focus, now: Instant) {
     let seconds = timer.seconds(now);
     let active = timer.running();
     let changed = seconds != timer.minutes * 60;
+    if r.height() >= 122. {
+        let elapsed = timer.minutes * 60 - seconds;
+        let track = Rect::from_min_size(pos2(left, r.bottom() - 14.), vec2(r.width() - 28., 4.));
+        p.rect_filled(track, 2., color(palette.border_default));
+        let progress = elapsed as f32 / (timer.minutes * 60) as f32;
+        p.rect_filled(
+            Rect::from_min_size(track.min, vec2(progress * track.width(), 4.)),
+            2.,
+            color(palette.accent_default),
+        );
+        if r.height() >= 136. {
+            label(
+                ui,
+                pos2(left, y + 109.),
+                format!("{:02}:{:02} transcurridos", elapsed / 60, elapsed % 60),
+                11.,
+                secondary,
+            );
+        }
+    }
     label(
         ui,
         pos2(left, y + 19.),
@@ -290,7 +377,10 @@ fn usage(ui: &Ui, palette: &Palette, r: Rect, h: &History) {
             .circle_filled(pos2(left + 3., r.top() + 46.), 3., tint);
         label(ui, pos2(left + 12., r.top() + 46.), name, 11., secondary);
         label(ui, pos2(left, r.top() + 69.), value, 23., primary);
-        let chart = Rect::from_min_size(pos2(left, r.top() + 87.), vec2(r.width() / 2. - 28., 30.));
+        let chart = Rect::from_min_size(
+            pos2(left, r.top() + 87.),
+            vec2(r.width() / 2. - 28., r.height() - 98.),
+        );
         graph(ui, chart, data, tint);
     }
 }
@@ -319,6 +409,17 @@ fn editor(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, order: &[Ki
                 Rect::from_center_size(at + vec2(13., 0.), vec2(26., 26.)),
             );
             at.x += 32.;
+            if let Some(subtitle) = nodalia::role(id).subtitle() {
+                at.y -= 8.;
+                tiles::line(
+                    ui,
+                    at + vec2(0., 18.),
+                    row.right() - at.x - 55.,
+                    subtitle,
+                    11.,
+                    color(palette.text_secondary),
+                );
+            }
         }
         tiles::line(ui, at, row.right() - at.x - 55., title, 14., ink);
         let switch = Rect::from_center_size(row.right_center() - vec2(28., 0.), vec2(34., 20.));
@@ -699,6 +800,7 @@ impl Board {
                 if let Some(kind) = &tile.kind {
                     launch = tiles::card(ui, palette, tile.rect, self, kind, today, now).or(launch);
                     canvas::grip(ui, palette, tile.rect, moving == Some(i));
+                    canvas::handles(ui, palette, tile.rect, kind, moving == Some(i));
                 }
             }
         }
@@ -808,8 +910,12 @@ mod tests {
         assert_eq!(board.layout.plans[0].banners, Some(false));
         assert!(board.change.banners);
         board.layout.positions[0].insert("week".into(), [10, 20]);
+        board.layout.sizes[0].insert("week".into(), [345, 170]);
+        board.layout.sizes[1].insert("git".into(), [310, 91]);
         click(&mut board, 155., 353.);
         assert!(board.layout.positions[0].is_empty());
+        assert!(board.layout.sizes[0].is_empty());
+        assert_eq!(board.layout.sizes[1]["git"], [310, 91]);
         assert_eq!(board.layout.positions[1]["git"], [1, 2]);
     }
 
@@ -845,6 +951,50 @@ mod tests {
         click(&mut board, 272., 101.);
         assert!(board.layout.order.contains(&key));
         assert_eq!(click(&mut board, 115., 490.), None);
+    }
+
+    #[test]
+    fn installed_cards_resolve_recent_files_and_gate_playback() {
+        use crate::media::{Source, Transport};
+        let click = screen(688.);
+        let mut board = Board::default();
+        board.layout.order = vec![Kind::App("torno".into()), Kind::App("vinilo".into())];
+        assert!(!board.needs_files() && !board.needs_vinilo());
+        for id in ["torno", "vinilo"] {
+            board.data.apps.push(feeds::Program {
+                id: id.into(),
+                name: id.into(),
+                icon: String::new(),
+                group: String::new(),
+                exec: vec![id.into()],
+                actions: vec![],
+            });
+        }
+        assert!(board.needs_files() && board.needs_vinilo());
+        board.data.files = vec!["/tmp/test.pdf".into(), "/tmp/Modelo 2.STL".into()];
+        assert_eq!(
+            click(&mut board, 120., 209.),
+            Some(vec![
+                "nodalix-archivador".into(),
+                "--select".into(),
+                "/tmp/Modelo 2.STL".into()
+            ])
+        );
+        assert_eq!(click(&mut board, 100., 165.), Some(vec!["torno".into()]));
+        board.data.vinilo = Some(Source {
+            owner: ":1.8".into(),
+            toggle: true,
+            ..Source::default()
+        });
+        click(&mut board, 223., 387.);
+        assert!(board.transport.is_none());
+        click(&mut board, 176., 387.);
+        assert_eq!(
+            board.transport.take(),
+            Some((":1.8".into(), Transport::Toggle))
+        );
+        assert!(!board.layout.encode().contains("Modelo"));
+        assert!(!board.layout.encode().contains(":1.8"));
     }
 
     #[test]

@@ -163,16 +163,17 @@ pub(super) fn settings(ui: &Ui, palette: &Palette, r: Rect, board: &mut Board) {
     let reset = row(if compact { 109. } else { 212. });
     if hit(ui, palette, reset, "reset-positions") {
         board.layout.positions[profile].clear();
+        board.layout.sizes[profile].clear();
         ui.ctx().request_repaint();
     }
     caption(
         ui,
         reset,
-        "Restablecer posiciones",
+        "Restablecer tamaño y posición",
         color(palette.accent_text),
         13.,
     );
     if !compact {
-        note(262., "Arrastra las tarjetas sobre el escritorio");
+        note(262., "Arrastra una esquina para cambiar el tamaño");
     }
 }

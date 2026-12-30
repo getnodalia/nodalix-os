@@ -155,7 +155,7 @@ fn projects(home: &Path) -> Vec<Project> {
     found.dedup_by(|a, b| a.1.dir == b.1.dir);
     found
         .into_iter()
-        .take(3)
+        .take(6)
         .map(|(_, project)| project)
         .collect()
 }
@@ -311,14 +311,14 @@ fn recent() -> Vec<PathBuf> {
     {
         return vec![];
     }
-    let Some(bytes) = query("nodalix-archivador", &["--widget-recent"], 4) else {
+    let Some(bytes) = query("nodalix-archivador", &["--widget-library"], 4) else {
         return vec![];
     };
     serde_json::from_slice::<Vec<PathBuf>>(&bytes)
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.is_absolute())
-        .take(3)
+        .take(32)
         .collect()
 }
 
@@ -387,6 +387,7 @@ fn catalog() -> Vec<Program> {
 #[derive(Default)]
 pub struct Data {
     pub apps: Vec<Program>,
+    pub vinilo: Option<crate::media::Source>,
     pub weather: Weather,
     pub gpu: Option<Gpu>,
     pub files: Vec<PathBuf>,
@@ -404,7 +405,7 @@ impl Data {
         for group in groups {
             for program in self.apps.iter().filter(|app| app.group == group) {
                 out.push(program);
-                if out.len() == 4 {
+                if out.len() == 8 {
                     return out;
                 }
             }
@@ -420,6 +421,7 @@ pub enum Feed {
     Gpu,
     Recent,
     Git,
+    Vinilo,
 }
 
 pub enum Reply {
@@ -428,10 +430,11 @@ pub enum Reply {
     Gpu(Option<Gpu>),
     Recent(Vec<PathBuf>),
     Git(Vec<Project>),
+    Vinilo(Option<crate::media::Source>),
 }
 
 impl Feed {
-    pub fn read(self) -> Reply {
+    pub fn read(self, transport: Option<(String, crate::media::Transport)>) -> Reply {
         match self {
             Self::Catalog => Reply::Catalog(catalog()),
             Self::Weather => Reply::Weather(
@@ -441,6 +444,7 @@ impl Feed {
             ),
             Self::Gpu => Reply::Gpu(gpu()),
             Self::Recent => Reply::Recent(recent()),
+            Self::Vinilo => Reply::Vinilo(crate::media::vinilo(transport)),
             Self::Git => Reply::Git(
                 std::env::var_os("HOME")
                     .map(PathBuf::from)
