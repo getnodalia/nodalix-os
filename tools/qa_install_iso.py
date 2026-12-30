@@ -212,6 +212,10 @@ class VM:
                 raise ValueError('Unsupported input character')
 
     def click(self, x, y):
+        self.send_click(x, y)
+        self.record(2)
+
+    def send_click(self, x, y):
         w, h = self.size
         if not 0 <= x < w or not 0 <= y < h:
             raise RuntimeError('Control outside the VM display')
@@ -222,7 +226,6 @@ class VM:
         for down in (True, False):
             self.qmp('input-send-event', events=[dict(type='btn', data=dict(button='left', down=down))])
             time.sleep(.15)
-        self.record(2)
 
 
 def has(*names):
@@ -285,6 +288,14 @@ def restart_position(rows):
     return button
 
 
+def restart(vm, ready):
+    # With -no-reboot the guest reset closes QMP. Once button release is
+    # acknowledged, wait for a clean exit without requesting another frame.
+    vm.send_click(*restart_position(ready))
+    if vm.proc.wait(timeout=180):
+        raise RuntimeError('Installation did not exit normally')
+
+
 def install(vm, password):
     vm.wait('NodUI', has('bienvenido', 'nodalix', 'teclado'), 480)
     if vm.size != (1440, 900):
@@ -330,10 +341,7 @@ def install(vm, password):
     vm.click(1220, 826)
     vm.wait('installation started', has('instalando', 'nodalix'), 90)
     ready = vm.wait('installation completed', completed, 3000, 8, reader=summary_words)
-    # No second boot with the CD attached. -no-reboot exits at guest reset.
-    vm.click(*restart_position(ready))
-    if vm.proc.wait(timeout=180):
-        raise RuntimeError('Installation did not exit normally')
+    restart(vm, ready)
 
 
 def first_boot_words(frame, predicate):
