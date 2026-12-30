@@ -163,12 +163,17 @@ def launch(args, path, env, action, name):
                     if read and found:
                         since = since or time.monotonic()
                         if time.monotonic() - since >= 2:
-                            close_document(found)
+                            if name.startswith("libreoffice-"):
+                                # Close the entire suite, including its Start Center.
+                                sp.run(["xdotool", "windowfocus", str(found), "key",
+                                        "--clearmodifiers", "ctrl+q"], check=True, timeout=4)
+                            else:
+                                close_document(found)
                             try:
                                 proc.wait(timeout=6)
                             except sp.TimeoutExpired:
                                 if found in windows():
-                                    raise RuntimeError(f"{action} document did not close") from None
+                                    raise RuntimeError(f"{action} document did not close: {windows()}") from None
                             print(action, "read", path.name, "window", titles[found], flush=True)
                             return
                     else:
@@ -187,6 +192,25 @@ def launch(args, path, env, action, name):
                 proc.wait(timeout=5)
     finally:
         os.close(fd)
+
+
+def office_profile(profile):
+    # Fresh LibreOffice profiles display a modal welcome window over the
+    # document. Suppress only onboarding in this disposable XDG home.
+    settings = profile / ".config/libreoffice/4/user/registrymodifications.xcu"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("""<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry">
+ <item oor:path="/org.openoffice.Office.Common/Misc">
+  <prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop>
+  <prop oor:name="FirstRun" oor:op="fuse"><value>false</value></prop>
+ </item>
+ <item oor:path="/org.openoffice.Setup/Product">
+  <prop oor:name="WhatsNew" oor:op="fuse"><value>false</value></prop>
+  <prop oor:name="WhatsNewDialog" oor:op="fuse"><value>false</value></prop>
+ </item>
+</oor:items>
+""")
 
 
 def check(name, panel, root):
@@ -208,10 +232,14 @@ def check(name, panel, root):
         # with a pristine profile, while opening the same on-disk project.
         profile = root / action
         profile.mkdir()
-        isolated = dict(env, HOME=str(profile), XDG_CONFIG_HOME=str(profile / "config"),
+        if name.startswith("libreoffice-"):
+            office_profile(profile)
+        isolated = dict(env, HOME=str(profile), XDG_CONFIG_HOME=str(profile / ".config"),
                         XDG_STATE_HOME=str(profile / "state"), XDG_CACHE_HOME=str(profile / "cache"),
                         XDG_DATA_HOME=str(profile / "data"))
         launch(args, path, isolated, action, name)
+        if name.startswith("libreoffice-") and (root / f".~lock.{path.name}#").exists():
+            raise RuntimeError("LibreOffice did not release its document lock")
         if path.read_bytes() != original:
             raise RuntimeError("The launch changed the project")
 
