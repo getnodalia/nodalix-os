@@ -43,7 +43,8 @@ pub enum Click {
     Quick,
     ToggleQuiet,
     ToggleMute,
-    Volume { up: bool },
+    /// One media-key step, true for louder and false for quieter.
+    Volume(bool),
     Playback(usize, crate::media::Transport),
     /// The date and time.
     Clock,
@@ -151,7 +152,8 @@ fn marks(
         && ui.rect_contains_pointer(strip)
         && !ui.input(|i| i.pointer.any_down())
     {
-        let next = Scroll::read(ui, ui.scope_id().with("workspace-wheel"), index, active.len());
+        let id = ui.scope_id().with("workspace-wheel");
+        let next = Scroll::read(ui, id, index, active.len());
         if next != index {
             clicked = Some(next);
         }
@@ -510,7 +512,7 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (Option<Click
                     // The middle position lets one wheel step go either way.
                     let step = Scroll::read(ui, response.id.with("volume"), 1, 3);
                     if step != 1 {
-                        action = Some(Click::Volume { up: step == 0 });
+                        action = Some(Click::Volume(step == 0));
                     }
                 }
                 signs::speaker(percent, muted).paint(ui, at, palette.text_primary);
@@ -688,7 +690,7 @@ mod tests {
         assert_eq!(turn(1186., 18., 11., Modifiers::NONE), None);
         assert_eq!(wheel(1186., 4.), None);
         assert_eq!(wheel(1186., -6.), None);
-        assert_eq!(wheel(1186., -5.), Some(Click::Volume { up: false }));
+        assert_eq!(wheel(1186., -5.), Some(Click::Volume(false)));
         assert_eq!(wheel(1186., -22.), None);
         assert_eq!(wheel(FIRST_MARK + 6., -10.), Some(Click::Workspace(1)));
         assert_eq!(wheel(FIRST_MARK + 6., -20.), None);
@@ -696,7 +698,7 @@ mod tests {
             assert_eq!(frame(&ctx, vec![]), None);
         }
         assert_eq!(wheel(FIRST_MARK + 6., 10.), None);
-        assert_eq!(wheel(1186., 10.), Some(Click::Volume { up: true }));
+        assert_eq!(wheel(1186., 10.), Some(Click::Volume(true)));
     }
 
     #[test]
