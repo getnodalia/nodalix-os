@@ -174,7 +174,7 @@ pub fn show(ui: &Ui, palette: &Palette, area: Rect, sources: &[Source]) -> Optio
         } else if source.toggle {
             clicked = Some(Click::Playback(at, Transport::Toggle));
         } else {
-            clicked = Some(Click::Quick);
+            clicked = Some(Click::Mixer);
         }
     }
     if hit.clicked() || hit.secondary_clicked() {
@@ -252,6 +252,6 @@ mod tests {
             owner: "stream:Game".into(),
             ..Default::default()
         };
-        assert_eq!(click(14., &game), Some(Click::Quick));
+        assert_eq!(click(14., &game), Some(Click::Mixer));
     }
 }

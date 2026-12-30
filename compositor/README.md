@@ -56,7 +56,8 @@ the clock menu was last opened. On small screens the dot moves beside the time.
 
 Select the audio indicator to show supported MPRIS controls inline. The source
 counter or a secondary click switches players. A game or call that only exposes
-a playback stream opens sound settings. The panel queries MPRIS on a worker and
+a playback stream opens the mixer directly. A secondary click on the speaker
+opens the same mixer. The panel queries MPRIS on a worker and
 uses the unique session bus owner for commands. Pulse stream changes use the
 existing audio subscription, with a 30-second fallback scan.
 
@@ -371,8 +372,19 @@ Use the wheel, Page Up, Page Down, Home or End. Opening the power menu shows
 its first entry. The password field scrolls into view when first requested or
 after a refused connection.
 
-The arrows open the lists. Next to the volume, where the sound goes and comes
-from. On Wi-Fi, the networks in reach: one that needs nothing is joined with a
+The arrow beside volume opens the playback mixer, outputs and inputs. Each
+application has a mute button and a volume slider. Moving a slider keeps the
+current mute state and channel balance. When an application has several
+streams, the slider shows the highest channel level, capped at 100%, and
+sets the peak of each stream. Notification sounds are excluded.
+
+The mixer uses the PulseAudio interface of PipeWire. It reads playback streams
+when the list opens and on changes. Before writing, it checks that the streams
+still belong to the same application. If a target has changed, it refreshes
+the list and asks for a new gesture. No names or volume settings are saved
+by the Shell. The master volume and device controls work independently.
+
+On Wi-Fi, the networks in reach: one that needs nothing is joined with a
 press, a new one asks for its password, which goes straight to NetworkManager
 and nowhere else, and company networks are left to the settings app. On
 Bluetooth, the paired devices, pressed to connect or let go; pairing a new one

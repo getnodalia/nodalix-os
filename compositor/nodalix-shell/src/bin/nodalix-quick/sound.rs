@@ -7,6 +7,15 @@ pub fn input_changed(line: &str) -> bool {
     line.contains(" on source #") || line.contains(" on server") || line.contains(" on card #")
 }
 
+/// A stream notification must not trigger device or microphone queries.
+pub fn refresh(line: &str) -> Option<crate::Action> {
+    if line.contains(" on sink-input #") {
+        Some(crate::Action::RefreshMixer)
+    } else {
+        input_changed(line).then_some(crate::Action::Look(crate::List::Sound))
+    }
+}
+
 /// A speaker, a screen with speakers, a microphone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -78,6 +87,23 @@ mod tests {
         assert!(input_changed("Event 'change' on card #5"));
         for other in ["source-output", "sink", "sink-input", "client", "module"] {
             assert!(!input_changed(&format!("Event 'new' on {other} #47")));
+        }
+    }
+
+    #[test]
+    fn playback_updates_do_not_trigger_input_queries_or_feedback() {
+        for event in ["new", "change", "remove"] {
+            assert_eq!(
+                refresh(&format!("Event '{event}' on sink-input #7")),
+                Some(crate::Action::RefreshMixer)
+            );
+        }
+        assert_eq!(
+            refresh("Event 'change' on source #10"),
+            Some(crate::Action::Look(crate::List::Sound))
+        );
+        for kind in ["client", "source-output", "sink"] {
+            assert_eq!(refresh(&format!("Event 'new' on {kind} #7")), None);
         }
     }
 

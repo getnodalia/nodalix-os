@@ -41,6 +41,7 @@ pub enum Click {
     Workspace(usize),
     /// The sound, the battery and the rest, at the right end.
     Quick,
+    Mixer,
     ToggleQuiet,
     ToggleMute,
     /// One media-key step, true for louder and false for quieter.
@@ -499,12 +500,16 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (Option<Click
             Sign::Network(_) => signs::OFFLINE.paint(ui, at, palette.text_secondary),
             Sign::Bluetooth => signs::BLUETOOTH.paint(ui, at, palette.text_primary),
             Sign::Sound(Some((percent, muted))) => {
-                if response.middle_clicked()
+                if (response.middle_clicked() || response.secondary_clicked())
                     && response
                         .interact_pointer_pos()
                         .is_some_and(|p| at.contains(p))
                 {
-                    action = Some(Click::ToggleMute);
+                    action = Some(if response.middle_clicked() {
+                        Click::ToggleMute
+                    } else {
+                        Click::Mixer
+                    });
                 } else if action.is_none()
                     && ui.rect_contains_pointer(at)
                     && !ui.input(|i| i.pointer.any_down())
@@ -714,6 +719,14 @@ mod tests {
             Some(Click::ToggleMute)
         );
         assert_eq!(send(pos2(1240., 16.), PointerButton::Middle), None);
+    }
+
+    #[test]
+    fn only_secondary_clicks_on_the_speaker_open_the_mixer() {
+        let right = |x| send(pos2(x, 16.), PointerButton::Secondary);
+        assert_eq!(right(1186.), Some(Click::Mixer));
+        assert_eq!(right(1240.), None);
+        assert_eq!(click(pos2(1186., 16.)), Some(Click::Quick));
     }
 
     #[test]

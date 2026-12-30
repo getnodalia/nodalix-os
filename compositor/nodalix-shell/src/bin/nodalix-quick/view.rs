@@ -15,6 +15,7 @@ use nodalia_theme::{
 use nodalix_shell::{secret::Entry, signs, theme};
 
 use crate::{
+    mixer::{App, Change, Stream},
     sound::Device,
     system::{Action, List, Power, Secret, Status, next_profile, wifi},
 };
@@ -41,6 +42,8 @@ type Choose = fn(u32) -> Action;
 pub enum Spot {
     Mute,
     Microphone(u32),
+    AppMute(Stream),
+    AppVolume(Stream),
     Volume,
     Light,
     KeyboardToggle,
@@ -93,6 +96,13 @@ pub struct View {
 }
 
 impl View {
+    pub fn initial(sound: bool) -> Self {
+        Self {
+            open: sound.then_some(List::Sound),
+            ..Self::default()
+        }
+    }
+
     pub fn sound_open(&self) -> bool {
         self.open == Some(List::Sound)
     }
@@ -353,6 +363,26 @@ impl View {
         status: &Status,
     ) -> Option<Action> {
         let mut action = None;
+        if !status.playback.is_empty() {
+            note(ui, palette, pos2(left + 10., *top), "Aplicaciones");
+            *top += 22.;
+            for app in &status.playback {
+                let area = Rect::from_min_size(pos2(left, *top), vec2(width, TILE));
+                if let Some(selected) = self.playback_row(ui, palette, area, app) {
+                    action = Some(selected);
+                }
+                *top += TILE + GAP;
+            }
+        }
+        if status.mixer_failed {
+            said_alone(
+                ui,
+                palette,
+                top,
+                left,
+                "No se pudo ajustar el sonido de la aplicación",
+            );
+        }
         let mut row = 0;
         let lists: [(&str, &[Device], Choose); 2] = [
             ("Salida", &status.sound.outputs, Action::Output),
@@ -409,6 +439,71 @@ impl View {
         }
         *top += GAP;
         action
+    }
+
+    fn playback_row(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        area: Rect,
+        app: &App,
+    ) -> Option<Action> {
+        let stream = app.first();
+        let button =
+            Rect::from_center_size(area.left_center() + vec2(ROW / 2., 0.), vec2(ROW, ROW));
+        let mute = self.spot(ui, Spot::AppMute(stream), button, Sense::click());
+        let verb = if app.muted {
+            "Activar sonido de"
+        } else {
+            "Silenciar"
+        };
+        let help = format!("{verb} {}", app.name);
+        mute.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &help));
+        let active = mute.hovered() || mute.has_focus();
+        let fill = if active {
+            palette.control_bg_hover
+        } else {
+            palette.control_bg
+        };
+        ui.painter()
+            .circle_filled(button.center(), ROW / 2., color(fill));
+        signs::speaker(app.percent, app.muted).paint(ui, button, palette.text_primary);
+        let clicked = mute.on_hover_text(help).clicked();
+        let left = button.right() + GAP;
+        let width = area.right() - left;
+        if width >= 80. {
+            let ink = color(palette.text_primary);
+            let mut label =
+                LayoutJob::simple_singleline(app.name.clone(), FontId::proportional(13.), ink);
+            let level = if app.muted && width >= 176. {
+                format!("En silencio · {} %", app.percent)
+            } else {
+                format!("{} %", app.percent)
+            };
+            let value = ui.painter().text(
+                area.right_top() + vec2(-4., 2.),
+                Align2::RIGHT_TOP,
+                level,
+                FontId::proportional(12.),
+                color(palette.text_secondary),
+            );
+            label.wrap = TextWrapping::truncate_at_width((value.left() - left - GAP).max(0.));
+            let text = ui.painter().layout_job(label);
+            ui.painter().galley(pos2(left, area.top() + 2.), text, ink);
+            let track = Rect::from_min_max(pos2(left, area.top() + 20.), area.max);
+            if let Some(level) = self.slider(
+                ui,
+                Spot::AppVolume(stream),
+                track,
+                f32::from(app.percent) / 100.,
+            ) {
+                let percent = (level * 100.).round() as u8;
+                if percent != app.percent {
+                    return Some(Action::Mix(app.target.clone(), Change::Volume(percent)));
+                }
+            }
+        }
+        clicked.then(|| Action::Mix(app.target.clone(), Change::Mute(!app.muted)))
     }
 
     fn microphone_row(
@@ -1457,6 +1552,79 @@ mod tests {
         assert_eq!(
             screen.click(Spot::Elsewhere),
             Outcome::Act(Action::Settings)
+        );
+    }
+
+    #[test]
+    fn a_direct_mixer_request_can_fold_and_reopen_on_small_screens() {
+        let mut screen = Screen::new();
+        assert!(!View::initial(false).sound_open());
+        screen.view = View::initial(true);
+        screen.size = vec2(320., 340.);
+        let streams: Vec<_> = (0..8)
+            .map(|id| {
+                serde_json::json!({
+                    "index": id, "client": id, "mute": false,
+                    "volume": { "mono": { "value": 32768 } },
+                    "properties": { "application.name": format!("Player {id}") }
+                })
+            })
+            .collect();
+        screen.status.playback =
+            crate::mixer::parse(&serde_json::to_string(&streams).unwrap()).apps;
+        screen.frame(vec![]);
+        screen.frame(vec![]);
+        let power = screen.at(Spot::Power);
+        let row = Spot::AppVolume(screen.status.playback[4].first());
+        let (card, whole) = screen.view.card.unwrap();
+        assert!(whole.contains_rect(card));
+        assert!(screen.at(row).top() > card.bottom());
+        screen.frame(vec![key(Key::PageDown)]);
+        screen.frame(vec![]);
+        assert!(card.contains_rect(screen.at(row)));
+        assert_eq!(screen.at(Spot::Power), power);
+        screen.frame(vec![key(Key::Home)]);
+        screen.frame(vec![]);
+        assert_eq!(screen.click(Spot::Sound), Outcome::Stay);
+        assert!(!screen.view.sound_open());
+        assert_eq!(
+            screen.click(Spot::Sound),
+            Outcome::Act(Action::Look(List::Sound))
+        );
+    }
+
+    #[test]
+    fn the_app_slider_and_mute_button_target_only_their_own_row() {
+        let mut screen = Screen::new();
+        let app = crate::mixer::parse(
+            r#"[{"index":4,"client":"12","mute":true,
+            "volume":{"mono":{"value":8192}},
+            "properties":{"application.name":"Juego"}}]"#,
+        )
+        .apps
+        .remove(0);
+        let mute = Spot::AppMute(app.first());
+        let volume = Spot::AppVolume(app.first());
+        screen.click(Spot::Sound);
+        screen.status.playback.push(app.clone());
+        screen.frame(vec![]);
+        assert!(screen.at(Spot::Volume).bottom() < screen.at(mute).top());
+        assert!(screen.at(mute).right() < screen.at(volume).left());
+        assert_eq!(
+            screen.click(mute),
+            Outcome::Act(Action::Mix(app.target.clone(), Change::Mute(false)))
+        );
+        assert_eq!(
+            screen.click(volume),
+            Outcome::Act(Action::Mix(app.target, Change::Volume(50)))
+        );
+        screen.click(Spot::Sound);
+        assert!(
+            !screen
+                .view
+                .spots
+                .iter()
+                .any(|(s, _)| *s == mute || *s == volume)
         );
     }
 
