@@ -7,6 +7,7 @@ mod clock;
 mod desktop;
 mod media;
 mod now;
+mod scroll;
 mod widgets;
 mod workspaces;
 
@@ -109,6 +110,10 @@ impl App for Panel {
                     }
                 });
             }
+            Some(Click::Volume { up }) => nodalix_shell::open_view_with(
+                "nodalix-osd",
+                &[if up { "volume-up" } else { "volume-down" }],
+            ),
             Some(Click::ToggleMute) => nodalix_shell::launch(&[
                 "wpctl".into(),
                 "set-mute".into(),

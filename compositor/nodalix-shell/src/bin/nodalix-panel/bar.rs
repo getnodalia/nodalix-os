@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the bar looks like: the open windows on the left, the date and time in the middle.
 
+use crate::scroll::Scroll;
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 use nodalia_theme::{Accent, Mode, Palette, for_egui::color};
 use nodalix_shell::{
@@ -42,6 +43,7 @@ pub enum Click {
     Quick,
     ToggleQuiet,
     ToggleMute,
+    Volume { up: bool },
     Playback(usize, crate::media::Transport),
     /// The date and time.
     Clock,
@@ -138,6 +140,20 @@ fn marks(
             .circle_filled(area.center(), MARK / 2.0, color(ink));
         if response.clicked() {
             clicked = Some(position);
+        }
+    }
+    let strip = Rect::from_min_size(
+        pos2(left, whole.top()),
+        vec2(range.len() as f32 * STRIDE, whole.height()),
+    );
+    if clicked.is_none()
+        && let Some(index) = current
+        && ui.rect_contains_pointer(strip)
+        && !ui.input(|i| i.pointer.any_down())
+    {
+        let next = Scroll::read(ui, ui.scope_id().with("workspace-wheel"), index, active.len());
+        if next != index {
+            clicked = Some(next);
         }
     }
     if let Some(at) = at {
@@ -487,6 +503,15 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (Option<Click
                         .is_some_and(|p| at.contains(p))
                 {
                     action = Some(Click::ToggleMute);
+                } else if action.is_none()
+                    && ui.rect_contains_pointer(at)
+                    && !ui.input(|i| i.pointer.any_down())
+                {
+                    // The middle position lets one wheel step go either way.
+                    let step = Scroll::read(ui, response.id.with("volume"), 1, 3);
+                    if step != 1 {
+                        action = Some(Click::Volume { up: step == 0 });
+                    }
                 }
                 signs::speaker(percent, muted).paint(ui, at, palette.text_primary);
             }
@@ -635,6 +660,44 @@ mod tests {
     /// Where the windows start, after two workspace marks.
     const FIRST_MARK: f32 = 8.0 + APPS_WIDTH + 12.0;
     const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
+
+    #[test]
+    fn wheel_actions_are_local_and_one_swipe_does_not_repeat() {
+        let ctx = egui::Context::default();
+        install(&ctx, Mode::Dark, None);
+        let turn = |x, dx, dy, modifiers| {
+            frame(
+                &ctx,
+                vec![
+                    Event::PointerMoved(pos2(x, 16.)),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(dx, dy),
+                        modifiers,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            )
+        };
+        let wheel = |x, dy| turn(x, 0., dy, Modifiers::NONE);
+        assert_eq!(frame(&ctx, vec![]), None);
+        assert_eq!(wheel(1240., 12.), None);
+        assert_eq!(wheel(620., -12.), None);
+        assert_eq!(turn(1186., 0., -12., Modifiers::CTRL), None);
+        assert_eq!(turn(1186., 18., 11., Modifiers::NONE), None);
+        assert_eq!(wheel(1186., 4.), None);
+        assert_eq!(wheel(1186., -6.), None);
+        assert_eq!(wheel(1186., -5.), Some(Click::Volume { up: false }));
+        assert_eq!(wheel(1186., -22.), None);
+        assert_eq!(wheel(FIRST_MARK + 6., -10.), Some(Click::Workspace(1)));
+        assert_eq!(wheel(FIRST_MARK + 6., -20.), None);
+        for _ in 0..18 {
+            assert_eq!(frame(&ctx, vec![]), None);
+        }
+        assert_eq!(wheel(FIRST_MARK + 6., 10.), None);
+        assert_eq!(wheel(1186., 10.), Some(Click::Volume { up: true }));
+    }
 
     #[test]
     fn the_bell_opens_notification_history() {

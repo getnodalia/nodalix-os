@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Week,
+    Stopwatch,
     Focus,
     Usage,
     Weather,
@@ -19,7 +20,7 @@ pub enum Kind {
     App(String),
 }
 
-pub const KINDS: [Kind; 8] = [
+pub const KINDS: [Kind; 9] = [
     Kind::Week,
     Kind::Focus,
     Kind::Usage,
@@ -28,12 +29,14 @@ pub const KINDS: [Kind; 8] = [
     Kind::Git,
     Kind::Gpu,
     Kind::Shelf,
+    Kind::Stopwatch,
 ];
 
 impl Kind {
     pub(super) fn key(&self) -> String {
         match self {
             Self::Week => "week",
+            Self::Stopwatch => "stopwatch",
             Self::Focus => "focus",
             Self::Usage => "usage",
             Self::Weather => "weather",

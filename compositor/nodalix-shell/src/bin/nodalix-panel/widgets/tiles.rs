@@ -626,12 +626,8 @@ pub(super) fn card(
     ui.painter()
         .rect_filled(r, 20., accent.gamma_multiply(0.045));
     match kind {
-        Kind::Week => {
-            week(ui, palette, r, today);
-            if hit(ui, palette, r, "week") {
-                return Some(vec!["nodalix-calendar".into()]);
-            }
-        }
+        Kind::Week => return calendar::show(ui, palette, r, today),
+        Kind::Stopwatch => stopwatch::show(ui, palette, r, &mut board.stopwatch, now),
         Kind::Focus => focus(ui, palette, r, &mut board.focus, now),
         Kind::Usage | Kind::Gpu => {
             if kind == &Kind::Usage {

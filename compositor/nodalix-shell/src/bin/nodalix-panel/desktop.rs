@@ -330,7 +330,10 @@ impl App for Desktop {
             } else if !visible && !board.history.ram.is_empty() {
                 board.history = Default::default();
             }
-            let running = board.focus.running();
+            let running = board.focus.running()
+                || (board.stopwatch.running()
+                    && !board.editing
+                    && board.layout.order.contains(&Kind::Stopwatch));
             if board.focus.finish(Instant::now()) {
                 finished();
             }

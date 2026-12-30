@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Desktop widgets. The host supplies the date, monotonic clock and sampled data.
+mod calendar;
 mod canvas;
 mod controls;
 pub mod feeds;
@@ -7,8 +8,10 @@ mod model;
 mod nodalia;
 pub mod policy;
 pub mod projects;
+mod stopwatch;
 mod tiles;
-use chrono::{Datelike, Days, NaiveDate};
+use crate::scroll::Scroll;
+use chrono::{Datelike, NaiveDate};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use feeds::Data;
 pub use model::{Focus, History, Kind, Layout};
@@ -23,6 +26,7 @@ pub struct Board {
     pub layout: Layout,
     pub editing: bool,
     pub focus: Focus,
+    pub stopwatch: stopwatch::Stopwatch,
     pub history: History,
     pub data: Data,
     pub actions: projects::Actions,
@@ -45,6 +49,7 @@ impl Kind {
     fn name(&self) -> &str {
         match self {
             Self::Week => "Semana",
+            Self::Stopwatch => "Cronómetro",
             Self::Focus => "Concentración",
             Self::Usage => "Rendimiento",
             Self::Weather => "Tiempo",
@@ -58,6 +63,7 @@ impl Kind {
     fn height_range(&self, data: &Data) -> (f32, f32) {
         match self {
             Self::Week => (66., 214.),
+            Self::Stopwatch => (78., 224.),
             Self::Focus => (98., 144.),
             Self::Usage => (110., 244.),
             Self::Gpu => (96., 224.),
@@ -73,6 +79,7 @@ impl Kind {
     fn height(&self, data: &Data) -> f32 {
         match self {
             Self::Week => 66.,
+            Self::Stopwatch => 128.,
             Self::Focus => 98.,
             Self::Usage => 128.,
             Self::Weather => 112.,
@@ -105,113 +112,6 @@ fn hit(ui: &Ui, palette: &Palette, rect: Rect, key: impl egui::AsIdSalt) -> bool
         );
     }
     response.clicked()
-}
-
-fn week(ui: &Ui, palette: &Palette, r: Rect, today: NaiveDate) {
-    let painter = ui.painter();
-    if r.height() >= 157. {
-        let first = today.with_day(1).unwrap_or(today);
-        let offset = first.weekday().num_days_from_monday() as usize;
-        let title = if r.height() >= 184. {
-            label(
-                ui,
-                r.min + vec2(15., 17.),
-                dates::month_name(today),
-                14.,
-                color(palette.text_primary),
-            );
-            24.
-        } else {
-            0.
-        };
-        let rows = (offset
-            + first
-                .iter_days()
-                .take_while(|d| d.month() == today.month())
-                .count())
-        .div_ceil(7);
-        let step = (r.height() - 32. - title) / rows as f32;
-        let x = |i: usize| r.left() + r.width() * (i as f32 + 0.5) / 7.;
-        for (i, day) in ["L", "M", "X", "J", "V", "S", "D"].into_iter().enumerate() {
-            painter.text(
-                pos2(x(i), r.top() + title + 15.),
-                Align2::CENTER_CENTER,
-                day,
-                FontId::proportional(11.),
-                color(palette.text_secondary),
-            );
-        }
-        for (i, day) in first
-            .iter_days()
-            .take_while(|d| d.month() == today.month())
-            .enumerate()
-        {
-            let slot = i + offset;
-            let at = pos2(
-                x(slot % 7),
-                r.top() + title + 25. + step * ((slot / 7) as f32 + 0.5),
-            );
-            let ink = if day == today {
-                painter.circle_filled(at, step.min(25.) / 2., color(palette.accent_default));
-                palette.surface_panel
-            } else if slot % 7 >= 5 {
-                palette.text_secondary
-            } else {
-                palette.text_primary
-            };
-            painter.text(
-                at,
-                Align2::CENTER_CENTER,
-                day.day().to_string(),
-                FontId::proportional(13.),
-                color(ink),
-            );
-        }
-        return;
-    }
-    let current = today.weekday().num_days_from_monday() as usize;
-    let start = today
-        .checked_sub_days(Days::new(current as u64))
-        .unwrap_or(today);
-    for (i, (day, letter)) in start
-        .iter_days()
-        .zip(["L", "M", "X", "J", "V", "S", "D"])
-        .enumerate()
-    {
-        let center = pos2(r.left() + (i as f32 + 0.5) * r.width() / 7., r.center().y);
-        let selected = current == i;
-        if selected {
-            painter.rect_filled(
-                Rect::from_center_size(center, vec2(34., 56.)),
-                17.,
-                color(palette.accent_default),
-            );
-        }
-        let number = if selected {
-            palette.surface_panel
-        } else {
-            palette.text_primary
-        };
-        let caption = if selected {
-            number
-        } else {
-            palette.text_secondary
-        };
-        painter.text(
-            center - vec2(0., 11.),
-            Align2::CENTER_CENTER,
-            letter,
-            FontId::proportional(11.),
-            color(caption),
-        );
-        painter.text(
-            center + vec2(0., 10.),
-            Align2::CENTER_CENTER,
-            day.day().to_string(),
-            FontId::proportional(15.),
-            color(number),
-        );
-    }
 }
 
 fn focus(ui: &Ui, palette: &Palette, r: Rect, timer: &mut Focus, now: Instant) {
@@ -452,38 +352,6 @@ fn editor(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, order: &[Ki
     }
 }
 
-/// Keep scrolling local to the output under the pointer. Smooth trackpads
-/// produce many events per swipe, so accumulate distance and debounce pages.
-#[derive(Clone, Copy, Default)]
-struct Scroll {
-    distance: f32,
-    last: f64,
-    ready: f64,
-}
-
-impl Scroll {
-    fn page(&mut self, current: usize, count: usize, delta: f32, now: f64) -> usize {
-        if now < self.ready || delta == 0. {
-            return current;
-        }
-        if now - self.last > 0.3 || self.distance.signum() != delta.signum() {
-            self.distance = 0.;
-        }
-        self.last = now;
-        self.distance += delta;
-        if self.distance.abs() < 12. {
-            return current;
-        }
-        self.ready = now + 0.22;
-        self.distance = 0.;
-        if delta < 0. {
-            (current + 1).min(count - 1)
-        } else {
-            current.saturating_sub(1)
-        }
-    }
-}
-
 fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: usize) {
     let p = ui.painter();
     let width = area.width() - if count > 1 { 76. } else { 0. };
@@ -620,29 +488,13 @@ impl Board {
         };
         self.page = self.page.min(page_count - 1);
         if !folded && page_count > 1 {
-            let (now, dy) = ui.input(|input| {
-                let dy = input
-                    .events
-                    .iter()
-                    .filter_map(|event| match event {
-                        egui::Event::MouseWheel { delta, .. } => Some(delta.y),
-                        _ => None,
-                    })
-                    .sum::<f32>();
-                (input.time, dy)
-            });
-            if dy != 0. {
-                let id = ui.scope_id().with((
-                    "widget-scroll",
-                    self.editing,
-                    self.programs,
-                    self.layout.profile as usize,
-                ));
-                self.page = ui.ctx().data_mut(|d| {
-                    d.get_temp_mut_or_default::<Scroll>(id)
-                        .page(self.page, page_count, dy, now)
-                });
-            }
+            let id = ui.scope_id().with((
+                "widget-scroll",
+                self.editing,
+                self.programs,
+                self.layout.profile as usize,
+            ));
+            self.page = Scroll::read(ui, id, self.page, page_count);
         }
         let visible = if editing {
             &kinds[self.page * per_page..((self.page + 1) * per_page).min(kinds.len())]
@@ -680,6 +532,8 @@ impl Board {
             let caption = if self.focus.running() {
                 let s = self.focus.seconds(now);
                 format!("{:02}:{:02}", s / 60, s % 60)
+            } else if self.stopwatch.running() && self.layout.order.contains(&Kind::Stopwatch) {
+                self.stopwatch.display(now)
             } else {
                 "Widgets".into()
             };
