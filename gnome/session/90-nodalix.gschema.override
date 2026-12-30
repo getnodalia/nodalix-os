@@ -5,6 +5,8 @@ auto-raise=false
 resize-with-right-button=true
 [org.gnome.mutter]
 workspaces-only-on-primary=false
+[org.gnome.desktop.peripherals.touchpad]
+tap-to-click=true
 [org.gnome.desktop.peripherals.mouse]
 accel-profile='flat'
 [org.gnome.desktop.wm.keybindings]
