@@ -1,9 +1,9 @@
 pkgname=nodalix-fonts
-pkgver=1.3.0
+pkgver=1.4.0
 pkgrel=1
-_fonts_commit=7f67375cd588a6151e533307d280c12673ba84f9
+_fonts_commit=62a93686fb4d41a543003a781cdcc2787e8c4d62
 options=("!strip")
-pkgdesc="Nodalia Arco, Arco Técnica and Arco Mono, the typefaces of Nodalix"
+pkgdesc="Nodalia Arco, Arco Técnica, Arco Mono and their Korean, Arabic and Armenian companions, the typefaces of Nodalix"
 arch=('any')
 url="https://github.com/getnodalia/foundation/tree/nodalia/fonts"
 license=('OFL-1.1')
@@ -47,6 +47,42 @@ source=(
   "$_raw/nodalia-arco-mono/NodaliaArcoMono-BoldItalic.ttf"
   "$_raw/nodalia-arco-mono/NodaliaArcoMono-ExtraBold.ttf"
   "$_raw/nodalia-arco-mono/NodaliaArcoMono-ExtraBoldItalic.ttf"
+  "$_raw/nodalia-arco-kr/NodaliaArcoKR-Light.ttf"
+  "$_raw/nodalia-arco-kr/NodaliaArcoKR-Regular.ttf"
+  "$_raw/nodalia-arco-kr/NodaliaArcoKR-Medium.ttf"
+  "$_raw/nodalia-arco-kr/NodaliaArcoKR-SemiBold.ttf"
+  "$_raw/nodalia-arco-kr/NodaliaArcoKR-Bold.ttf"
+  "$_raw/nodalia-arco-kr/NodaliaArcoKR-ExtraBold.ttf"
+  "$_raw/nodalia-arco-mono-kr/NodaliaArcoMonoKR-Light.ttf"
+  "$_raw/nodalia-arco-mono-kr/NodaliaArcoMonoKR-Regular.ttf"
+  "$_raw/nodalia-arco-mono-kr/NodaliaArcoMonoKR-Medium.ttf"
+  "$_raw/nodalia-arco-mono-kr/NodaliaArcoMonoKR-SemiBold.ttf"
+  "$_raw/nodalia-arco-mono-kr/NodaliaArcoMonoKR-Bold.ttf"
+  "$_raw/nodalia-arco-mono-kr/NodaliaArcoMonoKR-ExtraBold.ttf"
+  "$_raw/nodalia-arco-arabic/NodaliaArcoArabic-Light.ttf"
+  "$_raw/nodalia-arco-arabic/NodaliaArcoArabic-Regular.ttf"
+  "$_raw/nodalia-arco-arabic/NodaliaArcoArabic-Medium.ttf"
+  "$_raw/nodalia-arco-arabic/NodaliaArcoArabic-SemiBold.ttf"
+  "$_raw/nodalia-arco-arabic/NodaliaArcoArabic-Bold.ttf"
+  "$_raw/nodalia-arco-arabic/NodaliaArcoArabic-ExtraBold.ttf"
+  "$_raw/nodalia-arco-mono-arabic/NodaliaArcoMonoArabic-Light.ttf"
+  "$_raw/nodalia-arco-mono-arabic/NodaliaArcoMonoArabic-Regular.ttf"
+  "$_raw/nodalia-arco-mono-arabic/NodaliaArcoMonoArabic-Medium.ttf"
+  "$_raw/nodalia-arco-mono-arabic/NodaliaArcoMonoArabic-SemiBold.ttf"
+  "$_raw/nodalia-arco-mono-arabic/NodaliaArcoMonoArabic-Bold.ttf"
+  "$_raw/nodalia-arco-mono-arabic/NodaliaArcoMonoArabic-ExtraBold.ttf"
+  "$_raw/nodalia-arco-armenian/NodaliaArcoArmenian-Light.ttf"
+  "$_raw/nodalia-arco-armenian/NodaliaArcoArmenian-Regular.ttf"
+  "$_raw/nodalia-arco-armenian/NodaliaArcoArmenian-Medium.ttf"
+  "$_raw/nodalia-arco-armenian/NodaliaArcoArmenian-SemiBold.ttf"
+  "$_raw/nodalia-arco-armenian/NodaliaArcoArmenian-Bold.ttf"
+  "$_raw/nodalia-arco-armenian/NodaliaArcoArmenian-ExtraBold.ttf"
+  "$_raw/nodalia-arco-mono-armenian/NodaliaArcoMonoArmenian-Light.ttf"
+  "$_raw/nodalia-arco-mono-armenian/NodaliaArcoMonoArmenian-Regular.ttf"
+  "$_raw/nodalia-arco-mono-armenian/NodaliaArcoMonoArmenian-Medium.ttf"
+  "$_raw/nodalia-arco-mono-armenian/NodaliaArcoMonoArmenian-SemiBold.ttf"
+  "$_raw/nodalia-arco-mono-armenian/NodaliaArcoMonoArmenian-Bold.ttf"
+  "$_raw/nodalia-arco-mono-armenian/NodaliaArcoMonoArmenian-ExtraBold.ttf"
   "$_raw/nodalia-arco/OFL.txt"
 )
 sha256sums=(
@@ -86,6 +122,42 @@ sha256sums=(
   '3f60feaa1aeedc8ee4b237164b8195df8216d7fe991cf3993f09738db4bb0f9b'
   'f85def97454263455f9f575486a74ac70414bcb316666c51724ec362507e2109'
   '94a36cee5e41c047e7f6363095c4f0e3d749a1ee472f6bd594a835d4faeaaccd'
+  'ce47714bc85ea8993ce88066b1359c614706aee40ef8262422f941ea2bc7b07f'
+  '772e87a30c6a2ab8645503dd32fa836865b85d9a400454bf7ab58a8f17444bf3'
+  'e8019ee70f4cf6677e17d36d7cb710560abb4b91c2a1e0374cbeec953c69df92'
+  'b4b51b0732b32f6995674455e5f202f7475d8e160ccec547daf9004578880341'
+  'b80a6f5d7b9690d504e8117dbe2852d675d43c7fbd38362eae68d4d463a73c1d'
+  '8bacd4e679c2388360b79423174508b217bef83522442f0e1bb954de9113173f'
+  'ab61f1cbf2a7fffe91e4eef82e9fdc565b231bf49880a98a5f02d8ca4b3f9ab1'
+  '9bc383198132825a38875c8b32345b2c5c3d25397171fb26e90fe0261bad4134'
+  '4f38cec052f4104eacae9bf452511dde2c1239e039feac49593aee549c7cebe6'
+  'ac5c2c5bcfeaa6ea05da41200c33a8e55feeffd2113a6441ae5d8993cf3c99c0'
+  'fb08e07c4e00db4fc1f7abc3b45591cc7b667b0d35c3664f68b6cd60e1b5a648'
+  'b319c4df2786e945fdeef2fe56dc9decbefcba37f6ebfa9233ce51f75343d01e'
+  'f0fe2cf6860ff20021f840b6371a7e6affbca738c6a879618c7d3c056dfc3814'
+  '610554c38383754f41661e8817f090110f90452dce7f7881ba053574786746aa'
+  'fba1a414b1aaa8da476c5b405ae043bfc807d7b926d99a54ff8394d43e2e6669'
+  'd6c6b2ff94d5471670258d7f7b83bf06b58cc8142336191168bd2de282d596c6'
+  '75755fd8f2c47237a7043b27573c5555403ab7efd8cfd9c8d397b8bebcbaf3b3'
+  'afea4acc18fd727c6bb7b0c9f48155e1fd9939f54c09e3fccddd342d3c4f86aa'
+  '892866904761d02a9eba205c87aefa94da8aa046ba12324c74c13bc647c17df7'
+  'c3b2479dc94568a5c640813b06d3ec68973c3463b4a6873a748a5d9fd5579122'
+  '72673ec7ed4a4c12f288c4b16173201f994b6a5514bf67f5f8d3b9aa33fd2be6'
+  '92eb99b44955aff81af87bb7458ebdc54a9771d4cc6f912a626b13207ff6db9f'
+  'a61d85362cdd79d47d3f4492b60fc5a02af59fc8133d86decdf312ef18026098'
+  '66850c0d40fcb0461930e7be8bc28e5094301b55965c1788e597b841cbc4fd40'
+  'd658ca32411a4460fa30cabe0a489ec465809ba8e1fbe7e661f4fbca4b83724a'
+  'cf8a24f697a4938138409d42feb3671aef6e11592992f0f60252b75d73cfca37'
+  'abae11c332f50817af42c7bf5e37537bebc844aded2b1d9d8d78ff1171f33fb8'
+  'f79dea86a5200a4cc5d6682a77fb65a3010321f4f67c057f10e5e237aa40f790'
+  'eb3c4a010dd4392b15b8867d16b880a0593c7632e42d18339c7a1d68cf322290'
+  '9557ac27e44e158ae95d961a53f25714656fc5d934e5298f5e3e5f71af3362d9'
+  '48539c9181e22cede2353480cf5082a0e1b27d87bc01d34b811137f645e5de2c'
+  'b70a58856591f26cb3d83b794cbeac78a3f635ad3921c5ba12ebc372390f5b21'
+  'e3307259cde476fa50e331ff5c290640b3e732ceb14d1434a32083657d3d6a65'
+  '4016ae5ecd048b298cc694489b056b63a3d1ebae230cf063aadccbcc694223e6'
+  '41db25ede2270294fdad70794fc92cfbc5a4331dca5ec03881d2c136521f592e'
+  '7d92258633ab0455bc0d624e3a3e488c5ff792ffe65c580656dc036ee722b231'
   'd37eb93ebcfbd342736c8cc93a4f7807db311450d8826372fc8697d1cc40cac9'
 )
 
@@ -97,6 +169,82 @@ package() {
 <fontconfig>
   <alias><family>sans-serif</family><prefer><family>Nodalia Arco</family></prefer></alias>
   <alias><family>monospace</family><prefer><family>Nodalia Arco Mono</family></prefer></alias>
+  <!-- Scripts Arco draws in a font of their own: right after it, before any other font of that language. -->
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ko</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco</string><string>Nodalia Arco KR</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ar</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco</string><string>Nodalia Arco Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>fa</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco</string><string>Nodalia Arco Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ku</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco</string><string>Nodalia Arco Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>hy</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco</string><string>Nodalia Arco Armenian</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ko</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Técnica</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Técnica</string><string>Nodalia Arco KR</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ar</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Técnica</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Técnica</string><string>Nodalia Arco Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>fa</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Técnica</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Técnica</string><string>Nodalia Arco Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ku</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Técnica</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Técnica</string><string>Nodalia Arco Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>hy</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Técnica</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Técnica</string><string>Nodalia Arco Armenian</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ko</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Mono</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Mono</string><string>Nodalia Arco Mono KR</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ar</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Mono</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Mono</string><string>Nodalia Arco Mono Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>fa</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Mono</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Mono</string><string>Nodalia Arco Mono Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>ku</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Mono</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Mono</string><string>Nodalia Arco Mono Arabic</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>hy</string></test>
+    <test name="family" qual="any"><string>Nodalia Arco Mono</string></test>
+    <edit name="family" mode="append" binding="strong"><string>Nodalia Arco Mono</string><string>Nodalia Arco Mono Armenian</string></edit>
+  </match>
 </fontconfig>
 XML
   ln -s ../conf.avail/56-nodalix-arco.conf "$pkgdir/etc/fonts/conf.d/56-nodalix-arco.conf"
