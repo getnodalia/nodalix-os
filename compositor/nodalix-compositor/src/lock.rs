@@ -189,6 +189,7 @@ impl SessionLockHandler for State {
         self.lock.holder = Some(confirmation.ext_session_lock().clone());
         self.lock.surfaces.clear();
         self.lock.locked = true;
+        self.ghosts.clear();
         self.lock.confirm = Some(confirmation);
 
         self.close_launcher();

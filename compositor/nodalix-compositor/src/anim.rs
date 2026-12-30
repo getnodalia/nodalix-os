@@ -60,6 +60,17 @@ impl Look {
         shift: 0.0,
     };
 
+    pub fn entrance(since: Option<Instant>, at: Instant) -> Look {
+        since
+            .and_then(|since| progress(since, at, motion::ENTER))
+            .map_or(Self::STILL, Self::appearing)
+    }
+
+    /// The window rises a little as it grows into place.
+    pub fn lift(self) -> f64 {
+        8.0 * (1.0 - self.scale) / (1.0 - APPEAR_FROM)
+    }
+
     pub fn appearing(progress: f64) -> Look {
         Look {
             opacity: progress as f32,
@@ -69,13 +80,17 @@ impl Look {
     }
 }
 
+pub fn sheet_offset(bottom: bool) -> i32 {
+    if bottom { 7 } else { -7 }
+}
+
 /// A short movement from the edge. The panel and its blur share a single
 /// sample of the clock. Input stays in the final position throughout.
 pub fn sheet(since: Option<Instant>, now: Instant, bottom: bool) -> (f32, i32) {
     let fraction = since
         .and_then(|start| progress(start, now, motion::ENTER))
         .unwrap_or(1.0);
-    let distance = if bottom { 7.0 } else { -7.0 };
+    let distance = f64::from(sheet_offset(bottom));
     (
         fraction as f32,
         (distance * (1.0 - fraction)).round() as i32,
@@ -215,9 +230,7 @@ impl FrameMotion {
     }
 
     pub fn window(self, since: Option<Instant>) -> Look {
-        let mut look = since
-            .and_then(|since| progress(since, self.at, motion::ENTER))
-            .map_or(Look::STILL, Look::appearing);
+        let mut look = Look::entrance(since, self.at);
         look.opacity *= self.arriving.opacity;
         look.shift = self.arriving.shift;
         look
@@ -377,6 +390,21 @@ mod tests {
         assert_eq!(back.at(turn + duration), left);
         assert_eq!(first.redirect(left, None).at(turn), left);
         assert_eq!(first.at(start + duration), right);
+    }
+
+    #[test]
+    fn entrances_rise_into_place_and_reduced_motion_is_still() {
+        let start = Instant::now();
+        assert_eq!(Look::entrance(None, start).lift(), 0.0);
+        let mut last = Look::entrance(Some(start), start);
+        assert_eq!(last.lift(), 8.0);
+        for ms in 1..=250 {
+            let frame = Look::entrance(Some(start), start + Duration::from_millis(ms));
+            assert!(frame.lift() <= last.lift() && frame.lift() >= 0.0);
+            assert!(frame.opacity >= last.opacity && frame.scale >= last.scale);
+            last = frame;
+        }
+        assert_eq!(last, Look::STILL);
     }
 
     #[test]

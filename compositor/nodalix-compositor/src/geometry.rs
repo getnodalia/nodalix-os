@@ -44,6 +44,28 @@ impl Backdrop {
         })
     }
 
+    /// Keep a single patch of the desktop under the entire vertical slide.
+    /// Only the mask moves. Even the last frame uses the same sampling grid.
+    pub fn sliding(
+        body: Rectangle<i32, Logical>,
+        screen: Size<i32, Logical>,
+        radius: i32,
+        offset: i32,
+        travel: i32,
+    ) -> Option<Self> {
+        let visible = body.intersection(Rectangle::from_size(screen))?;
+        if visible.size.is_empty() {
+            return None;
+        }
+        let mut rest = body;
+        rest.loc.y -= offset;
+        let mut other = rest;
+        other.loc.y += travel;
+        let mut backdrop = Self::new(rest.merge(other), screen, radius)?;
+        backdrop.body = visible;
+        Some(backdrop)
+    }
+
     /// Quarter resolution in logical points, bounded even on very large displays.
     pub fn working_size(size: Size<i32, Logical>) -> Size<i32, Physical> {
         let side = |n: i32| (n.saturating_add(3) / 4).clamp(1, 1024);
@@ -179,6 +201,27 @@ pub fn clamp(at: Point<f64, Logical>, screens: &[Rectangle<i32, Logical>]) -> Po
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slide_only_moves_the_mask_and_keeps_a_clipped_filter_input() {
+        let screen = (1920, 1080).into();
+        for (y, height, travel) in [(3, 380, -7i32), (974, 80, 7), (1000, 68, 80)] {
+            let at = |dy| Rectangle::new((310, y + dy).into(), (440, height).into());
+            let patch = |dy| Backdrop::sliding(at(dy), screen, 20, dy, travel);
+            let input = patch(0).unwrap().input;
+            assert!(Rectangle::from_size(screen).contains_rect(input));
+            for dy in 0..=travel.abs() {
+                let dy = dy * travel.signum();
+                let expected = Backdrop::new(at(dy), screen, 20);
+                assert_eq!(patch(dy).is_some(), expected.is_some());
+                if let Some(frame) = patch(dy) {
+                    assert_eq!(frame.input, input);
+                    assert_eq!(frame.body, expected.unwrap().body);
+                    assert!(input.contains_rect(expected.unwrap().input));
+                }
+            }
+        }
+    }
 
     #[test]
     fn backdrop_is_padded_inside_one_output_and_uses_bounded_textures() {

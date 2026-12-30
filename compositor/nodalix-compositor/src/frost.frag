@@ -16,22 +16,22 @@ varying vec2 v_coords;
 uniform float tint;
 #endif
 
-// Separable Gaussian. Pair adjacent texels using the linear sampler. The kernel
-// covers 49 logical points on either side at the quarter-resolution working size.
+// Separable Gaussian, sigma 4.5 at quarter resolution. Adjacent taps share
+// one linear sample. The fixed kernel is normalized once, outside the shader.
+vec4 pairAt(float distanceInTexels) {
+    vec2 delta = axis * distanceInTexels;
+    return texture2D(tex, clamp(v_coords - delta, 0.0, 1.0)) +
+           texture2D(tex, clamp(v_coords + delta, 0.0, 1.0));
+}
+
 void main() {
-    vec4 sum = texture2D(tex, v_coords);
-    float weight = 1.0;
-    for (int i = 1; i < 13; i += 2) {
-        float a = float(i);
-        float b = a + 1.0;
-        float wa = exp(-a * a / 40.5);
-        float wb = exp(-b * b / 40.5);
-        vec2 delta = axis * (a + wb / (wa + wb));
-        sum += (texture2D(tex, clamp(v_coords - delta, 0.0, 1.0)) +
-                texture2D(tex, clamp(v_coords + delta, 0.0, 1.0))) * (wa + wb);
-        weight += 2.0 * (wa + wb);
-    }
-    vec4 result = sum / weight;
+    vec4 result = texture2D(tex, v_coords) * 0.0891331617;
+    result += pairAt(1.4814899444) * 0.1677099417;
+    result += pairAt(3.4568973722) * 0.1314157817;
+    result += pairAt(5.4325131275) * 0.0847228348;
+    result += pairAt(7.4084515301) * 0.0449372271;
+    result += pairAt(9.3848208080) * 0.0196086959;
+    result += pairAt(11.3617212449) * 0.0070389380;
 #ifdef NO_ALPHA
     result.a = 1.0;
 #endif

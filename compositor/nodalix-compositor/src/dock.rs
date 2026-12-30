@@ -102,30 +102,45 @@ impl Hiding {
     }
 }
 
-/// A rectangle with round corners as upright strips, none of them poking out of the curve.
+/// Build one cap, fill the straight centre in one step and reflect the cap.
+/// Merge neighbouring rows with identical widths, including across the equator.
 pub fn rounded(area: Area, radius: i32) -> Vec<Area> {
-    let radius = radius.min(area.size.w / 2).min(area.size.h / 2).max(0);
-    // How far in the curve starts on a row, counted from the nearer end.
-    let inset = |row: i32| {
-        let from_end = row.min(area.size.h - 1 - row);
-        if from_end >= radius {
-            return 0;
-        }
-        let r = f64::from(radius);
-        let rise = r - f64::from(from_end) - 0.5;
-        (r - (r * r - rise * rise).sqrt()).ceil() as i32
-    };
-    let mut strips: Vec<Area> = Vec::new();
-    for row in 0..area.size.h {
-        let inset = inset(row);
-        let (left, width) = (area.loc.x + inset, area.size.w - 2 * inset);
+    if area.size.is_empty() {
+        return Vec::new();
+    }
+    let radius = radius.clamp(0, (area.size.w / 2).min(area.size.h / 2));
+    if radius == 0 {
+        return vec![area];
+    }
+    let mut strips: Vec<Area> = Vec::with_capacity((2 * radius + 1) as usize);
+    let r = f64::from(radius);
+    for row in 0..radius {
+        let rise = r - f64::from(row) - 0.5;
+        let inset = (r - (r * r - rise * rise).sqrt()).ceil() as i32;
+        let left = area.loc.x + inset;
         match strips.last_mut() {
             Some(last) if last.loc.x == left => last.size.h += 1,
             _ => strips.push(Rectangle::new(
                 (left, area.loc.y + row).into(),
-                (width, 1).into(),
+                (area.size.w - 2 * inset, 1).into(),
             )),
         }
+    }
+    let mut reflect = strips.len();
+    let centre = area.size.h - 2 * radius;
+    if centre > 0 {
+        strips.push(Rectangle::new(
+            (area.loc.x, area.loc.y + radius).into(),
+            (area.size.w, centre).into(),
+        ));
+    } else {
+        reflect -= 1;
+        strips[reflect].size.h *= 2;
+    }
+    for i in (0..reflect).rev() {
+        let mut strip = strips[i];
+        strip.loc.y = area.loc.y + area.size.h - (strip.loc.y - area.loc.y) - strip.size.h;
+        strips.push(strip);
     }
     strips
 }
@@ -341,6 +356,33 @@ mod tests {
         // Without animations it is there at once.
         assert!(dock.turn(true, None));
         assert_eq!(dock.gone(start), 1.0);
+    }
+
+    #[test]
+    fn reflected_strips_match_the_scanline_mask_including_tiny_pills() {
+        for w in [1, 2, 5, 28, 47, 300] {
+            for h in [1, 2, 3, 6, 27, 38, 39, 72, 1080] {
+                for radius in [-1, 0, 1, 3, 18, 20, 200] {
+                    let actual = rounded(area(-45, 70, w, h), radius);
+                    let r = f64::from(radius.clamp(0, (w / 2).min(h / 2)));
+                    let mut y = 0;
+                    let mut previous = None;
+                    for strip in actual {
+                        assert_ne!(previous, Some(strip.size.w));
+                        previous = Some(strip.size.w);
+                        assert_eq!(strip.loc.y, 70 + y);
+                        for _ in 0..strip.size.h {
+                            let dy = (r - f64::from(y.min(h - 1 - y)) - 0.5).max(0.0);
+                            let inset = (r - (r * r - dy * dy).sqrt()).ceil() as i32;
+                            assert_eq!((strip.loc.x, strip.size.w), (inset - 45, w - 2 * inset));
+                            y += 1;
+                        }
+                    }
+                    assert_eq!(y, h);
+                }
+            }
+        }
+        assert!(rounded(area(0, 0, 23, 0), 3).is_empty());
     }
 
     #[test]

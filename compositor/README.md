@@ -559,7 +559,10 @@ the main thread. Both panel tint and wallpaper blur fade down to zero. The
 lock always uses the wallpaper and never samples windows. For search, menus,
 authorization, the on-screen display and an overlapping dock, the compositor
 filters the underlying area in two passes at quarter resolution and reuses
-it until the scene changes. The soft picture is the fallback. Set
+it until the scene changes. A sliding sheet or dock uses one sampling area
+for its entire path. The rounded mask moves over the filtered texture.
+The filter alternates between two working textures, leaving earlier frames
+untouched. The soft picture is the fallback. Set
 `NODALIX_BLUR=0` for opaque controls and no live filter.
 
 ## Snapping and automatic tiling
@@ -578,7 +581,11 @@ the window in use out of it. Dialogs and windows of a fixed size stay floating.
 
 ## Animations
 
-A window that opens grows into place and one that closes shrinks and fades.
+A window rises eight logical pixels as it opens. Closing shrinks and fades
+the current image. Minimising curves towards the centre of the dock on the
+window's monitor. Restoring mid-flight picks up the last displayed position,
+size and opacity. The client and its shadow scale together, with the input
+area kept at its destination. Locking discards outstanding window snapshots.
 Maximising, restoring, snapping to an edge and arranging the mosaic take a
 window from where it was to where it goes. A change of workspace slides and the
 application view fades in. Reversing a slide to the workspace just left

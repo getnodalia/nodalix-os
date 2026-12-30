@@ -44,7 +44,7 @@ smithay::backend::renderer::element::render_elements! {
     Picture=MemoryRenderBufferRenderElement<GlesRenderer>,
     Window=CropRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     Solid=SolidColorRenderElement,
-    Ghost=RescaleRenderElement<TextureRenderElement<GlesTexture>>,
+    Ghost=TextureRenderElement<GlesTexture>,
     Glass=CropRenderElement<TextureRenderElement<GlesTexture>>,
 }
 
@@ -279,12 +279,13 @@ impl State {
         let at = self.space.element_location(window).unwrap_or_default() - area.loc;
         let look = self.animations.frame.window(memory(window, |m| m.appeared));
         let now = Rectangle::new(at + area.loc, window.geometry().size);
-        let drawn = self.drawn(window, now, self.animations.frame.at);
+        let pose = self.drawn(window, now, self.animations.frame.at);
+        let drawn = pose.rect;
         let surfaces = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
             (at - window.geometry().loc).to_physical_precise_round(scale),
             scale.into(),
-            look.opacity,
+            look.opacity * pose.opacity,
         );
         if drawn != now && now.size.w > 0 && now.size.h > 0 {
             // Its picture is stretched into where it is on its way.
@@ -315,13 +316,14 @@ impl State {
         let middle =
             (at + window.geometry().size.downscale(2).to_point()).to_physical_precise_round(scale);
         let aside = (look.shift * f64::from(area.size.w) * scale).round() as i32;
+        let lift = (look.lift() * scale).round() as i32;
         surfaces
             .into_iter()
             .map(|surface| {
                 let grown = RescaleRenderElement::from_element(surface, middle, look.scale);
                 Frame::Moving(RelocateRenderElement::from_element(
                     grown,
-                    (aside, 0),
+                    (aside, lift),
                     Relocate::Relative,
                 ))
             })
@@ -359,12 +361,12 @@ impl State {
                 .get::<RefCell<Appeared>>()
                 .and_then(|appeared| appeared.borrow().0);
             let card = launcher::CARDS.contains(&name) || name == "polkit";
-            let opacity = if card || name == "osd" {
+            let (opacity, offset) = if card || name == "osd" {
                 let (opacity, offset) = anim::sheet(since, self.animations.frame.at, name == "osd");
                 place.loc.y += offset;
-                opacity
+                (opacity, offset)
             } else {
-                self.animations.frame.view_opacity(since)
+                (self.animations.frame.view_opacity(since), 0)
             };
             let surfaces = surface.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
@@ -424,7 +426,12 @@ impl State {
             } else {
                 continue;
             };
-            let Some(region) = Backdrop::new(body, screen, radius) else {
+            let (offset, travel) = if name == dock::NAMESPACE {
+                (dock_drop, screen.h - (body.loc.y - dock_drop))
+            } else {
+                (offset, anim::sheet_offset(name == "osd"))
+            };
+            let Some(region) = Backdrop::sliding(body, screen, radius, offset, travel) else {
                 continue;
             };
             if live
@@ -461,7 +468,7 @@ impl State {
     pub fn prepare_scene(&mut self) {
         let wallpaper = self.previous_wallpaper.as_ref().map(|(_, since)| *since);
         self.animations.sample(Instant::now(), wallpaper);
-        self.drop_ghosts();
+        self.update_ghosts();
         if self.lock.locked || self.animations.frame.wallpaper.is_none() {
             self.previous_wallpaper = None;
         }
