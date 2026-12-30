@@ -73,6 +73,47 @@ class RoundtripTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             QA['completed']([(word, 600, 400) for word in 'revisa discos detectados'.split()])
 
+    def test_fast_guest_reset_never_requests_another_frame_after_release(self):
+        from unittest.mock import Mock, call, patch
+        vm = QA['VM'].__new__(QA['VM'])
+        vm.size = (1440, 900)
+        vm.proc = Mock()
+        vm.proc.wait.return_value = 0
+        vm.qmp = Mock()
+        vm.record = Mock(side_effect=[None, BrokenPipeError('QMP closed on reset')])
+        ready = [(name, 586, 410) for name in 'nodalix listo verificada devvda marina retira'.split()]
+        with patch('time.sleep'):
+            QA['restart'](vm, ready)
+        vm.record.assert_called_once_with(1.2)
+        vm.proc.wait.assert_called_once_with(timeout=180)
+        self.assertEqual(vm.qmp.call_args_list[1:], [
+            call('input-send-event', events=[dict(type='btn', data=dict(button='left', down=down))])
+            for down in (True, False)])
+        vm.record = Mock()
+        with patch('time.sleep'):
+            vm.click(611, 452)
+        self.assertEqual(vm.record.call_args_list, [call(1.2), call(2)])
+
+    def test_restart_requires_acknowledged_input_and_normal_guest_exit(self):
+        from subprocess import TimeoutExpired
+        from unittest.mock import Mock
+        vm = Mock()
+        ready = [(name, 586, 410) for name in 'nodalix listo verificada devvda marina retira'.split()]
+        with self.assertRaises(ValueError):
+            QA['restart'](vm, ready[:-1])
+        vm.send_click.assert_not_called()
+        vm.send_click.side_effect = BrokenPipeError()
+        with self.assertRaises(BrokenPipeError):
+            QA['restart'](vm, ready)
+        vm.proc.wait.assert_not_called()
+        vm.send_click.side_effect = None
+        vm.proc.wait.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, 'did not exit normally'):
+            QA['restart'](vm, ready)
+        vm.proc.wait.side_effect = TimeoutExpired('qemu', 180)
+        with self.assertRaises(TimeoutExpired):
+            QA['restart'](vm, ready)
+
     def test_summary_retries_the_same_frame_and_maps_the_verified_button_back(self):
         from unittest.mock import patch
         reader = QA['summary_words']
