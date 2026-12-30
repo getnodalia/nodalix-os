@@ -175,12 +175,12 @@ class VM:
             self.sample()
             time.sleep(.17)
 
-    def wait(self, label, predicate, timeout=100, interval=1):
+    def wait(self, label, predicate, timeout=100, interval=1, *, reader=words):
         deadline = time.monotonic() + timeout
         print('Waiting for', label, flush=True)
         while time.monotonic() < deadline:
             frame = self.sample()
-            found = words(frame)
+            found = reader(frame)
             if predicate(found):
                 self.movie.add(frame, 10)
                 print('Observed', label, flush=True)
@@ -253,6 +253,26 @@ def completed(rows):
     return has('nodalix', 'listo', 'verificada', 'devvda', ACCOUNT, 'retira')(rows)
 
 
+def summary_words(frame):
+    rows = words(frame)
+    if completed(rows) or not any(word in ('listo', 'verificada', 'retira') for word, _, _ in rows):
+        return rows
+    # The small slashes in /dev/vda can look like letters at native size.
+    # Magnify the content panel of this same 1440x900 frame. Each pass must
+    # independently satisfy every check, including the account and disk.
+    left = 560
+    for scale in (2, 3):
+        zoom = subprocess.run([
+            'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-vf',
+            f'crop=iw-{left}:ih:{left}:0,scale=iw*{scale}:ih*{scale}:flags=lanczos',
+            '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1',
+        ], input=frame, capture_output=True, check=True, timeout=15)
+        enlarged = words(zoom.stdout)
+        if completed(enlarged):
+            return [(word, left + x // scale, y // scale) for word, x, y in enlarged]
+    return rows
+
+
 def restart_position(rows):
     if not completed(rows):
         raise ValueError('No verified installation')
@@ -309,7 +329,7 @@ def install(vm, password):
     vm.wait('confirmed device', lambda rows: review(rows) and find(rows, 'borrar', right=True), 45)
     vm.click(1220, 826)
     vm.wait('installation started', has('instalando', 'nodalix'), 90)
-    ready = vm.wait('installation completed', completed, 3000, 8)
+    ready = vm.wait('installation completed', completed, 3000, 8, reader=summary_words)
     # No second boot with the CD attached. -no-reboot exits at guest reset.
     vm.click(*restart_position(ready))
     if vm.proc.wait(timeout=180):

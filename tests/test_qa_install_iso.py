@@ -73,6 +73,40 @@ class RoundtripTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             QA['completed']([(word, 600, 400) for word in 'revisa discos detectados'.split()])
 
+    def test_summary_retries_the_same_frame_and_maps_the_verified_button_back(self):
+        from unittest.mock import patch
+        reader = QA['summary_words']
+        # The 1440x900 recording gave "Idevivda" instead of "/dev/vda".
+        original = [(word, 600, 370) for word in 'nodalix listo verificada idevivda marina retira'.split()]
+        self.assertFalse(QA['completed'](original))
+        enlarged = [(word, 100, 740) for word in 'nodalix listo verificada devvda marina retira'.split()]
+        enlarged.append(('reiniciar', 100, 824))
+        with patch.dict(reader.__globals__, words=lambda frame: original if frame == b'raw' else enlarged):
+            with patch('subprocess.run') as scale:
+                scale.return_value.stdout = b'zoom'
+                rows = reader(b'raw')
+                self.assertEqual(scale.call_args.kwargs['input'], b'raw')
+                self.assertEqual(QA['restart_position'](rows), (610, 412))
+
+    def test_summary_never_combines_partial_reads_or_guesses_a_device(self):
+        from unittest.mock import patch
+        reader = QA['summary_words']
+        def labels(names):
+            return [(word, 600, 370) for word in names.split()]
+        original = labels('nodalix listo verificada idevivda marina retira')
+        for partial in ('nodalix listo verificada devvdb marina retira',
+                        'nodalix listo verificada devvda mario retira',
+                        'nodalix listo devvda marina retira'):
+            with self.subTest(partial=partial), patch('subprocess.run') as scale:
+                scale.return_value.stdout = b'zoom'
+                with patch.dict(reader.__globals__, words=lambda frame: (
+                        original if frame == b'raw' else labels(partial))):
+                    with self.assertRaises(ValueError):
+                        QA['restart_position'](reader(b'raw'))
+        with patch.dict(reader.__globals__, words=lambda _: labels('revisa discos detectados')):
+            with self.assertRaises(RuntimeError):
+                reader(b'error')
+
     def test_typing_releases_each_character_and_its_modifiers_in_one_qmp_batch(self):
         from unittest.mock import patch, Mock
         vm = Mock()
