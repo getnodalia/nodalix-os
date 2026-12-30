@@ -88,14 +88,51 @@ def install(name, root):
 
 
 def windows():
-    result = sp.run(["xdotool", "search", "--onlyvisible", "--name", ".",
-                     "getwindowname", "%@"], capture_output=True, timeout=5)
-    # X11 WM_NAME can be Latin-1 even when _NET_WM_NAME is UTF-8.
+    result = sp.run(["xdotool", "search", "--onlyvisible", "--name", "."],
+                    capture_output=True, timeout=5)
+    visible = {}
+    for value in result.stdout.splitlines():
+        if not value.isdigit():
+            continue
+        win = int(value)
+        title = sp.run(["xdotool", "getwindowname", str(win)], capture_output=True, timeout=5)
+        if title.returncode == 0:
+            try:
+                visible[win] = title.stdout.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                # X11 WM_NAME can be Latin-1 even when _NET_WM_NAME is UTF-8.
+                visible[win] = title.stdout.decode("latin-1").strip()
+    return visible
+
+
+class ClientMessage(ctypes.Structure):
+    _fields_ = [("kind", ctypes.c_int), ("serial", ctypes.c_ulong),
+                ("synthetic", ctypes.c_int), ("display", ctypes.c_void_p),
+                ("window", ctypes.c_ulong), ("protocol", ctypes.c_ulong),
+                ("format", ctypes.c_int), ("data", ctypes.c_long * 5)]
+
+
+def close_document(window):
+    # Xvfb has no window manager. Send its standard close request to this
+    # specific window, giving the app time to release its own document locks.
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XInternAtom.restype = ctypes.c_ulong
+    display = ctypes.c_void_p(x.XOpenDisplay(None))
+    if not display.value:
+        raise RuntimeError("Missing test display")
     try:
-        labels = result.stdout.decode("utf-8")
-    except UnicodeDecodeError:
-        labels = result.stdout.decode("latin-1")
-    return set(labels.splitlines())
+        protocols = x.XInternAtom(display, b"WM_PROTOCOLS", 0)
+        delete = x.XInternAtom(display, b"WM_DELETE_WINDOW", 0)
+        event = (ctypes.c_long * 24)()  # XEvent union
+        msg = ClientMessage.from_buffer(event)
+        msg.kind, msg.display, msg.window = 33, display, window
+        msg.protocol, msg.format, msg.data[0] = protocols, 32, delete
+        if not x.XSendEvent(display, ctypes.c_ulong(window), 0, ctypes.c_long(0), event):
+            raise RuntimeError("Could not request window close")
+        x.XSync(display, 0)
+    finally:
+        x.XCloseDisplay(display)
 
 
 def launch(args, path, env, action, name):
@@ -117,15 +154,22 @@ def launch(args, path, env, action, name):
                 deadline = time.monotonic() + 25
                 while time.monotonic() < deadline and proc.poll() is None:
                     read = read or bool(select.select([fd], [], [], 0)[0])
-                    titles = windows() - previous
+                    titles = {win: title for win, title in windows().items() if win not in previous}
                     # These versions use a fixed application title. All other
                     # editors must identify this exact project in the title.
                     static = {"lamina": "Lámina", "forja": "Forja", "codigo": "Código"}
-                    found = any(path.stem in t or static.get(name) == t for t in titles)
+                    found = next((win for win, title in titles.items()
+                                  if path.stem in title or static.get(name) == title), None)
                     if read and found:
                         since = since or time.monotonic()
                         if time.monotonic() - since >= 2:
-                            print(action, "read", path.name, "window", sorted(titles), flush=True)
+                            close_document(found)
+                            try:
+                                proc.wait(timeout=6)
+                            except sp.TimeoutExpired:
+                                if found in windows():
+                                    raise RuntimeError(f"{action} document did not close") from None
+                            print(action, "read", path.name, "window", titles[found], flush=True)
                             return
                     else:
                         since = None
@@ -133,6 +177,8 @@ def launch(args, path, env, action, name):
                 raise RuntimeError(f"{action} read={read}, windows={titles}, exit={proc.poll()}")
             finally:
                 for sig in (signal.SIGTERM, signal.SIGKILL):
+                    if proc.poll() is not None:
+                        break
                     try:
                         os.killpg(proc.pid, sig)
                     except ProcessLookupError:
