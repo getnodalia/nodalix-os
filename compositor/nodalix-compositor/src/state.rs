@@ -38,6 +38,7 @@ use smithay::{
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
         relative_pointer::RelativePointerManagerState,
         selection::{
             data_device::DataDeviceState, ext_data_control::DataControlState,
@@ -144,6 +145,13 @@ pub struct State {
     pub overview: Overview,
     /// The Super key, while nothing else has been pressed with it.
     pub tap: Option<Keycode>,
+    /// The mouse, touchpad and hot corner as chosen in Settings.
+    pub prefs: crate::prefs::Prefs,
+    /// The keyboards, mice and touchpads of a real session.
+    pub devices: Vec<smithay::reexports::input::Device>,
+    pub corner: crate::corner::Corner,
+    /// Three fingers or more moving on the touchpad.
+    pub swipe: crate::gestures::Swipe,
     /// A button whose press the overview took, so its release is taken too.
     pub taken_button: Option<u32>,
     pub wallpaper: Option<Wallpaper>,
@@ -198,6 +206,8 @@ impl State {
         // What games need to take hold of the mouse.
         PointerConstraintsState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
+        // Pinches and two-finger holds, for zooming in a map or a picture.
+        PointerGesturesState::new::<Self>(&dh);
         FractionalScaleManagerState::new::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
@@ -291,6 +301,10 @@ impl State {
             animations: Animations::new(),
             overview: Overview::default(),
             tap: None,
+            swipe: Default::default(),
+            prefs: Default::default(),
+            devices: Vec::new(),
+            corner: Default::default(),
             taken_button: None,
             wallpaper: None,
             wallpaper_source: wallpaper::Source::default(),

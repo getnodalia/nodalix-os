@@ -5,6 +5,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
+use crate::prefs;
 use smithay::{
     backend::{
         allocator::{
@@ -32,7 +33,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         drm::control::{ModeTypeFlags, connector, crtc},
-        input::{Device as InputDevice, Libinput},
+        input::Libinput,
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
     },
@@ -156,21 +157,6 @@ fn scale_for(width_px: i32, width_mm: u32, chosen: Option<&str>) -> f64 {
     }
 }
 
-fn configure(device: &mut InputDevice) {
-    // Touchpads, as the desktop sets them up: tap to click and natural scrolling.
-    if device.config_tap_finger_count() == 0 {
-        return;
-    }
-    if let Err(error) = device.config_tap_set_enabled(true) {
-        tracing::debug!(?error, "no tap to click");
-    }
-    if device.config_scroll_has_natural_scroll()
-        && let Err(error) = device.config_scroll_set_natural_scroll_enabled(true)
-    {
-        tracing::debug!(?error, "no natural scrolling");
-    }
-}
-
 fn graphics_card(seat: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     if let Some(path) = std::env::var_os("NODALIX_DRM_DEVICE") {
         return Ok(path.into());
@@ -277,8 +263,15 @@ pub fn init(
     handle.insert_source(
         LibinputInputBackend::new(libinput.clone()),
         |mut event, _, state| {
-            if let InputEvent::DeviceAdded { device } = &mut event {
-                configure(device);
+            match &mut event {
+                InputEvent::DeviceAdded { device } => {
+                    prefs::apply(&state.prefs, device);
+                    state.devices.push(device.clone());
+                }
+                InputEvent::DeviceRemoved { device } => {
+                    state.devices.retain(|kept| kept != device);
+                }
+                _ => {}
             }
             state.handle_input(event);
         },

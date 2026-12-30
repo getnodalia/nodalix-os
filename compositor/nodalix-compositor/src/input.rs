@@ -94,6 +94,14 @@ impl State {
                 self.button(event.button_code(), event.state(), event.time());
             }
             InputEvent::PointerAxis { event } => self.scroll::<B>(&event),
+            event @ (InputEvent::GestureSwipeBegin { .. }
+            | InputEvent::GestureSwipeUpdate { .. }
+            | InputEvent::GestureSwipeEnd { .. }
+            | InputEvent::GesturePinchBegin { .. }
+            | InputEvent::GesturePinchUpdate { .. }
+            | InputEvent::GesturePinchEnd { .. }
+            | InputEvent::GestureHoldBegin { .. }
+            | InputEvent::GestureHoldEnd { .. }) => self.gesture(event),
             _ => {}
         }
     }
@@ -389,6 +397,7 @@ impl State {
 
     /// Marks what the mouse is over in the overview.
     fn hover(&mut self) {
+        self.hot_corner();
         if self.switcher_open()
             && let Some(pointer) = self.seat.get_pointer()
         {

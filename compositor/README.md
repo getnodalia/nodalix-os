@@ -69,6 +69,15 @@ sets the size by hand (`1.25`), `NODALIX_DRM_DEVICE` chooses the graphics card
 picture, for hardware that shows it wrongly. Only the screens wired to one
 graphics card are used.
 
+The mouse and the touchpad are set up as chosen in Settings, and follow a change
+at once: speed, natural scrolling, left-handed, mouse acceleration, tap to
+click, how to scroll and to press the second button, and ignoring the touchpad
+while typing.
+
+On a touchpad, three fingers (or four) up show the overview, and up again the
+application view; down goes back; sideways changes workspace. Pinches and two
+fingers go to the program, so that maps and pictures zoom.
+
 ## X11 programs
 
 Games and older applications that only speak X11 open through
@@ -198,6 +207,9 @@ it, or empty room to leave. Drag a window onto a workspace to send it there.
 The arrows, Return, Delete (close), Page Up, Page Down, Escape and the mouse
 wheel work too. Inside a window of another desktop only Alt+W opens it.
 
+With `org.gnome.desktop.interface enable-hot-corners` on (Settings), pushing the
+pointer into a screen's top left corner opens and closes it too.
+
 ## Wallpaper and blur
 
 The engine draws the desktop's wallpaper (JPEG, PNG or WebP;
@@ -258,7 +270,9 @@ Windows (open, move, resize, tile, maximise, full screen, close), popups,
 keyboard with your layout, pointer, clipboard and primary selection, drag and
 drop, snapping by dragging, automatic tiling, the overview, workspaces (as many as are in use plus an empty one), and the layer-shell
 protocol that the bar and the dock use. On the real screens also several of
-them, plugging and unplugging, changing console and tap to click. X11 programs
+them, plugging and unplugging, changing console, and the mouse and touchpad as
+set in Settings, with gestures. Gestures and device settings have not been tried
+on a real touchpad. X11 programs
 when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 ## What is missing

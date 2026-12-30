@@ -5,10 +5,12 @@
 mod anim;
 mod binds;
 mod capture;
+mod corner;
 mod cursor;
 mod dock;
 mod draw;
 mod geometry;
+mod gestures;
 mod ghost;
 mod grabs;
 mod handlers;
@@ -22,6 +24,7 @@ mod mosaic;
 mod overview;
 mod pace;
 mod power;
+mod prefs;
 mod render;
 mod state;
 mod switcher;
@@ -110,6 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     x11::init(&mut state, &event_loop.handle());
     let size = state.largest_screen();
     wallpaper::init(&mut state, &event_loop.handle(), size);
+    prefs::init(&event_loop.handle());
 
     tracing::info!(socket = %state.socket_name.to_string_lossy(), "window engine ready");
     for program in &spawn {
