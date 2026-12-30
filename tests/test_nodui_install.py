@@ -33,6 +33,36 @@ def profile_module():
 
 
 class SetupTests(unittest.TestCase):
+    def test_install_failure_reports_only_fixed_phase_codes(self):
+        classify = BACKEND['failure_code']
+        self.assertEqual(classify(ValueError('profile')), 'profile')
+        self.assertEqual(classify(ValueError('private-output')), 'failed')
+        self.assertEqual(classify(subprocess.CalledProcessError(1, ['secret'])), 'failed')
+
+        for command, expected in [
+            (['pacman', '-U'], 'packages'),
+            (['pacman', '-Q'], 'packages'),
+            (['nodalix-gnome-migrate', '--system'], 'migration'),
+            (['glib-compile-schemas', '/usr/share/glib-2.0/schemas'], 'migration'),
+            (['python3', '/var/cache/nodalix-installer/finish-hardware.py'], 'hardware'),
+            (['python3', 'other'], 'failed'),
+        ]:
+            with self.subTest(command=command):
+                error = subprocess.CalledProcessError(
+                    1, ['arch-chroot', '/mnt', *command, 'secret'], stderr='private-output')
+                self.assertEqual(classify(error), expected)
+
+        def minimal_installation():
+            raise RuntimeError('private-output')
+
+        for module, expected in [('archinstall.lib.installer', 'base'), ('unrelated', 'failed')]:
+            with mock.patch.dict(minimal_installation.__globals__, __name__=module):
+                with self.subTest(module=module):
+                    try:
+                        minimal_installation()
+                    except RuntimeError as exc:
+                        self.assertEqual(classify(exc), expected)
+
     def test_preflight_accepts_only_the_full_ack_and_redacts_unknown_output(self):
         verify = runpy.run_path(str(ROOT/'tools/ci-live-native.py'))['verify_response']
         verify(subprocess.CompletedProcess([], 0, 'verify\nverified\n'), 'ext4')
