@@ -3,6 +3,7 @@
 //! leaving the session, as a window inside another desktop.
 
 mod anim;
+mod appmenu;
 mod binds;
 mod capture;
 mod corner;
@@ -137,6 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.refresh_idle();
         state.refresh_workspaces();
         state.refresh_toplevels();
+        state.refresh_app_menu();
         state.draw_pending();
         if let Err(error) = state.display_handle.flush_clients() {
             tracing::warn!(%error, "could not send events to the programs");

@@ -14,7 +14,8 @@ root=${DESTDIR:-}
 shell=usr/lib/nodalix/shell
 
 programs="nodalix-compositor nodalix-capture nodalix-clock nodalix-dock nodalix-idle
-nodalix-launcher nodalix-lock nodalix-notifications nodalix-osd nodalix-panel nodalix-polkit
+nodalix-launcher nodalix-lock nodalix-menu nodalix-notifications nodalix-osd nodalix-panel
+nodalix-polkit
 nodalix-quick"
 
 # Each line: the file here, where it goes and its mode.

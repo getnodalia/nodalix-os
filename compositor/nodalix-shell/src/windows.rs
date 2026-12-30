@@ -32,6 +32,7 @@ pub struct Window {
     pub title: String,
     pub app_id: String,
     pub active: bool,
+    pub fullscreen: bool,
     /// Higher the more recently it was the active one; 0 if it never was.
     pub used: u64,
 }
@@ -56,6 +57,11 @@ impl Window {
         if !title.is_empty() {
             return title.to_owned();
         }
+        self.name_of_program()
+    }
+
+    /// What the window's program is called, for one that no application claims.
+    pub fn name_of_program(&self) -> String {
         let program = self.app_id.rsplit('.').next().unwrap_or_default().trim();
         if program.is_empty() {
             "Ventana".to_owned()
@@ -65,12 +71,11 @@ impl Window {
     }
 }
 
-/// The `state` event's list holds whether the window is the active one.
-fn is_active(states: &[u8]) -> bool {
-    states.chunks_exact(4).any(|bytes| {
-        u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-            == handle::State::Activated as u32
-    })
+/// Whether the `state` event's list has a state.
+fn has_state(states: &[u8], state: handle::State) -> bool {
+    states
+        .chunks_exact(4)
+        .any(|bytes| u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == state as u32)
 }
 
 impl Windows {
@@ -93,13 +98,34 @@ impl Windows {
     }
 
     pub fn activate(&self, id: u32, seat: &wl_seat::WlSeat) {
-        if let Some(open) = self
-            .open
-            .iter()
-            .find(|open| open.handle.id().protocol_id() == id)
-        {
-            open.handle.activate(seat);
+        if let Some(handle) = self.handle(id) {
+            handle.activate(seat);
         }
+    }
+
+    pub fn close(&self, id: u32) {
+        if let Some(handle) = self.handle(id) {
+            handle.close();
+        }
+    }
+
+    pub fn fullscreen(&self, id: u32, on: bool) {
+        if let Some(handle) = self.handle(id)
+            && handle.version() >= 2
+        {
+            if on {
+                handle.set_fullscreen(None);
+            } else {
+                handle.unset_fullscreen();
+            }
+        }
+    }
+
+    fn handle(&self, id: u32) -> Option<&ZwlrForeignToplevelHandleV1> {
+        self.open
+            .iter()
+            .map(|open| &open.handle)
+            .find(|handle| handle.id().protocol_id() == id)
     }
 }
 
@@ -152,7 +178,10 @@ impl<A: HasWindows> Dispatch2<ZwlrForeignToplevelHandleV1, Host<A>> for HandleDa
         match event {
             handle::Event::Title { title } => open.next.title = title,
             handle::Event::AppId { app_id } => open.next.app_id = app_id,
-            handle::Event::State { state } => open.next.active = is_active(&state),
+            handle::Event::State { state } => {
+                open.next.active = has_state(&state, handle::State::Activated);
+                open.next.fullscreen = has_state(&state, handle::State::Fullscreen);
+            }
             handle::Event::Done => {
                 if open.next.active && !open.shown.as_ref().is_some_and(|shown| shown.active) {
                     windows.activations += 1;
@@ -188,8 +217,9 @@ mod tests {
     #[test]
     fn the_active_window_is_read_from_the_state_list() {
         let states: Vec<u8> = [0u32, 2].iter().flat_map(|n| n.to_ne_bytes()).collect();
-        assert!(is_active(&states));
-        assert!(!is_active(&0u32.to_ne_bytes()));
-        assert!(!is_active(&[]));
+        assert!(has_state(&states, handle::State::Activated));
+        assert!(!has_state(&states, handle::State::Fullscreen));
+        assert!(!has_state(&0u32.to_ne_bytes(), handle::State::Activated));
+        assert!(!has_state(&[], handle::State::Activated));
     }
 }

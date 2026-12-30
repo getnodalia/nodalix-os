@@ -25,6 +25,10 @@ png = "0.18"
 raw-window-handle = "0.6"
 # Application icons are mostly SVG.
 serde = "1"
+# The menus the reader sends.
+serde_json = "1"
+# The bar's own protocol, written out from its description.
+wayland-scanner = "0.31"
 resvg = { version = "0.51", default-features = false }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 tracing = "0.1"

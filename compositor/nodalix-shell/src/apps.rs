@@ -186,6 +186,26 @@ pub fn scan(dirs: &[PathBuf], language: &str) -> Vec<Entry> {
     found
 }
 
+/// The application a window belongs to: by its desktop id, its window class, or the last part
+/// of a reverse-domain id, without telling capitals apart.
+pub fn of_window(apps: &[Entry], app_id: &str) -> Option<usize> {
+    if app_id.is_empty() {
+        return None;
+    }
+    let same = |other: &str| other.eq_ignore_ascii_case(app_id);
+    apps.iter()
+        .position(|app| app.id == app_id)
+        .or_else(|| apps.iter().position(|app| same(&app.id)))
+        .or_else(|| {
+            apps.iter()
+                .position(|app| app.wm_class.as_deref().is_some_and(same))
+        })
+        .or_else(|| {
+            apps.iter()
+                .position(|app| app.id.rsplit('.').next().is_some_and(same))
+        })
+}
+
 /// The icon of the application one of these names, tried in turn: by its file or by its name.
 pub fn icon_of<'a>(apps: &'a [Entry], names: &[&str]) -> Option<&'a str> {
     names

@@ -21,8 +21,8 @@ cargo build --release
 ./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel --spawn foot
 ```
 
-The bar shows the "Aplicaciones" button, the workspaces, the open windows, which
-you can click to bring forward, the date and time (which opens the clock's menu)
+The bar shows the "Aplicaciones" button, the workspaces, the menus of the window
+in use, the date and time (which opens the clock's menu)
 and the button of quick settings. That button shows how the computer stands: the
 network (the Wi-Fi's strength, a cable or none), Bluetooth when something is
 connected, the sound or that it is silenced, "do not disturb", and the battery
@@ -110,6 +110,22 @@ and CachyOS: `sudo pacman -S xwayland-satellite`). It starts when the first one
 asks for the display, so it uses nothing until then, and without it everything
 else works the same. `NODALIX_XWAYLAND` names another copy of the program. Their
 title bars are drawn by it, not yet in Nodalia Design.
+
+## The menu bar
+
+The first menu carries the application's name and works for every window: new
+window, full screen, close, and leave the application. After it come the
+program's own menus, when it has them on the bus: GTK programs tell the engine
+where they are (`gtk_shell1`), and they are read by `global-menu`, the reader the
+GNOME session of Nodalix already installs. While it is there, GTK programs hide
+their own menu bar; without it they keep it and the bar shows only the first
+menu. Point at another title to change menus, walk them with the arrows, and a
+menu longer than the screen scrolls. Other shells see none of this: the engine's
+side is a protocol of its own (`protocols/nodalix-app-menu-v1.xml`).
+
+Tried with GTK 3 and GTK 4 programs in a window. Not tried with Qt or Electron
+programs. X11 programs are behind the X11 bridge, so theirs are found only when
+the reader can tell them by name.
 
 ## Dock
 
@@ -305,7 +321,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 A second graphics card, settings of its own for the screens,
 suspend, the keys of the keyboard's light, animated wallpapers, blur behind
-menus, the global menu and the events of the calendar. The dock does not shrink
+menus and the events of the calendar. The dock does not shrink
 when it has many applications.
 
 ## What only the shell may do

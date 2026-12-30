@@ -94,12 +94,18 @@ pub struct X11 {
     ended: channel::Sender<()>,
     started: Instant,
     failures: u32,
+    /// The process that serves X11 programs, while it runs.
+    running: Option<u32>,
 }
 
 impl X11 {
     /// What programs are given as `DISPLAY`.
     pub fn name(&self) -> String {
         format!(":{}", self.display.number)
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.running
     }
 
     /// Waits for the first X11 program to knock.
@@ -160,6 +166,7 @@ impl X11 {
         match command.spawn() {
             Ok(mut child) => {
                 tracing::info!(display = self.name(), "starting X11 support");
+                self.running = Some(child.id());
                 let ended = self.ended.clone();
                 std::thread::spawn(move || {
                     let status = child.wait();
@@ -174,6 +181,7 @@ impl X11 {
 
     /// It ended: wait for the next program, unless it cannot stay up.
     fn ended(&mut self) {
+        self.running = None;
         self.failures = if self.started.elapsed() < SETTLED {
             self.failures + 1
         } else {
@@ -225,6 +233,7 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>) {
         ended,
         started: Instant::now(),
         failures: 0,
+        running: None,
     };
     x11.watch();
     state.x11 = Some(x11);

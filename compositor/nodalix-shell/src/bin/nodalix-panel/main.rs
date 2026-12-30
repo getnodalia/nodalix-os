@@ -6,12 +6,20 @@ mod bar;
 mod clock;
 mod workspaces;
 
-use std::{path::Path, sync::mpsc::Sender, time::Duration};
+use std::{
+    path::Path,
+    sync::mpsc::{self, Sender},
+    time::Duration,
+};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
+    appmenu::{AppMenu, HasAppMenu},
+    apps::{self, Entry},
     battery,
     host::{self, App, Surface},
+    menu::{self, Node},
+    menu_bus,
     status::{self, Status},
     toolkit::{
         reexports::{
@@ -24,7 +32,6 @@ use nodalix_shell::{
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
     },
     watch::{self, Watch},
-    windows::{HasWindows, Windows},
 };
 
 use crate::{bar::Click, workspaces::WorkspaceList};
@@ -40,8 +47,13 @@ struct Panel {
     look: Option<Sender<()>>,
     /// Kept so that they are stopped with the bar.
     watching: Vec<Watch>,
-    windows: Windows,
     workspaces: WorkspaceList,
+    app_menu: AppMenu,
+    apps: Vec<Entry>,
+    /// The menus the reader last sent, with the window they are of.
+    tree: (String, Vec<Node>),
+    /// Tells the menu reader of each window that comes into use.
+    reader: Option<Sender<Vec<(String, String)>>>,
 }
 
 impl Panel {
@@ -52,37 +64,49 @@ impl Panel {
             seen: chrono::Utc::now().timestamp(),
             look: None,
             watching: Vec::new(),
-            windows: Windows::bind(globals, queue),
             workspaces: WorkspaceList::bind(globals, queue),
+            // Without a reader the programs keep their own menu bars.
+            app_menu: AppMenu::bind(globals, queue, menu_bus::available()),
+            apps: apps::scan(
+                &apps::data_dirs(|name| std::env::var(name).ok()),
+                &apps::language(),
+            ),
+            tree: Default::default(),
+            reader: None,
         }
+    }
+
+    fn menus(&self) -> Vec<Node> {
+        menu::of_window(self.app_menu.window(), &self.apps, &self.tree)
     }
 }
 
-impl HasWindows for Panel {
-    fn windows(&mut self) -> &mut Windows {
-        &mut self.windows
+impl HasAppMenu for Panel {
+    fn app_menu(&mut self) -> &mut AppMenu {
+        &mut self.app_menu
+    }
+
+    fn window_changed(&mut self) {
+        let window = self.app_menu.window();
+        if let Some(reader) = &self.reader
+            && !window.is_empty()
+        {
+            // It is gone only if its thread is, and then nothing is to be done.
+            let _ = reader.send(window.to_vec());
+        }
     }
 }
 
 impl App for Panel {
     const LASTS: bool = true;
 
-    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
+    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let time = clock::label(chrono::Local::now().naive_local(), self.spanish);
-        let windows: Vec<bar::Entry> = self
-            .windows
-            .list()
-            .into_iter()
-            .map(|window| bar::Entry {
-                id: window.id,
-                name: window.name(),
-                active: window.active,
-            })
-            .collect();
+        let menus: Vec<String> = self.menus().into_iter().map(|menu| menu.label).collect();
         let battery = battery::battery(Path::new(battery::SUPPLIES));
         let contents = bar::Contents {
             workspaces: &self.workspaces.active(),
-            windows: &windows,
+            menus: &menus,
             time: &time,
             status: &self.status,
             battery,
@@ -97,11 +121,10 @@ impl App for Panel {
                 nodalix_shell::open_view("nodalix-clock");
                 ui.ctx().request_repaint();
             }
-            Some(Click::Window(id)) => {
-                if let Some(seat) = seat {
-                    self.windows.activate(id, seat);
-                }
-            }
+            Some(Click::Menu { index, left }) => nodalix_shell::open_view_with(
+                "nodalix-menu",
+                &[index.to_string(), left.to_string()],
+            ),
             Some(Click::Workspace(position)) => self.workspaces.activate(position),
             None => {}
         }
@@ -113,6 +136,7 @@ impl App for Panel {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        self.follow_menus(handle);
         let (sender, told) = channel::channel();
         let added = handle.insert_source(told, |event, (), host: &mut Host| {
             if let Event::Msg(status) = event {
@@ -157,6 +181,36 @@ impl App for Panel {
                 Err(error) => tracing::warn!(program, %error, "changes are not heard of"),
             }
         }
+    }
+}
+
+impl Panel {
+    /// Tells the menu reader of the window in use and hears the menus it sends back.
+    fn follow_menus(&mut self, handle: &LoopHandle<'static, Host>) {
+        if !menu_bus::available() {
+            return;
+        }
+        let bus = match zbus::blocking::Connection::session() {
+            Ok(bus) => bus,
+            Err(error) => return tracing::warn!(%error, "no menus: there is no session bus"),
+        };
+        let (sender, heard) = channel::channel::<String>();
+        let added = handle.insert_source(heard, |event, (), host: &mut Host| {
+            if let Event::Msg(told) = event
+                && let Some(tree) = menu::parse(&told)
+            {
+                host.app.tree = tree;
+                host.redraw();
+            }
+        });
+        if let Err(error) = added {
+            return tracing::warn!(%error, "no menus");
+        }
+        menu_bus::listen(bus.clone(), move |tree| sender.send(tree).is_ok());
+        let (reader, windows) = mpsc::channel();
+        menu_bus::follow(bus, windows);
+        self.reader = Some(reader);
+        self.window_changed();
     }
 }
 

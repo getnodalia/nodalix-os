@@ -2,7 +2,10 @@
 //! What the dock holds: the pinned applications and the ones with a window open, and what a
 //! press on each of them does.
 
-use nodalix_shell::{apps::Entry, windows::Window};
+use nodalix_shell::{
+    apps::{self, Entry},
+    windows::Window,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -33,26 +36,6 @@ pub fn pinned(answer: &str) -> Vec<String> {
         .step_by(2)
         .map(|file| file.trim_end_matches(".desktop").to_owned())
         .collect()
-}
-
-/// The application a window belongs to: by its desktop id, its window class, or the last part
-/// of a reverse-domain id, without telling capitals apart.
-fn owner(app_id: &str, apps: &[Entry]) -> Option<usize> {
-    if app_id.is_empty() {
-        return None;
-    }
-    let same = |other: &str| other.eq_ignore_ascii_case(app_id);
-    apps.iter()
-        .position(|app| app.id == app_id)
-        .or_else(|| apps.iter().position(|app| same(&app.id)))
-        .or_else(|| {
-            apps.iter()
-                .position(|app| app.wm_class.as_deref().is_some_and(same))
-        })
-        .or_else(|| {
-            apps.iter()
-                .position(|app| app.id.rsplit('.').next().is_some_and(same))
-        })
 }
 
 /// The pins after the person pins or unpins an application.
@@ -107,7 +90,7 @@ pub fn items(pinned: &[String], apps: &[Entry], windows: &[Window]) -> Vec<Item>
         }
     }
     for window in windows {
-        let entry = owner(&window.app_id, apps);
+        let entry = apps::of_window(apps, &window.app_id);
         let known = items.iter().position(|item| match entry {
             Some(_) => item.entry == entry,
             None => item.entry.is_none() && item.id == window.app_id,
@@ -178,6 +161,7 @@ mod tests {
             app_id: app_id.into(),
             active,
             used,
+            fullscreen: false,
         }
     }
 

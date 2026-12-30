@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the bar looks like: the open windows on the left, the date and time in the middle.
+//! What the bar looks like: the menus of the window in use on the left, the date and time in the
+//! middle.
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use nodalia_theme::{Palette, for_egui::color};
 use nodalix_shell::{
+    menu::{self, TITLE_PAD},
     signs,
     status::{Link, Status},
 };
 
 /// The height of the bar, in logical pixels.
-pub const HEIGHT: u32 = 32;
+pub const HEIGHT: u32 = menu::BAR_HEIGHT as u32;
 
-const WINDOW_WIDTH: f32 = 180.0;
-const GAP: f32 = 4.0;
 const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
 const ACTIVE_MARK: f32 = 24.0;
@@ -21,20 +21,16 @@ const APPS_WIDTH: f32 = 100.0;
 const SIGN: f32 = 26.0;
 const PERCENT: f32 = 40.0;
 
-/// One open window, as the bar shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entry {
-    pub id: u32,
-    pub name: String,
-    pub active: bool,
-}
-
 /// What the person clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
     /// The button of the application view.
     Apps,
-    Window(u32),
+    /// The menu of a title; `left` is where the first title stands, from the edge.
+    Menu {
+        index: usize,
+        left: u32,
+    },
     Workspace(usize),
     /// The sound, the battery and the rest, at the right end.
     Quick,
@@ -99,20 +95,19 @@ fn marks(ui: &Ui, palette: &Palette, left: f32, active: &[bool]) -> (f32, Option
     (left, clicked)
 }
 
-/// How wide each window's button is when `count` of them share `room`.
-fn button_width(room: f32, count: usize) -> f32 {
-    if count == 0 {
-        return 0.0;
-    }
-    let count = count as f32;
-    ((room - GAP * (count - 1.0)) / count).clamp(0.0, WINDOW_WIDTH)
+/// Where the titles that end before `limit` go; the rest have no room.
+fn fitting(start: f32, words: &[f32], limit: f32) -> Vec<(f32, f32)> {
+    let mut titles = menu::titles(start, words);
+    titles.retain(|(left, width)| left + width <= limit);
+    titles
 }
 
 /// What the bar has to show.
 pub struct Contents<'a> {
     /// For each workspace in order, whether it is the one on screen.
     pub workspaces: &'a [bool],
-    pub windows: &'a [Entry],
+    /// The titles of the menus of the window in use, the application's name first.
+    pub menus: &'a [String],
     pub time: &'a str,
     pub status: &'a Status,
     pub battery: Option<(u8, bool)>,
@@ -124,7 +119,7 @@ pub struct Contents<'a> {
 pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<Click> {
     let &Contents {
         workspaces,
-        windows,
+        menus,
         time,
         status,
         battery,
@@ -173,37 +168,42 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     if !workspaces.is_empty() {
         left += 12.0;
     }
-    let width = button_width(clock_left - left - 16.0, windows.len());
     let mut clicked = workspace.map(Click::Workspace);
     if apps {
         clicked = Some(Click::Apps);
     }
-    for window in windows {
-        let area = Rect::from_min_size(pos2(left, whole.top() + 4.0), vec2(width, 24.0));
-        left += width + GAP;
-        let response = ui.interact(area, ui.scope_id().with(window.id), Sense::click());
-        let fill = if window.active {
-            color(palette.control_bg_pressed)
-        } else if response.hovered() {
-            color(palette.control_bg_hover)
-        } else {
-            Color32::TRANSPARENT
-        };
-        painter.rect_filled(area, 6.0, fill);
-        let ink = if window.active {
-            color(palette.text_primary)
-        } else {
-            color(palette.text_secondary)
-        };
-        painter.with_clip_rect(area.shrink2(vec2(8.0, 0.0))).text(
-            pos2(area.left() + 8.0, area.center().y),
-            Align2::LEFT_CENTER,
-            &window.name,
-            font.clone(),
-            ink,
+    let words: Vec<_> = menus
+        .iter()
+        .enumerate()
+        .map(|(index, title)| {
+            // The application's name stands out from its menus.
+            let ink = if index == 0 {
+                palette.text_primary
+            } else {
+                palette.text_secondary
+            };
+            painter.layout_no_wrap(title.clone(), font.clone(), color(ink))
+        })
+        .collect();
+    let widths: Vec<f32> = words.iter().map(|words| words.size().x).collect();
+    let first = left;
+    let titles = fitting(first, &widths, clock_left - 16.0);
+    for (index, ((start, width), words)) in titles.into_iter().zip(words).enumerate() {
+        let area = Rect::from_min_size(pos2(start, whole.top() + 4.0), vec2(width, 24.0));
+        let response = ui.interact(area, ui.scope_id().with(("menu", index)), Sense::click());
+        if response.hovered() {
+            painter.rect_filled(area, 6.0, color(palette.control_bg_hover));
+        }
+        painter.galley(
+            pos2(start + TITLE_PAD, area.center().y - words.size().y / 2.0),
+            words,
+            Color32::PLACEHOLDER,
         );
         if response.clicked() {
-            clicked = Some(Click::Window(window.id));
+            clicked = Some(Click::Menu {
+                index,
+                left: first as u32,
+            });
         }
     }
     if date_pressed.clicked() {
@@ -295,18 +295,7 @@ mod tests {
 
     fn frame(ctx: &egui::Context, events: Vec<Event>) -> Option<Click> {
         let palette = Mode::Dark.palette_with(Accent::Nodalix);
-        let windows = [
-            Entry {
-                id: 7,
-                name: "Archivador".into(),
-                active: true,
-            },
-            Entry {
-                id: 9,
-                name: "Terminal".into(),
-                active: false,
-            },
-        ];
+        let menus = ["Archivador".to_owned(), "Archivo".to_owned()];
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, HEIGHT as f32))),
             events,
@@ -319,7 +308,7 @@ mod tests {
                 &palette,
                 &Contents {
                     workspaces: &[true, false],
-                    windows: &windows,
+                    menus: &menus,
                     time: "jue 24 dic  07:05",
                     status: &Status::default(),
                     battery: Some((80, false)),
@@ -348,7 +337,7 @@ mod tests {
 
     /// Where the windows start, after two workspace marks.
     const FIRST_MARK: f32 = 8.0 + APPS_WIDTH + 12.0;
-    const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
+    const FIRST_TITLE: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
 
     #[test]
     fn a_click_on_the_status_opens_quick_settings() {
@@ -379,10 +368,23 @@ mod tests {
     }
 
     #[test]
-    fn a_click_picks_the_window_under_the_pointer() {
-        // The second button starts after the first one and its gap.
-        let at = pos2(FIRST_WINDOW + WINDOW_WIDTH + GAP + 20.0, 16.0);
-        assert_eq!(click(at), Some(Click::Window(9)));
+    fn a_click_on_a_title_says_which_and_where_the_titles_start() {
+        let first = click(pos2(FIRST_TITLE + 4.0, 16.0));
+        assert_eq!(
+            first,
+            Some(Click::Menu {
+                index: 0,
+                left: FIRST_TITLE as u32
+            })
+        );
+        let second = click(pos2(FIRST_TITLE + 110.0, 16.0));
+        assert_eq!(
+            second,
+            Some(Click::Menu {
+                index: 1,
+                left: FIRST_TITLE as u32
+            })
+        );
     }
 
     #[test]
@@ -398,10 +400,10 @@ mod tests {
     }
 
     #[test]
-    fn many_windows_share_the_room_left_of_the_clock() {
-        assert_eq!(button_width(1000.0, 0), 0.0);
-        assert_eq!(button_width(1000.0, 2), WINDOW_WIDTH);
-        let narrow = button_width(400.0, 8);
-        assert!(narrow > 0.0 && narrow * 8.0 + GAP * 7.0 <= 400.0);
+    fn titles_that_would_reach_the_clock_are_left_out() {
+        let widths = [100.0; 8];
+        assert_eq!(fitting(100.0, &widths, 500.0).len(), 3);
+        assert_eq!(fitting(100.0, &widths, 10_000.0).len(), 8);
+        assert!(fitting(100.0, &widths, 50.0).is_empty());
     }
 }

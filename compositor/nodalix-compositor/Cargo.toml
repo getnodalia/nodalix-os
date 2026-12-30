@@ -18,6 +18,8 @@ roxmltree = "0.21"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ab_glyph = "0.2"
+# GTK's shell protocol and the bar's own, written out from their descriptions.
+wayland-scanner = "0.31"
 
 # The same commit niri builds against. Smithay's releases lag far behind its
 # main branch, so it is pinned by revision.

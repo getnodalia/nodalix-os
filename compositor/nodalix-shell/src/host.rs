@@ -509,6 +509,8 @@ fn serve<A: App>(
         }
         host.draw(&handle);
     }
+    // What a part asked for as it left is still to be sent.
+    host.connection.flush()?;
     Ok(())
 }
 

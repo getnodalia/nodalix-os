@@ -58,6 +58,8 @@ use smithay::{
 
 use crate::{
     anim::Animations,
+    appmenu,
+    appmenu::AppMenus,
     binds::Modifier,
     capture, dock, draw,
     ghost::Ghost,
@@ -107,6 +109,7 @@ pub struct State {
     pub popups: PopupManager,
     pub workspaces: Workspaces<Parked>,
     pub workspace_list: WorkspaceList,
+    pub app_menus: AppMenus,
     pub opened: usize,
 
     pub compositor_state: CompositorState,
@@ -223,6 +226,7 @@ impl State {
         let capture = capture::Capture::new(&dh);
         toplevels::announce_global(&dh);
         workspace_protocol::announce_global(&dh);
+        appmenu::announce_global(&dh);
         power::announce_global(&dh);
 
         let mut seat_state = SeatState::new();
@@ -272,6 +276,7 @@ impl State {
             popups: PopupManager::default(),
             workspaces: Workspaces::default(),
             workspace_list: WorkspaceList::default(),
+            app_menus: AppMenus::default(),
             opened: 0,
             compositor_state,
             xdg_shell_state,

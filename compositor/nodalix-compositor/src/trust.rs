@@ -9,13 +9,14 @@ use smithay::reexports::wayland_server::{Client, DisplayHandle};
 use crate::state::ClientState;
 
 /// The programs that make up the shell, built and installed next to the engine.
-const PARTS: [&str; 11] = [
+const PARTS: [&str; 12] = [
     "nodalix-capture",
     "nodalix-clock",
     "nodalix-dock",
     "nodalix-idle",
     "nodalix-launcher",
     "nodalix-lock",
+    "nodalix-menu",
     "nodalix-notifications",
     "nodalix-osd",
     "nodalix-panel",
