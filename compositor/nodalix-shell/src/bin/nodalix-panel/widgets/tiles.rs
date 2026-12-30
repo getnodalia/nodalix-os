@@ -507,7 +507,9 @@ fn app_tile(
         return None;
     };
     let role = nodalia::role(id);
-    let bottom = r.bottom() - if app.actions.is_empty() { 0. } else { 34. };
+    let tasks = !app.actions.is_empty()
+        && (!matches!(role, nodalia::Role::Files(..)) || r.height() >= 168.);
+    let bottom = r.bottom() - if tasks { 34. } else { 0. };
     let head_h = if matches!(role, nodalia::Role::Generic) {
         bottom - r.top()
     } else {
@@ -532,15 +534,52 @@ fn app_tile(
         ui,
         head.left_center() + vec2(60., 10.),
         head.width() - 76.,
-        role.subtitle().unwrap_or(&app.group),
+        board
+            .actions
+            .status(id)
+            .or_else(|| role.subtitle())
+            .unwrap_or(&app.group),
         11.,
         color(palette.text_secondary),
     );
     if hit(ui, palette, head, ("program", id)) {
         return Some(app.exec.clone());
     }
-    for (i, (name, exec)) in app.actions.iter().enumerate() {
-        let width = (r.width() - 12.) / app.actions.len() as f32;
+    // Keep each action readable. Launchers such as browsers and mail clients
+    // may offer several extra actions, ordered by the desktop file.
+    let pages = app.actions.len().div_ceil(2);
+    let more = tasks && pages > 1;
+    let page = if more {
+        let key = ui.scope_id().with(("app-actions", id));
+        let current = ui
+            .ctx()
+            .data(|d| d.get_temp::<usize>(key))
+            .unwrap_or_default()
+            % pages;
+        let next = Rect::from_center_size(pos2(r.right() - 34., bottom + 14.), vec2(36., 28.));
+        if hit(ui, palette, next, ("next-actions", id)) {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(key, (current + 1) % pages));
+            ui.ctx().request_repaint();
+        }
+        ui.painter().text(
+            next.center(),
+            Align2::CENTER_CENTER,
+            format!("{}/{}", current + 1, pages),
+            FontId::proportional(11.),
+            color(palette.accent_text),
+        );
+        current
+    } else {
+        0
+    };
+    let actions = if tasks {
+        app.actions.chunks(2).nth(page).unwrap_or_default()
+    } else {
+        &[]
+    };
+    for (i, (name, exec)) in actions.iter().enumerate() {
+        let width = (r.width() - 12. - if more { 50. } else { 0. }) / actions.len() as f32;
         let action = Rect::from_min_size(
             pos2(r.left() + 6. + width * i as f32, bottom),
             vec2(width - 2., 28.),

@@ -96,12 +96,30 @@ a private recovery record next to the layout in `widget-overrides`. The first
 read on a new installation leaves both settings unchanged.
 
 Use the sliders, then Apps to pin any installed launcher.
-Its widget uses the current desktop file and up to two declared quick actions.
-Ábaco adds a local calculator. Vinilo uses the current MPRIS player's
-advertised controls and verifies the owner before sending commands.
+Its widget uses the current desktop file. Up to eight declared quick actions
+are available in pairs. Click the page number to move to the next pair.
+Ábaco adds a local calculator. Vinilo, Spotify and VLC each show their own
+MPRIS controls. Commands are checked against the service, owner and current
+capabilities. The widget never starts another player to service a command.
 Pluma, Lienzo, Lámina, Forja, Torno, Vortia, Trama, Ánima, Código, Celdas,
 Letra and Papel filter the latest 32 visible documents by extension.
-A file click reveals it in Archivador. The header opens the app.
+Select a filename to open it in that app, or its folder icon to reveal it
+in Archivador. The header opens the app. Abrir uses Archivador’s filtered
+file chooser. The extra folder button opens a workspace in a code editor or
+a case with a system/controlDict file in Vortia.
+
+Nuevo asks for a filename and creates a private blank document without
+overwriting an existing path. Torno, Ánima and Trama start in their design
+formats. Pluma uses SVG, Lienzo a transparent 1920 × 1080 PNG, Forja a DXF,
+Código a Markdown file, Papel an A4 PDF, and the office apps DOCX, XLSX and
+PPTX. Nuevo caso opens Vortia’s own wizard. Template generation is a
+development tool. The installed shell embeds the blank files.
+
+Specialised widgets are also available for Blender, FreeCAD, Inkscape, Krita,
+GIMP, Audacity, Kdenlive, VS Code, VSCodium, Zed and the three LibreOffice
+editors. A widget offers creation only when a compatible starter is available.
+Paths stay separate from launch arguments, including file and URI slots in
+Flatpak launchers. The shell checks the launcher again after the chooser closes.
 The shell respects the session file history preference and never records
 paths, commands, calculations or track titles in the widget configuration.
 The profile shelf suggests up to eight apps in two rows when expanded. On smaller displays, page arrows and wheel or

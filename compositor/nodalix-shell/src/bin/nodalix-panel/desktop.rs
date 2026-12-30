@@ -103,6 +103,7 @@ struct Desktop {
     pages: HashMap<Screen, usize>,
     changed: bool,
     pending: Vec<Feed>,
+    projects: Option<channel::Sender<(&'static str, String)>>,
     due: [u64; 6],
     tick: u64,
 }
@@ -144,6 +145,16 @@ impl App for Desktop {
         if let Some(args) = launch {
             nodalix_shell::launch(&args);
         }
+        if let Some(request) = self.board.actions.request.take()
+            && let Some(sender) = self.projects.clone()
+        {
+            self.board.actions.busy = Some(request.id.clone());
+            self.board.actions.notice = None;
+            std::thread::spawn(move || {
+                let result = request.run();
+                let _ = sender.send((result.err().unwrap_or(""), request.id));
+            });
+        }
         if before != self.board.layout {
             if let Err(error) = save("widgets", &self.board.layout.encode()) {
                 tracing::warn!(%error,"could not save widgets");
@@ -169,6 +180,22 @@ impl App for Desktop {
         true
     }
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        let (sender, events) = channel::channel::<(&'static str, String)>();
+        if let Err(error) = handle.insert_source(events, |event, (), host: &mut Host| {
+            if let Event::Msg((msg, id)) = event {
+                let actions = &mut host.app.board.actions;
+                actions.busy = None;
+                if !msg.is_empty() {
+                    actions.notice = Some((id, msg, Instant::now()));
+                }
+                host.app.due[Feed::Recent as usize] = 0;
+                host.redraw();
+            }
+        }) {
+            tracing::warn!(%error,"desktop project actions unavailable");
+        } else {
+            self.projects = Some(sender);
+        }
         let (sender, results) = channel::channel();
         if let Err(error) = handle.insert_source(results, |event, (), host: &mut Host| {
             if let Event::Msg((kind, reply)) = event {
@@ -187,7 +214,7 @@ impl App for Desktop {
                     }
                     Reply::Recent(files) => data.files = files,
                     Reply::Git(projects) => data.projects = projects,
-                    Reply::Vinilo(player) => data.vinilo = player,
+                    Reply::Players(players) => data.players = players,
                     Reply::Gpu(sample) => {
                         if let Some(busy) = sample.as_ref().and_then(|gpu| gpu.busy) {
                             if board.gpu_samples.len() >= 40 {
@@ -254,15 +281,15 @@ impl App for Desktop {
                 (Feed::Recent, 15),
                 (Feed::Git, 20),
                 (Feed::Gpu, 3),
-                (Feed::Vinilo, 3),
+                (Feed::Players, 3),
             ] {
                 let due = &mut host.app.due[feed as usize];
-                if feed == Feed::Vinilo && board.transport.is_some() {
+                if feed == Feed::Players && board.transport.is_some() {
                     *due = 0;
                 }
                 if !wanted(board, feed) {
-                    if feed == Feed::Vinilo {
-                        board.data.vinilo = None;
+                    if feed == Feed::Players {
+                        board.data.players.clear();
                         board.transport = None;
                     }
                     if !matches!(feed, Feed::Catalog | Feed::Weather) {
@@ -279,13 +306,18 @@ impl App for Desktop {
                     host.app.pending.push(feed);
                     *due = tick + every;
                     let reply = sender.clone();
-                    let action = if feed == Feed::Vinilo {
+                    let services = if feed == Feed::Players {
+                        board.players()
+                    } else {
+                        vec![]
+                    };
+                    let action = if feed == Feed::Players {
                         board.transport.take()
                     } else {
                         None
                     };
                     std::thread::spawn(move || {
-                        let _ = reply.send((feed, feed.read(action)));
+                        let _ = reply.send((feed, feed.read(action, services)));
                     });
                 }
             }
@@ -333,7 +365,7 @@ fn wanted(board: &Board, feed: Feed) -> bool {
         Feed::Weather => Kind::Weather,
         Feed::Recent if board.needs_files() => return true,
         Feed::Recent => Kind::Recent,
-        Feed::Vinilo => return board.needs_vinilo(),
+        Feed::Players => return !board.players().is_empty(),
         Feed::Git => Kind::Git,
         Feed::Gpu => Kind::Gpu,
         Feed::Catalog => return false,

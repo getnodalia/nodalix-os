@@ -6,6 +6,7 @@ pub mod feeds;
 mod model;
 mod nodalia;
 pub mod policy;
+pub mod projects;
 mod tiles;
 use chrono::{Datelike, Days, NaiveDate};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -24,7 +25,8 @@ pub struct Board {
     pub focus: Focus,
     pub history: History,
     pub data: Data,
-    pub transport: Option<(String, crate::media::Transport)>,
+    pub actions: projects::Actions,
+    pub transport: Option<crate::media::WidgetCommand>,
     pub art: tiles::Artwork,
     pub gpu_samples: VecDeque<f32>,
     pub page: usize,
@@ -811,6 +813,10 @@ impl Board {
         if self.editing == editing {
             selector(ui, palette, tabs, self, page_count);
         }
+        if moving.is_some() {
+            self.actions.request = None;
+            self.transport = None;
+        }
         (body, launch.filter(|_| moving.is_none()))
     }
 }
@@ -925,6 +931,7 @@ mod tests {
         let mut board = Board::default();
         board.data.apps.push(feeds::Program {
             id: "browser".into(),
+            slot: Default::default(),
             name: "Browser".into(),
             icon: String::new(),
             group: "Internet".into(),
@@ -954,15 +961,41 @@ mod tests {
     }
 
     #[test]
+    fn extra_desktop_actions_page_in_pairs_and_wrap() {
+        let click = screen(688.);
+        let mut board = Board::default();
+        board.layout.order = vec![Kind::App("browser".into())];
+        board.data.apps.push(feeds::Program {
+            id: "browser".into(),
+            name: "Browser".into(),
+            icon: String::new(),
+            group: String::new(),
+            slot: Default::default(),
+            exec: vec!["browser".into()],
+            actions: (0..5)
+                .map(|i| (format!("Action {i}"), vec!["browser".into(), i.to_string()]))
+                .collect(),
+        });
+        for i in [0, 2, 4, 0] {
+            assert_eq!(
+                click(&mut board, 80., 204.),
+                Some(vec!["browser".into(), i.to_string()])
+            );
+            assert!(click(&mut board, 298., 204.).is_none());
+        }
+    }
+
+    #[test]
     fn installed_cards_resolve_recent_files_and_gate_playback() {
         use crate::media::{Source, Transport};
         let click = screen(688.);
         let mut board = Board::default();
         board.layout.order = vec![Kind::App("torno".into()), Kind::App("vinilo".into())];
-        assert!(!board.needs_files() && !board.needs_vinilo());
+        assert!(!board.needs_files() && board.players().is_empty());
         for id in ["torno", "vinilo"] {
             board.data.apps.push(feeds::Program {
                 id: id.into(),
+                slot: Default::default(),
                 name: id.into(),
                 icon: String::new(),
                 group: String::new(),
@@ -970,10 +1003,28 @@ mod tests {
                 actions: vec![],
             });
         }
-        assert!(board.needs_files() && board.needs_vinilo());
+        assert!(board.needs_files() && board.players() == ["Vinilo"]);
         board.data.files = vec!["/tmp/test.pdf".into(), "/tmp/Modelo 2.STL".into()];
+        assert_eq!(click(&mut board, 120., 209.), None);
         assert_eq!(
-            click(&mut board, 120., 209.),
+            board.actions.request.take(),
+            Some(projects::Request {
+                id: "torno".into(),
+                intent: projects::Intent::Recent("/tmp/Modelo 2.STL".into())
+            })
+        );
+        for (x, intent) in [(92., projects::Intent::New), (231., projects::Intent::Open)] {
+            assert!(click(&mut board, x, 276.).is_none());
+            assert_eq!(
+                board.actions.request.take(),
+                Some(projects::Request {
+                    id: "torno".into(),
+                    intent
+                })
+            );
+        }
+        assert_eq!(
+            click(&mut board, 306., 209.),
             Some(vec![
                 "nodalix-archivador".into(),
                 "--select".into(),
@@ -981,17 +1032,20 @@ mod tests {
             ])
         );
         assert_eq!(click(&mut board, 100., 165.), Some(vec!["torno".into()]));
-        board.data.vinilo = Some(Source {
-            owner: ":1.8".into(),
-            toggle: true,
-            ..Source::default()
-        });
-        click(&mut board, 223., 387.);
+        board.data.players.insert(
+            "Vinilo",
+            Source {
+                owner: ":1.8".into(),
+                toggle: true,
+                ..Source::default()
+            },
+        );
+        click(&mut board, 223., 431.);
         assert!(board.transport.is_none());
-        click(&mut board, 176., 387.);
+        click(&mut board, 176., 431.);
         assert_eq!(
             board.transport.take(),
-            Some((":1.8".into(), Transport::Toggle))
+            Some(("Vinilo", ":1.8".into(), Transport::Toggle))
         );
         assert!(!board.layout.encode().contains("Modelo"));
         assert!(!board.layout.encode().contains(":1.8"));

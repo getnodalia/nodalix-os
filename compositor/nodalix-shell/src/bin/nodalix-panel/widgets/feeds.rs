@@ -328,6 +328,7 @@ pub struct Program {
     pub name: String,
     pub icon: String,
     pub exec: Vec<String>,
+    pub slot: super::projects::Slot,
     pub group: String,
     pub actions: Vec<(String, Vec<String>)>,
 }
@@ -361,11 +362,11 @@ fn actions(desktop: &str, lang: &str) -> Vec<(String, Vec<String>)> {
             let cmd = apps::arguments(values.get("Exec")?);
             (!cmd.is_empty() && !title.is_empty()).then(|| (title.to_string(), cmd))
         })
-        .take(2)
+        .take(8)
         .collect()
 }
 
-fn catalog() -> Vec<Program> {
+pub(super) fn catalog() -> Vec<Program> {
     let dirs = apps::data_dirs(|key| std::env::var(key).ok());
     let lang = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
@@ -378,6 +379,7 @@ fn catalog() -> Vec<Program> {
             name: app.name,
             icon: app.icon.unwrap_or_default(),
             group: app.folder.into(),
+            slot: super::projects::Slot::parse(text, &app.exec),
             exec: app.exec,
             actions,
         }
@@ -387,7 +389,7 @@ fn catalog() -> Vec<Program> {
 #[derive(Default)]
 pub struct Data {
     pub apps: Vec<Program>,
-    pub vinilo: Option<crate::media::Source>,
+    pub players: crate::media::WidgetPlayers,
     pub weather: Weather,
     pub gpu: Option<Gpu>,
     pub files: Vec<PathBuf>,
@@ -421,7 +423,7 @@ pub enum Feed {
     Gpu,
     Recent,
     Git,
-    Vinilo,
+    Players,
 }
 
 pub enum Reply {
@@ -430,11 +432,15 @@ pub enum Reply {
     Gpu(Option<Gpu>),
     Recent(Vec<PathBuf>),
     Git(Vec<Project>),
-    Vinilo(Option<crate::media::Source>),
+    Players(crate::media::WidgetPlayers),
 }
 
 impl Feed {
-    pub fn read(self, transport: Option<(String, crate::media::Transport)>) -> Reply {
+    pub fn read(
+        self,
+        transport: Option<crate::media::WidgetCommand>,
+        services: Vec<&'static str>,
+    ) -> Reply {
         match self {
             Self::Catalog => Reply::Catalog(catalog()),
             Self::Weather => Reply::Weather(
@@ -444,7 +450,7 @@ impl Feed {
             ),
             Self::Gpu => Reply::Gpu(gpu()),
             Self::Recent => Reply::Recent(recent()),
-            Self::Vinilo => Reply::Vinilo(crate::media::vinilo(transport)),
+            Self::Players => Reply::Players(crate::media::widget_players(services, transport)),
             Self::Git => Reply::Git(
                 std::env::var_os("HOME")
                     .map(PathBuf::from)

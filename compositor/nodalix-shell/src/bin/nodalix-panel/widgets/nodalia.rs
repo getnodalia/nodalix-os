@@ -9,25 +9,25 @@ use std::path::Path;
 pub(super) enum Role {
     Generic,
     Files(&'static str, &'static [&'static str]),
-    Vinilo,
+    Player(&'static str),
     Abaco,
 }
 impl Role {
     pub(super) fn subtitle(self) -> Option<&'static str> {
         match self {
             Self::Files(title, _) => Some(title),
-            Self::Vinilo => Some("Reproducción"),
+            Self::Player(_) => Some("Reproducción"),
             Self::Abaco => Some("Cálculo rápido"),
             Self::Generic => None,
         }
     }
 }
 
-pub(super) fn role(id: &str) -> Role {
-    use Role::*;
+pub(super) fn key(id: &str) -> String {
     let name = id.to_ascii_lowercase();
     let id = [
         "os.nodalix.nxpm.",
+        "com.nodalix.",
         "dev.danielmiguelt.",
         "com.getnodalia.",
         "org.nodalia.",
@@ -36,37 +36,77 @@ pub(super) fn role(id: &str) -> Role {
     .into_iter()
     .find_map(|prefix| name.strip_prefix(prefix))
     .unwrap_or(&name);
-    match id
-        .strip_prefix("nodalia-")
+    id.strip_prefix("nodalia-")
         .or_else(|| id.strip_prefix("nodalix-"))
         .unwrap_or(id)
-    {
+        .to_owned()
+}
+
+pub(super) fn role(id: &str) -> Role {
+    use Role::*;
+    match key(id).as_str() {
         "pluma" => Files("Ilustraciones recientes", &["pluma", "svg"]),
         "lienzo" => Files(
             "Imágenes recientes",
             &["pcraft", "psd", "psb", "png", "jpg", "jpeg", "webp"],
         ),
-        "lamina" => Files("Presentaciones recientes", &["pptx", "odp"]),
+        "libreoffice-impress" | "lamina" => Files("Presentaciones recientes", &["pptx", "odp"]),
         "forja" => Files("Planos recientes", &["dxf", "dwg"]),
         "torno" => Files(
             "Modelos recientes",
             &[
-                "step", "stp", "stl", "iges", "igs", "3mf", "obj", "gltf", "glb",
+                "torno", "step", "stp", "stl", "iges", "igs", "3mf", "obj", "gltf", "glb",
             ],
         ),
-        "vortia" => Files("Mallas y resultados", &["stl", "msh", "vtk", "vtu"]),
+        "vortia" => Files(
+            "Geometría y mallas",
+            &[
+                "stl", "obj", "ply", "gltf", "glb", "step", "stp", "dxf", "msh", "wbpj", "vstruct",
+                "foam",
+            ],
+        ),
         "trama" => Files("Diseños recientes", &["trama", "fig"]),
-        "anima" => Files("Animaciones recientes", &["anima", "svg", "gif"]),
-        "codigo" => Files(
+        "anima" => Files("Animaciones recientes", &["anima", "fla", "xfl"]),
+        "code"
+        | "vscode"
+        | "com.visualstudio.code"
+        | "codium"
+        | "com.vscodium.codium"
+        | "code-oss"
+        | "zed"
+        | "dev.zed.zed"
+        | "codigo" => Files(
             "Código reciente",
             &[
-                "rs", "py", "c", "cpp", "h", "js", "ts", "html", "css", "toml", "json", "go",
+                "md", "txt", "rs", "py", "c", "cpp", "h", "js", "ts", "html", "css", "toml",
+                "json", "go",
             ],
         ),
-        "celdas" => Files("Hojas de cálculo", &["xlsx", "xls", "ods", "csv"]),
-        "letra" => Files("Documentos recientes", &["docx", "odt", "rtf"]),
+        "blender" | "org.blender.blender" => Files("Escenas recientes", &["blend"]),
+        "org.freecad.freecad" | "freecad" => {
+            Files("Diseños recientes", &["fcstd", "step", "stp", "dxf"])
+        }
+        "inkscape" | "org.inkscape.inkscape" => {
+            Files("Vectores recientes", &["svg", "svgz", "pdf"])
+        }
+        "krita" | "org.kde.krita" => Files(
+            "Lienzos recientes",
+            &["kra", "ora", "psd", "png", "jpg", "jpeg"],
+        ),
+        "gimp" | "gimp-3.0" | "org.gimp.gimp" => Files(
+            "Imágenes recientes",
+            &["xcf", "psd", "png", "jpg", "jpeg", "webp"],
+        ),
+        "kdenlive" | "org.kde.kdenlive" => Files("Montajes recientes", &["kdenlive"]),
+        "audacity" | "org.audacityteam.audacity" => {
+            Files("Sesiones recientes", &["aup3", "wav", "flac", "mp3"])
+        }
+        "libreoffice-calc" | "celdas" => Files("Hojas de cálculo", &["xlsx", "xls", "ods", "csv"]),
+        "libreoffice-writer" | "letra" => Files("Documentos recientes", &["docx", "odt", "rtf"]),
         "papel" => Files("Lecturas recientes", &["pdf"]),
-        "vinilo" => Vinilo,
+        "vinilo" => Player("Vinilo"),
+        "spotify" | "com.spotify.client" => Player("Spotify"),
+        "vlc" | "org.videolan.vlc" => Player("VLC"),
         "abaco" | "calculator" | "calculadora" => Abaco,
         _ => Generic,
     }
@@ -82,8 +122,18 @@ impl Board {
     pub fn needs_files(&self) -> bool {
         self.pinned(|r| matches!(r, Role::Files(..)))
     }
-    pub fn needs_vinilo(&self) -> bool {
-        self.pinned(|r| r == Role::Vinilo)
+    pub fn players(&self) -> Vec<&'static str> {
+        let mut services = Vec::new();
+        for kind in &self.layout.order {
+            if let Kind::App(id) = kind
+                && let Role::Player(service) = role(id)
+                && self.data.apps.iter().any(|a| a.id == *id)
+                && !services.contains(&service)
+            {
+                services.push(service);
+            }
+        }
+        services
     }
 }
 
@@ -93,15 +143,15 @@ pub(super) fn dimensions(data: &Data, id: &str) -> (f32, f32, f32) {
     };
     let actions = if app.actions.is_empty() { 0. } else { 34. };
     let (min, default, max) = match role(id) {
-        Role::Files(..) => (90., 122., 218.),
+        Role::Files(..) => (134., 166., 264.),
         Role::Abaco => (222., 242., 284.),
-        Role::Vinilo => (113., 144., 174.),
+        Role::Player(_) => (113., 144., 174.),
         Role::Generic => (56., 56., 104.),
     };
     (min + actions, default + actions, max + actions)
 }
 
-fn extension<'a>(file: &'a Path, formats: &[&str]) -> Option<&'a str> {
+pub(super) fn extension<'a>(file: &'a Path, formats: &[&str]) -> Option<&'a str> {
     let ext = file.extension()?.to_str()?;
     (file.is_absolute() && formats.iter().any(|f| ext.eq_ignore_ascii_case(f))).then_some(ext)
 }
@@ -118,13 +168,13 @@ pub(super) fn body(
         Role::Generic => {}
         Role::Abaco if r.height() >= 165. => calculator(ui, palette, r, id),
         Role::Abaco => {}
-        Role::Vinilo => {
-            let Some(player) = board.data.vinilo.as_ref() else {
+        Role::Player(service) => {
+            let Some(player) = board.data.players.get(service) else {
                 tiles::line(
                     ui,
                     r.left_center() + vec2(16., 0.),
                     r.width() - 30.,
-                    "Abre Vinilo para reproducir",
+                    &format!("Abre {service} para reproducir"),
                     13.,
                     color(palette.text_secondary),
                 );
@@ -181,8 +231,8 @@ pub(super) fn body(
                     ui.painter()
                         .circle_filled(area.center(), 20., color(palette.accent_subtle));
                 }
-                if enabled && hit(ui, palette, area, ("vinilo", id, i)) {
-                    board.transport = Some((player.owner.clone(), key));
+                if enabled && hit(ui, palette, area, ("player", id, i)) {
+                    board.transport = Some((service, player.owner.clone(), key));
                 }
                 sign.paint(
                     ui,
@@ -196,58 +246,7 @@ pub(super) fn body(
             }
         }
         Role::Files(_, formats) => {
-            let mut rows = 0;
-            let limit = ((r.height() - 1.) / 32.) as usize;
-            for (file, ext) in board
-                .data
-                .files
-                .iter()
-                .filter_map(|path| Some((path, extension(path, formats)?)))
-                .take(limit)
-            {
-                let row = Rect::from_min_size(
-                    r.min + vec2(7., 32. * rows as f32),
-                    vec2(r.width() - 14., 30.),
-                );
-                let chip =
-                    Rect::from_center_size(row.left_center() + vec2(32., 0.), vec2(48., 21.));
-                ui.painter()
-                    .rect_filled(chip, 7., color(palette.accent_subtle));
-                ui.painter().text(
-                    chip.center(),
-                    Align2::CENTER_CENTER,
-                    ext.to_ascii_uppercase(),
-                    FontId::proportional(10.),
-                    color(palette.accent_text),
-                );
-                let name = file.file_stem().unwrap_or_default().to_string_lossy();
-                tiles::line(
-                    ui,
-                    row.left_center() + vec2(66., 0.),
-                    row.width() - 82.,
-                    &name,
-                    13.,
-                    color(palette.text_primary),
-                );
-                if hit(ui, palette, row, ("reveal", id, file)) {
-                    return Some(vec![
-                        "nodalix-archivador".into(),
-                        "--select".into(),
-                        file.display().to_string(),
-                    ]);
-                }
-                rows += 1;
-            }
-            if rows == 0 {
-                tiles::line(
-                    ui,
-                    r.left_center() + vec2(16., 0.),
-                    r.width() - 36.,
-                    "Sin archivos recientes visibles",
-                    13.,
-                    color(palette.text_secondary),
-                );
-            }
+            return project_card(ui, palette, r, id, formats, board);
         }
     }
     None
@@ -351,6 +350,168 @@ fn calculator(ui: &Ui, palette: &Palette, r: Rect, id: &str) {
     );
 }
 
+fn folder(ui: &Ui, at: Pos2, ink: Color32) {
+    let p = ui.painter();
+    p.rect_filled(
+        Rect::from_min_size(at - vec2(8., 6.), vec2(8., 4.)),
+        2.,
+        ink,
+    );
+    p.rect_stroke(
+        Rect::from_center_size(at + vec2(0., 1.), vec2(16., 11.)),
+        2.,
+        Stroke::new(1.35, ink),
+        egui::StrokeKind::Middle,
+    );
+    p.hline(at.x - 7.5..=at.x + 7.5, at.y - 1.6, Stroke::new(1., ink));
+}
+
+/// Use a quieter tint for the file type and a stronger one for the main action.
+fn project_ink(id: &str, palette: &Palette) -> Color32 {
+    let (day, night) = match key(id).as_str() {
+        "torno" | "freecad" | "org.freecad.freecad" | "blender" | "org.blender.blender" => {
+            ([148, 80, 10], [255, 191, 102])
+        }
+        "lienzo" | "krita" | "org.kde.krita" | "anima" | "gimp" | "trama" => {
+            ([114, 65, 161], [213, 170, 255])
+        }
+        "pluma" | "lamina" | "libreoffice-impress" | "inkscape" | "org.inkscape.inkscape" => {
+            ([165, 50, 82], [255, 158, 179])
+        }
+        "letra"
+        | "code"
+        | "vscode"
+        | "com.visualstudio.code"
+        | "codigo"
+        | "dev.zed.zed"
+        | "zed" => ([35, 85, 162], [133, 197, 255]),
+        _ => return color(palette.accent_default),
+    };
+    let [red, green, blue] = if color(palette.text_primary).r() > color(palette.surface_panel).r() {
+        night
+    } else {
+        day
+    };
+    Color32::from_rgb(red, green, blue)
+}
+
+fn project_card(
+    ui: &Ui,
+    palette: &Palette,
+    r: Rect,
+    id: &str,
+    formats: &[&str],
+    board: &mut Board,
+) -> Option<Vec<String>> {
+    use projects::Intent;
+    let accent = project_ink(id, palette);
+    let subtle = color(palette.surface_raised).lerp_to_gamma(accent, 0.12);
+    let at = r.bottom() - 44.;
+    let limit = ((at - r.top()) / 32.) as usize;
+    let mut rows = 0;
+    for (file, ext) in board
+        .data
+        .files
+        .iter()
+        .filter_map(|path| Some((path, extension(path, formats)?)))
+        .take(limit)
+    {
+        let row = Rect::from_min_size(
+            r.min + vec2(7., 32. * rows as f32),
+            vec2(r.width() - 14., 30.),
+        );
+        let chip = Rect::from_center_size(row.left_center() + vec2(31., 0.), vec2(49., 21.));
+        ui.painter().rect_filled(chip, 7., subtle);
+        ui.painter().text(
+            chip.center(),
+            Align2::CENTER_CENTER,
+            ext.to_ascii_uppercase(),
+            FontId::proportional(if ext.len() > 6 { 8.5 } else { 10. }),
+            accent,
+        );
+        let name = file.file_stem().unwrap_or_default().to_string_lossy();
+        tiles::line(
+            ui,
+            row.left_center() + vec2(66., 0.),
+            row.width() - 112.,
+            &name,
+            13.,
+            color(palette.text_primary),
+        );
+        let mut open = row;
+        open.max.x -= 36.;
+        let reveal = Rect::from_min_max(open.right_top(), row.max);
+        folder(ui, reveal.center(), color(palette.text_secondary));
+        if hit(ui, palette, reveal, ("reveal", id, file)) {
+            return Some(vec![
+                "nodalix-archivador".into(),
+                "--select".into(),
+                file.display().to_string(),
+            ]);
+        }
+        if hit(ui, palette, open, ("open-file", id, file)) {
+            board.actions.ask(id, Intent::Recent(file.clone()));
+        }
+        rows += 1;
+    }
+    if rows == 0 && limit > 0 {
+        tiles::line(
+            ui,
+            pos2(r.left() + 16., (r.top() + at) * 0.5),
+            r.width() - 30.,
+            "Sin archivos recientes visibles",
+            13.,
+            color(palette.text_secondary),
+        );
+    }
+    let create = projects::starter(id);
+    let folder_ok = projects::folders(id);
+    let width = (r.width()
+        - 26.
+        - if folder_ok { 43. } else { 0. }
+        - if create.is_some() { 7. } else { 0. })
+        / if create.is_some() { 2. } else { 1. };
+    let mut x = r.left() + 13.;
+    let mut button = |caption: &str, intent: Intent, primary: bool, span: f32| {
+        let area = Rect::from_min_size(pos2(x, at), vec2(span, 32.));
+        let fill = if primary { accent } else { subtle };
+        let ink = if primary {
+            color(palette.surface_panel)
+        } else {
+            accent
+        };
+        ui.painter().rect_filled(area, 12., fill);
+        if hit(ui, palette, area, ("action", id, caption)) {
+            board.actions.ask(id, intent);
+        }
+        if caption.is_empty() {
+            folder(ui, area.center(), ink);
+        } else {
+            ui.painter().text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                caption,
+                FontId::proportional(13.),
+                ink,
+            );
+        }
+        x += span + 7.;
+    };
+    if let Some(ext) = create {
+        let caption = match ext {
+            "caso" => "+  Nuevo caso",
+            "png" => "+  Lienzo",
+            "md" => "+  Archivo",
+            _ => "+  Nuevo",
+        };
+        button(caption, Intent::New, true, width);
+    }
+    button("Abrir…", Intent::Open, create.is_none(), width);
+    if folder_ok {
+        button("", Intent::Folder, false, 36.);
+    }
+    None
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,7 +527,7 @@ mod tests {
         assert!(extension(Path::new("/a/archivo.stl.desktop"), types).is_none());
         assert!(extension(Path::new("relativo.stl"), types).is_none());
         assert_eq!(role("nodalix-calculator"), Role::Abaco);
-        assert_eq!(role("nodalia-vinilo"), Role::Vinilo);
+        assert_eq!(role("nodalia-vinilo"), Role::Player("Vinilo"));
         assert_eq!(role("otro-vinilo"), Role::Generic);
         assert_eq!(role("org.other.Torno"), Role::Generic);
         assert_eq!(
