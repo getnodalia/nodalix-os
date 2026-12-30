@@ -1,6 +1,7 @@
 """Private live ISO protocol. Only Archinstall owns partitioning and provisioning."""
 from __future__ import annotations
 
+import configparser
 from contextlib import ExitStack
 import json
 import os
@@ -178,8 +179,18 @@ def verify_result(profile, request, target):
     require({"/", "/boot"} <= mounts and (not request["root"] or "/home" in mounts), "incomplete")
     desktop = target / "usr/lib/nodalix/shell/nodalix-compositor"
     sessions = target / "var/lib/AccountsService/users" / name
-    require(desktop.is_file() and os.access(desktop, os.X_OK)
-            and "Session=nodalix-native" in sessions.read_text().splitlines(), "incomplete")
+    require(desktop.is_file() and os.access(desktop, os.X_OK), "incomplete")
+    require(not sessions.is_symlink() and sessions.is_file(), "incomplete")
+    selection = configparser.ConfigParser(interpolation=None)
+    selection.optionxform = str
+    try:
+        selection.read_string(sessions.read_text(encoding="utf-8"))
+        require(not selection.defaults() and selection["User"]["Session"] == "nodalix-native"
+                and selection["User"]["XSession"] == "nodalix-native"
+                and selection["User"]["SessionType"] == "wayland", "incomplete")
+        profile.verify_installed_session(target)
+    except (configparser.Error, KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise ValueError("incomplete") from exc
 
 
 def install(base, request, send, *, check_only=False):

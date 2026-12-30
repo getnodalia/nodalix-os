@@ -16,6 +16,8 @@ from archinstall.default_profiles.profile import (
     ProfileType,
 )
 
+GSETTINGS = "/usr/bin/gsettings"
+
 PAYLOAD = Path(
     "/usr/share/nodalix-installer"
 )
@@ -163,6 +165,25 @@ class NodalixProfile(Profile):
     def verify_payload(self):
         verified_packages()
         native_files()
+
+    def verify_installed_session(self, target: Path):
+        """Check the final disk against the live manifest, including executable modes."""
+        native_files(PAYLOAD, target)
+        share = target / "usr/share"
+        compiled = share / "glib-2.0/schemas/gschemas.compiled"
+        if compiled.is_symlink() or not compiled.is_file():
+            raise ValueError("incomplete")
+        # A successful glib-compile-schemas can still omit a schema. Restrict
+        # lookup to the target, with no inherited live schema or user settings.
+        keys = subprocess.check_output(
+            [GSETTINGS, "list-keys", "os.nodalix.dock"],
+            env={"XDG_DATA_DIRS": str(share), "XDG_DATA_HOME": str(share),
+                 "GSETTINGS_BACKEND": "memory", "LC_ALL": "C"},
+            text=True, timeout=10,
+        )
+        expected = {"click-action", "magnify", "max-icon-size", "show-indicators", "show-labels"}
+        if not expected.issubset(keys.splitlines()):
+            raise ValueError("incomplete")
 
     def __init__(self):
         super().__init__(

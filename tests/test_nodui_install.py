@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -230,6 +231,60 @@ done'''
                 with self.assertRaisesRegex(ValueError, 'permissions.*nodalix-dock'):
                     native_files(live/payload, live)
 
+    def test_installed_session_is_verified_against_the_live_manifest_and_its_own_schemas(self):
+        cls = profile_module()['NodalixProfile']
+        profile = object.__new__(cls)
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            live, stage, binaries, target = [folder / part for part in ('live', 'stage', 'bin', 'target')]
+            payload = live / 'airootfs/usr/share/nodalix-installer'
+            payload.mkdir(parents=True)
+            stage.mkdir()
+            binaries.mkdir()
+            for part in BUILDER['SESSION_PARTS']:
+                app = binaries / ('nodalix-' + part)
+                app.write_text('fixture')
+                app.chmod(0o755)
+            subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
+            BUILDER['stage_native_session'](live, stage)
+            shutil.copytree(stage, target)
+            schemas = target / 'usr/share/glib-2.0/schemas'
+            schema = schemas / 'os.nodalix.dock.gschema.xml'
+            alternate = folder / 'other-schemas'
+            alternate.mkdir()
+            # A working live schema must never mask a missing or stale target database.
+            for dest in (alternate, schemas):
+                subprocess.run(['glib-compile-schemas', '--strict', '--schema-file', str(schema),
+                                '--targetdir', str(dest)], check=True)
+            with mock.patch.dict(cls.verify_installed_session.__globals__, PAYLOAD=payload,
+                                 GSETTINGS=shutil.which('gsettings')), \
+                    mock.patch.dict(os.environ, GSETTINGS_SCHEMA_DIR=str(alternate)):
+                profile.verify_installed_session(target)
+                dock = target / 'usr/lib/nodalix/shell/nodalix-dock'
+                dock.chmod(0o644)
+                with self.assertRaisesRegex(ValueError, 'permissions'):
+                    profile.verify_installed_session(target)
+                dock.chmod(0o755)
+                panel = target / 'usr/lib/nodalix/shell/nodalix-panel'
+                panel.write_text('altered')
+                with self.assertRaisesRegex(ValueError, 'checksum'):
+                    profile.verify_installed_session(target)
+                panel.write_text('fixture')
+                desktop = target / 'usr/share/wayland-sessions/nodalix-native.desktop'
+                desktop.unlink()
+                with self.assertRaisesRegex(ValueError, 'checksum'):
+                    profile.verify_installed_session(target)
+                shutil.copy2(stage / desktop.relative_to(target), desktop)
+                (schemas / 'gschemas.compiled').unlink()
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    profile.verify_installed_session(target)
+                stale = folder / 'old.gschema.xml'
+                stale.write_text(schema.read_text().replace('click-action', 'old-action'))
+                subprocess.run(['glib-compile-schemas', '--strict', '--schema-file', str(stale),
+                                '--targetdir', str(schemas)], check=True)
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    profile.verify_installed_session(target)
+
     def test_native_session_only_for_new_user(self):
         module = profile_module()
         cls = module['NodalixProfile']
@@ -251,7 +306,9 @@ done'''
         with tempfile.TemporaryDirectory() as work:
             target = Path(work)
             session = types.SimpleNamespace(target=target, post_install_check=lambda: [])
-            profile = types.SimpleNamespace(provisioned=True, install_session=session)
+            check_session = mock.Mock()
+            profile = types.SimpleNamespace(provisioned=True, install_session=session,
+                                            verify_installed_session=check_session)
             etc = target / 'etc'
             etc.mkdir()
             (etc/'passwd').write_text('ana:x:1000:1000::/home/ana:/bin/bash\n')
@@ -263,7 +320,8 @@ done'''
             binary.touch(mode=0o755)
             selection = target/'var/lib/AccountsService/users/ana'
             selection.parent.mkdir(parents=True)
-            selection.write_text('[User]\nSession=nodalix-native\n')
+            valid = '[User]\nSession=nodalix-native\nXSession=nodalix-native\nSessionType=wayland\n'
+            selection.write_text(valid)
             base = 'UUID=a / ext4 defaults 0 1\nUUID=b /boot vfat defaults 0 2\n'
             (etc/'fstab').write_text(base+'UUID=c /home ext4 defaults 0 2\n')
             original = Path.stat
@@ -275,6 +333,19 @@ done'''
 
             with mock.patch.object(Path, 'stat', disk_stat):
                 verify(profile, request, target)
+                check_session.assert_called_once_with(target)
+                for bad in [valid.replace('[User]', '[Other]'), valid.replace('wayland', 'x11'),
+                            valid.replace('XSession=nodalix-native', 'XSession=gnome'),
+                            valid + 'Session=gnome\n', valid.replace('SessionType=wayland', '')]:
+                    selection.write_text(bad)
+                    with self.assertRaisesRegex(ValueError, 'incomplete'):
+                        verify(profile, request, target)
+                selection.write_text(valid)
+                for problem in [ValueError('checksum'), FileNotFoundError(), subprocess.TimeoutExpired('gsettings', 10)]:
+                    check_session.side_effect = problem
+                    with self.assertRaisesRegex(ValueError, '^incomplete$'):
+                        verify(profile, request, target)
+                check_session.side_effect = None
                 session.post_install_check = lambda: ['bootloader']
                 with self.assertRaisesRegex(ValueError, 'incomplete'):
                     verify(profile, request, target)

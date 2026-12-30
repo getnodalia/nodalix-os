@@ -41,6 +41,12 @@ y no permite escribir en el disco.
 El ayudante de la ISO comprueba el identificador de conexión del dispositivo,
 su capacidad y todas sus particiones antes de escribir. Valida también el plan
 interpretado por Archinstall y los SHA-256 de los paquetes y de la sesión.
+Antes de ofrecer el reinicio, comprueba los 21 archivos del escritorio en el
+disco de destino contra el manifiesto de la ISO, los permisos de los 12
+ejecutables, la sesión Wayland de la cuenta y los ajustes compilados del dock.
+Si falla alguna comprobación, el asistente avisa de que la instalación está
+incompleta y no ofrece reiniciar desde el disco.
+
 Las claves se envían por una tubería y la configuración se entrega en memoria.
 Para recuperaciones se conserva la acción manual de Terminal y se puede
 arrancar la sesión compatible añadiendo al núcleo
