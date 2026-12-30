@@ -64,9 +64,9 @@ def normalize(text):
     return ''.join(c for c in unicodedata.normalize('NFKD', text.lower()) if c.isalnum())
 
 
-def words(frame):
-    result = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', 'spa+eng',
-                             '--psm', '11', 'tsv'], input=frame, capture_output=True,
+def words(frame, *, layout=11, languages="spa+eng"):
+    result = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', languages,
+                             '--psm', str(layout), 'tsv'], input=frame, capture_output=True,
                             timeout=25, check=True, env=dict(os.environ, OMP_THREAD_LIMIT='1'))
     rows = csv.DictReader(io.StringIO(result.stdout.decode()), delimiter='\t', quoting=csv.QUOTE_NONE)
     return [(normalize(row['text']), int(row['left']) + int(row['width'])//2,
@@ -175,12 +175,12 @@ class VM:
             self.sample()
             time.sleep(.17)
 
-    def wait(self, label, predicate, timeout=100, interval=1):
+    def wait(self, label, predicate, timeout=100, interval=1, *, reader=words):
         deadline = time.monotonic() + timeout
         print('Waiting for', label, flush=True)
         while time.monotonic() < deadline:
             frame = self.sample()
-            found = words(frame)
+            found = reader(frame)
             if predicate(found):
                 self.movie.add(frame, 10)
                 print('Observed', label, flush=True)
@@ -253,6 +253,26 @@ def completed(rows):
     return has('nodalix', 'listo', 'verificada', 'devvda', ACCOUNT, 'retira')(rows)
 
 
+def summary_words(frame):
+    rows = words(frame)
+    if completed(rows) or not any(word in ('listo', 'verificada', 'retira') for word, _, _ in rows):
+        return rows
+    # The small slashes in /dev/vda can look like letters at native size.
+    # Magnify the content panel of this same 1440x900 frame. Each pass must
+    # independently satisfy every check, including the account and disk.
+    left = 560
+    for scale in (2, 3):
+        zoom = subprocess.run([
+            'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-vf',
+            f'crop=iw-{left}:ih:{left}:0,scale=iw*{scale}:ih*{scale}:flags=lanczos',
+            '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1',
+        ], input=frame, capture_output=True, check=True, timeout=15)
+        enlarged = words(zoom.stdout)
+        if completed(enlarged):
+            return [(word, left + x // scale, y // scale) for word, x, y in enlarged]
+    return rows
+
+
 def restart_position(rows):
     if not completed(rows):
         raise ValueError('No verified installation')
@@ -309,29 +329,73 @@ def install(vm, password):
     vm.wait('confirmed device', lambda rows: review(rows) and find(rows, 'borrar', right=True), 45)
     vm.click(1220, 826)
     vm.wait('installation started', has('instalando', 'nodalix'), 90)
-    ready = vm.wait('installation completed', completed, 3000, 8)
+    ready = vm.wait('installation completed', completed, 3000, 8, reader=summary_words)
     # No second boot with the CD attached. -no-reboot exits at guest reset.
     vm.click(*restart_position(ready))
     if vm.proc.wait(timeout=180):
         raise RuntimeError('Installation did not exit normally')
 
 
-def first_boot(vm, password):
-    login = vm.wait('GDM on the installed disk', has(ACCOUNT), 480)
-    vm.click(*find(login, ACCOUNT))
-    vm.wait('password prompt', lambda rows: find(rows, 'contrasena') or find(rows, 'password'), 50)
-    vm.type_text(password)
-    vm.key('ret')
-    time.sleep(7)
-    vm.record(8)
-    # Verify the active session from a terminal launched by its own shortcut.
-    vm.key('meta_l', 'ret')
-    vm.record(5)
+def first_boot_words(frame, predicate):
+    rows = words(frame)
+    if predicate(rows):
+        return rows
+    # Sparse OCR can miss the white account name inside the dark GDM tile.
+    # Isolate light text, then try plain enlargement for light backgrounds.
+    # Require a full match on one rendering of the current frame.
+    for prefix in ("format=gray,lut=y='if(gt(val,156),0,255)',", ''):
+        zoom = subprocess.run([
+            'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-vf',
+            prefix + 'scale=iw*2:ih*2:flags=lanczos',
+            '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1',
+        ], input=frame, capture_output=True, check=True, timeout=15)
+        result = [(word, x // 2, y // 2) for word, x, y in words(zoom.stdout)]
+        if predicate(result):
+            return result
+    return rows
+
+
+def native_session(rows):
+    text = ''.join(word for word, _, _ in rows)
+    return 'nodalixcompositorsession' in text or ('nodalixcompositor' in text and 'session' in text)
+
+
+def terminal_prompt(rows):
+    # The panel and the tab can already show the user@host title while
+    # the shell is still starting. Wait for the prompt in the terminal body.
+    for word, x, y in rows:
+        if word == ACCOUNT + 'nodalix' and 280 <= x < 1160 and 240 <= y < 780:
+            return x, y
+    return None
+
+
+def terminal_words(frame, predicate):
+    # The default 900x560 terminal is centered on the 1440x900 desktop.
+    # Exclude window decorations and read the monospace lines as a block.
+    if frame.split(b'\n', 2)[1] == b'1440 900':
+        zoom = subprocess.run([
+            'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-vf',
+            'crop=880:540:280:240,scale=iw*3:ih*3:flags=lanczos',
+            '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1',
+        ], input=frame, capture_output=True, check=True, timeout=15)
+        rows = [(word, 280 + x // 3, 240 + y // 3)
+                for word, x, y in words(zoom.stdout, layout=6, languages='eng')]
+        if predicate(rows):
+            return rows
+    return first_boot_words(frame, predicate)
+
+
+def probe_terminal(vm):
+    prompt = vm.wait('interactive terminal prompt', terminal_prompt, 120,
+                     reader=lambda frame: terminal_words(frame, terminal_prompt))
+    vm.click(*terminal_prompt(prompt))
     vm.type_text('whoami')
     vm.key('ret')
     vm.type_text('lsblk')
     vm.key('ret')
-    vm.wait('installed user and virtio root', has(ACCOUNT, 'vda'), 45)
+    installed = has(ACCOUNT, 'vda')
+    vm.wait('installed user and virtio root', installed, 45,
+            reader=lambda frame: terminal_words(frame, installed))
     # The system keyboard is Spanish. Physical slash types a hyphen there.
     # GDM can keep the US map on the first login. Try both layouts.
     for minus in ('slash', 'minus'):
@@ -343,12 +407,30 @@ def first_boot(vm, password):
         vm.key(minus)
         vm.type_text('o args')
         vm.key('ret')
-        vm.record(2)
-        text = ''.join(word for word, _, _ in words(vm.sample()))
-        if 'nodalixcompositorsession' in text or ('nodalixcompositor' in text and 'session' in text):
-            break
-    else:
-        raise RuntimeError('Native compositor not confirmed on first boot')
+        try:
+            vm.wait('native compositor session', native_session, 20,
+                    reader=lambda frame: terminal_words(frame, native_session))
+        except TimeoutError:
+            continue
+        return
+    raise RuntimeError('Native compositor not confirmed on first boot')
+
+
+def first_boot(vm, password):
+    def observe(label, predicate, timeout):
+        return vm.wait(label, predicate, timeout,
+                       reader=lambda frame: first_boot_words(frame, predicate))
+
+    login = observe('GDM on the installed disk', has(ACCOUNT), 480)
+    vm.click(*find(login, ACCOUNT))
+    observe('password prompt', lambda rows: find(rows, 'contrasena') or find(rows, 'password'), 50)
+    vm.type_text(password)
+    vm.key('ret')
+    time.sleep(7)
+    vm.record(8)
+    # Verify the active session from a terminal launched by its own shortcut.
+    vm.key('meta_l', 'ret')
+    probe_terminal(vm)
     vm.sample(14)
     vm.type_text('exit')
     vm.key('ret')
