@@ -10,7 +10,7 @@ provides=('emoji-font')
 replaces=('nodalix-fluent-emoji')
 conflicts=('nodalix-fluent-emoji')
 depends=('fontconfig')
-_fonts_commit=7f67375cd588a6151e533307d280c12673ba84f9
+_fonts_commit=62a93686fb4d41a543003a781cdcc2787e8c4d62
 _raw="https://raw.githubusercontent.com/getnodalia/foundation/$_fonts_commit/fonts/nodalia-emoji"
 source=(
   "$_raw/NodaliaEmoji-Regular.ttf"
