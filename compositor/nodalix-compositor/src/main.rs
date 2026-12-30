@@ -20,6 +20,7 @@ mod keyboard;
 mod launcher;
 mod lock;
 mod media;
+mod monitors;
 mod mosaic;
 mod overview;
 mod pace;

@@ -63,8 +63,12 @@ dbus-run-session -- timeout 120 ./target/release/nodalix-compositor --session
 It starts the bar by itself. Super+Shift+E leaves, and Ctrl+Alt+F1 or F2 goes
 back to your desktop and leaves the engine running.
 
-Screens are laid out left to right and dense ones are enlarged. `NODALIX_SCALE`
-sets the size by hand (`1.25`), `NODALIX_DRM_DEVICE` chooses the graphics card
+Screens look as GNOME's settings left them (`~/.config/monitors.xml`):
+resolution, refresh, size and place, for each set of screens plugged in. With
+nothing kept each gets its own resolution at its fastest refresh, dense ones are
+enlarged and they go left to right. Rotation and a screen turned off are not
+honoured yet. `NODALIX_SCALE` sets the size by hand (`1.25`),
+`NODALIX_DRM_DEVICE` chooses the graphics card
 (`/dev/dri/card1`) and `NODALIX_NO_CURSOR_PLANE=1` draws the pointer into the
 picture, for hardware that shows it wrongly. Only the screens wired to one
 graphics card are used.
@@ -297,7 +301,7 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 ## What is missing
 
-A second graphics card, settings for the screens (place, size, refresh rate),
+A second graphics card, settings of its own for the screens, rotating or turning one off,
 suspend, the keys of the keyboard's light, animated wallpapers, blur behind
 menus, the global menu and the events of the calendar. The dock does not shrink when it has many applications and cannot
 be reordered.

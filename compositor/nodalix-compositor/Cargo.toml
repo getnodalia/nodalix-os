@@ -13,6 +13,8 @@ nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "c
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # The pointer pictures of the desktop's cursor theme.
 xcursor = "0.3"
+# What GNOME kept about the screens.
+roxmltree = "0.21"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ab_glyph = "0.2"

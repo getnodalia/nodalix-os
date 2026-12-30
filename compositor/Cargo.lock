@@ -1472,6 +1472,7 @@ dependencies = [
  "ab_glyph",
  "image",
  "nodalia-theme",
+ "roxmltree",
  "smithay",
  "smithay-drm-extras",
  "tracing",
