@@ -177,9 +177,14 @@ def main():
         panel, = [v["executable"] for v in map(json.loads, stream)
                   if v.get("executable") and v["target"]["name"] == "nodalix-panel"
                   and v["profile"]["test"]]
-    deps = Path(__file__).resolve().parents[1] / "compositor/target/debug/deps"
-    if Path(panel).resolve().parent != deps or not Path(panel).name.startswith("nodalix_panel-"):
-        raise ValueError("Expected a locally built panel")
+    workspace = Path(__file__).resolve().parents[1] / "compositor"
+    metadata = sp.check_output(["cargo", "+stable", "metadata", "--locked", "--no-deps",
+                                "--format-version=1"], cwd=workspace, timeout=30)
+    target = Path(json.loads(metadata)["target_directory"]).resolve()
+    binary = Path(panel).resolve(strict=True)
+    if not binary.is_relative_to(target) or binary.parent.name != "deps" or not os.access(binary, os.X_OK):
+        raise ValueError(f"Expected a locally built panel under {target}, got {binary}")
+    print("Panel executable", binary, flush=True)
     failures = []
     for name in (*SYSTEM, *IMAGES):
         print(f"::group::{name}", flush=True)
