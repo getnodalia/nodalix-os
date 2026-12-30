@@ -10,7 +10,7 @@ if [[ "${1:-}" == '--preview' ]]; then
 fi
 version=$(tr -d '[:space:]' < "$root/VERSION")
 pkgver=$(sed -n 's/^pkgver=//p' "$root/packaging/nodalix-gnome-shell/PKGBUILD")
-if [[ "$version" != "$pkgver" ]]; then
+if [[ "${version//-/}" != "$pkgver" ]]; then
   echo "Nodalix Shell package $pkgver does not match Nodalix OS $version" >&2
   exit 1
 fi

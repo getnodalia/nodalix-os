@@ -1,5 +1,5 @@
 pkgname=nodalix-gnome
-pkgver=0.7.0
+pkgver=0.8.0beta.1
 pkgrel=2
 pkgdesc="GNOME Shell, GDM and native desktop integration for Nodalix"
 arch=("any")

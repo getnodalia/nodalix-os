@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+from tools.versioning import to_pkgver
 import re
 import tempfile
 import subprocess
@@ -723,7 +724,7 @@ const hanabi = 'hanabi-extension@jeffshee.github.io';
     def test_version_coupled_to_nodalix_release(self):
         version = (ROOT / "VERSION").read_text().strip()
         pkgbuild = (ROOT / "packaging/nodalix-gnome-shell/PKGBUILD").read_text()
-        self.assertIn(f"pkgver={version}\n", pkgbuild)
+        self.assertIn(f"pkgver={to_pkgver(version)}\n", pkgbuild)
         self.assertIn("conflicts=('gnome-shell' 'nodalix-shell-preview')", pkgbuild)
         self.assertNotIn("replaces=(", pkgbuild)
         components = (ROOT / "release/components.json").read_text()

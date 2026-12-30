@@ -9,6 +9,7 @@ import json
 import os
 import stat
 import re
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
@@ -99,13 +100,8 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
     manifest_path = assets / "nodalix-manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    if manifest["version"] != version:
-        raise ValueError(
-            f"Manifest version {manifest['version']} does not match VERSION {version}"
-        )
-
-    if manifest["channel"] != "stable":
-        raise ValueError("Installable ISO images are built only from stable releases")
+    policy = runpy.run_path(str(ROOT / "iso/installer/release_policy.py"))
+    policy["verify_release"](manifest, version)
 
     packages: list[Path] = []
 

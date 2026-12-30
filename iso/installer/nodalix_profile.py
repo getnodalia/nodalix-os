@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -75,16 +76,8 @@ def verified_packages(
         )
     )
 
-    if manifest["version"] != version:
-        raise ValueError(
-            f"ISO version {version} does not match "
-            f"manifest version {manifest['version']}"
-        )
-
-    if manifest["channel"] != "stable":
-        raise ValueError(
-            "The installable ISO must contain a stable manifest"
-        )
+    policy = runpy.run_path(str(Path(__file__).with_name("release_policy.py")))
+    policy["verify_release"](manifest, version)
 
     packages: list[Path] = []
 
@@ -201,18 +194,22 @@ class NodalixProfile(Profile):
         ).read_text(
             encoding="utf-8"
         ).split()
-        # Local packages come from the verified release manifest via pacman -U.
+        # GDM pulls in gnome-shell. The GNOME portal pulls in Nautilus.
+        # Let nodalix-gnome request these dependencies during pacman -U,
+        # when both Nodalix providers participate in the same transaction.
+        deferred = {"gdm", "gnome-session", "xdg-desktop-portal-gnome"}
         runtime = ["seatd", "xdg-desktop-portal-wlr", "libinput", "libxkbcommon",
                    "gsettings-desktop-schemas", "wayland", "libglvnd"]
-        return sorted(set(runtime + [p for p in packages if not p.startswith(
-            ("nodalix-", "gnome-rounded-blur"))]))
+        return sorted(set(runtime) | {
+            p for p in packages if p not in deferred
+            and not p.startswith(("nodalix-", "gnome-rounded-blur"))
+        })
 
     @property
     def services(self):
         return [
             "NetworkManager",
             "bluetooth",
-            "gdm",
             "power-profiles-daemon",
         ]
 
@@ -272,6 +269,11 @@ class NodalixProfile(Profile):
             check=True,
         )
 
+        subprocess.run([
+            "arch-chroot", str(target), "pacman", "-Q", "gdm", "gnome-session",
+            "xdg-desktop-portal-gnome", "nodalix-gnome-shell", "nodalix-archivador",
+        ], check=True)
+
         shutil.copytree(
             PAYLOAD / "overlay",
             target,
@@ -289,6 +291,7 @@ class NodalixProfile(Profile):
         install_session.enable_service(
             self.services
             + [
+                "gdm",
                 "nodalix-update-check.timer",
             ]
         )

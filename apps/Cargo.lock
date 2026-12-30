@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "ajustes-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "libc",
  "monitor-core",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "archivador-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "libc",
  "serde",
@@ -638,11 +638,11 @@ dependencies = [
 
 [[package]]
 name = "calculadora-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 
 [[package]]
 name = "calendario-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "glib",
  "nodalix-pim",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "capturas-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 
 [[package]]
 name = "cbc"
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "editor-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "ropey",
  "syntect",
@@ -2331,7 +2331,7 @@ dependencies = [
 
 [[package]]
 name = "mapas-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "libc",
 ]
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-archivador"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "archivador-core",
  "eframe",
@@ -2526,14 +2526,14 @@ dependencies = [
 
 [[package]]
 name = "nodalix-base"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "glib",
 ]
 
 [[package]]
 name = "nodalix-calculator"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "calculadora-core",
  "egui_kittest",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-calendar"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "calendario-core",
  "egui_kittest",
@@ -2557,7 +2557,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-code"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "editor-core",
  "nodalix-base",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-editor"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "editor-core",
  "egui_kittest",
@@ -2579,7 +2579,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-icons"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui",
  "gdk-pixbuf",
@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-maps"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2603,7 +2603,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-monitor"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-notes"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2628,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-nui"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "cairo-rs",
  "eframe",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-online"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "gio",
  "glib",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-pim"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "chrono",
  "gio",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-reminders"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2680,7 +2680,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-screenshot"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "capturas-core",
  "egui_kittest",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-settings"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "ajustes-core",
  "egui_kittest",
@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-store-app"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-terminal"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "nodalia-theme",
@@ -2738,7 +2738,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-vista"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "archivador-core",
  "cairo-rs",
@@ -2759,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-weather"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "glib",
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "notas-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 
 [[package]]
 name = "num-integer"
@@ -3588,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "recordatorios-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "glib",
  "nodalix-pim",
@@ -4221,7 +4221,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "alacritty_terminal",
  "libc",
@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "tiempo-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "glib",
  "serde",
@@ -4280,7 +4280,7 @@ dependencies = [
 
 [[package]]
 name = "tienda-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -4595,7 +4595,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vista-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "archivador-core",
  "lopdf",

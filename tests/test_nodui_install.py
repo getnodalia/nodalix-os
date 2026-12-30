@@ -285,6 +285,79 @@ done'''
                 with self.assertRaisesRegex(ValueError, 'incomplete'):
                     profile.verify_installed_session(target)
 
+    def test_desktop_providers_and_gdm_are_installed_together(self):
+        cls = profile_module()['NodalixProfile']
+        profile = object.__new__(cls)
+        with mock.patch.dict(cls.packages.fget.__globals__, PAYLOAD=ROOT/'iso/installer'):
+            early = set(profile.packages)
+            self.assertTrue({'seatd', 'networkmanager'} <= early)
+            self.assertTrue({'gdm', 'gnome-session', 'xdg-desktop-portal-gnome',
+                             'gnome-shell', 'nautilus'}.isdisjoint(early))
+            self.assertNotIn('gdm', profile.services)
+        for fail in (True, False):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as work:
+                source = Path(work)
+                target = source/'target'
+                (target/'etc').mkdir(parents=True)
+                (target/'etc/arch-release').touch()
+                (source/'overlay').mkdir()
+                (source/'finish-hardware.py').touch()
+                package = source/'nodalix-example.pkg.tar.zst'
+                package.touch()
+                operations = []
+
+                def run(cmd, *, check):
+                    self.assertTrue(check)
+                    operations.append(cmd[2:])
+                    if fail and cmd[2:4] == ['pacman', '-Q']:
+                        raise subprocess.CalledProcessError(1, cmd)
+
+                session = types.SimpleNamespace(target=target, enable_service=operations.append)
+                with mock.patch.dict(cls.post_install.__globals__, PAYLOAD=source,
+                                     verified_packages=lambda: [package], native_files=lambda: []), \
+                        mock.patch('subprocess.run', run):
+                    if fail:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            profile.post_install(session)
+                        self.assertEqual(len(operations), 2)
+                    else:
+                        profile.post_install(session)
+                        self.assertIn('gdm', operations[-2])
+                self.assertEqual(operations[0][:3], ['pacman', '-U', '--noconfirm'])
+                self.assertEqual(operations[1], ['pacman', '-Q', 'gdm', 'gnome-session',
+                                                  'xdg-desktop-portal-gnome', 'nodalix-gnome-shell',
+                                                  'nodalix-archivador'])
+
+    def test_installer_accepts_only_matching_installable_manifests(self):
+        profile = profile_module()
+        with tempfile.TemporaryDirectory() as work:
+            payload = Path(work)
+            packages = payload/'packages'
+            packages.mkdir()
+            asset = packages/'nodalix-release.pkg.tar.zst'
+            asset.write_bytes(b'pkg')
+            item = dict(asset=asset.name, required=True, size=3, sha256=profile['sha256'](asset))
+            for version, channel in [('0.7.0', 'stable'), ('0.8.0-beta.1', 'beta')]:
+                (payload/'VERSION').write_text(version)
+                manifest = dict(version=version, channel=channel, components=[item])
+                path = packages/'nodalix-manifest.json'
+                path.write_text(json.dumps(manifest))
+                self.assertEqual(profile['verified_packages'](payload), [asset])
+                for changed in [dict(version='0.8.0-beta.2'),
+                                dict(channel='beta' if channel == 'stable' else 'stable')]:
+                    path.write_text(json.dumps(dict(manifest, **changed)))
+                    with self.assertRaises(ValueError):
+                        profile['verified_packages'](payload)
+            path.write_text(json.dumps(manifest))
+            asset.write_bytes(b'bad')
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                profile['verified_packages'](payload)
+            for version in ('0.8.0-beta.2', '0.8.0-rc.1', '0.8.0-beta.1+other', 'invalid'):
+                (payload/'VERSION').write_text(version)
+                path.write_text(json.dumps(dict(manifest, version=version)))
+                with self.assertRaisesRegex(ValueError, 'Unsupported'):
+                    profile['verified_packages'](payload)
+
     def test_native_session_only_for_new_user(self):
         module = profile_module()
         cls = module['NodalixProfile']
@@ -315,6 +388,12 @@ done'''
             (etc/'group').write_text('wheel:x:10:ana\n')
             (etc/'shadow').write_text('ana:example-test-value:1:0:99999:7:::\n')
             (target/'home/ana').mkdir(parents=True)
+            alias = etc/'systemd/system/display-manager.service'
+            alias.parent.mkdir(parents=True)
+            unit = target/'usr/lib/systemd/system/gdm.service'
+            unit.parent.mkdir(parents=True)
+            entry = target/'usr/share/wayland-sessions/nodalix-native.desktop'
+            entry.parent.mkdir(parents=True)
             binary = target/'usr/lib/nodalix/shell/nodalix-compositor'
             binary.parent.mkdir(parents=True)
             binary.touch(mode=0o755)
@@ -332,8 +411,25 @@ done'''
                 return original(path, *args, **kwargs)
 
             with mock.patch.object(Path, 'stat', disk_stat):
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    verify(profile, request, target)
+                alias.symlink_to('/usr/lib/systemd/system/gdm.service')
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    verify(profile, request, target)
+                unit.touch()
+                entry.write_text('Exec=/usr/bin/false\n')
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    verify(profile, request, target)
+                entry.write_text((ROOT/'compositor/data/nodalix-native.desktop').read_text())
                 verify(profile, request, target)
                 check_session.assert_called_once_with(target)
+                alias.unlink()
+                alias.symlink_to('/usr/lib/systemd/system/other.service')
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    verify(profile, request, target)
+                alias.unlink()
+                alias.symlink_to('../../../usr/lib/systemd/system/gdm.service')
+                verify(profile, request, target)
                 for bad in [valid.replace('[User]', '[Other]'), valid.replace('wayland', 'x11'),
                             valid.replace('XSession=nodalix-native', 'XSession=gnome'),
                             valid + 'Session=gnome\n', valid.replace('SessionType=wayland', '')]:

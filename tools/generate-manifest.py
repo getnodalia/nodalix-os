@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
-from versioning import canonical_version, to_pkgver, VERSION_PATTERN  # noqa: E402
+from versioning import canonical_version, channel_for_version, to_pkgver, VERSION_PATTERN  # noqa: E402
 
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -96,6 +96,8 @@ def generate(version_file: Path, definition_file: Path, assets_dir: Path) -> dic
     channel = definition.get("channel", "stable")
     if channel not in ("stable", "beta"):
         raise ManifestError("channel must be stable or beta")
+    if channel != channel_for_version(release_version):
+        raise ManifestError("channel does not match the release version")
 
     return {
         # `schema` and the aggregate restart flags keep the 0.1.0 updater able

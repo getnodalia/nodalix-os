@@ -24,7 +24,7 @@ pkgbase=nodalix-native-apps
 pkgname=(nodalix-ajustes nodalix-monitor nodalix-archivador nodalix-terminal nodalix-vista
          nodalix-calculator nodalix-editor nodalix-screenshot nodalix-calendar
          nodalix-reminders nodalix-notes nodalix-weather nodalix-maps)
-pkgver=0.7.0
+pkgver=0.8.0beta.1
 pkgrel=2
 pkgdesc="Native Nodalix apps on the Nodalia Design Language"
 arch=("x86_64")

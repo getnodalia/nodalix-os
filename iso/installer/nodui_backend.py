@@ -144,6 +144,7 @@ def validate_parsed(config, request, layout_data):
     users = config.auth_config.users
     require(len(users) == 1 and users[0].username == request["username"] and users[0].sudo
             and users[0].password.enc_password, "account")
+    require(config.profile_config.greeter is None, "profile")
     profiles = config.profile_config.profile.current_selection
     require(len(profiles) == 1 and profiles[0].name == "Nodalix", "profile")
     return profiles[0]
@@ -177,6 +178,15 @@ def verify_result(profile, request, target):
         if len(fields) >= 3 and not fields[0].startswith("#"):
             mounts.add(fields[1])
     require({"/", "/boot"} <= mounts and (not request["root"] or "/home" in mounts), "incomplete")
+    # Resolve the systemd alias inside the target, never through the live root.
+    alias = etc / "systemd/system/display-manager.service"
+    require(alias.is_symlink(), "incomplete")
+    unit = os.path.normpath(os.path.join("/etc/systemd/system", os.readlink(alias)))
+    require(unit == "/usr/lib/systemd/system/gdm.service"
+            and (target / unit.lstrip("/")).is_file(), "incomplete")
+    entry = target / "usr/share/wayland-sessions/nodalix-native.desktop"
+    require(entry.is_file() and "Exec=/usr/lib/nodalix/shell/nodalix-compositor --session"
+            in entry.read_text().splitlines(), "incomplete")
     desktop = target / "usr/lib/nodalix/shell/nodalix-compositor"
     sessions = target / "var/lib/AccountsService/users" / name
     require(desktop.is_file() and os.access(desktop, os.X_OK), "incomplete")
