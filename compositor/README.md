@@ -414,11 +414,20 @@ everything, so no other program can put up a window that passes for it.
 
 ## The clock's menu
 
-The date in the middle of the bar opens `nodalix-clock`: the past notifications
-on one side, the month on the other. A press on a notification does what a press
-on its banner would have done, the cross takes it away and "Borrar" takes them
-all. `nodalix-notifications` keeps the last fifty while the session lasts;
-nothing is written to disk. One that its program marks as passing is not kept.
+The date in the middle of the bar opens `nodalix-clock` with notifications beside
+the month. The list follows arrivals, replacements and dismissals while the
+menu is open. Ctrl+F searches by application, title and body. Pick a result
+with the arrow keys. The small arrow on each row or Ctrl+Enter in the search
+field shows the full stored text without opening the application. Page Up,
+Page Down, Home and End scroll the text. Escape goes back to the same search.
+
+Pressing the row or Enter uses the application's default action when present.
+Otherwise it opens the text. The cross dismisses one notice. "Borrar" is
+available only with no search filter and dismisses the listed notices.
+The service gives each replacement a fresh key, so a delayed click cannot
+act on the replacement. The previous History interface remains available.
+`nodalix-notifications` keeps at most fifty notices in memory for the session
+and excludes transient notifications.
 
 A dot marks days with events. Pick a date to see its agenda, or use the arrow
 keys for days and weeks, Page Up/Down for months, Home for today and Enter to

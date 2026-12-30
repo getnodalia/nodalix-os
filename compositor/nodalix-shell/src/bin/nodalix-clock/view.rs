@@ -19,6 +19,7 @@ use nodalix_shell::dates as model;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Past {
     pub id: u32,
+    pub opens: bool,
     pub app: String,
     pub summary: String,
     pub body: String,
@@ -29,6 +30,9 @@ pub struct Past {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
     Open(u32),
+    Read(u32),
+    Launch(u32),
+    Back,
     Remove(u32),
     Clear,
     Search,
@@ -73,6 +77,9 @@ pub struct View {
     /// How many months away from today's the calendar is.
     month: i32,
     history: history::History,
+    reading: Option<u32>,
+    inbox_generation: u64,
+    newest: Option<u32>,
     selected: Option<NaiveDate>,
     tab: Option<Spot>,
     pub agenda: State,
@@ -82,6 +89,12 @@ pub struct View {
 }
 
 impl View {
+    pub fn reset_inbox(&mut self) {
+        self.inbox_generation = self.inbox_generation.wrapping_add(1);
+        self.history = history::History::default();
+        self.reading = None;
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -90,10 +103,24 @@ impl View {
         past: &[Past],
     ) -> Outcome {
         self.spots.clear();
+        self.newest = past.first().map(|n| n.id);
+        let lost = self
+            .reading
+            .is_some_and(|id| !past.iter().any(|n| n.id == id));
+        if lost {
+            self.reading = None;
+            // A key intended for the old detail must not open another notice.
+            ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+        }
         let whole = ui.max_rect();
         let outside = ui.interact(whole, ui.scope_id().with("outside"), Sense::click());
         if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.tab == Some(Spot::ShowHistory) && self.history.searching() {
+            if self.reading.take().is_some() {
+                if self.history.searching() {
+                    self.history.focus();
+                }
+                ui.ctx().request_repaint();
+            } else if self.tab == Some(Spot::ShowHistory) && self.history.searching() {
                 self.history.reset();
                 self.history.focus();
                 ui.ctx().request_repaint();
@@ -102,6 +129,7 @@ impl View {
             }
         }
         if !past.is_empty() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+            self.reading = None;
             self.tab = Some(Spot::ShowHistory);
             self.history.focus();
         }
@@ -109,7 +137,7 @@ impl View {
         if ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::N)) {
             return Outcome::Draft(self.selected.unwrap_or(today));
         }
-        if !self.history.focused(ui) && self.keys(ui, today) {
+        if self.reading.is_none() && !self.history.focused(ui) && self.keys(ui, today) {
             return Outcome::Calendar(self.selected.unwrap_or(today));
         }
         let size = (whole.size() - vec2(MARGIN * 2.0, MARGIN * 2.0))
@@ -174,8 +202,9 @@ impl View {
             let at = left.min + vec2(i as f32 * width, 0.0);
             let area = Rect::from_min_size(at, vec2(width - 4.0, 30.0));
             if *spot == active {
-                ui.painter()
-                    .rect_filled(area, 9.0, color(palette.control_bg_pressed));
+                let selected =
+                    color(palette.control_bg).lerp_to_gamma(color(palette.accent_default), 0.15);
+                ui.painter().rect_filled(area, 9.0, selected);
             }
             if self.words(ui, palette, *spot, area, name) {
                 active = *spot;
@@ -194,6 +223,7 @@ impl View {
         }
         if active != Spot::ShowHistory || past.is_empty() {
             self.history.hide(ui);
+            self.reading = None;
         }
         let mut outcome = match active {
             Spot::ShowMonth => {
@@ -212,9 +242,13 @@ impl View {
 
     fn spot(&mut self, ui: &Ui, spot: Spot, area: Rect) -> Response {
         self.spots.push((spot, area));
+        // A new top row cancels an in-flight "Borrar" press. Row gestures
+        // stay attached to their own key across unrelated arrivals.
+        let first = (spot == Spot::Clear).then_some(self.newest);
         ui.interact(
             area,
-            ui.scope_id().with(format!("{spot:?}")),
+            ui.scope_id()
+                .with((self.inbox_generation, first, format!("{spot:?}"))),
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -223,7 +257,16 @@ impl View {
     /// A button that is only words.
     fn words(&mut self, ui: &Ui, palette: &Palette, spot: Spot, area: Rect, says: &str) -> bool {
         let response = self.spot(ui, spot, area);
-        if response.hovered() {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, says));
+        let primary = matches!(spot, Spot::Launch(_));
+        if primary {
+            let fill = if response.hovered() || response.has_focus() {
+                palette.accent_hover
+            } else {
+                palette.accent_default
+            };
+            ui.painter().rect_filled(area, 9., color(fill));
+        } else if response.hovered() || response.has_focus() {
             ui.painter()
                 .rect_filled(area, 8.0, color(palette.control_bg_hover));
         }
@@ -232,7 +275,11 @@ impl View {
             Align2::CENTER_CENTER,
             says,
             FontId::proportional(14.0),
-            color(palette.text_primary),
+            color(if primary {
+                palette.text_on_accent
+            } else {
+                palette.text_primary
+            }),
         );
         response.clicked()
     }
@@ -245,6 +292,10 @@ impl View {
         now: NaiveDateTime,
         past: &[Past],
     ) -> Outcome {
+        if let Some(notice) = past.iter().find(|notice| Some(notice.id) == self.reading) {
+            self.history.hide(ui);
+            return self.detail(ui, palette, area, now, notice);
+        }
         let mut outcome = Outcome::Stay;
         if past.is_empty() {
             self.history.reset();
@@ -273,6 +324,10 @@ impl View {
             }
         } else if self.words(ui, palette, Spot::Clear, tools, "Borrar") {
             outcome = Outcome::Clear;
+        }
+        if let Some(id) = results.preview {
+            self.read_notice(ui, id);
+            return Outcome::Stay;
         }
         if let Some(id) = results.activate {
             return Outcome::Activate(id);
@@ -346,13 +401,135 @@ impl View {
                             outcome = Outcome::Remove(notice.id);
                         }
                     }
-                    if open.clicked() {
+                    let more = cross.translate(vec2(0., 32.));
+                    if seen.contains_rect(more) {
+                        let read = self.spot(ui, Spot::Read(notice.id), more);
+                        read.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "Leer aviso")
+                        });
+                        if read.hovered() || read.has_focus() {
+                            ui.painter().circle_filled(
+                                more.center(),
+                                12.,
+                                color(palette.control_bg_pressed),
+                            );
+                        }
+                        nodalix_shell::signs::MORE.paint(
+                            ui,
+                            more.shrink(4.),
+                            palette.text_secondary,
+                        );
+                        if read.on_hover_text("Leer aviso · Ctrl+Intro").clicked() {
+                            self.read_notice(ui, notice.id);
+                        }
+                    }
+                    if open.clicked() && !notice.opens {
+                        self.read_notice(ui, notice.id);
+                    } else if open.clicked() {
                         outcome = Outcome::Activate(notice.id);
                     }
                 }
             });
         self.history.keep(&visible);
         outcome
+    }
+
+    fn read_notice(&mut self, ui: &Ui, id: u32) {
+        self.tab = Some(Spot::ShowHistory);
+        self.reading = Some(id);
+        self.history.hide(ui);
+        ui.ctx().request_repaint();
+    }
+
+    fn detail(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        area: Rect,
+        now: NaiveDateTime,
+        notice: &Past,
+    ) -> Outcome {
+        let back = Rect::from_min_size(area.min, vec2(58., 30.));
+        if self.words(ui, palette, Spot::Back, back, "Volver") {
+            self.reading = None;
+            if self.history.searching() {
+                self.history.focus();
+            }
+            ui.ctx().request_repaint();
+            return Outcome::Stay;
+        }
+        let close = Rect::from_min_size(area.right_top() - vec2(30., 0.), vec2(30., 30.));
+        let dismiss = self.spot(ui, Spot::Remove(notice.id), close);
+        dismiss
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Descartar aviso"));
+        if dismiss.hovered() || dismiss.has_focus() {
+            ui.painter()
+                .circle_filled(close.center(), 13., color(palette.control_bg_hover));
+        }
+        times(ui, palette, close.center());
+        if dismiss.on_hover_text("Descartar aviso").clicked() {
+            return Outcome::Remove(notice.id);
+        }
+        if notice.opens {
+            let launch = Rect::from_min_size(close.min - vec2(64., 0.), vec2(60., 30.));
+            if self.words(ui, palette, Spot::Launch(notice.id), launch, "Abrir")
+                || ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
+            {
+                return Outcome::Activate(notice.id);
+            }
+        }
+        let panel = Rect::from_min_max(area.min + vec2(0., 38.), area.max);
+        ui.painter()
+            .rect_filled(panel, 12., color(palette.control_bg));
+        let inside = panel.shrink2(vec2(12., 10.));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(inside));
+        child.set_clip_rect(inside.intersect(ui.clip_rect()));
+        ScrollArea::vertical()
+            .id_salt(("detail", self.inbox_generation, notice.id))
+            .min_scrolled_height(0.)
+            .animated(false)
+            .auto_shrink(false)
+            .show(&mut child, |ui| {
+                let ago = model::ago(now, notice.at);
+                let from = if notice.app.is_empty() {
+                    ago
+                } else {
+                    format!("{} · {ago}", notice.app)
+                };
+                for (line, size, ink) in [
+                    (&from, 12., palette.text_secondary),
+                    (&notice.summary, 16., palette.text_primary),
+                    (&notice.body, 14., palette.text_primary),
+                ] {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let text = ui.painter().layout(
+                        line.clone(),
+                        FontId::proportional(size),
+                        color(ink),
+                        ui.available_width().max(1.),
+                    );
+                    let (at, _) = ui.allocate_exact_size(text.size(), Sense::hover());
+                    ui.painter().galley(at.min, text, color(ink));
+                    ui.add_space(4.);
+                }
+                let page = (inside.height() - 20.).max(20.);
+                let full = ui.min_rect().height();
+                for (key, step) in [
+                    (Key::ArrowDown, -32.),
+                    (Key::ArrowUp, 32.),
+                    (Key::PageDown, -page),
+                    (Key::PageUp, page),
+                    (Key::End, -full),
+                    (Key::Home, full),
+                ] {
+                    if ui.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
+                        ui.scroll_with_delta(vec2(0., step));
+                    }
+                }
+            });
+        Outcome::Stay
     }
 
     pub fn first(&self, today: NaiveDate) -> NaiveDate {
@@ -708,6 +885,7 @@ mod tests {
             let past = (1..=count)
                 .map(|id| Past {
                     id,
+                    opens: true,
                     app: "Buzón".into(),
                     summary: format!("Correo {id}"),
                     body: "Una línea".into(),
@@ -904,6 +1082,91 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn full_text_keeps_search_and_a_live_arrival_does_not_switch_notices() {
+        let mut screen = Screen::new(4);
+        screen.past[1].body = "Primera línea\nOtra línea de texto\n".repeat(10);
+        screen.frame(vec![shortcut(Key::F)]);
+        screen.frame(vec![Event::Text("correo 2".into())]);
+        assert_eq!(screen.frame(vec![shortcut(Key::Enter)]), Outcome::Stay);
+        screen.frame(vec![]);
+        assert_eq!(screen.view.reading, Some(2));
+        assert!(screen.find(Spot::Clear).is_none());
+        let mut fresh = screen.past[1].clone();
+        fresh.id = 42;
+        screen.past.insert(0, fresh);
+        screen.frame(vec![press(Key::PageDown)]);
+        assert_eq!(screen.view.selected, None);
+        assert!(screen.find(Spot::Launch(2)).is_some());
+        assert!(screen.find(Spot::Launch(42)).is_none());
+        assert_eq!(screen.frame(vec![press(Key::Escape)]), Outcome::Stay);
+        screen.frame(vec![]);
+        assert!(screen.find(Spot::ClearSearch).is_some());
+        assert!(screen.find(Spot::Open(1)).is_none());
+        assert!(screen.find(Spot::Open(42)).is_some());
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Activate(2));
+    }
+
+    #[test]
+    fn reading_an_informational_notice_never_invokes_an_action() {
+        let mut screen = Screen::new(2);
+        screen.past[0].opens = false;
+        screen.past[0].body = "Aviso ".repeat(65);
+        screen.size = vec2(240., 300.);
+        screen.frame(vec![]);
+        screen.click(Spot::ShowHistory);
+        assert_eq!(screen.click(Spot::Open(1)), Outcome::Stay);
+        assert_eq!(screen.view.reading, Some(1));
+        assert!(screen.find(Spot::Launch(1)).is_none());
+        assert!(screen.find(Spot::Back).is_some());
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Stay);
+        assert_eq!(screen.frame(vec![press(Key::End)]), Outcome::Stay);
+        let card = screen.view.card.unwrap().0;
+        for (spot, rect) in &screen.view.spots {
+            assert!(card.contains_rect(*rect), "{spot:?}");
+        }
+        assert_eq!(screen.click(Spot::Back), Outcome::Stay);
+        screen.click(Spot::Search);
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Stay);
+        screen.frame(vec![]);
+        assert_eq!(screen.click(Spot::Remove(1)), Outcome::Remove(1));
+    }
+
+    #[test]
+    fn preview_open_and_removal_are_independent_and_a_lost_item_cannot_open_another() {
+        let mut screen = Screen::new(3);
+        assert_eq!(screen.click(Spot::Read(2)), Outcome::Stay);
+        assert_eq!(screen.view.reading, Some(2));
+        assert_eq!(screen.click(Spot::Launch(2)), Outcome::Activate(2));
+        assert_eq!(screen.click(Spot::Remove(2)), Outcome::Remove(2));
+        screen.past.remove(1);
+        assert_eq!(screen.frame(vec![press(Key::Enter)]), Outcome::Stay);
+        assert_eq!(screen.view.reading, None);
+        assert!(screen.find(Spot::Open(3)).is_some());
+        screen.click(Spot::Read(1));
+        screen.view.reset_inbox();
+        assert_eq!(screen.view.reading, None);
+    }
+
+    #[test]
+    fn a_new_notice_during_the_clear_press_cancels_the_click() {
+        let mut screen = Screen::new(3);
+        let pos = screen.find(Spot::Clear).unwrap().center();
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        screen.frame(vec![Event::PointerMoved(pos)]);
+        assert_eq!(screen.frame(vec![button(true)]), Outcome::Stay);
+        let mut arrived = screen.past[0].clone();
+        arrived.id = 41;
+        screen.past.insert(0, arrived);
+        assert_eq!(screen.frame(vec![button(false)]), Outcome::Stay);
+        assert_eq!(screen.click(Spot::Clear), Outcome::Clear);
     }
 
     #[test]

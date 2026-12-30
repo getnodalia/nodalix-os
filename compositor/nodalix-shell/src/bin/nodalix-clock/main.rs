@@ -3,11 +3,10 @@
 //! date of the bar and leaves once it is done with.
 
 mod agenda;
+mod inbox;
 mod view;
 
-use std::{sync::mpsc, thread};
-
-use chrono::{DateTime, Local};
+use chrono::Local;
 use nodalia_theme::Palette;
 use nodalix_shell::{
     host::{self, App, Surface},
@@ -27,67 +26,18 @@ use crate::view::{Outcome, Past, View};
 
 type Host = host::Host<Clock>;
 
-/// A past notification as the notifications' program tells it.
-type Told = (u32, String, String, String, i64);
-
 enum Update {
-    History(Vec<Past>),
+    History(inbox::Inbox),
     Agenda(agenda::Reply),
 }
 
 struct Clock {
-    past: Vec<Past>,
+    past: inbox::Inbox,
     view: View,
-    doer: mpsc::Sender<Outcome>,
+    doer: inbox::Worker,
     read: Option<Channel<Update>>,
     tell: Sender<Update>,
     reader: agenda::Reader,
-}
-
-fn past((id, app, summary, body, at): Told) -> Past {
-    let at = DateTime::from_timestamp(at, 0).unwrap_or_default();
-    Past {
-        id,
-        app,
-        summary,
-        body,
-        at: at.with_timezone(&Local).naive_local(),
-    }
-}
-
-/// Asks the notifications' program.
-fn ask<B: serde::Serialize + zbus::zvariant::DynamicType>(
-    method: &str,
-    body: &B,
-) -> zbus::Result<zbus::Message> {
-    zbus::blocking::Connection::session()?.call_method(
-        Some("org.freedesktop.Notifications"),
-        "/os/nodalix/Notifications",
-        Some("os.nodalix.Notifications"),
-        method,
-        body,
-    )
-}
-
-fn read() -> zbus::Result<Vec<Past>> {
-    let told: Vec<Told> = ask("History", &())?.body().deserialize()?;
-    Ok(told.into_iter().map(past).collect())
-}
-
-fn carry_out(outcome: Outcome) {
-    let done = match outcome {
-        Outcome::Remove(id) => ask("Remove", &id),
-        Outcome::Activate(id) => ask("Activate", &id),
-        Outcome::Clear => ask("Clear", &()),
-        Outcome::Stay
-        | Outcome::Close
-        | Outcome::Calendar(_)
-        | Outcome::Draft(_)
-        | Outcome::Refresh => return,
-    };
-    if let Err(error) = done {
-        tracing::warn!(%error, "the notifications were not told");
-    }
 }
 
 impl App for Clock {
@@ -95,7 +45,7 @@ impl App for Clock {
 
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let now = Local::now().naive_local();
-        let outcome = self.view.show(ui, palette, now, &self.past);
+        let outcome = self.view.show(ui, palette, now, &self.past.items);
         match outcome {
             Outcome::Calendar(day) | Outcome::Draft(day) => {
                 let mut calendar = std::process::Command::new("/usr/bin/nodalix-calendar");
@@ -130,12 +80,14 @@ impl App for Clock {
                 return true;
             }
             Outcome::Close => return false,
-            Outcome::Remove(id) => self.past.retain(|notice| notice.id != id),
-            Outcome::Clear => self.past.clear(),
-            Outcome::Activate(_) => {}
+            Outcome::Remove(_) | Outcome::Clear | Outcome::Activate(_) => {}
         }
-        if self.doer.send(outcome).is_err() {
+        let Some(command) = self.past.command(outcome) else {
+            return true;
+        };
+        if self.doer.send(command).is_err() {
             tracing::warn!("nothing is doing what is asked");
+            return true;
         }
         ui.ctx().request_repaint();
         !matches!(outcome, Outcome::Activate(_))
@@ -155,7 +107,12 @@ impl App for Clock {
             if let Event::Msg(update) = event {
                 let app = &mut host.app;
                 match update {
-                    Update::History(past) => app.past = past,
+                    Update::History(past) => {
+                        if app.past.source != past.source {
+                            app.view.reset_inbox();
+                        }
+                        app.past = past;
+                    }
                     Update::Agenda(reply) => app.reader.receive(reply, &mut app.view.agenda),
                 }
                 host.redraw();
@@ -174,15 +131,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (tell, past) = channel();
     let told = tell.clone();
-    thread::spawn(move || match read() {
-        // Nobody is left to tell if the menu has already closed.
-        Ok(past) => drop(told.send(Update::History(past))),
-        Err(error) => tracing::warn!(%error, "no past notifications"),
+    let (doer, working) = inbox::start(move |inbox| {
+        let _ = told.send(Update::History(inbox));
     });
-    let (doer, asked) = mpsc::channel::<Outcome>();
-    let working = thread::spawn(move || asked.into_iter().for_each(carry_out));
     let app = Clock {
-        past: Vec::new(),
+        past: inbox::Inbox::default(),
         view: View::default(),
         doer,
         read: Some(past),
