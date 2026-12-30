@@ -266,6 +266,46 @@ def install(base, request, send, *, check_only=False):
     send("complete")
 
 
+def failure_code(exc):
+    # Never relay Archinstall output, exception messages, paths or credentials.
+    # An unexpected stack frame cannot introduce new protocol values.
+    known = ("request", "confirm", "account", "encryption", "disk", "layout",
+             "config", "profile", "busy", "network", "incomplete")
+    if isinstance(exc, ValueError) and str(exc) in known:
+        return str(exc)
+    if isinstance(exc, subprocess.CalledProcessError):
+        cmd = exc.cmd
+        if isinstance(cmd, (list, tuple)) and len(cmd) >= 4 and cmd[0] == "arch-chroot":
+            if cmd[2] == "pacman" and cmd[3] in ("-U", "-Q"):
+                return "packages"
+            if cmd[2] in ("nodalix-gnome-migrate", "glib-compile-schemas"):
+                return "migration"
+            if cmd[2] == "python3" and cmd[3] == "/var/cache/nodalix-installer/finish-hardware.py":
+                return "hardware"
+    phases = {
+        "mount_ordered_layout": "mount",
+        "sanity_check": "sync",
+        "minimal_installation": "base",
+        "add_bootloader": "bootloader",
+        "install_network_config": "netconfig",
+        "create_users": "users",
+        "setup_auth": "users",
+        "install_profile_config": "desktop",
+        "post_install": "deploy",
+        "provision": "users",
+        "genfstab": "fstab",
+    }
+    frame = exc.__traceback__
+    while frame:
+        module = frame.tb_frame.f_globals.get("__name__", "")
+        if isinstance(module, str) and module.startswith("archinstall."):
+            phase = phases.get(frame.tb_frame.f_code.co_name)
+            if phase:
+                return phase
+        frame = frame.tb_next
+    return "failed"
+
+
 def run(base, regional, *, check_only=False):
     output = os.dup(1)
     def send(event):
@@ -283,8 +323,6 @@ def run(base, regional, *, check_only=False):
         request = parse(sys.stdin.buffer, regional)
         install(base, request, send, check_only=check_only)
     except (Exception, SystemExit) as exc:
-        known = ("request", "confirm", "account", "encryption", "disk", "layout", "config", "profile", "busy", "network", "incomplete")
-        code = str(exc) if isinstance(exc, ValueError) and str(exc) in known else "failed"
-        send("error " + code)
+        send("error " + failure_code(exc))
         return 1
     return 0

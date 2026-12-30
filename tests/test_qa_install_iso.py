@@ -73,6 +73,116 @@ class RoundtripTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             QA['completed']([(word, 600, 400) for word in 'revisa discos detectados'.split()])
 
+    def test_summary_retries_the_same_frame_and_maps_the_verified_button_back(self):
+        from unittest.mock import patch
+        reader = QA['summary_words']
+        # The 1440x900 recording gave "Idevivda" instead of "/dev/vda".
+        original = [(word, 600, 370) for word in 'nodalix listo verificada idevivda marina retira'.split()]
+        self.assertFalse(QA['completed'](original))
+        enlarged = [(word, 100, 740) for word in 'nodalix listo verificada devvda marina retira'.split()]
+        enlarged.append(('reiniciar', 100, 824))
+        with patch.dict(reader.__globals__, words=lambda frame: original if frame == b'raw' else enlarged):
+            with patch('subprocess.run') as scale:
+                scale.return_value.stdout = b'zoom'
+                rows = reader(b'raw')
+                self.assertEqual(scale.call_args.kwargs['input'], b'raw')
+                self.assertEqual(QA['restart_position'](rows), (610, 412))
+
+    def test_summary_never_combines_partial_reads_or_guesses_a_device(self):
+        from unittest.mock import patch
+        reader = QA['summary_words']
+        def labels(names):
+            return [(word, 600, 370) for word in names.split()]
+        original = labels('nodalix listo verificada idevivda marina retira')
+        for partial in ('nodalix listo verificada devvdb marina retira',
+                        'nodalix listo verificada devvda mario retira',
+                        'nodalix listo devvda marina retira'):
+            with self.subTest(partial=partial), patch('subprocess.run') as scale:
+                scale.return_value.stdout = b'zoom'
+                with patch.dict(reader.__globals__, words=lambda frame: (
+                        original if frame == b'raw' else labels(partial))):
+                    with self.assertRaises(ValueError):
+                        QA['restart_position'](reader(b'raw'))
+        with patch.dict(reader.__globals__, words=lambda _: labels('revisa discos detectados')):
+            with self.assertRaises(RuntimeError):
+                reader(b'error')
+
+    def test_gdm_contrast_pass_locates_the_exact_account_in_guest_coordinates(self):
+        from unittest.mock import patch
+        reader = QA['first_boot_words']
+        account = QA['has'](QA['ACCOUNT'])
+        with patch.dict(reader.__globals__, words=lambda frame: (
+                [('lista', 726, 459)] if frame == b'raw' else [('marina', 1334, 796)])):
+            with patch('subprocess.run') as scale:
+                scale.return_value.stdout = b'contrast'
+                rows = reader(b'raw', account)
+                self.assertEqual(scale.call_args.kwargs['input'], b'raw')
+                self.assertEqual(QA['find'](rows, QA['ACCOUNT']), (667, 398))
+                scale.assert_called_once()
+        with patch.dict(reader.__globals__, words=lambda _: [('marina', 667, 398)]):
+            with patch('subprocess.run') as scale:
+                self.assertEqual(reader(b'raw', account), [('marina', 667, 398)])
+                scale.assert_not_called()
+
+    def test_first_boot_does_not_infer_login_or_combine_partial_terminal_reads(self):
+        from unittest.mock import patch
+        reader = QA['first_boot_words']
+        for target, raw, zoom in [
+            (('marina',), 'lista', 'mariina'),
+            (('contrasena',), 'marina', 'contrasenas'),
+            (('marina', 'vda'), 'marina', 'vda'),
+        ]:
+            with self.subTest(target=target), patch('subprocess.run') as scale:
+                scale.return_value.stdout = b'zoom'
+                with patch.dict(reader.__globals__, words=lambda frame: [
+                        (raw if frame == b'raw' else zoom, 800, 600)]):
+                    check = QA['has'](*target)
+                    self.assertFalse(check(reader(b'raw', check)))
+
+    def test_terminal_requires_a_shell_prompt_not_the_panel_or_tab_title(self):
+        prompt = QA['terminal_prompt']
+        titles = [('marinanodalix', 227, 16), ('marinanodalix', 390, 212)]
+        self.assertIsNone(prompt(titles))
+        self.assertIsNone(prompt(titles + [('anothernodalix', 352, 255)]))
+        self.assertEqual(prompt(titles + [('marinanodalix', 352, 255)]), (352, 255))
+
+    def test_no_terminal_input_until_prompt_and_focus_then_require_actual_output(self):
+        from unittest.mock import Mock, call
+        vm = Mock()
+        vm.wait.side_effect = [TimeoutError('prompt')]
+        with self.assertRaises(TimeoutError):
+            QA['probe_terminal'](vm)
+        vm.type_text.assert_not_called()
+        vm.click.assert_not_called()
+        vm.reset_mock()
+        vm.wait.side_effect = [[('marinanodalix', 352, 255)], TimeoutError('missing disk')]
+        with self.assertRaises(TimeoutError):
+            QA['probe_terminal'](vm)
+        self.assertEqual(vm.method_calls[1:6], [
+            call.click(352, 255), call.type_text('whoami'), call.key('ret'),
+            call.type_text('lsblk'), call.key('ret')])
+        check = vm.wait.call_args.args[1]
+        self.assertFalse(check([('marina', 360, 280), ('vdb', 302, 336)]))
+        self.assertFalse(check([('marinanodalix', 352, 255), ('vda', 302, 336)]))
+        self.assertTrue(check([('marina', 360, 280), ('vda', 302, 336)]))
+
+    def test_both_keyboard_layouts_must_fail_closed_without_compositor_output(self):
+        from unittest.mock import Mock, call
+        vm = Mock()
+        vm.wait.side_effect = [[('marinanodalix', 352, 255)],
+                               [('marina', 360, 280), ('vda', 302, 336)],
+                               TimeoutError('no session'), TimeoutError('no session')]
+        with self.assertRaisesRegex(RuntimeError, 'Native compositor'):
+            QA['probe_terminal'](vm)
+        self.assertIn(call('slash'), vm.key.call_args_list)
+        self.assertIn(call('minus'), vm.key.call_args_list)
+
+    def test_native_session_needs_process_output_not_the_echoed_command(self):
+        command = [('ps', 1, 1), ('c', 2, 1), ('nodalixcompositor', 3, 1), ('o', 4, 1), ('args', 5, 1)]
+        self.assertFalse(QA['native_session'](command))
+        self.assertTrue(QA['native_session'](command + [('usrlibnodalixshellnodalixcompositor', 1, 2),
+                                                         ('session', 2, 2)]))
+
     def test_typing_releases_each_character_and_its_modifiers_in_one_qmp_batch(self):
         from unittest.mock import patch, Mock
         vm = Mock()
