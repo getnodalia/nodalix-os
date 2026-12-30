@@ -48,10 +48,22 @@ pub enum Click {
     Move(usize, usize),
     /// The application view.
     Apps,
+    Trash,
+    AskEmpty,
+}
+
+pub enum Artwork<'a> {
+    App(&'a Item),
+    System(&'static str),
+}
+
+enum Menu {
+    App(String),
+    Trash,
 }
 
 /// Draws the icon of an item to the given side, in pixels.
-pub type Draw<'a> = dyn FnMut(&Item, u32) -> Option<Vec<u8>> + 'a;
+pub type Draw<'a> = dyn FnMut(Artwork<'_>, u32) -> Option<Vec<u8>> + 'a;
 
 #[derive(Default)]
 pub struct View {
@@ -63,7 +75,9 @@ pub struct View {
     first: usize,
     texture_side: u32,
     /// The application whose menu is open.
-    menu: Option<String>,
+    menu: Option<Menu>,
+    pub trash_full: bool,
+    system: HashMap<&'static str, Option<TextureHandle>>,
     page: usize,
     icons: HashMap<String, Option<TextureHandle>>,
 }
@@ -87,29 +101,34 @@ pub struct Layout {
     height: f32,
     arrow: f32,
     count: usize,
+    trash: bool,
+    gap: f32,
     width: f32,
     popup: Option<Popup>,
 }
 
 impl Layout {
-    pub fn new(items: &[Item], limit: u32, offset: usize, icon_size: u8) -> Self {
+    pub fn new(items: &[Item], limit: u32, offset: usize, icon_size: u8, trash: bool) -> Self {
         let count = items.len();
         let limit = limit as f32;
         let split = split(items);
-        let gap = if split.is_some() { BREAK } else { 0.0 };
-        let room = (limit - 2.0 * PAD - gap).max(0.0);
+        let fixed = 1 + usize::from(trash);
+        // Keep both fixed controls and at least one app reachable on small screens.
+        let gap = if limit < 200. { 0. } else { BREAK };
+        let gaps = gap * (usize::from(split.is_some()) + usize::from(trash)) as f32;
+        let room = (limit - 2.0 * PAD - gaps).max(0.0);
         let capacity = (room / 40.0) as usize;
-        let arrow = if capacity <= count {
-            28.0_f32.min(room / 5.0)
+        let arrow = if capacity < count + fixed {
+            ((room - 40.0 * (fixed + 1) as f32) / 2.0).clamp(0.0, 28.0)
         } else {
             0.0
         };
         let available = room - 2.0 * arrow;
-        let visible = count.min(((available / 40.0) as usize).saturating_sub(1).max(1));
-        let step = (available / (visible + 1) as f32).min(f32::from(icon_size) + CELL_PADDING);
+        let visible = count.min(((available / 40.0) as usize).saturating_sub(fixed).max(1));
+        let step = (available / (visible + fixed) as f32).min(f32::from(icon_size) + CELL_PADDING);
         let height = (step - CELL_PADDING).floor().max(28.0) + HEIGHT_PADDING;
         let first = offset.min(count - visible);
-        let width = step * (visible + 1) as f32 + 2.0 * (PAD + arrow) + gap;
+        let width = step * (visible + fixed) as f32 + 2.0 * (PAD + arrow) + gaps;
         let side = ((limit - width).max(0.0) * 0.5).floor().min(SIDE);
         Self {
             first,
@@ -120,6 +139,8 @@ impl Layout {
             height,
             arrow,
             count,
+            trash,
+            gap,
             width,
             popup: None,
         }
@@ -134,15 +155,20 @@ impl Layout {
     }
 
     fn cell(self, index: usize) -> Rect {
-        let slot = index.min(self.last) - self.first;
+        let slot = index.min(self.last) - self.first + usize::from(index > self.count);
         let past = if self.split.is_some_and(|at| {
-            index == self.count || (self.first < at && at <= self.last && index >= at)
+            index >= self.count || (self.first < at && at <= self.last && index >= at)
         }) {
-            BREAK
+            self.gap
         } else {
             0.0
         };
-        let left = self.side + PAD + self.arrow + slot as f32 * self.step + past;
+        let left = self.side
+            + PAD
+            + self.arrow
+            + slot as f32 * self.step
+            + past
+            + if index > self.count { self.gap } else { 0.0 };
         Rect::from_min_size(pos2(left, self.room()), vec2(self.step, self.height))
     }
 
@@ -214,6 +240,7 @@ impl Layout {
 impl View {
     pub fn refresh_icons(&mut self) {
         self.icons.clear();
+        self.system.clear();
     }
 
     pub fn layout(&self, items: &[Item]) -> Layout {
@@ -222,8 +249,16 @@ impl View {
             self.width.unwrap_or(800),
             self.first,
             self.preferences.icon_size,
+            self.preferences.trash,
         );
-        if let Some(id) = &self.menu
+        if matches!(self.menu, Some(Menu::Trash)) && layout.trash {
+            let index = items.len() + 1;
+            layout.popup = Some(Popup::trash(
+                index,
+                layout.cell(index).center().x,
+                layout.size().0 as f32,
+            ));
+        } else if let Some(Menu::App(id)) = &self.menu
             && let Some(index) = (layout.first..layout.last).find(|&i| items[i].id == *id)
             && (items[index].entry.is_some() || !items[index].windows.is_empty())
         {
@@ -286,7 +321,7 @@ impl View {
             .split
             .filter(|at| layout.first < *at && *at < layout.last)
         {
-            let x = layout.cell(at).left() - BREAK / 2.0;
+            let x = layout.cell(at).left() - layout.gap / 2.0;
             ui.painter().vline(
                 x,
                 pill.shrink(14.0).y_range(),
@@ -294,6 +329,13 @@ impl View {
             );
         }
 
+        if layout.trash {
+            ui.painter().vline(
+                layout.cell(items.len() + 1).left() - layout.gap * 0.5,
+                pill.shrink(14.).y_range(),
+                Stroke::new(1.0, color(palette.border_default)),
+            );
+        }
         let mut clicked = None;
         let mut hovered = None;
         let moves = self.preferences.magnify && ui.ctx().global_style().animation_time > 0.0;
@@ -309,7 +351,9 @@ impl View {
                         .iter()
                         .any(|e| matches!(e, egui::Event::PointerGone)))
         });
-        for index in (layout.first..layout.last).chain(std::iter::once(items.len())) {
+        for index in
+            (layout.first..layout.last).chain(items.len()..=items.len() + usize::from(layout.trash))
+        {
             let area = layout.cell(index);
             let item = items.get(index);
             let id = item.map_or("", |item| item.id.as_str());
@@ -321,7 +365,8 @@ impl View {
             };
             let response = ui.interact(
                 area,
-                ui.scope_id().with(("item", index == items.len(), id)),
+                ui.scope_id()
+                    .with(("item", item.is_none(), index > items.len(), id)),
                 sense,
             );
             let lit = nodalix_shell::theme::emphasis(
@@ -390,9 +435,32 @@ impl View {
                 lifted(area, 0.0, 0.0)
             };
             let Some(item) = item else {
-                grid_mark(ui, palette, picture);
+                let trash = index > items.len();
+                let name = match (trash, self.trash_full) {
+                    (false, _) => "view-app-grid",
+                    (true, false) => "user-trash",
+                    (true, true) => "user-trash-full",
+                };
+                let tex = self.system.entry(name).or_insert_with(|| {
+                    let side = self.texture_side;
+                    let data = draw(Artwork::System(name), side)?;
+                    let image =
+                        egui::ColorImage::from_rgba_premultiplied([side as usize; 2], &data);
+                    Some(ui.ctx().load_texture(name, image, TextureOptions::LINEAR))
+                });
+                if let Some(tex) = tex {
+                    egui::Image::new(&*tex).paint_at(ui, picture);
+                } else {
+                    fallback(ui, palette, picture, trash, self.trash_full);
+                }
                 if response.clicked() {
-                    clicked = Some(Click::Apps);
+                    clicked = Some(if trash { Click::Trash } else { Click::Apps });
+                } else if trash
+                    && response.secondary_clicked()
+                    && !matches!(self.menu, Some(Menu::Trash))
+                {
+                    self.menu = Some(Menu::Trash);
+                    away = false;
                 }
                 continue;
             };
@@ -419,8 +487,8 @@ impl View {
             if (response.secondary_clicked() && (item.entry.is_some() || !item.windows.is_empty()))
                 || (response.clicked() && choose)
             {
-                if self.menu.as_ref() != Some(&item.id) {
-                    self.menu = Some(item.id.clone());
+                if !matches!(&self.menu,Some(Menu::App(id)) if *id==item.id) {
+                    self.menu = Some(Menu::App(item.id.clone()));
                     self.page = 0;
                     away = false;
                 }
@@ -434,7 +502,13 @@ impl View {
         if let Some(popup) = layout.popup {
             // A click can switch applications in this very frame. Do not copy
             // the old app's page onto the new menu.
-            if self.menu.as_ref() != Some(&items[popup.index].id) {
+            let target = items.get(popup.index);
+            let current = match (&self.menu, target) {
+                (Some(Menu::App(id)), Some(item)) => *id == item.id,
+                (Some(Menu::Trash), None) => true,
+                _ => false,
+            };
+            if !current {
                 ui.ctx().request_repaint();
                 return clicked;
             }
@@ -447,16 +521,26 @@ impl View {
             }) {
                 away = false;
             }
-            if let Some(action) =
-                popup.show(ui, palette, &items[popup.index], windows, &mut self.page)
-            {
+            let action = match target {
+                Some(item) => popup.show(ui, palette, item, windows, &mut self.page),
+                None => popup.show_trash(ui, palette, self.trash_full),
+            };
+            if let Some(action) = action {
                 clicked = Some(action);
                 away = true;
             }
         } else if let Some((index, area)) = hovered {
-            let name = items
-                .get(index)
-                .map_or("Aplicaciones", |item| item.name.as_str());
+            let name = if index > items.len() {
+                if self.trash_full {
+                    "Papelera"
+                } else {
+                    "Papelera vacía"
+                }
+            } else {
+                items
+                    .get(index)
+                    .map_or("Aplicaciones", |item| item.name.as_str())
+            };
             label(ui, palette, area.center().x, name);
         }
         if away {
@@ -475,7 +559,7 @@ impl View {
     ) {
         let texture = self.icons.entry(item.id.clone()).or_insert_with(|| {
             let side = self.texture_side;
-            let pixels = draw(item, side)?;
+            let pixels = draw(Artwork::App(item), side)?;
             let size = [side as usize, side as usize];
             let image = egui::ColorImage::from_rgba_premultiplied(size, &pixels);
             Some(
@@ -500,15 +584,33 @@ impl View {
     }
 }
 
-/// The application view's button: nine dots.
-fn grid_mark(ui: &Ui, palette: &Palette, area: Rect) {
-    for row in [-1.0, 0.0, 1.0] {
-        for column in [-1.0, 0.0, 1.0] {
-            ui.painter().circle_filled(
-                area.center() + vec2(column, row) * (area.width() * 0.227),
-                area.width() * 0.068,
-                color(palette.text_primary),
-            );
+/// Recovery sessions without a theme still have two distinct, legible controls.
+fn fallback(ui: &Ui, palette: &Palette, area: Rect, trash: bool, full: bool) {
+    let ink = color(palette.text_primary);
+    let at = area.center();
+    let unit = area.width() / 10.;
+    if trash {
+        let bin = Rect::from_center_size(at + vec2(0., unit), vec2(5.5 * unit, 6. * unit));
+        ui.painter()
+            .rect_stroke(bin, unit, Stroke::new(1.8, ink), egui::StrokeKind::Inside);
+        ui.painter().hline(
+            bin.expand(unit).x_range(),
+            bin.top() - unit,
+            Stroke::new(1.8, ink),
+        );
+        if full {
+            ui.painter()
+                .rect_filled(bin.shrink(unit), 0., color(palette.accent_default));
+        }
+    } else {
+        for x in [-2., 2.] {
+            for y in [-2., 2.] {
+                ui.painter().rect_filled(
+                    Rect::from_center_size(at + vec2(x, y) * unit, vec2(3., 3.) * unit),
+                    unit,
+                    ink,
+                );
+            }
         }
     }
 }
@@ -555,13 +657,13 @@ mod tests {
     use nodalia_theme::{Accent, Mode};
 
     fn cell(items: &[Item], index: usize) -> Rect {
-        Layout::new(items, 800, 0, DEFAULT_ICON).cell(index)
+        Layout::new(items, 800, 0, DEFAULT_ICON, true).cell(index)
     }
     fn pill(items: &[Item]) -> Rect {
-        Layout::new(items, 800, 0, DEFAULT_ICON).pill()
+        Layout::new(items, 800, 0, DEFAULT_ICON, true).pill()
     }
     fn size(items: &[Item]) -> (u32, u32) {
-        Layout::new(items, 800, 0, DEFAULT_ICON).size()
+        Layout::new(items, 800, 0, DEFAULT_ICON, true).size()
     }
 
     fn item(id: &str, pinned: bool) -> Item {
@@ -623,8 +725,8 @@ mod tests {
     #[test]
     fn large_icons_fit_each_display_independently() {
         let items: Vec<_> = (0..5).map(|i| item(&i.to_string(), true)).collect();
-        let wide = Layout::new(&items, 1920, 0, 64);
-        let narrow = Layout::new(&items, 260, 0, 64);
+        let wide = Layout::new(&items, 1920, 0, 64, false);
+        let narrow = Layout::new(&items, 260, 0, 64, false);
         assert!(narrow.size().0 <= 260);
         assert!(narrow.step >= 40.0);
         assert_eq!(narrow.last, items.len());
@@ -637,7 +739,7 @@ mod tests {
     fn switching_icon_theme_drops_cached_misses_and_keeps_context() {
         let mut screen = Screen::new();
         assert_eq!(screen.view.icons.len(), 2);
-        screen.view.menu = Some("a".into());
+        screen.view.menu = Some(Menu::App("a".into()));
         screen.view.refresh_icons();
         assert!(screen.view.icons.is_empty());
         assert!(screen.view.menu_open());
@@ -877,10 +979,12 @@ mod tests {
     fn the_separator_never_shifts_the_launcher_between_pages() {
         let items: Vec<_> = (0..20).map(|i| item(&i.to_string(), i < 10)).collect();
         for width in [160, 320, 480] {
-            let first = Layout::new(&items, width, 0, DEFAULT_ICON);
+            let first = Layout::new(&items, width, 0, DEFAULT_ICON, true);
             for offset in 1..items.len() {
-                let page = Layout::new(&items, width, offset, DEFAULT_ICON);
+                let page = Layout::new(&items, width, offset, DEFAULT_ICON, true);
                 assert_eq!(first.cell(items.len()), page.cell(items.len()));
+                assert_eq!(first.cell(items.len() + 1), page.cell(items.len() + 1));
+                assert!(page.cell(items.len() + 1).right() <= page.button(true).left() + 0.001);
             }
         }
     }
@@ -935,7 +1039,7 @@ mod tests {
                     .collect();
                 let mut next = 0;
                 loop {
-                    let frame = Layout::new(&items, width, next, DEFAULT_ICON);
+                    let frame = Layout::new(&items, width, next, DEFAULT_ICON, true);
                     assert!(frame.size().0 <= width);
                     assert!(frame.step >= 40.0);
                     assert!(frame.cell(count).right() <= frame.pill().right() + 0.001);
@@ -1005,9 +1109,38 @@ mod tests {
         let only = [item("a", true), item("b", true)];
         assert_eq!(cell(&both, 1).left(), cell(&only, 1).left() + BREAK);
         assert_eq!(cell(&both, 2).left(), cell(&only, 2).left() + BREAK);
-        assert_eq!(pill(&[]).width(), CELL + 2.0 * PAD);
+        assert_eq!(pill(&[]).width(), 2.0 * CELL + BREAK + 2.0 * PAD);
         let (width, height) = size(&both);
         assert!(width as f32 >= pill(&both).width() + 2.0 * SIDE);
         assert_eq!(height, 100);
+    }
+
+    #[test]
+    fn trash_is_fixed_and_emptying_requires_a_separate_request() {
+        let mut screen = Screen::new();
+        let bin = screen.layout().cell(screen.items.len() + 1).center();
+        assert_eq!(
+            screen.click(bin, PointerButton::Primary),
+            Some(Click::Trash)
+        );
+        assert_eq!(screen.click(bin, PointerButton::Secondary), None);
+        let empty = screen.layout().popup.unwrap().row(1).center();
+        assert_eq!(screen.click(empty, PointerButton::Primary), None);
+        screen.view.trash_full = true;
+        screen.frame(vec![]);
+        assert!(screen.view.system.contains_key("user-trash-full"));
+        assert_eq!(
+            screen.click(empty, PointerButton::Primary),
+            Some(Click::AskEmpty)
+        );
+        assert!(!screen.view.menu_open());
+        screen.click(bin, PointerButton::Secondary);
+        screen.view.preferences.trash = false;
+        screen.frame(vec![]);
+        assert!(!screen.view.menu_open());
+        assert_eq!(
+            Layout::new(&[], 800, 0, DEFAULT_ICON, false).pill().width(),
+            CELL + 2. * PAD
+        );
     }
 }

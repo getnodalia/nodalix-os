@@ -7,9 +7,10 @@ mod menu;
 mod model;
 mod pins;
 mod preferences;
+mod trash;
 mod view;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
@@ -18,7 +19,10 @@ use nodalix_shell::{
     icons, theme,
     toolkit::{
         reexports::{
-            calloop::{LoopHandle, channel::Event},
+            calloop::{
+                LoopHandle,
+                channel::{self, Event},
+            },
             client::{QueueHandle, globals::GlobalList, protocol::wl_seat},
         },
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
@@ -29,7 +33,7 @@ use nodalix_shell::{
 
 use crate::{
     model::{Action, Item},
-    view::{Click, View},
+    view::{Artwork, Click, View},
 };
 
 /// The room between the dock and the edge of the screen.
@@ -50,6 +54,7 @@ struct Dock {
     /// Kept so that it is stopped with the dock.
     watching: Option<Watch>,
     settings_watch: Option<Watch>,
+    trash_full: bool,
     preferences: preferences::Preferences,
 }
 
@@ -65,6 +70,7 @@ impl Dock {
             themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
             pins: pins::read(),
+            trash_full: false,
             windows: Windows::bind(globals, queue),
             views: HashMap::new(),
             screen: 0,
@@ -122,7 +128,14 @@ impl App for Dock {
         let windows = self.windows.list();
         let items = model::items(&self.pins, &self.apps, &windows);
         let (apps, data_dirs, themes) = (&self.apps, &self.data_dirs, &self.themes);
-        let mut draw = |item: &Item, side: u32| {
+        let mut draw = |art: Artwork<'_>, side: u32| {
+            let item = match art {
+                Artwork::App(item) => item,
+                Artwork::System(name) => {
+                    let file = icons::system(name, data_dirs, themes)?;
+                    return icons::render(&file, side);
+                }
+            };
             // A window no application claims may still have an icon under its own name.
             let name = item
                 .entry
@@ -134,6 +147,7 @@ impl App for Dock {
         };
         let view = self.views.entry(self.screen).or_default();
         view.preferences = self.preferences;
+        view.trash_full = self.trash_full;
         let was_open = view.menu_open();
         let clicked = view.show(ui, palette, &items, &windows, &mut draw);
         let open = view.menu_open();
@@ -180,6 +194,14 @@ impl App for Dock {
                     ui.ctx().request_repaint();
                 }
             }
+            Some(Click::Trash) => {
+                nodalix_shell::launch(&["nodalix-archivador".into(), "trash:///".into()])
+            }
+            Some(Click::AskEmpty) if self.trash_full => nodalix_shell::launch(&[
+                "nodalix-archivador".into(),
+                "--confirm-empty-trash".into(),
+            ]),
+            Some(Click::AskEmpty) => {}
             Some(Click::Apps) => nodalix_shell::open_view_with("nodalix-launcher", &["--grid"]),
             None => {}
         }
@@ -193,7 +215,15 @@ impl App for Dock {
     fn shape(&self) -> Option<Shape> {
         let items = self.items();
         let layout = self.views.get(&self.screen).map_or_else(
-            || view::Layout::new(&items, 800, 0, self.preferences.icon_size),
+            || {
+                view::Layout::new(
+                    &items,
+                    800,
+                    0,
+                    self.preferences.icon_size,
+                    self.preferences.trash,
+                )
+            },
             |view| view.layout(&items),
         );
         let painted = self
@@ -211,6 +241,28 @@ impl App for Dock {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        // A single off-thread probe for all outputs. Works before the first
+        // deletion and after a file manager replaces the Trash directory.
+        let (sender, changes) = channel::channel();
+        match handle.insert_source(changes, |event, (), host: &mut Host| {
+            if let Event::Msg(full) = event
+                && host.app.trash_full != full
+            {
+                host.app.trash_full = full;
+                if host.app.preferences.trash {
+                    host.redraw();
+                }
+            }
+        }) {
+            Ok(_) => {
+                std::thread::spawn(move || {
+                    while sender.send(trash::full()).is_ok() {
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                });
+            }
+            Err(error) => tracing::warn!(%error, "trash is not watched"),
+        }
         if let Some((watch, channel)) = nodalix_shell::watch::mapped(
             "gsettings",
             &preferences::MONITOR,

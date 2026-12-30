@@ -20,6 +20,7 @@ pub struct Preferences {
     pub magnify: bool,
     pub labels: bool,
     pub indicators: bool,
+    pub trash: bool,
 }
 
 impl Default for Preferences {
@@ -30,6 +31,7 @@ impl Default for Preferences {
             magnify: true,
             labels: true,
             indicators: true,
+            trash: true,
         }
     }
 }
@@ -40,6 +42,7 @@ pub enum Change {
     Magnify(bool),
     Labels(bool),
     Indicators(bool),
+    Trash(bool),
 }
 
 impl Change {
@@ -58,6 +61,7 @@ impl Change {
             },
             "magnify" => raw.parse().ok().map(Self::Magnify),
             "show-labels" => raw.parse().ok().map(Self::Labels),
+            "show-trash" => raw.parse().ok().map(Self::Trash),
             "show-indicators" => raw.parse().ok().map(Self::Indicators),
             _ => None,
         }
@@ -76,6 +80,7 @@ impl Preferences {
             Change::IconSize(v) => self.icon_size = v,
             Change::Magnify(v) => self.magnify = v,
             Change::Labels(v) => self.labels = v,
+            Change::Trash(v) => self.trash = v,
             Change::Indicators(v) => self.indicators = v,
         }
     }
@@ -160,6 +165,15 @@ mod tests {
         assert_eq!(prefs.primary, Primary::Choose);
         prefs.apply(Change::monitor("click-action: 'cycle-windows'").unwrap());
         assert_eq!(prefs, Preferences::default());
+    }
+
+    #[test]
+    fn trash_is_visible_until_explicitly_disabled() {
+        let mut prefs = Preferences::parse("");
+        assert!(prefs.trash);
+        prefs.apply(Change::monitor("show-trash: false").unwrap());
+        assert!(!prefs.trash);
+        assert!(Change::monitor("show-trash: maybe").is_none());
     }
 
     #[test]

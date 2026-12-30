@@ -27,5 +27,9 @@
       <default>true</default>
       <summary>Mark open applications below their icons</summary>
     </key>
+    <key name="show-trash" type="b">
+      <default>true</default>
+      <summary>Show the home trash beside the application view</summary>
+    </key>
   </schema>
 </schemalist>
