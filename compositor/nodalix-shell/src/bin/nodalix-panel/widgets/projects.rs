@@ -21,6 +21,7 @@ pub enum Intent {
     Open,
     Folder,
     Recent(PathBuf),
+    Workspace(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,10 +149,21 @@ fn command(app: &Program, path: &Path) -> Outcome<Vec<String>> {
 }
 
 pub fn folders(id: &str) -> bool {
+    nodalia::key(id) == "vortia" || editor(id)
+}
+pub(super) fn editor(id: &str) -> bool {
     matches!(
         nodalia::key(id).as_str(),
         "codigo"
-            | "vortia"
+            | "code-insiders"
+            | "cursor"
+            | "com.cursor.cursor"
+            | "sublime_text"
+            | "sublime-text"
+            | "com.sublimetext.four"
+            | "windsurf"
+            | "org.kde.kate"
+            | "kate"
             | "code"
             | "vscode"
             | "code-oss"
@@ -167,7 +179,9 @@ pub fn starter(id: &str) -> Option<&'static str> {
     Some(match nodalia::key(id).as_str() {
         "pluma" | "inkscape" | "org.inkscape.inkscape" => "svg",
         "torno" => "torno",
-        "forja" => "dxf",
+        "forja" | "librecad" | "org.librecad.librecad" | "qcad" => "dxf",
+        "openscad" | "org.openscad.openscad" => "scad",
+        "texstudio" | "org.texstudio.texstudio" | "texmaker" | "kile" | "org.kde.kile" => "tex",
         "trama" => "trama",
         "anima" => "anima",
         "papel" => "pdf",
@@ -176,7 +190,9 @@ pub fn starter(id: &str) -> Option<&'static str> {
         "celdas" | "libreoffice-calc" => "xlsx",
         "lienzo" | "krita" | "org.kde.krita" | "gimp" | "gimp-3.0" | "org.gimp.gimp" => "png",
         "vortia" => "caso",
-        _ if folders(id) => "md",
+        _ if editor(id) => "md",
+        _ if matches!(nodalia::role(id), Role::Files(_, ["md", ..])) => "md",
+        _ if matches!(nodalia::role(id), Role::Files(_, ["txt", ..])) => "txt",
         _ => return None,
     })
 }
@@ -198,6 +214,14 @@ fn template(ext: &str, name: &str) -> Outcome<Vec<u8>> {
             "scenes":[{"name":"Escena 1","timeline":{"layers":[{"id":1,"name":"Capa 1","kind":"Normal","visible":true,"locked":false,
             "outline":false,"color":{"r":0.2,"g":0.5,"b":1,"a":1},"keyframes":[{"start":0,"duration":1,"elements":[],"label":""}]}]}}],
             "library":[],"next_id":2}}).to_string().into_bytes()),
+        "tex"=>br"\documentclass{article}
+\begin{document}
+\section{Proyecto}
+
+\end{document}
+",
+        "scad"=>b"ancho = 40;\nalto = 12;\nfondo = 24;\ncube([ancho, fondo, alto], center = true);\n",
+        "txt"=>b"\n",
         "md"=>b"# Proyecto\n\n",
         _=>return Err(INVALID),
     };
@@ -298,6 +322,16 @@ fn prepare(app: &Program, intent: &Intent, mut path: PathBuf) -> Outcome<Vec<Str
     if !path.is_absolute() {
         return Err(INVALID);
     }
+    if let Intent::Workspace(selected) = intent {
+        if selected != &path
+            || !editor(&app.id)
+            || path.ancestors().any(Path::is_symlink)
+            || feeds::head(&path).is_none()
+        {
+            return Err("Repositorio no disponible");
+        }
+        return command(app, &path);
+    }
     if *intent == Intent::Folder {
         if !folders(&app.id) || !path.is_dir() {
             return Err("Carpeta no disponible");
@@ -373,7 +407,7 @@ impl Request {
             args.insert(index, "--new".into());
             args
         } else {
-            let path = if let Intent::Recent(p) = &self.intent {
+            let path = if let Intent::Recent(p) | Intent::Workspace(p) = &self.intent {
                 p.clone()
             } else {
                 let Some(p) = choose(question(&self.id, &app.name, &self.intent, types)?)? else {
@@ -559,6 +593,14 @@ mod tests {
             "dev.zed.Zed",
             "os.nodalix.nxpm.vscode",
             "libreoffice-calc",
+            "org.openscad.OpenSCAD",
+            "org.texstudio.TeXstudio",
+            "io.typora.Typora",
+            "org.kde.Kate",
+            "org.gnome.TextEditor",
+            "org.librecad.librecad",
+            "geany",
+            "cursor",
         ] {
             let app = program(id, "editor %F");
             let ext = starter(id).unwrap();
@@ -594,6 +636,23 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn git_buttons_recheck_the_directory_and_app() {
+        let root = folder("workspaces");
+        let project = root.join("Proyecto uno");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        let app = program("codigo", "codigo %F");
+        let open =
+            |app: &Program, dir: &Path| prepare(app, &Intent::Workspace(dir.into()), dir.into());
+        assert!(open(&app, &project).is_err());
+        fs::write(project.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        assert_eq!(open(&app, &project).unwrap()[1], project.to_str().unwrap());
+        assert!(open(&program("torno", "torno"), &project).is_err());
+        let link = root.join("link");
+        symlink(&project, &link).unwrap();
+        assert!(open(&app, &link).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn folders_are_only_available_to_folder_aware_launchers() {
         let dir = folder("folders");

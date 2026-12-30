@@ -366,6 +366,7 @@ fn wanted(board: &Board, feed: Feed) -> bool {
         Feed::Recent if board.needs_files() => return true,
         Feed::Recent => Kind::Recent,
         Feed::Players => return !board.players().is_empty(),
+        Feed::Git if board.needs_git() => return true,
         Feed::Git => Kind::Git,
         Feed::Gpu => Kind::Gpu,
         Feed::Catalog => return false,

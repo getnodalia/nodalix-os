@@ -40,6 +40,8 @@ pub enum Click {
     Workspace(usize),
     /// The sound, the battery and the rest, at the right end.
     Quick,
+    ToggleQuiet,
+    ToggleMute,
     Playback(usize, crate::media::Transport),
     /// The date and time.
     Clock,
@@ -370,34 +372,39 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         } else {
             signs::BELL
         };
-        symbol.paint(ui, bell, palette.text_primary);
+        symbol.paint(
+            ui,
+            Rect::from_center_size(bell.center(), vec2(16., 16.)),
+            palette.text_primary,
+        );
         if unread {
-            let at = bell.right_top() + vec2(-6., 5.);
-            painter.circle_filled(at, 4.4, color(palette.surface_panel));
-            painter.circle_filled(at, 3., color(palette.accent_default));
+            let at = bell.right_top() + vec2(-7., 6.);
+            painter.circle_filled(at, 3.5, color(palette.surface_panel));
+            painter.circle_filled(at, 2.4, color(palette.accent_default));
         }
-        if hit.clicked() {
+        if hit.secondary_clicked() {
+            clicked = Some(Click::ToggleQuiet);
+        } else if hit.clicked() {
             clicked = Some(Click::Clock);
         }
         start = bell.right() + 8.;
     }
     let room = whole.right() - start - 12.;
+    let player_width = crate::now::width(ui, sources);
     let reserve = if sources.is_empty() || room < 68. {
         0.
     } else {
-        (room - 40.).clamp(28., 144.)
+        (room - 40.).clamp(28., player_width.min(144.))
     };
     let mut health = *status;
     if has_bell {
         health.quiet = false;
     }
     let (quick, tray_left) = tray(ui, palette, &health, room - reserve);
-    if quick {
-        clicked = Some(Click::Quick);
-    }
+    clicked = quick.or(clicked);
     let end = tray_left - 4.;
     let bounds = Rect::from_min_max(
-        pos2(start.max(end - 268.), date.top()),
+        pos2(start.max(end - player_width), date.top()),
         pos2(end, date.bottom()),
     );
     if let Some(action) = crate::now::show(ui, palette, bounds, sources) {
@@ -434,7 +441,7 @@ fn signs(status: &Status) -> Vec<Sign> {
 }
 
 /// The button of quick settings, which shows how the computer stands.
-fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
+fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (Option<Click>, f32) {
     let whole = ui.max_rect();
     let mut shown = signs(status);
     let capacity = ((room - 14.0) / SIGN).floor() as usize;
@@ -459,6 +466,7 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
     );
     let response = ui.interact(area, ui.scope_id().with("status"), Sense::click());
     highlight(ui, &response, palette);
+    let mut action = response.clicked().then_some(Click::Quick);
     for (place, sign) in shown.iter().enumerate() {
         let at = Rect::from_min_size(
             pos2(area.left() + 7.0 + SIGN * place as f32, area.top()),
@@ -473,6 +481,13 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
             Sign::Network(_) => signs::OFFLINE.paint(ui, at, palette.text_secondary),
             Sign::Bluetooth => signs::BLUETOOTH.paint(ui, at, palette.text_primary),
             Sign::Sound(Some((percent, muted))) => {
+                if response.middle_clicked()
+                    && response
+                        .interact_pointer_pos()
+                        .is_some_and(|p| at.contains(p))
+                {
+                    action = Some(Click::ToggleMute);
+                }
                 signs::speaker(percent, muted).paint(ui, at, palette.text_primary);
             }
             Sign::Sound(None) => signs::SOUND.paint(ui, at, palette.text_secondary),
@@ -491,7 +506,7 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
             }
         }
     }
-    (response.clicked(), area.left())
+    (action, area.left())
 }
 
 #[cfg(test)]
@@ -587,6 +602,7 @@ mod tests {
                     time: "jue 24 dic  07:05",
                     status: &Status {
                         battery: Some((80, false)),
+                        volume: Some((50, false)),
                         ..Status::default()
                     },
                     unread: true,
@@ -600,11 +616,14 @@ mod tests {
     }
 
     fn click(at: Pos2) -> Option<Click> {
+        send(at, PointerButton::Primary)
+    }
+    fn send(at: Pos2, key: PointerButton) -> Option<Click> {
         let ctx = egui::Context::default();
         install(&ctx, Mode::Dark, None);
         let button = |pressed| Event::PointerButton {
             pos: at,
-            button: PointerButton::Primary,
+            button: key,
             pressed,
             modifiers: Modifiers::NONE,
         };
@@ -620,6 +639,16 @@ mod tests {
     #[test]
     fn the_bell_opens_notification_history() {
         assert_eq!(click(pos2(722.0, 16.0)), Some(Click::Clock));
+        assert_eq!(click(pos2(746., 16.)), Some(Click::Clock));
+        assert_eq!(
+            send(pos2(746., 16.), PointerButton::Secondary),
+            Some(Click::ToggleQuiet)
+        );
+        assert_eq!(
+            send(pos2(1186., 16.), PointerButton::Middle),
+            Some(Click::ToggleMute)
+        );
+        assert_eq!(send(pos2(1240., 16.), PointerButton::Middle), None);
     }
 
     #[test]

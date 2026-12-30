@@ -69,9 +69,9 @@ fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
     let light = ink.r() > 128;
     let (top, bottom) = match finish {
         Finish::Panel => (0.92, 0.76),
-        Finish::Dock => (0.68, 0.59),
-        Finish::Desktop => (0.79, 0.65),
-        Finish::Widget => (0.84, 0.71),
+        Finish::Dock => (0.61, 0.52),
+        Finish::Desktop => (0.73, 0.59),
+        Finish::Widget => (0.77, 0.64),
         Finish::Notice => (0.94, 0.78),
         Finish::Grid => (0.72, 0.52),
         Finish::Folder => (0.96, 0.72),

@@ -986,6 +986,48 @@ mod tests {
     }
 
     #[test]
+    fn editor_widgets_page_through_files_and_switch_to_local_branches() {
+        let click = screen(688.);
+        let mut board = Board::default();
+        let id = "codigo";
+        board.layout.order = vec![Kind::App(id.into())];
+        assert!(!board.needs_git());
+        board.data.apps.push(feeds::Program {
+            id: id.into(),
+            name: "Código".into(),
+            icon: String::new(),
+            group: String::new(),
+            exec: vec![id.into()],
+            slot: Default::default(),
+            actions: vec![],
+        });
+        assert!(board.needs_git());
+        board.data.projects = vec![feeds::Project {
+            dir: "/Proyectos/nodui".into(),
+            branch: "main".into(),
+        }];
+        board.data.files = vec!["/tmp/a.rs".into(), "/tmp/b.rs".into(), "/tmp/c.rs".into()];
+        assert!(click(&mut board, 253., 166.).is_none());
+        assert!(click(&mut board, 100., 209.).is_none());
+        assert_eq!(
+            board.actions.request.take().unwrap().intent,
+            projects::Intent::Recent("/tmp/c.rs".into())
+        );
+        assert!(click(&mut board, 299., 166.).is_none());
+        assert!(click(&mut board, 100., 209.).is_none());
+        assert_eq!(
+            board.actions.request.take().unwrap().intent,
+            projects::Intent::Workspace("/Proyectos/nodui".into())
+        );
+        board.data.projects.clear();
+        assert!(click(&mut board, 100., 209.).is_none());
+        assert_eq!(
+            board.actions.request.take().unwrap().intent,
+            projects::Intent::Recent("/tmp/a.rs".into())
+        );
+    }
+
+    #[test]
     fn installed_cards_resolve_recent_files_and_gate_playback() {
         use crate::media::{Source, Transport};
         let click = screen(688.);

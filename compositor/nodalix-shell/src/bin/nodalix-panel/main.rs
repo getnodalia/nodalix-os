@@ -101,6 +101,20 @@ impl App for Panel {
         match clicked {
             Some(Click::Apps) => nodalix_shell::open_view("nodalix-launcher"),
             Some(Click::Quick) => nodalix_shell::open_view("nodalix-quick"),
+            Some(Click::ToggleQuiet) => {
+                let enable = self.status.quiet;
+                std::thread::spawn(move || {
+                    if !widgets::policy::set_banners(enable) {
+                        tracing::warn!("could not change notification banners");
+                    }
+                });
+            }
+            Some(Click::ToggleMute) => nodalix_shell::launch(&[
+                "wpctl".into(),
+                "set-mute".into(),
+                "@DEFAULT_AUDIO_SINK@".into(),
+                "toggle".into(),
+            ]),
             Some(Click::Playback(at, command)) => {
                 if let Some(source) = self.sources.get(at)
                     && source.allows(command)

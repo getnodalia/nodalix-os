@@ -67,7 +67,16 @@ pub(super) fn role(id: &str) -> Role {
         ),
         "trama" => Files("Diseños recientes", &["trama", "fig"]),
         "anima" => Files("Animaciones recientes", &["anima", "fla", "xfl"]),
-        "code"
+        "code-insiders"
+        | "cursor"
+        | "com.cursor.cursor"
+        | "sublime_text"
+        | "sublime-text"
+        | "com.sublimetext.four"
+        | "windsurf"
+        | "kate"
+        | "org.kde.kate"
+        | "code"
         | "vscode"
         | "com.visualstudio.code"
         | "codium"
@@ -82,6 +91,61 @@ pub(super) fn role(id: &str) -> Role {
                 "json", "go",
             ],
         ),
+        "geany"
+        | "org.geany.geany"
+        | "kwrite"
+        | "org.kde.kwrite"
+        | "org.gnome.texteditor"
+        | "gedit"
+        | "org.gnome.gedit"
+        | "mousepad"
+        | "org.xfce.mousepad"
+        | "xed"
+        | "org.x.editor"
+        | "pluma-text-editor" => Files(
+            "Edición reciente",
+            &[
+                "txt", "md", "log", "ini", "conf", "csv", "rs", "py", "js", "ts", "html", "css",
+                "json", "yaml", "toml", "xml", "c", "cpp",
+            ],
+        ),
+        "typora"
+        | "io.typora.typora"
+        | "marktext"
+        | "com.github.marktext.marktext"
+        | "apostrophe"
+        | "org.gnome.gitlab.somas.apostrophe"
+        | "ghostwriter"
+        | "org.kde.ghostwriter" => Files("Notas recientes", &["md", "markdown", "mdown"]),
+        "texstudio" | "org.texstudio.texstudio" | "texmaker" | "kile" | "org.kde.kile" => {
+            Files("Documentos LaTeX", &["tex", "bib", "sty", "cls"])
+        }
+        "librecad" | "org.librecad.librecad" | "qcad" => Files("Planos recientes", &["dxf"]),
+        "openscad" | "org.openscad.openscad" => Files("Modelos paramétricos", &["scad"]),
+        "kicad" | "org.kicad.kicad" => Files("Proyectos electrónicos", &["kicad_pro", "pro"]),
+        "shotcut" | "org.shotcut.shotcut" => {
+            Files("Montajes recientes", &["mlt", "mp4", "mkv", "mov"])
+        }
+        "org.openshot.openshot" | "openshot-qt" => Files("Montajes recientes", &["osp"]),
+        "musescore" | "musescore4" | "org.musescore.musescore" => {
+            Files("Partituras recientes", &["mscz", "mscx", "musicxml", "mxl"])
+        }
+        "org.gnome.evince" | "evince" | "org.gnome.papers" | "papers" | "org.kde.okular"
+        | "okular" => Files("Lecturas recientes", &["pdf", "djvu", "xps", "cbz"]),
+        "org.gnome.loupe" | "loupe" | "org.kde.gwenview" | "gwenview" | "org.gnome.eog" | "eog" => {
+            Files(
+                "Imágenes recientes",
+                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+            )
+        }
+        "darktable" | "org.darktable.darktable" | "rawtherapee" | "com.rawtherapee.rawtherapee" => {
+            Files(
+                "Fotografías recientes",
+                &[
+                    "dng", "nef", "arw", "cr2", "cr3", "raf", "jpg", "jpeg", "tif", "tiff",
+                ],
+            )
+        }
         "blender" | "org.blender.blender" => Files("Escenas recientes", &["blend"]),
         "org.freecad.freecad" | "freecad" => {
             Files("Diseños recientes", &["fcstd", "step", "stp", "dxf"])
@@ -104,6 +168,11 @@ pub(super) fn role(id: &str) -> Role {
         "libreoffice-calc" | "celdas" => Files("Hojas de cálculo", &["xlsx", "xls", "ods", "csv"]),
         "libreoffice-writer" | "letra" => Files("Documentos recientes", &["docx", "odt", "rtf"]),
         "papel" => Files("Lecturas recientes", &["pdf"]),
+        "rhythmbox" | "org.gnome.rhythmbox3" => Player("Rhythmbox"),
+        "audacious" | "org.atheme.audacious" => Player("Audacious"),
+        "strawberry" | "org.strawberrymusicplayer.strawberry" => Player("Strawberry"),
+        "clementine" | "org.clementine_player.clementine" => Player("Clementine"),
+        "elisa" | "org.kde.elisa" => Player("Elisa"),
         "vinilo" => Player("Vinilo"),
         "spotify" | "com.spotify.client" => Player("Spotify"),
         "vlc" | "org.videolan.vlc" => Player("VLC"),
@@ -122,6 +191,13 @@ impl Board {
     pub fn needs_files(&self) -> bool {
         self.pinned(|r| matches!(r, Role::Files(..)))
     }
+    pub fn needs_git(&self) -> bool {
+        self.layout.order.iter().any(|k| {
+            matches!(k, Kind::App(id)
+            if projects::editor(id) && self.data.apps.iter().any(|a| a.id==*id))
+        })
+    }
+
     pub fn players(&self) -> Vec<&'static str> {
         let mut services = Vec::new();
         for kind in &self.layout.order {
@@ -395,6 +471,133 @@ fn project_ink(id: &str, palette: &Palette) -> Color32 {
     Color32::from_rgb(red, green, blue)
 }
 
+/// Keep the current list and page local to this display. Never save paths in the layout.
+#[derive(Clone, Copy, Default)]
+struct Page {
+    git: bool,
+    index: usize,
+}
+
+fn current(ui: &Ui, id: &str) -> Page {
+    ui.ctx()
+        .data(|d| d.get_temp::<Page>(ui.scope_id().with(("shelf-page", id))))
+        .unwrap_or_default()
+}
+
+pub(super) fn git_view(ui: &Ui, id: &str) -> bool {
+    current(ui, id).git
+}
+
+fn capacity(r: Rect) -> usize {
+    (((r.height() - 44.) / 32.) as usize).max(1)
+}
+
+pub(super) fn pages(
+    ui: &Ui,
+    palette: &Palette,
+    head: &mut Rect,
+    r: Rect,
+    id: &str,
+    formats: &[&str],
+    board: &Board,
+) {
+    let key = ui.scope_id().with(("shelf-page", id));
+    let mut page = current(ui, id);
+    let mut chip = |caption: &str, width: f32| {
+        let rect = Rect::from_center_size(
+            head.right_center() - vec2(12. + width * 0.5, 0.),
+            vec2(width, 26.),
+        );
+        head.max.x -= width + 6.;
+        ui.painter()
+            .rect_filled(rect, 11., color(palette.accent_subtle));
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            caption,
+            FontId::proportional(11.),
+            color(palette.accent_text),
+        );
+        hit(ui, palette, rect, ("shelf-chip", id, caption))
+    };
+    if projects::editor(id) && !board.data.projects.is_empty() {
+        if chip(
+            if page.git { "Archivos" } else { "Git" },
+            if page.git { 58. } else { 40. },
+        ) {
+            page = Page {
+                git: !page.git,
+                index: 0,
+            };
+        }
+    } else {
+        page.git = false;
+    }
+    let len = if page.git {
+        board.data.projects.len()
+    } else {
+        board
+            .data
+            .files
+            .iter()
+            .filter(|p| extension(p, formats).is_some())
+            .count()
+    };
+    let total = len.div_ceil(capacity(r)).max(1);
+    page.index = page.index.min(total - 1);
+    if total > 1 && chip(&format!("{}/{}", page.index + 1, total), 42.) {
+        page.index = (page.index + 1) % total;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, page));
+}
+
+fn repositories(ui: &Ui, palette: &Palette, r: Rect, id: &str, board: &mut Board, page: Page) {
+    let limit = capacity(r);
+    for (i, project) in board
+        .data
+        .projects
+        .iter()
+        .skip(page.index * limit)
+        .take(limit)
+        .enumerate()
+    {
+        let row = Rect::from_min_size(r.min + vec2(8., 32. * i as f32), vec2(r.width() - 16., 30.));
+        let name = project
+            .dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let split = row.width() * 0.54;
+        let label = Rect::from_min_max(
+            row.left_top() + vec2(split, 3.),
+            row.right_bottom() - vec2(6., 3.),
+        );
+        ui.painter()
+            .rect_filled(label, 8., color(palette.accent_subtle));
+        tiles::line(
+            ui,
+            row.left_center() + vec2(8., 0.),
+            split - 16.,
+            &name,
+            13.,
+            color(palette.text_primary),
+        );
+        tiles::line(
+            ui,
+            label.left_center() + vec2(8., 0.),
+            label.width() - 16.,
+            &project.branch,
+            12.,
+            color(palette.accent_text),
+        );
+        if hit(ui, palette, row, ("workspace", id, &project.dir)) {
+            board
+                .actions
+                .ask(id, projects::Intent::Workspace(project.dir.clone()));
+        }
+    }
+}
+
 fn project_card(
     ui: &Ui,
     palette: &Palette,
@@ -407,14 +610,19 @@ fn project_card(
     let accent = project_ink(id, palette);
     let subtle = color(palette.surface_raised).lerp_to_gamma(accent, 0.12);
     let at = r.bottom() - 44.;
-    let limit = ((at - r.top()) / 32.) as usize;
+    let limit = capacity(r);
+    let page = current(ui, id);
+    if page.git {
+        repositories(ui, palette, r, id, board, page);
+    }
     let mut rows = 0;
     for (file, ext) in board
         .data
         .files
         .iter()
         .filter_map(|path| Some((path, extension(path, formats)?)))
-        .take(limit)
+        .skip(page.index * limit)
+        .take(if page.git { 0 } else { limit })
     {
         let row = Rect::from_min_size(
             r.min + vec2(7., 32. * rows as f32),
@@ -454,7 +662,7 @@ fn project_card(
         }
         rows += 1;
     }
-    if rows == 0 && limit > 0 {
+    if !page.git && rows == 0 {
         tiles::line(
             ui,
             pos2(r.left() + 16., (r.top() + at) * 0.5),

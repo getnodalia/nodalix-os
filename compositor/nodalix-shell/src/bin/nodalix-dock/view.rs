@@ -2,6 +2,8 @@
 //! What the dock looks like: a pill of icons with a dot under the open ones, and above it
 //! the name of the one under the pointer.
 
+#[path = "basket.rs"]
+mod basket;
 use std::collections::HashMap;
 
 use egui::{
@@ -434,16 +436,22 @@ impl View {
             };
             let Some(item) = item else {
                 let trash = index > items.len();
+                let night = color(palette.surface_panel).r() < 128;
                 let name = match (trash, self.trash_full) {
+                    (true, false) if night => "user-trash-dark",
+                    (true, true) if night => "user-trash-full-dark",
                     (false, _) => "view-app-grid",
                     (true, false) => "user-trash",
                     (true, true) => "user-trash-full",
                 };
                 let tex = self.system.entry(name).or_insert_with(|| {
                     let side = self.texture_side;
-                    let data = draw(Artwork::System(name), side)?;
-                    let image =
-                        egui::ColorImage::from_rgba_premultiplied([side as usize; 2], &data);
+                    let image = if trash {
+                        basket::image(side, night, self.trash_full)
+                    } else {
+                        let data = draw(Artwork::System(name), side)?;
+                        egui::ColorImage::from_rgba_premultiplied([side as usize; 2], &data)
+                    };
                     Some(ui.ctx().load_texture(name, image, TextureOptions::LINEAR))
                 });
                 if let Some(tex) = tex {
@@ -1114,6 +1122,18 @@ mod tests {
     }
 
     #[test]
+    fn fresh_install_gallery_presses_the_grid_before_the_bin() {
+        let pins = crate::model::defaults()
+            .iter()
+            .map(|id| item(id, true))
+            .collect::<Vec<_>>();
+        let layout = Layout::new(&pins, 1440, 0, DEFAULT_ICON, true);
+        let x = layout.pill().center().x + 50.;
+        assert!(layout.cell(pins.len()).x_range().contains(x));
+        assert!(!layout.cell(pins.len() + 1).x_range().contains(x));
+    }
+
+    #[test]
     fn trash_is_fixed_and_emptying_requires_a_separate_request() {
         let mut screen = Screen::new();
         let bin = screen.layout().cell(screen.items.len() + 1).center();
@@ -1126,7 +1146,7 @@ mod tests {
         assert_eq!(screen.click(empty, PointerButton::Primary), None);
         screen.view.trash_full = true;
         screen.frame(vec![]);
-        assert!(screen.view.system.contains_key("user-trash-full"));
+        assert!(screen.view.system["user-trash-full"].is_some());
         assert_eq!(
             screen.click(empty, PointerButton::Primary),
             Some(Click::AskEmpty)

@@ -234,6 +234,11 @@ impl System for Linux {
     }
 }
 
+/// A manual override does not rewrite a desktop profile.
+pub fn set_banners(enabled: bool) -> bool {
+    Linux.banners(enabled)
+}
+
 impl Managed {
     pub fn apply(self, plan: Plan, change: Change, save: impl Fn(Self) -> bool) -> (Self, Status) {
         self.sync(plan, change, &Linux, save)

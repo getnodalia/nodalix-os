@@ -78,7 +78,7 @@ pub struct Project {
     pub branch: String,
 }
 
-fn head(dir: &Path) -> Option<(std::time::SystemTime, Project)> {
+pub(super) fn head(dir: &Path) -> Option<(std::time::SystemTime, Project)> {
     // Do not execute git hooks, resolve refs outside the checkout or start
     // external file monitors just to get a branch name.
     let git = dir.join(".git");

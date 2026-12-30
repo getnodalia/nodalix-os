@@ -267,6 +267,15 @@ unidades, desconectar la red, desactivar la tarjeta y bloquear con la consulta
 en curso. Comprobar también la vuelta al modo heredado. El nombre de sesión
 es Nodalix. Se mantiene la identidad GNOME para portales y servicios de sesión.
 
+### Acciones del escritorio nativo
+
+- Abre la edición del escritorio y elige una aplicación instalada. La cabecera inicia la aplicación. En las tarjetas de documentos, pulsa una fila para abrirla con esa aplicación o la carpeta para localizar el archivo en Archivador. El contador de página permite recorrer los demás documentos sin ampliar la tarjeta.
+- Los editores compatibles muestran **Git** cuando hay repositorios locales. Cada fila indica el proyecto y su rama. Púlsala para abrir la carpeta con ese editor. Con **Archivos** vuelves a los documentos recientes. La Shell lee la referencia local sin ejecutar Git y comprueba la carpeta otra vez al abrirla.
+- **Nuevo** crea un archivo privado sin sobrescribir otro. El formato depende de la aplicación. Por ejemplo, OpenSCAD recibe un sólido paramétrico editable, TeXstudio un documento LaTeX y los editores de notas un archivo Markdown. Las aplicaciones de solo lectura y los formatos sin plantilla ofrecen **Abrir**.
+- En la barra, pulsa la campana para ver el historial o usa el botón derecho para alternar «No molestar». El botón central sobre el altavoz silencia o restaura la salida. En el reproductor, el botón central pausa o reanuda si la aplicación lo permite. El clic principal despliega los controles y el secundario cambia de fuente.
+- El dock distingue la papelera vacía y llena en claro y oscuro. Pulsar abre la papelera. Para vaciarla se conserva la confirmación. El ajuste de transparencia reducida sigue teniendo prioridad.
+- Los retratos de reserva de la Tienda proceden de [Nodalia Design](https://github.com/getnodalia/nodalia-design/tree/54e1205843c1333b0d753c96141c5390c6e3bbb3/packages/app-icon/crate/icons), variante oficial `face`. El icono elegido en la aplicación instalada sigue siendo el de su entrada de escritorio.
+
 ### Construcción y comprobación
 
 Ejecutar exclusivamente en una VM/chroot Arch de pruebas, con los paquetes

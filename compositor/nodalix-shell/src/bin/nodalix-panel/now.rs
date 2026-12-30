@@ -22,6 +22,27 @@ fn index(list: &[Source], selection: &Selection) -> usize {
         .unwrap_or_default()
 }
 
+/// Keep the right edge anchored so the transport controls never jump between tracks.
+pub fn width(ui: &Ui, sources: &[Source]) -> f32 {
+    let key = ui.scope_id().with("now-playing");
+    let state = ui
+        .ctx()
+        .data(|d| d.get_temp::<Selection>(key))
+        .unwrap_or_default();
+    if state.expanded {
+        return 232.;
+    }
+    let Some(source) = sources.get(index(sources, &state)) else {
+        return 0.;
+    };
+    let label = ui.painter().layout_no_wrap(
+        source.name.clone(),
+        FontId::proportional(12.),
+        egui::Color32::WHITE,
+    );
+    (label.size().x + 40.).clamp(70., 122.) + if sources.len() > 1 { BUTTON } else { 0. }
+}
+
 pub fn show(ui: &Ui, palette: &Palette, area: Rect, sources: &[Source]) -> Option<Click> {
     let id = ui.scope_id().with("now-playing");
     if sources.is_empty() || area.width() < BUTTON {
@@ -75,7 +96,11 @@ pub fn show(ui: &Ui, palette: &Palette, area: Rect, sources: &[Source]) -> Optio
             if response.hovered() {
                 painter.rect_filled(slot, 10., color(palette.control_bg_hover));
             }
-            symbol.paint(ui, slot, palette.text_primary);
+            symbol.paint(
+                ui,
+                Rect::from_center_size(slot.center(), vec2(16., 16.)),
+                palette.text_primary,
+            );
             if response.clicked() {
                 clicked = Some(Click::Playback(at, command));
             }
@@ -118,7 +143,7 @@ pub fn show(ui: &Ui, palette: &Palette, area: Rect, sources: &[Source]) -> Optio
         painter.rect_filled(bar, 1., color(ink));
     }
     if button.width() > 52. {
-        let text = if !source.title.is_empty() && button.width() > 126. {
+        let text = if state.expanded && !source.title.is_empty() && button.width() > 114. {
             format!("{} · {}", source.name, source.title)
         } else {
             source.name.clone()
@@ -138,12 +163,14 @@ pub fn show(ui: &Ui, palette: &Palette, area: Rect, sources: &[Source]) -> Optio
             color(palette.text_primary),
         );
     }
-    if hit.secondary_clicked() && sources.len() > 1 {
+    if hit.middle_clicked() && source.toggle {
+        clicked = Some(Click::Playback(at, Transport::Toggle));
+    } else if hit.secondary_clicked() && sources.len() > 1 {
         state.owner = Some(sources[(at + 1) % sources.len()].owner.clone());
     } else if hit.clicked() {
         if source.controllable() && area.width() >= 2. * BUTTON {
             state.expanded = !state.expanded;
-            state.owner = state.expanded.then(|| source.owner.clone());
+            state.owner = Some(source.owner.clone());
         } else if source.toggle {
             clicked = Some(Click::Playback(at, Transport::Toggle));
         } else {
@@ -176,7 +203,7 @@ mod tests {
             ..Default::default()
         };
         let area = Rect::from_min_size(Pos2::ZERO, vec2(256., 24.));
-        let click = |x, source: &Source| {
+        let send = |x, source: &Source, button| {
             let pos = pos2(x, 12.);
             let mut result = None;
             for pressed in [None, Some(true), Some(false), None] {
@@ -184,7 +211,7 @@ mod tests {
                 if let Some(pressed) = pressed {
                     events.push(Event::PointerButton {
                         pos,
-                        button: PointerButton::Primary,
+                        button,
                         pressed,
                         modifiers: Modifiers::NONE,
                     });
@@ -203,6 +230,11 @@ mod tests {
             }
             result
         };
+        let click = |x, source: &Source| send(x, source, PointerButton::Primary);
+        assert_eq!(
+            send(14., &source, PointerButton::Middle),
+            Some(Click::Playback(0, Transport::Toggle))
+        );
         assert_eq!(click(14., &source), None);
         assert_eq!(
             click(214., &source),

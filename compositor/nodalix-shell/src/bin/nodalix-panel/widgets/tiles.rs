@@ -515,7 +515,11 @@ fn app_tile(
     } else {
         55.
     };
-    let head = Rect::from_min_size(r.min, vec2(r.width(), head_h));
+    let mut head = Rect::from_min_size(r.min, vec2(r.width(), head_h));
+    let content = Rect::from_min_max(head.left_bottom(), pos2(r.right(), bottom));
+    if let nodalia::Role::Files(_, formats) = role {
+        nodalia::pages(ui, palette, &mut head, content, id, formats, board);
+    }
     board.art.icon(
         ui,
         palette,
@@ -537,6 +541,7 @@ fn app_tile(
         board
             .actions
             .status(id)
+            .or_else(|| nodalia::git_view(ui, id).then_some("Repositorios Git"))
             .or_else(|| role.subtitle())
             .unwrap_or(&app.group),
         11.,
@@ -598,7 +603,6 @@ fn app_tile(
             return Some(exec.clone());
         }
     }
-    let content = Rect::from_min_max(head.left_bottom(), pos2(r.right(), bottom));
     nodalia::body(ui, palette, content, id, role, board)
 }
 
