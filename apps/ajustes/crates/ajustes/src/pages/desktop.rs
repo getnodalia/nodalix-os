@@ -105,6 +105,7 @@ impl Page for Desktop {
                             tr("Show a small indicator below each running app"),
                         )
                         .map(|row| row.icon("circle")),
+                    native.switch("show-trash", tr("Show the trash"), ""),
                 ],
             );
             return;

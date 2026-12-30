@@ -39,6 +39,60 @@ impl Popup {
         }
     }
 
+    pub fn trash(index: usize, center: f32, width: f32) -> Self {
+        let w = 188.0_f32.min((width - 4.0).max(1.0));
+        let x = (center - w / 2.0)
+            .round()
+            .clamp(2.0, (width - w - 2.0).max(2.0));
+        Self {
+            index,
+            page: 0,
+            pages: 1,
+            rows: 2,
+            rect: Rect::from_min_size(pos2(x, 2.0), vec2(w, 2.0 * (ROW + INSET))),
+        }
+    }
+
+    pub fn show_trash(self, ui: &Ui, palette: &Palette, full: bool) -> Option<Click> {
+        ui.painter().add(theme::material(
+            ui.ctx(),
+            self.rect,
+            14,
+            palette.surface_raised,
+            theme::Finish::Notice,
+            1.0,
+        ));
+        for (i, (text, action)) in [
+            ("Abrir papelera", Click::Trash),
+            ("Vaciar papelera…", Click::AskEmpty),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let enabled = i == 0 || full;
+            let row = self.row(i);
+            if enabled {
+                let hit = ui.interact(row, ui.scope_id().with(("trash", i)), Sense::click());
+                highlight(ui, palette, &hit);
+                if hit.clicked() {
+                    return Some(action);
+                }
+            }
+            ui.painter().text(
+                row.left_center() + vec2(12., 0.),
+                Align2::LEFT_CENTER,
+                text,
+                FontId::proportional(13.),
+                color(if enabled {
+                    palette.text_primary
+                } else {
+                    palette.text_tertiary
+                }),
+            );
+        }
+        None
+    }
+
     pub fn room(self) -> f32 {
         self.rect.bottom() + GAP
     }

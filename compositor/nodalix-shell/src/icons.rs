@@ -47,6 +47,30 @@ pub fn themes(chosen: Option<String>, data_dirs: &[PathBuf]) -> Vec<String> {
 
 /// The file of an icon: a path as it is, a name looked up in `themes` and then in `pixmaps`.
 pub fn find(name: &str, data_dirs: &[PathBuf], themes: &[String]) -> Option<PathBuf> {
+    find_in(name, data_dirs, themes, &FOLDERS)
+}
+
+/// Also search the theme's non-application contexts for shell controls.
+pub fn system(name: &str, data_dirs: &[PathBuf], themes: &[String]) -> Option<PathBuf> {
+    let folders = [
+        "scalable/apps",
+        "apps/scalable",
+        "scalable/places",
+        "scalable/status",
+        "scalable/actions",
+        "places/scalable",
+        "status/scalable",
+        "actions/scalable",
+    ];
+    find_in(name, data_dirs, themes, &folders)
+}
+
+fn find_in(
+    name: &str,
+    data_dirs: &[PathBuf],
+    themes: &[String],
+    folders: &[&str],
+) -> Option<PathBuf> {
     let direct = Path::new(name);
     if direct.is_absolute() {
         return direct.is_file().then(|| direct.to_owned());
@@ -63,7 +87,7 @@ pub fn find(name: &str, data_dirs: &[PathBuf], themes: &[String]) -> Option<Path
         .find_map(|theme| {
             data_dirs.iter().find_map(|dir| {
                 let theme = dir.join("icons").join(theme);
-                FOLDERS
+                folders
                     .iter()
                     .find_map(|folder| in_folder(theme.join(folder)))
             })
@@ -135,6 +159,42 @@ mod tests {
         assert_eq!(found, ["Dark", "Base", "hicolor"]);
         assert_eq!(themes(None, &[]), ["hicolor"]);
         std::fs::remove_dir_all(root).expect("cleaned up");
+    }
+
+    #[test]
+    fn flat_inherits_both_trash_states_and_can_override_the_grid() {
+        let root = std::env::temp_dir().join(format!("nodalix-controls-{}", std::process::id()));
+        let dirs = std::slice::from_ref(&root);
+        let themes = ["Flat".to_owned(), "Glass".to_owned()];
+        for (folder, name) in [
+            ("Flat/apps/scalable", "view-app-grid"),
+            ("Glass/scalable/places", "user-trash"),
+            ("Glass/scalable/status", "user-trash-full"),
+        ] {
+            let folder = root.join("icons").join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(format!("{name}.svg"));
+            std::fs::write(&file, "").unwrap();
+            assert_eq!(system(name, dirs, &themes), Some(file));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_installed_theme_can_render_the_three_dock_controls() {
+        if let Some(root) = std::env::var_os("NODALIX_TEST_ICON_DATA") {
+            let dirs = [PathBuf::from(root)];
+            for style in ["Nodalix-Icons", "Nodalix-Icons-Flat"] {
+                let themes = themes(Some(style.into()), &dirs);
+                for name in ["view-app-grid", "user-trash", "user-trash-full"] {
+                    let file = system(name, &dirs, &themes).expect("missing dock control");
+                    assert!(
+                        render(&file, 64).is_some(),
+                        "unreadable dock control: {name}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

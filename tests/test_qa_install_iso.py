@@ -73,6 +73,47 @@ class RoundtripTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             QA['completed']([(word, 600, 400) for word in 'revisa discos detectados'.split()])
 
+    def test_fast_guest_reset_never_requests_another_frame_after_release(self):
+        from unittest.mock import Mock, call, patch
+        vm = QA['VM'].__new__(QA['VM'])
+        vm.size = (1440, 900)
+        vm.proc = Mock()
+        vm.proc.wait.return_value = 0
+        vm.qmp = Mock()
+        vm.record = Mock(side_effect=[None, BrokenPipeError('QMP closed on reset')])
+        ready = [(name, 586, 410) for name in 'nodalix listo verificada devvda marina retira'.split()]
+        with patch('time.sleep'):
+            QA['restart'](vm, ready)
+        vm.record.assert_called_once_with(1.2)
+        vm.proc.wait.assert_called_once_with(timeout=180)
+        self.assertEqual(vm.qmp.call_args_list[1:], [
+            call('input-send-event', events=[dict(type='btn', data=dict(button='left', down=down))])
+            for down in (True, False)])
+        vm.record = Mock()
+        with patch('time.sleep'):
+            vm.click(611, 452)
+        self.assertEqual(vm.record.call_args_list, [call(1.2), call(2)])
+
+    def test_restart_requires_acknowledged_input_and_normal_guest_exit(self):
+        from subprocess import TimeoutExpired
+        from unittest.mock import Mock
+        vm = Mock()
+        ready = [(name, 586, 410) for name in 'nodalix listo verificada devvda marina retira'.split()]
+        with self.assertRaises(ValueError):
+            QA['restart'](vm, ready[:-1])
+        vm.send_click.assert_not_called()
+        vm.send_click.side_effect = BrokenPipeError()
+        with self.assertRaises(BrokenPipeError):
+            QA['restart'](vm, ready)
+        vm.proc.wait.assert_not_called()
+        vm.send_click.side_effect = None
+        vm.proc.wait.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, 'did not exit normally'):
+            QA['restart'](vm, ready)
+        vm.proc.wait.side_effect = TimeoutExpired('qemu', 180)
+        with self.assertRaises(TimeoutExpired):
+            QA['restart'](vm, ready)
+
     def test_summary_retries_the_same_frame_and_maps_the_verified_button_back(self):
         from unittest.mock import patch
         reader = QA['summary_words']
@@ -138,6 +179,32 @@ class RoundtripTests(unittest.TestCase):
                         (raw if frame == b'raw' else zoom, 800, 600)]):
                     check = QA['has'](*target)
                     self.assertFalse(check(reader(b'raw', check)))
+
+    def test_desktop_requires_search_in_the_top_left_panel(self):
+        ready = QA['desktop_panel']
+        self.assertFalse(ready([]))
+        self.assertFalse(ready([('marina', 667, 398), ('buscar', 700, 16),
+                                ('buscar', 45, 80), ('buscando', 46, 16)]))
+        self.assertTrue(ready([('buscar', 46, 16)]))
+
+    def test_first_boot_does_not_send_shortcut_to_a_slow_greeter(self):
+        from unittest.mock import Mock, call, patch
+        login = [('marina', 667, 398)]
+        password = [('contrasena', 656, 478)]
+        for visible in (False, True):
+            with self.subTest(visible=visible), patch('time.sleep'):
+                vm = Mock()
+                vm.wait.side_effect = [login, password,
+                                       [('buscar', 46, 16)] if visible else TimeoutError('panel'),
+                                       TimeoutError('prompt')]
+                with self.assertRaisesRegex(TimeoutError, 'prompt' if visible else 'panel'):
+                    QA['first_boot'](vm, 'disposable')
+                self.assertIs(vm.wait.call_args_list[2].args[1], QA['desktop_panel'])
+                keys = [call('ret')]
+                if visible:
+                    keys.append(call('meta_l', 'ret'))
+                self.assertEqual(vm.key.call_args_list, keys)
+                vm.type_text.assert_called_once_with('disposable')
 
     def test_terminal_requires_a_shell_prompt_not_the_panel_or_tab_title(self):
         prompt = QA['terminal_prompt']

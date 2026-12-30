@@ -76,7 +76,11 @@ for panel in clock spotlight quick; do
     sleep 0.5
 done
 record launcher 9
-xdotool mousemove --window "$win" "$((w / 2 + 84))" "$((h - 32))" sleep 0.4 click 1
+# Default Layout at this size: three pins, the grid and the bin. The 13px
+# divider before the bin shifts the centre of the grid half a gap to the left.
+cell=$((44 + 12))
+grid_x=$((w / 2 + cell - 13 / 2))
+xdotool mousemove --window "$win" "$grid_x" "$((h - 32))" sleep 0.4 click 1
 sleep 1.5
 shot grid
 xdotool key --delay 80 ctrl+2

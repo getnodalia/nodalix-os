@@ -161,7 +161,7 @@ impl Pane {
         !self.is_virtual() && !self.is_loading() && self.error.is_none()
     }
 
-    fn is_loading(&self) -> bool {
+    pub(crate) fn is_loading(&self) -> bool {
         self.reading.is_some() && self.entries_of.as_deref() != Some(self.dir())
     }
 
@@ -634,7 +634,9 @@ pub(crate) mod tests {
         scratch.file(".hidden", "");
         scratch.file("folder/inside.txt", "");
         let mut pane = pane(&scratch.0);
+        assert!(pane.is_loading());
         wait(&mut pane, |p| !p.rows().is_empty());
+        assert!(!pane.is_loading());
         assert_eq!(names(&pane), ["folder", "a.txt", "b.txt"]);
         pane.change(|s| s.show_hidden = true);
         assert!(names(&pane).contains(&".hidden".to_owned()));

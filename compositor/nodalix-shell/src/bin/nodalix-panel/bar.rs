@@ -40,6 +40,7 @@ pub enum Click {
     Workspace(usize),
     /// The sound, the battery and the rest, at the right end.
     Quick,
+    Playback(usize, crate::media::Transport),
     /// The date and time.
     Clock,
 }
@@ -169,6 +170,7 @@ pub struct Contents<'a> {
     pub status: &'a Status,
     /// A notification has come that has not been looked at.
     pub unread: bool,
+    pub sources: &'a [crate::media::Source],
 }
 
 /// Glass belongs to the wallpaper. A common dark shade keeps the clock and
@@ -260,6 +262,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         time,
         status,
         unread,
+        sources,
     } = contents;
     let whole = ui.max_rect();
     let painter = ui.painter().clone();
@@ -292,7 +295,8 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         color(palette.text_primary),
     );
     // Something has come that has not been looked at.
-    if unread {
+    let has_bell = whole.right() - date.right() >= 92.;
+    if unread && !has_bell {
         painter.circle_filled(
             pos2(clock_right + 7.0, whole.center().y),
             3.0,
@@ -356,8 +360,48 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     if date_pressed.clicked() {
         clicked = Some(Click::Clock);
     }
-    if tray(ui, palette, status, whole.right() - date.right() - 12.0) {
+    let mut start = date.right() + 4.;
+    if has_bell {
+        let bell = Rect::from_min_size(pos2(start, date.top()), vec2(28., 24.));
+        let hit = ui.interact(bell, ui.scope_id().with("notifications"), Sense::click());
+        highlight(ui, &hit, palette);
+        let symbol = if status.quiet {
+            signs::QUIET
+        } else {
+            signs::BELL
+        };
+        symbol.paint(ui, bell, palette.text_primary);
+        if unread {
+            let at = bell.right_top() + vec2(-6., 5.);
+            painter.circle_filled(at, 4.4, color(palette.surface_panel));
+            painter.circle_filled(at, 3., color(palette.accent_default));
+        }
+        if hit.clicked() {
+            clicked = Some(Click::Clock);
+        }
+        start = bell.right() + 8.;
+    }
+    let room = whole.right() - start - 12.;
+    let reserve = if sources.is_empty() || room < 68. {
+        0.
+    } else {
+        (room - 40.).clamp(28., 144.)
+    };
+    let mut health = *status;
+    if has_bell {
+        health.quiet = false;
+    }
+    let (quick, tray_left) = tray(ui, palette, &health, room - reserve);
+    if quick {
         clicked = Some(Click::Quick);
+    }
+    let end = tray_left - 4.;
+    let bounds = Rect::from_min_max(
+        pos2(start.max(end - 268.), date.top()),
+        pos2(end, date.bottom()),
+    );
+    if let Some(action) = crate::now::show(ui, palette, bounds, sources) {
+        clicked = Some(action);
     }
     clicked
 }
@@ -390,7 +434,7 @@ fn signs(status: &Status) -> Vec<Sign> {
 }
 
 /// The button of quick settings, which shows how the computer stands.
-fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> bool {
+fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
     let whole = ui.max_rect();
     let mut shown = signs(status);
     let capacity = ((room - 14.0) / SIGN).floor() as usize;
@@ -447,7 +491,7 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> bool {
             }
         }
     }
-    response.clicked()
+    (response.clicked(), area.left())
 }
 
 #[cfg(test)]
@@ -546,6 +590,7 @@ mod tests {
                         ..Status::default()
                     },
                     unread: true,
+                    sources: &[],
                 },
             );
         });
@@ -571,6 +616,11 @@ mod tests {
     /// Where the windows start, after two workspace marks.
     const FIRST_MARK: f32 = 8.0 + APPS_WIDTH + 12.0;
     const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
+
+    #[test]
+    fn the_bell_opens_notification_history() {
+        assert_eq!(click(pos2(722.0, 16.0)), Some(Click::Clock));
+    }
 
     #[test]
     fn a_click_on_the_status_opens_quick_settings() {
@@ -675,6 +725,7 @@ mod tests {
                             status: &status,
                             time: "mié 30 sept  23:59",
                             unread: true,
+                            sources: &[],
                         },
                     );
                 });

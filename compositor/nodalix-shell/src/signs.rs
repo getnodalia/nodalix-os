@@ -30,6 +30,11 @@ pub const DISCONNECTED: Symbol = symbol("status/network-wireless-offline", "Wi-F
 pub const WIFI_OFF: Symbol = symbol("status/network-wireless-disabled", "Wi-Fi");
 pub const BLUETOOTH: Symbol = symbol("status/bluetooth-active", "BT");
 pub const BLUETOOTH_OFF: Symbol = symbol("status/bluetooth-disabled", "BT");
+pub const BELL: Symbol = symbol("legacy/preferences-system-notifications", "!");
+pub const PLAY: Symbol = symbol("actions/media-playback-start", "▶");
+pub const PAUSE: Symbol = symbol("actions/media-playback-pause", "II");
+pub const PREVIOUS: Symbol = symbol("actions/media-skip-backward", "‹");
+pub const NEXT: Symbol = symbol("actions/media-skip-forward", "›");
 pub const QUIET: Symbol = symbol("status/notifications-disabled", "DND");
 pub const DARK: Symbol = symbol("status/night-light", "Luna");
 pub const BRIGHTNESS: Symbol = symbol("status/display-brightness", "Sol");
@@ -325,6 +330,11 @@ mod tests {
             BLUETOOTH,
             BLUETOOTH_OFF,
             QUIET,
+            BELL,
+            PLAY,
+            PAUSE,
+            PREVIOUS,
+            NEXT,
             DARK,
             BRIGHTNESS,
             SETTINGS,
@@ -349,7 +359,7 @@ mod tests {
             symbols.push(battery_symbol(level, true));
         }
         let paths: std::collections::BTreeSet<_> = symbols.iter().map(Symbol::path).collect();
-        assert_eq!(paths.len(), 57);
+        assert_eq!(paths.len(), 62);
         // The native package check runs with its actual icon dependency installed.
         // Plain cargo tests also exercise the name mapping on machines without a desktop.
         if let Some(root) = std::env::var_os("NODALIX_TEST_ICON_DATA") {
