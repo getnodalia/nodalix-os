@@ -404,6 +404,46 @@ mod tests {
         fs,
         os::unix::fs::{PermissionsExt, symlink},
     };
+    // The Linux job supplies an isolated XDG catalogue and a save destination.
+    // Use real pointer events, replacing only the modal path selection.
+    #[test]
+    fn installed_widget_roundtrip() {
+        use crate::widgets::{Board, Kind, tests::screen};
+        let Ok(id) = std::env::var("NODALIX_WIDGET_TEST_APP") else {
+            return;
+        };
+        let report = PathBuf::from(std::env::var_os("NODALIX_WIDGET_REPORT").unwrap());
+        let path = report.with_file_name(format!("Proyecto número 1.{}", starter(&id).unwrap()));
+        let mut board = Board::default();
+        board.data.apps = feeds::catalog();
+        board.layout.order = vec![Kind::App(id.clone())];
+        let app = board
+            .data
+            .apps
+            .iter()
+            .find(|app| app.id == id)
+            .expect("installed desktop entry")
+            .clone();
+        let click = screen(688.);
+        let mut commands = Vec::new();
+        for (x, y, intent) in [
+            (92., 276., Intent::New),
+            (231., 276., Intent::Open),
+            (120., 209., Intent::Recent(path.clone())),
+        ] {
+            assert!(click(&mut board, x, y).is_none());
+            let request = board.actions.request.take().expect("widget action");
+            assert_eq!(request.id, id);
+            assert_eq!(request.intent, intent);
+            commands.push(prepare(&app, &request.intent, path.clone()).unwrap());
+            assert!(path.metadata().unwrap().len() > 0);
+            board.data.files = vec![path.clone()];
+        }
+        assert_eq!(commands[0], commands[1]);
+        assert_eq!(commands[1], commands[2]);
+        fs::write(report, json!({"path":path,"commands":commands}).to_string()).unwrap();
+    }
+
     fn program(id: &str, exec: &str) -> Program {
         let desktop = format!(
             "[Desktop Entry]\nType=Application\nName=Demo\nExec={exec}\n[Desktop Action Private]\nExec=elsewhere %f"

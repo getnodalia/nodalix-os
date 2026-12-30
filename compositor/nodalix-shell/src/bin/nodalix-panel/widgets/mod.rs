@@ -827,7 +827,7 @@ mod tests {
     use egui::{Context, Event, Modifiers, PointerButton, RawInput};
     use nodalia_theme::Mode;
 
-    fn screen(height: f32) -> impl Fn(&mut Board, f32, f32) -> Option<Vec<String>> {
+    pub(super) fn screen(height: f32) -> impl Fn(&mut Board, f32, f32) -> Option<Vec<String>> {
         let ctx = Context::default();
         let palette = theme::install(&ctx, Mode::Light, None);
         let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
