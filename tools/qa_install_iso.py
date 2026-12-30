@@ -64,9 +64,9 @@ def normalize(text):
     return ''.join(c for c in unicodedata.normalize('NFKD', text.lower()) if c.isalnum())
 
 
-def words(frame):
-    result = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', 'spa+eng',
-                             '--psm', '11', 'tsv'], input=frame, capture_output=True,
+def words(frame, *, layout=11, languages="spa+eng"):
+    result = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', languages,
+                             '--psm', str(layout), 'tsv'], input=frame, capture_output=True,
                             timeout=25, check=True, env=dict(os.environ, OMP_THREAD_LIMIT='1'))
     rows = csv.DictReader(io.StringIO(result.stdout.decode()), delimiter='\t', quoting=csv.QUOTE_NONE)
     return [(normalize(row['text']), int(row['left']) + int(row['width'])//2,
@@ -360,6 +360,62 @@ def native_session(rows):
     return 'nodalixcompositorsession' in text or ('nodalixcompositor' in text and 'session' in text)
 
 
+def terminal_prompt(rows):
+    # The panel and the tab can already show the user@host title while
+    # the shell is still starting. Wait for the prompt in the terminal body.
+    for word, x, y in rows:
+        if word == ACCOUNT + 'nodalix' and 280 <= x < 1160 and 240 <= y < 780:
+            return x, y
+    return None
+
+
+def terminal_words(frame, predicate):
+    # The default 900x560 terminal is centered on the 1440x900 desktop.
+    # Exclude window decorations and read the monospace lines as a block.
+    if frame.split(b'\n', 2)[1] == b'1440 900':
+        zoom = subprocess.run([
+            'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-vf',
+            'crop=880:540:280:240,scale=iw*3:ih*3:flags=lanczos',
+            '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1',
+        ], input=frame, capture_output=True, check=True, timeout=15)
+        rows = [(word, 280 + x // 3, 240 + y // 3)
+                for word, x, y in words(zoom.stdout, layout=6, languages='eng')]
+        if predicate(rows):
+            return rows
+    return first_boot_words(frame, predicate)
+
+
+def probe_terminal(vm):
+    prompt = vm.wait('interactive terminal prompt', terminal_prompt, 120,
+                     reader=lambda frame: terminal_words(frame, terminal_prompt))
+    vm.click(*terminal_prompt(prompt))
+    vm.type_text('whoami')
+    vm.key('ret')
+    vm.type_text('lsblk')
+    vm.key('ret')
+    installed = has(ACCOUNT, 'vda')
+    vm.wait('installed user and virtio root', installed, 45,
+            reader=lambda frame: terminal_words(frame, installed))
+    # The system keyboard is Spanish. Physical slash types a hyphen there.
+    # GDM can keep the US map on the first login. Try both layouts.
+    for minus in ('slash', 'minus'):
+        vm.type_text('ps ')
+        vm.key(minus)
+        vm.type_text('C nodalix')
+        vm.key(minus)
+        vm.type_text('compositor ')
+        vm.key(minus)
+        vm.type_text('o args')
+        vm.key('ret')
+        try:
+            vm.wait('native compositor session', native_session, 20,
+                    reader=lambda frame: terminal_words(frame, native_session))
+        except TimeoutError:
+            continue
+        return
+    raise RuntimeError('Native compositor not confirmed on first boot')
+
+
 def first_boot(vm, password):
     def observe(label, predicate, timeout):
         return vm.wait(label, predicate, timeout,
@@ -374,28 +430,7 @@ def first_boot(vm, password):
     vm.record(8)
     # Verify the active session from a terminal launched by its own shortcut.
     vm.key('meta_l', 'ret')
-    vm.record(5)
-    vm.type_text('whoami')
-    vm.key('ret')
-    vm.type_text('lsblk')
-    vm.key('ret')
-    observe('installed user and virtio root', has(ACCOUNT, 'vda'), 45)
-    # The system keyboard is Spanish. Physical slash types a hyphen there.
-    # GDM can keep the US map on the first login. Try both layouts.
-    for minus in ('slash', 'minus'):
-        vm.type_text('ps ')
-        vm.key(minus)
-        vm.type_text('C nodalix')
-        vm.key(minus)
-        vm.type_text('compositor ')
-        vm.key(minus)
-        vm.type_text('o args')
-        vm.key('ret')
-        vm.record(2)
-        if native_session(first_boot_words(vm.sample(), native_session)):
-            break
-    else:
-        raise RuntimeError('Native compositor not confirmed on first boot')
+    probe_terminal(vm)
     vm.sample(14)
     vm.type_text('exit')
     vm.key('ret')

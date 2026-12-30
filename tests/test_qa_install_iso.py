@@ -139,6 +139,50 @@ class RoundtripTests(unittest.TestCase):
                     check = QA['has'](*target)
                     self.assertFalse(check(reader(b'raw', check)))
 
+    def test_terminal_requires_a_shell_prompt_not_the_panel_or_tab_title(self):
+        prompt = QA['terminal_prompt']
+        titles = [('marinanodalix', 227, 16), ('marinanodalix', 390, 212)]
+        self.assertIsNone(prompt(titles))
+        self.assertIsNone(prompt(titles + [('anothernodalix', 352, 255)]))
+        self.assertEqual(prompt(titles + [('marinanodalix', 352, 255)]), (352, 255))
+
+    def test_no_terminal_input_until_prompt_and_focus_then_require_actual_output(self):
+        from unittest.mock import Mock, call
+        vm = Mock()
+        vm.wait.side_effect = [TimeoutError('prompt')]
+        with self.assertRaises(TimeoutError):
+            QA['probe_terminal'](vm)
+        vm.type_text.assert_not_called()
+        vm.click.assert_not_called()
+        vm.reset_mock()
+        vm.wait.side_effect = [[('marinanodalix', 352, 255)], TimeoutError('missing disk')]
+        with self.assertRaises(TimeoutError):
+            QA['probe_terminal'](vm)
+        self.assertEqual(vm.method_calls[1:6], [
+            call.click(352, 255), call.type_text('whoami'), call.key('ret'),
+            call.type_text('lsblk'), call.key('ret')])
+        check = vm.wait.call_args.args[1]
+        self.assertFalse(check([('marina', 360, 280), ('vdb', 302, 336)]))
+        self.assertFalse(check([('marinanodalix', 352, 255), ('vda', 302, 336)]))
+        self.assertTrue(check([('marina', 360, 280), ('vda', 302, 336)]))
+
+    def test_both_keyboard_layouts_must_fail_closed_without_compositor_output(self):
+        from unittest.mock import Mock, call
+        vm = Mock()
+        vm.wait.side_effect = [[('marinanodalix', 352, 255)],
+                               [('marina', 360, 280), ('vda', 302, 336)],
+                               TimeoutError('no session'), TimeoutError('no session')]
+        with self.assertRaisesRegex(RuntimeError, 'Native compositor'):
+            QA['probe_terminal'](vm)
+        self.assertIn(call('slash'), vm.key.call_args_list)
+        self.assertIn(call('minus'), vm.key.call_args_list)
+
+    def test_native_session_needs_process_output_not_the_echoed_command(self):
+        command = [('ps', 1, 1), ('c', 2, 1), ('nodalixcompositor', 3, 1), ('o', 4, 1), ('args', 5, 1)]
+        self.assertFalse(QA['native_session'](command))
+        self.assertTrue(QA['native_session'](command + [('usrlibnodalixshellnodalixcompositor', 1, 2),
+                                                         ('session', 2, 2)]))
+
     def test_typing_releases_each_character_and_its_modifiers_in_one_qmp_batch(self):
         from unittest.mock import patch, Mock
         vm = Mock()
