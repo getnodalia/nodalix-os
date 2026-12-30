@@ -52,10 +52,7 @@ struct Dock {
 impl Dock {
     fn new(globals: &GlobalList, queue: &QueueHandle<Host>) -> Self {
         let data_dirs = apps::data_dirs(|name| std::env::var(name).ok());
-        let language = ["LC_ALL", "LC_MESSAGES", "LANG"]
-            .into_iter()
-            .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
-            .unwrap_or_default();
+        let language = apps::language();
         Self {
             apps: apps::scan(&data_dirs, &language),
             themes: icons::themes(theme::setting("icon-theme"), &data_dirs),

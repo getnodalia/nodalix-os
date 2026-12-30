@@ -150,6 +150,14 @@ pub fn data_dirs(variable: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The language the names are wanted in.
+pub fn language() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_default()
+}
+
 /// Every application, by name. A file earlier in `dirs` hides a later one of the same name,
 /// also when what it says is not to show it.
 pub fn scan(dirs: &[PathBuf], language: &str) -> Vec<Entry> {
@@ -178,6 +186,19 @@ pub fn scan(dirs: &[PathBuf], language: &str) -> Vec<Entry> {
     found
 }
 
+/// The icon of the application one of these names, tried in turn: by its file or by its name.
+pub fn icon_of<'a>(apps: &'a [Entry], names: &[&str]) -> Option<&'a str> {
+    names
+        .iter()
+        .filter(|name| !name.is_empty())
+        .find_map(|name| {
+            let name = plain(name);
+            apps.iter()
+                .find(|app| plain(&app.id) == name || plain(&app.name) == name)
+                .and_then(|app| app.icon.as_deref())
+        })
+}
+
 /// The positions of the applications that match, those whose name starts so first.
 pub fn matching(apps: &[Entry], query: &str) -> Vec<usize> {
     let query = plain(query.trim());
@@ -203,6 +224,18 @@ mod tests {
         assert_eq!(entry.exec, ["nodalix-notes"]);
         assert_eq!(entry.icon.as_deref(), Some("os.nodalix.Notas"));
         assert_eq!(parse(NOTES, "en_GB").map(|e| e.name), Some("Notes".into()));
+    }
+
+    #[test]
+    fn a_program_is_known_by_its_file_or_by_its_name() {
+        let mut notes = parse(NOTES, "es").expect("an application");
+        notes.id = "os.nodalix.Notas".to_owned();
+        let apps = [notes];
+        for name in ["os.nodalix.Notas", "notas", "NOTAS"] {
+            assert_eq!(icon_of(&apps, &["", name]), Some("os.nodalix.Notas"));
+        }
+        assert_eq!(icon_of(&apps, &["Correo"]), None);
+        assert_eq!(icon_of(&apps, &[""]), None);
     }
 
     #[test]

@@ -111,7 +111,12 @@ impl App for Notifications {
         }
         let (data_dirs, themes) = (&self.data_dirs, &self.themes);
         let mut draw = |notice: &Notice, side: u32| {
-            let file = icons::find(&notice.icon, data_dirs, themes)?;
+            let file = icons::find(&notice.icon, data_dirs, themes).or_else(|| {
+                // It named no picture that is there: that of the program that says it.
+                let apps = apps::scan(data_dirs, &apps::language());
+                let name = apps::icon_of(&apps, &[&notice.icon, &notice.app])?;
+                icons::find(name, data_dirs, themes)
+            })?;
             let small = std::fs::metadata(&file).is_ok_and(|file| file.len() <= LARGEST_ICON);
             small.then(|| icons::render(&file, side)).flatten()
         };

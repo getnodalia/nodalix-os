@@ -112,10 +112,15 @@ impl View {
                 job.wrap.max_rows = rows;
                 ui.painter().layout_job(job)
             };
+            // Which program says it, in small over what it says.
+            let from = (!notice.app.is_empty())
+                .then(|| line(&notice.app, 12.0, palette.text_secondary, 1));
+            let head = from.as_ref().map_or(0.0, |from| from.size().y + 2.0);
             let summary = line(&notice.summary, 14.0, palette.text_primary, 1);
             let body = (!notice.body.is_empty())
                 .then(|| line(&notice.body, 13.0, palette.text_secondary, 3));
-            let text = summary.size().y + body.as_ref().map_or(0.0, |body| body.size().y + 2.0);
+            let text =
+                head + summary.size().y + body.as_ref().map_or(0.0, |body| body.size().y + 2.0);
             let buttons = if notice.actions.is_empty() {
                 0.0
             } else {
@@ -158,6 +163,14 @@ impl View {
                     .paint_at(ui, place.translate(lift));
             }
             let mut at = area.min + vec2(left, PAD) + lift;
+            if let Some(from) = from {
+                ui.painter().galley_with_override_text_color(
+                    at,
+                    from,
+                    fade(palette.text_secondary),
+                );
+                at.y += head;
+            }
             let lines = summary.size().y;
             ui.painter()
                 .galley_with_override_text_color(at, summary, fade(palette.text_primary));
@@ -262,6 +275,7 @@ mod tests {
         ctx: egui::Context,
         view: View,
         notices: Vec<Notice>,
+        written: Vec<String>,
     }
 
     impl Screen {
@@ -285,6 +299,7 @@ mod tests {
                 ctx: egui::Context::default(),
                 view: View::default(),
                 notices,
+                written: Vec::new(),
             };
             screen.frame(Vec::new());
             screen.frame(Vec::new());
@@ -304,6 +319,14 @@ mod tests {
                     .view
                     .show(ui, &palette, self.notices.iter(), &mut |_, _| None);
             });
+            self.written = frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
             frame.textures_delta.clear();
             clicked
         }
@@ -319,6 +342,19 @@ mod tests {
             self.frame(vec![button(true)]);
             self.frame(vec![button(false)])
         }
+    }
+
+    #[test]
+    fn a_card_says_which_program_sent_it() {
+        let mut screen = Screen::new();
+        let without = screen.view.cards[0].area.height();
+        screen.notices[0].app = "Buzón".into();
+        // It has arrived by now; a new card is measured again.
+        screen.view.forget(1);
+        screen.frame(Vec::new());
+        screen.frame(Vec::new());
+        assert!(screen.written.iter().any(|words| words == "Buzón"));
+        assert!(screen.view.cards[0].area.height() > without);
     }
 
     #[test]
