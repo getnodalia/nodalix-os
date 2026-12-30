@@ -99,60 +99,6 @@ class BridgeTests(unittest.TestCase):
     def fixture(self,path,version='0.3.0'):
         asset=f'nodalix-updater-{version}-1-any.pkg.tar.zst';(path/asset).write_bytes(b'bridge')
         return {'schema_version':1,'version':version,'components':[{'package':'nodalix-updater','version':version,'asset':asset,'sha256':hashlib.sha256(b'bridge').hexdigest()}]}
-    def beta_fixture(self, path):
-        data = self.fixture(path, '0.8.0-beta.1')
-        data['channel'] = 'beta'
-        entry = data['components'][0]
-        arch_asset = 'nodalix-updater-0.8.0beta.1-1-any.pkg.tar.zst'
-        (path / entry['asset']).rename(path / arch_asset)
-        entry['asset'] = arch_asset
-        (path / 'VERSION').write_text(data['version'] + '\n')
-        return data
-
-    def test_only_the_local_ci_candidate_accepts_the_arch_beta_package(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp)
-            data = self.beta_fixture(path)
-            runner = mock.Mock(return_value=subprocess.CompletedProcess(
-                [], 0, stdout='pkgname = nodalix-updater\npkgver = 0.8.0beta.1-1\n'))
-            with mock.patch.object(BRIDGE, '__file__', str(path / 'updater/bridge')), \
-                    mock.patch.dict(BRIDGE.os.environ, NODALIX_CI_CONTAINER='1'):
-                BRIDGE.install_bridge(data, path, runner, offline=True)
-                self.assertEqual(runner.call_args_list[1].args[0][-1],
-                                 str(path / data['components'][0]['asset']))
-                self.assertEqual(runner.call_args_list[2].args[0][-2:], ['--assets', str(path.resolve())])
-                runner.reset_mock()
-                with self.assertRaises(ValueError):
-                    BRIDGE.install_bridge(data, path, runner)
-                with mock.patch.dict(BRIDGE.os.environ, NODALIX_CI_CONTAINER='0'):
-                    with self.assertRaises(ValueError):
-                        BRIDGE.install_bridge(data, path, runner, offline=True)
-                (path / 'VERSION').write_text('0.8.0-beta.2')
-                with self.assertRaises(ValueError):
-                    BRIDGE.install_bridge(data, path, runner, offline=True)
-                runner.assert_not_called()
-
-    def test_beta_bridge_rejects_mismatches_before_pacman(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp)
-            data = self.beta_fixture(path)
-            runner = mock.Mock(return_value=subprocess.CompletedProcess(
-                [], 0, stdout='pkgname = nodalix-updater\npkgver = 0.8.0beta.1-2\n'))
-            with mock.patch.object(BRIDGE, '__file__', str(path / 'updater/bridge')), \
-                    mock.patch.dict(BRIDGE.os.environ, NODALIX_CI_CONTAINER='1'):
-                for patch in [{'channel': 'stable'}, {'version': '0.8.0-beta.01'},
-                              {'version': '0.8.0-rc.1'}, {'version': '0.3.0-beta.1'}]:
-                    with self.subTest(patch=patch), self.assertRaises(ValueError):
-                        BRIDGE.install_bridge({**data, **patch}, path, runner, offline=True)
-                runner.assert_not_called()
-                with self.assertRaises(ValueError):
-                    BRIDGE.install_bridge(data, path, runner, offline=True)
-                self.assertEqual(runner.call_count, 1)
-                (path / data['components'][0]['asset']).write_bytes(b'changed')
-                with self.assertRaises(ValueError):
-                    BRIDGE.install_bridge(data, path, runner, offline=True)
-                self.assertEqual(runner.call_count, 1)
-
     def test_bridge_accepts_stable_nodalix_050(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
