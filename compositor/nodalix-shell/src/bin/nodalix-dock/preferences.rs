@@ -6,6 +6,24 @@ pub const DEFAULT_ICON: u8 = 44;
 const SCHEMA: &str = "os.nodalix.dock";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Magnification {
+    Subtle,
+    #[default]
+    Standard,
+    Strong,
+}
+
+impl Magnification {
+    pub fn strength(self) -> f32 {
+        match self {
+            Self::Subtle => 0.45,
+            Self::Standard => 0.8,
+            Self::Strong => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Primary {
     #[default]
     Cycle,
@@ -18,6 +36,7 @@ pub struct Preferences {
     pub icon_size: u8,
     pub primary: Primary,
     pub magnify: bool,
+    pub magnification: Magnification,
     pub labels: bool,
     pub indicators: bool,
     pub trash: bool,
@@ -29,6 +48,7 @@ impl Default for Preferences {
             icon_size: DEFAULT_ICON,
             primary: Primary::default(),
             magnify: true,
+            magnification: Magnification::default(),
             labels: true,
             indicators: true,
             trash: true,
@@ -40,6 +60,7 @@ pub enum Change {
     IconSize(u8),
     Primary(Primary),
     Magnify(bool),
+    Magnification(Magnification),
     Labels(bool),
     Indicators(bool),
     Trash(bool),
@@ -57,6 +78,12 @@ impl Change {
                 "'cycle-windows'" => Some(Self::Primary(Primary::Cycle)),
                 "'minimize'" => Some(Self::Primary(Primary::Minimize)),
                 "'focus-or-previews'" => Some(Self::Primary(Primary::Choose)),
+                _ => None,
+            },
+            "magnification" => match raw {
+                "'subtle'" => Some(Self::Magnification(Magnification::Subtle)),
+                "'standard'" => Some(Self::Magnification(Magnification::Standard)),
+                "'strong'" => Some(Self::Magnification(Magnification::Strong)),
                 _ => None,
             },
             "magnify" => raw.parse().ok().map(Self::Magnify),
@@ -78,6 +105,7 @@ impl Preferences {
         match change {
             Change::Primary(v) => self.primary = v,
             Change::IconSize(v) => self.icon_size = v,
+            Change::Magnification(v) => self.magnification = v,
             Change::Magnify(v) => self.magnify = v,
             Change::Labels(v) => self.labels = v,
             Change::Trash(v) => self.trash = v,
@@ -174,6 +202,24 @@ mod tests {
         prefs.apply(Change::monitor("show-trash: false").unwrap());
         assert!(!prefs.trash);
         assert!(Change::monitor("show-trash: maybe").is_none());
+    }
+
+    #[test]
+    fn intensity_is_live_and_independent_of_the_switch() {
+        let mut prefs = Preferences::parse("os.nodalix.dock magnification 'subtle'");
+        assert_eq!(prefs.magnification, Magnification::Subtle);
+        prefs.apply(Change::monitor("magnify: false").unwrap());
+        prefs.apply(Change::monitor("magnification: 'strong'").unwrap());
+        assert_eq!(prefs.magnification, Magnification::Strong);
+        assert!(!prefs.magnify);
+        assert!(Change::monitor("magnification: 'unknown'").is_none());
+        assert_eq!(
+            Preferences::parse("").magnification,
+            Magnification::Standard
+        );
+        prefs.apply(Change::monitor("magnification: 'standard'").unwrap());
+        prefs.apply(Change::monitor("magnify: true").unwrap());
+        assert_eq!(prefs, Preferences::default());
     }
 
     #[test]

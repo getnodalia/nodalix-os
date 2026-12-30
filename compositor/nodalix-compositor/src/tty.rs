@@ -991,6 +991,7 @@ impl State {
             if self.animations.moving() {
                 session.queue_redraw();
             }
+            self.prepare_scene();
             for index in 0..session.screens.len() {
                 self.view_shown(&session.screens[index].output);
                 self.draw_screen(&mut session, index);

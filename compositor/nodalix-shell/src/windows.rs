@@ -52,15 +52,20 @@ pub struct Windows {
 impl Window {
     /// What a window is called: its title, or its program if it has none.
     pub fn name(&self) -> String {
+        self.display_name().to_owned()
+    }
+
+    /// Retained controls can compare the current title without copying it.
+    pub fn display_name(&self) -> &str {
         let title = self.title.trim();
         if !title.is_empty() {
-            return title.to_owned();
+            return title;
         }
         let program = self.app_id.rsplit('.').next().unwrap_or_default().trim();
         if program.is_empty() {
-            "Ventana".to_owned()
+            "Ventana"
         } else {
-            program.to_owned()
+            program
         }
     }
 }

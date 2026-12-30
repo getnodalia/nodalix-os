@@ -190,7 +190,7 @@ impl State {
 
     /// Forgets the pictures that have finished leaving.
     pub fn drop_ghosts(&mut self) {
-        let now = Instant::now();
+        let now = self.animations.frame.at;
         self.ghosts
             .retain(|ghost| anim::progress(ghost.since, now, motion::STATE).is_some());
     }
@@ -198,7 +198,7 @@ impl State {
     pub fn ghost_elements(&self, output: &Output) -> Vec<Frame> {
         let scale = output.current_scale().fractional_scale();
         let origin = self.space.output_geometry(output).unwrap_or_default().loc;
-        let now = Instant::now();
+        let now = self.animations.frame.at;
         self.ghosts
             .iter()
             .filter_map(|ghost| {
@@ -243,7 +243,7 @@ impl State {
             return;
         }
         // Picked up from wherever it is being drawn.
-        let from = self.drawn(window, now);
+        let from = self.drawn(window, now, Instant::now());
         // One that only moves has nothing to wait for.
         let since = (now.size == to.size)
             .then(|| self.animations.begin(motion::PANEL))
@@ -290,14 +290,19 @@ impl State {
     }
 
     /// Where a window that is at `now` is drawn on this frame.
-    pub fn drawn(&self, window: &Window, now: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    pub fn drawn(
+        &self,
+        window: &Window,
+        now: Rectangle<i32, Logical>,
+        at: Instant,
+    ) -> Rectangle<i32, Logical> {
         let Some(morph) = memory(window, |m| m.morph) else {
             return now;
         };
         let Some(since) = morph.since else {
             return morph.from;
         };
-        match anim::progress(since, Instant::now(), motion::PANEL) {
+        match anim::progress(since, at, motion::PANEL) {
             Some(done) => between(morph.from, now, done),
             None => {
                 memory(window, |m| m.morph = None);

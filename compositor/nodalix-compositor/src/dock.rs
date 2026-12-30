@@ -12,7 +12,7 @@ use smithay::{
     wayland::compositor::{self, RectangleKind, SurfaceAttributes},
 };
 
-use crate::{anim, state::State};
+use crate::{anim, state::State, windows::memory};
 
 pub const NAMESPACE: &str = "dock";
 /// The bar's, which like the dock has a surface on every screen.
@@ -57,6 +57,24 @@ pub struct Docked {
     revealed: bool,
     /// The window in use lies where the dock is.
     covered: bool,
+}
+
+impl Docked {
+    /// A fullscreen client owns the edge. Avoid starting invisible dock
+    /// animations while aiming or scrolling in a game on this output.
+    fn follow(
+        &mut self,
+        pointer: Option<Point<f64, Logical>>,
+        screen: Area,
+        answering: Area,
+        fullscreen: bool,
+        overview: bool,
+    ) {
+        self.revealed = (!fullscreen || overview)
+            && pointer.is_some_and(|at| {
+                screen.to_f64().contains(at) && revealed(self.revealed, at, screen, answering)
+            });
+    }
 }
 
 impl Hiding {
@@ -174,7 +192,7 @@ impl State {
         let gone = self
             .docks
             .get(output)
-            .map_or(0.0, |dock| dock.hiding.gone(Instant::now()));
+            .map_or(0.0, |dock| dock.hiding.gone(self.animations.frame.at));
         let (Some((body, _)), Some(screen)) =
             (self.dock_places(output), self.space.output_geometry(output))
         else {
@@ -215,11 +233,13 @@ impl State {
             return;
         };
         // The window in use is the one on top of this screen.
-        let covered = self
+        let front = self
             .space
             .elements()
             .rev()
-            .find(|window| self.output_of(window).as_ref() == Some(output))
+            .find(|window| self.output_of(window).as_ref() == Some(output));
+        let fullscreen = front.is_some_and(|window| memory(window, |m| m.fullscreen));
+        let covered = front
             .and_then(|window| {
                 let at = self.space.element_location(window)? - screen.loc;
                 Some(Rectangle::new(at, window.geometry().size))
@@ -236,10 +256,8 @@ impl State {
 
         let dock = self.docks.entry(output.clone()).or_default();
         let was_covered = std::mem::replace(&mut dock.covered, covered);
-        dock.revealed = pointer.is_some_and(|at| {
-            here.to_f64().contains(at) && revealed(dock.revealed, at, here, answering)
-        });
-        let hidden = viewed || (covered && !dock.revealed && !overview);
+        dock.follow(pointer, here, answering, fullscreen, overview);
+        let hidden = viewed || (!overview && (fullscreen || (covered && !dock.revealed)));
         if was_covered != covered {
             self.queue_redraw();
         }
@@ -280,6 +298,24 @@ mod tests {
         assert!(at(true, 500.0, 796.0));
         assert!(!at(true, 500.0, 700.0));
         assert!(!at(true, 280.0, 750.0));
+    }
+
+    #[test]
+    fn fullscreen_owns_the_edge_until_overview_or_exit() {
+        let screen = area(0, 0, 1000, 800);
+        let body = area(300, 732, 400, 60);
+        let edge = Some((500.0, 799.0).into());
+        let mut dock = Docked::default();
+        for (fullscreen, overview, expected) in [
+            (false, false, true),
+            (true, false, false),
+            (true, true, true),
+            (true, false, false),
+            (false, false, true),
+        ] {
+            dock.follow(edge, screen, body, fullscreen, overview);
+            assert_eq!(dock.revealed, expected);
+        }
     }
 
     #[test]

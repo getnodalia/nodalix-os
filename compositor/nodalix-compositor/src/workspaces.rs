@@ -190,8 +190,11 @@ impl State {
             return;
         }
         if to != self.workspaces.active() && to < self.workspaces.count() {
-            self.animations
-                .slide(to > self.workspaces.active(), self.workspaces.key());
+            self.animations.slide(
+                to > self.workspaces.active(),
+                self.workspaces.key(),
+                self.workspaces.keys[to],
+            );
             self.show_workspace(to, None);
         }
     }
@@ -207,8 +210,11 @@ impl State {
         let Some(at) = self.space.element_location(window) else {
             return;
         };
-        self.animations
-            .slide(to > self.workspaces.active(), self.workspaces.key());
+        self.animations.slide(
+            to > self.workspaces.active(),
+            self.workspaces.key(),
+            self.workspaces.keys[to],
+        );
         self.space.unmap_elem(window);
         self.show_workspace(to, Some((window.clone(), at)));
     }

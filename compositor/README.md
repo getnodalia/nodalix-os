@@ -342,6 +342,14 @@ width independently. The dock reads
 `os.nodalix.dock` once at startup and applies monitor events without starting
 another process for each slider step.
 
+Magnification follows distance from the pointer, with Subtle, Standard
+(default) and Strong settings. The wave settles on elapsed time and stops
+requesting frames at rest. Reduced motion clears it immediately. Fullscreen
+applications keep the bottom edge until the overview opens or fullscreen ends.
+The window chooser, pin controls and trash menu use a retained NodUI tree
+for the visible page. Title and focus changes update in place. A change to
+the targets cancels a held press.
+
 The panel, dock, launcher and notifications reload theme artwork on a change
 between Glass, Flat or a custom theme. Dock targets stay put during hover and
 press, and the launcher staggers its first rows for at most 266 ms. The active
@@ -573,7 +581,10 @@ the window in use out of it. Dialogs and windows of a fixed size stay floating.
 A window that opens grows into place and one that closes shrinks and fades.
 Maximising, restoring, snapping to an edge and arranging the mosaic take a
 window from where it was to where it goes. A change of workspace slides and the
-application view fades in. All of it with the times and curves of Nodalia Design.
+application view fades in. Reversing a slide to the workspace just left
+preserves the position and opacity of both desktops. The compositor samples
+the Nodalia Design curves once for the workspace pair and wallpaper in
+each draw cycle. Windows, panels, blur strips and outputs share that clock.
 They follow the desktop's "reduce animations" setting, and
 `NODALIX_ANIMATIONS=0` turns them off.
 
