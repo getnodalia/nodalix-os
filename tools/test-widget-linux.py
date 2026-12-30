@@ -88,11 +88,16 @@ def install(name, root):
 
 def windows():
     result = sp.run(["xdotool", "search", "--onlyvisible", "--name", ".",
-                     "getwindowname", "%@"], capture_output=True, text=True, timeout=5)
-    return set(result.stdout.splitlines())
+                     "getwindowname", "%@"], capture_output=True, timeout=5)
+    # X11 WM_NAME can be Latin-1 even when _NET_WM_NAME is UTF-8.
+    try:
+        labels = result.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        labels = result.stdout.decode("latin-1")
+    return set(labels.splitlines())
 
 
-def launch(args, path, env, action):
+def launch(args, path, env, action, name):
     # IN_ACCESS is stronger than checking argv, stat or even open. The
     # watcher runs only after the Rust test exits, in a fresh temporary home.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -112,7 +117,11 @@ def launch(args, path, env, action):
                 while time.monotonic() < deadline and proc.poll() is None:
                     read = read or bool(select.select([fd], [], [], 0)[0])
                     titles = windows() - previous
-                    if read and titles:
+                    # These versions use a fixed application title. All other
+                    # editors must identify this exact project in the title.
+                    static = {"lamina": "Lámina", "forja": "Forja", "codigo": "Código"}
+                    found = any(path.stem in t or static.get(name) == t for t in titles)
+                    if read and found:
                         since = since or time.monotonic()
                         if time.monotonic() - since >= 2:
                             print(action, "read", path.name, "window", sorted(titles), flush=True)
@@ -143,19 +152,34 @@ def check(name, panel, root):
     sp.run([panel, "installed_widget_roundtrip", "--nocapture"], check=True,
            cwd=root, env=env, timeout=30)
     data = json.loads(report.read_text())
-    path = Path(data["path"])
+    path, = root.glob("Proyecto número 1.*")
+    if path.is_symlink() or not path.is_file() or str(path) != data["path"]:
+        raise RuntimeError("Unexpected project destination")
     original = path.read_bytes()
     for action, args in zip(("new", "open", "recent"), data["commands"], strict=True):
-        launch(args, path, env, action)
+        # Do not simulate a crash on the next launch. Each action starts
+        # with a pristine profile, while opening the same on-disk project.
+        profile = root / action
+        profile.mkdir()
+        isolated = dict(env, HOME=str(profile), XDG_CONFIG_HOME=str(profile / "config"),
+                        XDG_STATE_HOME=str(profile / "state"), XDG_CACHE_HOME=str(profile / "cache"),
+                        XDG_DATA_HOME=str(profile / "data"))
+        launch(args, path, isolated, action, name)
         if path.read_bytes() != original:
             raise RuntimeError("The launch changed the project")
 
 
 def main():
-    with open(sys.argv[1]) as stream:
+    manifest = Path(os.environ["RUNNER_TEMP"]) / "panel.jsonl"
+    if sys.argv[1:] != [str(manifest)] or manifest.is_symlink():
+        raise ValueError("Expected the runner's build manifest")
+    with manifest.open() as stream:
         panel, = [v["executable"] for v in map(json.loads, stream)
                   if v.get("executable") and v["target"]["name"] == "nodalix-panel"
                   and v["profile"]["test"]]
+    deps = Path(__file__).resolve().parents[1] / "compositor/target/debug/deps"
+    if Path(panel).resolve().parent != deps or not Path(panel).name.startswith("nodalix_panel-"):
+        raise ValueError("Expected a locally built panel")
     failures = []
     for name in (*SYSTEM, *IMAGES):
         print(f"::group::{name}", flush=True)
