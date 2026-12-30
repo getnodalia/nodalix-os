@@ -107,6 +107,38 @@ class RoundtripTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 reader(b'error')
 
+    def test_gdm_contrast_pass_locates_the_exact_account_in_guest_coordinates(self):
+        from unittest.mock import patch
+        reader = QA['first_boot_words']
+        account = QA['has'](QA['ACCOUNT'])
+        with patch.dict(reader.__globals__, words=lambda frame: (
+                [('lista', 726, 459)] if frame == b'raw' else [('marina', 1334, 796)])):
+            with patch('subprocess.run') as scale:
+                scale.return_value.stdout = b'contrast'
+                rows = reader(b'raw', account)
+                self.assertEqual(scale.call_args.kwargs['input'], b'raw')
+                self.assertEqual(QA['find'](rows, QA['ACCOUNT']), (667, 398))
+                scale.assert_called_once()
+        with patch.dict(reader.__globals__, words=lambda _: [('marina', 667, 398)]):
+            with patch('subprocess.run') as scale:
+                self.assertEqual(reader(b'raw', account), [('marina', 667, 398)])
+                scale.assert_not_called()
+
+    def test_first_boot_does_not_infer_login_or_combine_partial_terminal_reads(self):
+        from unittest.mock import patch
+        reader = QA['first_boot_words']
+        for target, raw, zoom in [
+            (('marina',), 'lista', 'mariina'),
+            (('contrasena',), 'marina', 'contrasenas'),
+            (('marina', 'vda'), 'marina', 'vda'),
+        ]:
+            with self.subTest(target=target), patch('subprocess.run') as scale:
+                scale.return_value.stdout = b'zoom'
+                with patch.dict(reader.__globals__, words=lambda frame: [
+                        (raw if frame == b'raw' else zoom, 800, 600)]):
+                    check = QA['has'](*target)
+                    self.assertFalse(check(reader(b'raw', check)))
+
     def test_typing_releases_each_character_and_its_modifiers_in_one_qmp_batch(self):
         from unittest.mock import patch, Mock
         vm = Mock()

@@ -336,10 +336,38 @@ def install(vm, password):
         raise RuntimeError('Installation did not exit normally')
 
 
+def first_boot_words(frame, predicate):
+    rows = words(frame)
+    if predicate(rows):
+        return rows
+    # Sparse OCR can miss the white account name inside the dark GDM tile.
+    # Isolate light text, then try plain enlargement for light backgrounds.
+    # Require a full match on one rendering of the current frame.
+    for prefix in ("format=gray,lut=y='if(gt(val,156),0,255)',", ''):
+        zoom = subprocess.run([
+            'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-vf',
+            prefix + 'scale=iw*2:ih*2:flags=lanczos',
+            '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1',
+        ], input=frame, capture_output=True, check=True, timeout=15)
+        result = [(word, x // 2, y // 2) for word, x, y in words(zoom.stdout)]
+        if predicate(result):
+            return result
+    return rows
+
+
+def native_session(rows):
+    text = ''.join(word for word, _, _ in rows)
+    return 'nodalixcompositorsession' in text or ('nodalixcompositor' in text and 'session' in text)
+
+
 def first_boot(vm, password):
-    login = vm.wait('GDM on the installed disk', has(ACCOUNT), 480)
+    def observe(label, predicate, timeout):
+        return vm.wait(label, predicate, timeout,
+                       reader=lambda frame: first_boot_words(frame, predicate))
+
+    login = observe('GDM on the installed disk', has(ACCOUNT), 480)
     vm.click(*find(login, ACCOUNT))
-    vm.wait('password prompt', lambda rows: find(rows, 'contrasena') or find(rows, 'password'), 50)
+    observe('password prompt', lambda rows: find(rows, 'contrasena') or find(rows, 'password'), 50)
     vm.type_text(password)
     vm.key('ret')
     time.sleep(7)
@@ -351,7 +379,7 @@ def first_boot(vm, password):
     vm.key('ret')
     vm.type_text('lsblk')
     vm.key('ret')
-    vm.wait('installed user and virtio root', has(ACCOUNT, 'vda'), 45)
+    observe('installed user and virtio root', has(ACCOUNT, 'vda'), 45)
     # The system keyboard is Spanish. Physical slash types a hyphen there.
     # GDM can keep the US map on the first login. Try both layouts.
     for minus in ('slash', 'minus'):
@@ -364,8 +392,7 @@ def first_boot(vm, password):
         vm.type_text('o args')
         vm.key('ret')
         vm.record(2)
-        text = ''.join(word for word, _, _ in words(vm.sample()))
-        if 'nodalixcompositorsession' in text or ('nodalixcompositor' in text and 'session' in text):
+        if native_session(first_boot_words(vm.sample(), native_session)):
             break
     else:
         raise RuntimeError('Native compositor not confirmed on first boot')
