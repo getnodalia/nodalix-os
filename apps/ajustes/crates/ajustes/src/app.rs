@@ -264,6 +264,32 @@ impl Settings {
         kit_page(ui, id, |ui| page.show(ui, &mut cx));
     }
 
+    fn poll(&mut self, ctx: &ui::Context) {
+        // What GSettings and GIO left for this thread.
+        let main = glib::MainContext::default();
+        for _ in 0..32 {
+            if !main.iteration(false) {
+                break;
+            }
+        }
+        // Settings may be changed elsewhere while this window is open.
+        ctx.request_repaint_after(Duration::from_secs(2));
+        if let Some(text) = self.toasts.try_iter().last() {
+            self.toast = Some((text, ctx.input(|i| i.time)));
+        }
+    }
+
+    /// Show just the chosen page with its own sheets and feedback inside setup.
+    pub(crate) fn embedded(&mut self, ui: &mut Ui, shell: &Shell) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+        self.page(ui, &shell.look, &shell.desktop);
+        self.confirm(&ctx, &shell.look);
+        if let Some((text, since)) = &self.toast {
+            widgets::toast(&ctx, &shell.look, text, *since);
+        }
+    }
+
     fn confirm(&mut self, ctx: &ui::Context, look: &Look) {
         let Some(confirm) = &self.parts.confirm else {
             return;
@@ -308,18 +334,7 @@ fn kit_page(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 impl Screen for Settings {
     fn ui(&mut self, ui: &mut Ui, shell: &mut Shell) {
         let ctx = ui.ctx().clone();
-        // What GSettings and GIO left for this thread.
-        let main = glib::MainContext::default();
-        for _ in 0..32 {
-            if !main.iteration(false) {
-                break;
-            }
-        }
-        // Settings may be changed elsewhere while this window is open.
-        ctx.request_repaint_after(Duration::from_secs(2));
-        if let Some(text) = self.toasts.try_iter().last() {
-            self.toast = Some((text, ctx.input(|i| i.time)));
-        }
+        self.poll(&ctx);
         let grabbed = self
             .built
             .get(self.current)

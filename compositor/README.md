@@ -1,8 +1,10 @@
 # Nodalix compositor
 
 Nodalix's window engine is written in Rust on top of Smithay. It can run nested,
-take the displays from a console or run as a separate Wayland login. The current
-ISO keeps its existing session until hardware and recovery tests have passed.
+take the displays from a console or run as a separate Wayland login. The 0.8.0
+candidate boots this session on the live ISO. The graphical installer and
+the shell run as the live user. The compatibility session remains available
+for recovery and is exercised in a second VM. See [ISO setup](../docs/iso.md).
 
 ## Standalone session package for Arch test machines
 
@@ -367,7 +369,9 @@ to the shell and to `xdg-desktop-portal-wlr`.
 Other programs ask through the desktop portals. `nodalix-capture --portal` answers
 the screenshot portal, and screens and windows are shared by
 `xdg-desktop-portal-wlr`, which asks what to share with `nodalix-capture --choose`.
-The files that tie this together are in `data/portal/`: `nodalix.portal` goes to
+Archivador owns the independent `nodalix` file chooser. Capture uses its own
+D-Bus name and portal descriptor so that both backends can run together.
+The session installs the files from `data/portal/`. `nodalix-capture.portal` goes to
 `/usr/share/xdg-desktop-portal/portals/`, `nodalix-portals.conf` to
 `/usr/share/xdg-desktop-portal/`, the `.service` file to
 `/usr/share/dbus-1/services/` and `xdg-desktop-portal-wlr.conf` to

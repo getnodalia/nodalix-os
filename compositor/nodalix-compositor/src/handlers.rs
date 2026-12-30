@@ -116,6 +116,20 @@ impl State {
             return;
         };
         if !toplevel.is_initial_configure_sent() {
+            if crate::windows::installer(window)
+                && let Some(output) = self
+                    .pointer_output()
+                    .or_else(|| self.space.outputs().next().cloned())
+                && let Some(screen) = self.space.output_geometry(&output)
+            {
+                toplevel.with_pending_state(|state| {
+                    state.size = Some(screen.size);
+                    state.bounds = Some(screen.size);
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                });
+                toplevel.send_configure();
+                return;
+            }
             let bounds = self
                 .space
                 .outputs()
@@ -286,8 +300,23 @@ impl XdgShellHandler for State {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let drawn_on = surface.wl_surface().clone();
         let window = Window::new_wayland_window(surface);
-        let handle = self.foreign_toplevel_state.new_toplevel::<Self>("", "");
-        memory(&window, |m| m.listed = Some(handle));
+        if drawn_on
+            .client()
+            .as_ref()
+            .is_some_and(crate::trust::installer)
+        {
+            memory(&window, |m| {
+                m.installer = true;
+                m.fullscreen = true;
+            });
+            self.close_switcher();
+            self.close_launcher();
+            self.close_cards();
+            self.close_overview();
+        } else {
+            let handle = self.foreign_toplevel_state.new_toplevel::<Self>("", "");
+            memory(&window, |m| m.listed = Some(handle));
+        }
         // Most programs take their picture away before closing: it is kept just before that.
         compositor::add_pre_commit_hook::<Self, _>(&drawn_on, |state, _, surface| {
             let going = compositor::with_states(surface, |states| {
@@ -429,7 +458,9 @@ impl XdgShellHandler for State {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        if let Some(window) = self.window_for(surface.wl_surface()) {
+        if let Some(window) = self.window_for(surface.wl_surface())
+            && !crate::windows::installer(&window)
+        {
             if self.pending.contains(&window) {
                 memory(&window, |m| m.snap = Some(Snap::Maximized));
             } else {

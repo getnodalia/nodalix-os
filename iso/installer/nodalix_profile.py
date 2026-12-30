@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -127,7 +129,40 @@ def verified_packages(
     return packages
 
 
+def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
+    records = json.loads((payload / "native-session.json").read_text(encoding="utf-8"))
+    allowed = {
+        "usr/lib/systemd/user/nodalix-share.service", "etc/pam.d/nodalix-lock",
+        "usr/share/xdg-desktop-portal/portals/nodalix-capture.portal",
+        "usr/share/xdg-desktop-portal/nodalix-portals.conf",
+        "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.capture.service",
+        "etc/xdg/xdg-desktop-portal-wlr/Nodalix",
+        "usr/share/glib-2.0/schemas/30-nodalix-native.gschema.override",
+        "usr/share/wayland-sessions/nodalix-native.desktop",
+    }
+    allowed.update("usr/lib/nodalix/shell/nodalix-" + part for part in (
+        "compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
+        "capture", "clock", "notifications", "idle", "osd"))
+    if not isinstance(records, dict) or set(records) != allowed:
+        raise ValueError("Invalid native session manifest")
+    files = []
+    for name, digest in records.items():
+        source = root / name
+        if source.is_symlink() or not source.is_file() or sha256(source) != digest:
+            raise ValueError(f"Native session checksum failed: {name}")
+        if name.startswith("usr/lib/nodalix/shell/") and stat.S_IMODE(source.stat().st_mode) != 0o755:
+            raise ValueError(f"Invalid native executable permissions: {name}")
+        files.append((name, source))
+    return files
+
+
 class NodalixProfile(Profile):
+    provisioned = False
+
+    def verify_payload(self):
+        verified_packages()
+        native_files()
+
     def __init__(self):
         super().__init__(
             "Nodalix",
@@ -138,12 +173,17 @@ class NodalixProfile(Profile):
 
     @property
     def packages(self):
-        return (
+        packages = (
             PAYLOAD
             / "packages.txt"
         ).read_text(
             encoding="utf-8"
         ).split()
+        # Local packages come from the verified release manifest via pacman -U.
+        runtime = ["seatd", "xdg-desktop-portal-wlr", "libinput", "libxkbcommon",
+                   "gsettings-desktop-schemas", "wayland", "libglvnd"]
+        return sorted(set(runtime + [p for p in packages if not p.startswith(
+            ("nodalix-", "gnome-rounded-blur"))]))
 
     @property
     def services(self):
@@ -217,6 +257,12 @@ class NodalixProfile(Profile):
         )
 
         subprocess.run(["arch-chroot", str(target), "nodalix-gnome-migrate", "--system"], check=True)
+        for name, source in native_files():
+            path = target / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, path)
+        subprocess.run(["arch-chroot", str(target), "glib-compile-schemas",
+                        "/usr/share/glib-2.0/schemas"], check=True)
 
         install_session.enable_service(
             self.services
@@ -250,6 +296,14 @@ class NodalixProfile(Profile):
         users,
     ):
         for user in users:
+            if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user.username):
+                raise ValueError("Invalid account")
+            accounts = install_session.target / "var/lib/AccountsService/users"
+            accounts.mkdir(parents=True, exist_ok=True, mode=0o700)
+            selection = accounts / user.username
+            selection.write_text("[User]\nSession=nodalix-native\nXSession=nodalix-native\n"
+                                 "SessionType=wayland\n", encoding="utf-8")
+            selection.chmod(0o600)
             home = (
                 install_session.target
                 / "home"
@@ -308,3 +362,5 @@ class NodalixProfile(Profile):
                 ],
                 check=True,
             )
+        self.provisioned = bool(users) and (install_session.target / "etc/nodalix-release").is_file()
+        self.install_session = install_session

@@ -44,6 +44,20 @@ pub fn is_part(program: &Path, folder: &Path) -> bool {
         .any(|part| same_file(program, &folder.join(part)))
 }
 
+// The app id can be supplied by any client. Check the actual binary and the
+// invocation used by main(), and only in the live filesystem.
+fn setup_process(program: &Path, settings: &Path) -> bool {
+    same_file(program, settings)
+        && std::fs::read(program.with_file_name("cmdline"))
+            .is_ok_and(|args| args.split(|&byte| byte == 0).nth(1) == Some(b"--install".as_slice()))
+}
+
+pub fn installer(client: &Client) -> bool {
+    client
+        .get_data::<ClientState>()
+        .is_some_and(|data| data.installer.get() == Some(&true))
+}
+
 /// Notes, as a program connects, whether it is one of the shell's. `NODALIX_OPEN_SHELL=1`
 /// lets any program in, for those who want another bar or launcher.
 pub fn greet(client: &Client, display: &DisplayHandle) {
@@ -64,6 +78,13 @@ pub fn greet(client: &Client, display: &DisplayHandle) {
         // Set once, before anything the program sends is read.
         let _ = data.shell.set(trusted);
         let _ = data.portal.set(portal);
+        let setup = Path::new("/run/archiso/bootmnt").is_dir()
+            && Path::new("/usr/share/nodalix-installer/VERSION").is_file()
+            && Path::new("/usr/local/bin/nodalix-install").is_file()
+            && program.as_deref().is_some_and(|exe| {
+                setup_process(Path::new(exe), Path::new("/usr/bin/nodalix-settings"))
+            });
+        let _ = data.installer.set(setup);
     }
 }
 
@@ -85,6 +106,33 @@ pub fn of_the_shell(client: &Client) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_checks_both_executable_identity_and_mode() {
+        let root = std::env::temp_dir().join(format!("nodalix-setup-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let executable = root.join("exe");
+        let settings = root.join("settings");
+        let args = root.join("cmdline");
+        std::fs::write(&settings, b"test").unwrap();
+        std::fs::write(&executable, b"test").unwrap();
+        std::fs::write(&args, b"settings\0--install\0").unwrap();
+        assert!(!setup_process(&executable, &settings));
+        std::fs::remove_file(&executable).unwrap();
+        std::os::unix::fs::symlink(&settings, &executable).unwrap();
+        assert!(setup_process(&executable, &settings));
+        for other in [
+            b"settings\0--page\0--install\0".as_slice(),
+            b"settings\0--installer\0",
+            b"settings\0",
+        ] {
+            std::fs::write(&args, other).unwrap();
+            assert!(!setup_process(&executable, &settings));
+        }
+        std::fs::remove_file(args).unwrap();
+        assert!(!setup_process(&executable, &settings));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn only_the_shells_own_files_are_its_parts() {

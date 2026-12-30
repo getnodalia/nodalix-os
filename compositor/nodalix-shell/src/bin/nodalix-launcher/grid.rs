@@ -256,13 +256,17 @@ impl Grid {
         draw: &mut Draw<'_>,
         ink: Color32,
     ) {
-        let side = area.width() * 0.395;
-        for place in 0..self.folders[index].entries.len().min(4) {
+        let count = self.folders[index].entries.len().min(4);
+        let side = area.width() * if count == 1 { 0.68 } else { 0.39 };
+        for place in 0..count {
             let position = self.folders[index].entries[place];
             let column = place % 2;
             let row = place / 2;
             let stride = area.width() * 0.44;
-            let offset = vec2(column as f32 - 0.5, row as f32 - 0.5) * stride;
+            let center = count == 1 || (count == 3 && place == 2);
+            let x = if center { 0.0 } else { column as f32 - 0.5 };
+            let y = if count < 3 { 0.0 } else { row as f32 - 0.5 };
+            let offset = vec2(x, y) * stride;
             let tile = Rect::from_center_size(area.center() + offset, vec2(side, side));
             let entry = &list[position];
             if let Some(texture) = self.icon(ui, position, entry, draw) {
@@ -504,11 +508,28 @@ impl Grid {
                         vec2(side, side),
                     );
                     let label = if folders {
-                        let ink = color(palette.surface_raised).gamma_multiply(0.78);
-                        ui.painter().rect_filled(picture, 16.0, ink);
+                        // Keep the tab and the icon preview on the same transform as the tile.
+                        let tab = Rect::from_min_size(
+                            picture.min + vec2(5.0, -2.0),
+                            vec2(side * 0.47, 14.0),
+                        );
+                        ui.painter().rect_filled(
+                            tab,
+                            7.0,
+                            color(palette.accent_default).gamma_multiply(0.55 + 0.28 * lit),
+                        );
+                        let face = Rect::from_min_max(picture.min + vec2(0.0, 3.0), picture.max);
+                        ui.painter().add(nodalix_shell::theme::material(
+                            ui.ctx(),
+                            face,
+                            15,
+                            palette.surface_raised,
+                            nodalix_shell::theme::Finish::Folder,
+                            1.0,
+                        ));
                         self.preview(
                             ui,
-                            picture,
+                            face.shrink(2.0),
                             position,
                             list,
                             draw,

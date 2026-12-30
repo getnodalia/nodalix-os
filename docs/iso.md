@@ -6,25 +6,51 @@ La ISO se genera con Archiso usando exactamente los mismos paquetes que publica
 el actualizador de Nodalix. El tag, `VERSION`, el manifiesto, los paquetes y la
 ISO deben pertenecer a la misma versión.
 
-La imagen ofrece arranque BIOS y UEFI, sesión live de GNOME Wayland con GDM y el instalador
-basado en Archinstall. Al entrar en el entorno de prueba, el asistente de Ajustes
-permite elegir el nombre del equipo, el idioma del sistema, el teclado y la zona horaria,
-o probar Nodalix. Si el nombre se deja en blanco se usa `nodalix`.
+## Instalación gráfica en desarrollo para 0.8.0
 
-El resumen consulta los discos en segundo plano sin permisos de administrador. Muestra
-el modelo, el dispositivo y la capacidad e indica si detecta un medio de arranque,
-un disco en uso, una unidad USB o extraíble o un disco de solo lectura. Pulsa
-«Actualizar discos» tras conectar una unidad. La lista es informativa. Una unidad
-sin marcas también puede contener datos. Si la consulta falla, puedes revisar las
-unidades en el paso siguiente.
+El arranque normal de la ISO abre el instalador NodUI a pantalla completa en el
+compositor Wayland de Nodalix. No hay controles de ventana. Durante la instalación
+no se puede cerrar, minimizar ni apartar el asistente con atajos de escritorio.
+Puedes volver atrás y apagar el equipo desde el primer paso, con confirmación,
+antes de iniciar la escritura. Al terminar podrás reiniciar.
 
-«Continuar en Terminal» abre la fase interactiva de Archinstall. Allí se eligen el disco,
-el cifrado y la cuenta y se confirman los cambios. También se puede abrir directamente
-desde la acción de Terminal del icono de instalación.
+Para probar el escritorio sin instalar, añade `nodalix.mode=desktop` a la línea
+del kernel en el menú de arranque. Desde esa sesión puedes abrir «Instalar
+Nodalix» cuando quieras empezar. La vista previa fuera de la ISO se puede cerrar
+y no permite escribir en el disco.
 
-La instalación requiere Internet para descargar las dependencias oficiales de
-Arch Linux. Nautilus es el gestor de archivos y Sushi proporciona las previsualizaciones. Los paquetes propios de Nodalix se incluyen dentro de la ISO y se
-verifican mediante SHA-256 antes de instalarse.
+1. Elige idioma, teclado y zona horaria. El nombre del equipo por omisión es
+   `nodalix`. Abre «Wi-Fi» o «Red por cable» para conectarte a Internet y pulsa
+   «Atrás» para volver a la configuración sin salir del asistente.
+2. Elige un disco interno completo. El asistente excluye el medio de arranque,
+   los dispositivos extraíbles o USB y las unidades montadas o de solo lectura.
+   El plan reserva 2 GiB para el arranque y al menos 32 GiB para el sistema.
+   Elige Ext4 o Btrfs y, si quieres, reserva 8 GiB o más para una partición
+   `/home` independiente. En BIOS, usa un disco de menos de 2 TiB.
+3. Crea una cuenta administradora. El cifrado opcional LUKS protege la raíz y
+   los datos personales. Guarda su clave de arranque en un lugar seguro.
+4. Comprueba el dispositivo, el reparto de espacio y la cuenta. **La operación
+   borra el disco entero, incluidas las particiones anteriores.** Haz una copia
+   de tus archivos. Para continuar, escribe el texto que muestra el asistente
+   y pulsa «Borrar e instalar». El flujo gráfico de esta versión no admite
+   conservar particiones existentes ni redimensionarlas.
+5. NodUI muestra la fase en curso mientras Archinstall ejecuta el plan. El
+   reinicio solo se ofrece al terminar. La cuenta creada utiliza la sesión
+   `nodalix-native` y el gestor de acceso conserva la sesión de recuperación.
+
+El ayudante de la ISO comprueba el identificador de conexión del dispositivo,
+su capacidad y todas sus particiones antes de escribir. Valida también el plan
+interpretado por Archinstall y los SHA-256 de los paquetes y de la sesión.
+Las claves se envían por una tubería y la configuración se entrega en memoria.
+Para recuperaciones se conserva la acción manual de Terminal y se puede
+arrancar la sesión compatible añadiendo al núcleo
+`systemd.mask=nodalix-live.service systemd.wants=gdm.service`.
+
+La verificación de la ISO arranca dos máquinas virtuales independientes. La primera
+comprueba la sesión nativa, el socket Wayland y dos configuraciones de Archinstall
+en un disco virtual vacío, sin escribir en él. La segunda conserva la comprobación
+del escritorio compatible. Antes de publicar, hay que comprobar además la
+instalación completa y el arranque desde el destino en BIOS y UEFI.
 
 La versión del instalador no está escrita manualmente en el código. Se obtiene
 del archivo `VERSION` incluido durante la construcción de la imagen.

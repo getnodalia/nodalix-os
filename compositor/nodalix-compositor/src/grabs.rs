@@ -114,6 +114,9 @@ pub struct DragGrab {
 impl State {
     /// Starts dragging `window` from where the pointer is.
     pub fn drag_move(&mut self, window: Window, start_data: GrabStartData<State>) {
+        if crate::windows::installer(&window) {
+            return;
+        }
         let pointer_at = start_data.location;
         // Pulling a maximised or tiled window returns it to its own size, under the pointer.
         if memory(&window, |m| m.snap.is_some() || m.fullscreen) {
@@ -147,6 +150,9 @@ impl State {
     }
 
     pub fn drag_resize(&mut self, window: Window, edges: Edges, start_data: GrabStartData<State>) {
+        if crate::windows::installer(&window) {
+            return;
+        }
         let Some(at) = self.space.element_location(&window) else {
             return;
         };

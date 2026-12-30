@@ -1,3 +1,3 @@
 [D-BUS Service]
-Name=org.freedesktop.impl.portal.desktop.nodalix
+Name=org.freedesktop.impl.portal.desktop.nodalix.capture
 Exec=/usr/lib/nodalix/shell/nodalix-capture --portal
