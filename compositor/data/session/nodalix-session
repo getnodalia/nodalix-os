@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The session the login screen starts.
+set -eu
+export XDG_CURRENT_DESKTOP=Nodalix
+export XDG_SESSION_TYPE=wayland
+# Lets the engine hand its socket to the rest of the session and start what starts with it.
+export NODALIX_LOGIN=1
+exec /usr/lib/nodalix/shell/nodalix-compositor --session

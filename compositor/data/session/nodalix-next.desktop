@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Nodalix (shell propia, en pruebas)
+Comment=La shell propia de Nodalix, sin GNOME Shell
+Exec=/usr/lib/nodalix/shell/nodalix-session
+TryExec=/usr/lib/nodalix/shell/nodalix-compositor
+Type=Application
+DesktopNames=Nodalix

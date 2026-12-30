@@ -1,9 +1,9 @@
 # Nodalix compositor
 
 Nodalix's own window engine, written in Rust on top of Smithay. It is an early
-prototype: it runs inside a window of the desktop you already use, or takes the
-screens from a text console. It does not replace the current session and nothing
-installs it.
+prototype: it runs inside a window of the desktop you already use, takes the
+screens from a text console, or, installed by hand, is one more session of the
+login screen. It does not replace the current session.
 
 The design and the phases up to 0.8.0 are in the project's design document.
 
@@ -77,6 +77,26 @@ while typing.
 On a touchpad, three fingers (or four) up show the overview, and up again the
 application view; down goes back; sideways changes workspace. Pinches and two
 fingers go to the program, so that maps and pictures zoom.
+
+## As a session of the login screen
+
+This has not been tried on a real computer yet. It adds a session beside the
+ones there are; GNOME stays as it is.
+
+```sh
+cd compositor
+cargo build --release
+sudo ./install.sh
+```
+
+Log out and choose «Nodalix (shell propia, en pruebas)» at the login screen.
+Ctrl+Alt+F3 reaches a text console if the screens get stuck, and
+`journalctl --user -b` has what the engine said. `sudo ./install.sh --remove`
+takes it all away. For sharing the screen install `xdg-desktop-portal-wlr`, and
+for X11 programs `xwayland-satellite`.
+
+At a login the engine hands its socket to the user's systemd and D-Bus, and
+starts `graphical-session.target` with the programs set to open at the start.
 
 ## X11 programs
 

@@ -26,6 +26,7 @@ mod pace;
 mod power;
 mod prefs;
 mod render;
+mod session;
 mod state;
 mod switcher;
 mod tiling;
@@ -116,6 +117,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     prefs::init(&event_loop.handle());
 
     tracing::info!(socket = %state.socket_name.to_string_lossy(), "window engine ready");
+    // Only at a login: tried from a console, it must not take over the session in use.
+    let login = !nested && std::env::var_os("NODALIX_LOGIN").is_some();
+    if login {
+        let socket = state.socket_name.to_string_lossy().into_owned();
+        session::start(socket, state.x11.as_ref().map(|x11| x11.name()));
+    }
     for program in &spawn {
         state.spawn(program);
     }
@@ -134,5 +141,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::warn!(%error, "could not send events to the programs");
         }
     })?;
+    if login {
+        session::stop();
+    }
     Ok(())
 }

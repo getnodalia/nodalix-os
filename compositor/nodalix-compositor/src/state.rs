@@ -339,7 +339,9 @@ impl State {
             .args(arguments)
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_SESSION_TYPE", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "Nodalix");
+            .env("XDG_CURRENT_DESKTOP", "Nodalix")
+            // What is started here is not the login.
+            .env_remove("NODALIX_LOGIN");
         // The shell only offers to log out when this engine is the session.
         if matches!(self.backend, Some(Backend::Session(_))) {
             command.env("NODALIX_SESSION", "1");
