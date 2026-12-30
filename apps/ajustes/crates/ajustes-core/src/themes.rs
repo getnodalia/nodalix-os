@@ -75,12 +75,16 @@ pub fn styles(themes: &[Theme]) -> Vec<Theme> {
     let mut styles: Vec<Theme> = themes
         .iter()
         .filter(|t| {
-            t.id.strip_prefix(SYSTEM)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            t.icons
+                && t.id
+                    .strip_prefix(SYSTEM)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
         })
         .cloned()
         .collect();
+    // Stable sort keeps user themes ahead of identically named system copies.
     styles.sort_by(|a, b| a.id.cmp(&b.id));
+    styles.dedup_by(|a, b| a.id == b.id);
     styles
 }
 
@@ -158,6 +162,23 @@ mod tests {
         assert_eq!(name(&["es_MX", "es", "C"]), "Otro");
         assert_eq!(name(&["fr", "C"]), "Nodalix Flat");
         assert_eq!(name(&[]), "Nodalix Flat");
+    }
+
+    #[test]
+    fn style_previews_keep_the_first_icon_theme_and_ignore_cursor_only_entries() {
+        let local = classify(SYSTEM, ICONS, false, &[]).unwrap();
+        let other = Theme {
+            name: "System".into(),
+            ..local.clone()
+        };
+        let cursor = classify(
+            "Nodalix-Icons-Cursor",
+            "[Icon Theme]\nName=Cursor",
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(styles(&[local.clone(), cursor, other]), [local]);
     }
 
     #[test]
