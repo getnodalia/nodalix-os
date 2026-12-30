@@ -4,6 +4,10 @@
 
 mod bar;
 mod clock;
+mod desktop;
+mod media;
+mod now;
+mod widgets;
 mod workspaces;
 
 use std::time::Duration;
@@ -34,6 +38,8 @@ struct Panel {
     spanish: bool,
     strip: Option<[u8; 64]>,
     status: Status,
+    sources: Vec<media::Source>,
+    controls: Option<std::sync::mpsc::SyncSender<media::Request>>,
     /// When the clock's menu was last opened: what has come since is news.
     seen: i64,
     /// Tells the reader of the status to look again.
@@ -50,6 +56,8 @@ impl Panel {
             strip: None,
             spanish: clock::spanish(|name| std::env::var(name).ok()),
             status: Status::default(),
+            sources: Vec::new(),
+            controls: None,
             seen: chrono::Utc::now().timestamp(),
             look: None,
             watching: Vec::new(),
@@ -87,11 +95,22 @@ impl App for Panel {
             time: &time,
             status: &self.status,
             unread: self.status.newest > self.seen,
+            sources: &self.sources,
         };
         let clicked = bar::draw(ui, palette, &contents);
         match clicked {
             Some(Click::Apps) => nodalix_shell::open_view("nodalix-launcher"),
             Some(Click::Quick) => nodalix_shell::open_view("nodalix-quick"),
+            Some(Click::Playback(at, command)) => {
+                if let Some(source) = self.sources.get(at)
+                    && source.allows(command)
+                    && let Some(control) = &self.controls
+                    && let Err(error) =
+                        control.try_send(media::Request::Control(source.owner.clone(), command))
+                {
+                    tracing::warn!(%error,"playback controller busy");
+                }
+            }
             Some(Click::Clock) => {
                 self.seen = chrono::Utc::now().timestamp();
                 nodalix_shell::open_view("nodalix-clock");
@@ -115,6 +134,18 @@ impl App for Panel {
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
         if std::env::var("NODALIX_PANEL_STRIP").as_deref() == Ok("1") {
             follow_wallpaper(handle);
+        }
+        let (publish, updates) = channel::channel();
+        match handle.insert_source(updates, |event, (), host: &mut Host| {
+            if let Event::Msg(sources) = event {
+                host.app.sources = sources;
+                host.redraw();
+            }
+        }) {
+            Ok(_) => {
+                self.controls = Some(media::follow(move |sources| publish.send(sources).is_ok()))
+            }
+            Err(error) => tracing::warn!(%error,"now playing unavailable"),
         }
         let (sender, told) = channel::channel();
         let added = handle.insert_source(told, |event, (), host: &mut Host| {
@@ -146,7 +177,16 @@ impl App for Panel {
             ),
         ];
         for (source, program, arguments, keep) in watched {
-            let Some((watching, changes)) = watch::matching(program, arguments, keep) else {
+            let media = self.controls.clone();
+            let Some((watching, changes)) = watch::mapped(program, arguments, move |line| {
+                if matches!(source, Source::Sound)
+                    && line.contains(" on sink-input #")
+                    && let Some(media) = &media
+                {
+                    let _ = media.try_send(media::Request::Streams);
+                }
+                keep(line).then_some(())
+            }) else {
                 continue;
             };
             let added = handle.insert_source(changes, move |event, (), host: &mut Host| {
@@ -200,6 +240,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    if std::env::args().nth(1).as_deref() == Some("--widgets") {
+        return desktop::run();
+    }
+    nodalix_shell::open_view_with("nodalix-panel", &["--widgets"]);
 
     let surface = Surface {
         namespace: "panel",

@@ -51,10 +51,25 @@ you can click to bring forward, the date and time (which opens the clock's menu)
 and the button of quick settings. That button shows how the computer stands: the
 network (the Wi-Fi's strength, a cable or none), Bluetooth when something is
 connected, the sound or that it is silenced, "do not disturb", and the battery
-with its number. A dot beside the time says that a notification has come since
-the clock's menu was last opened. A sign with nothing to tell is left out.
+with its number. The bell opens notification history. Its dot marks news since
+the clock menu was last opened. On small screens the dot moves beside the time.
 
-Panel sources share a bounded wakeup. An audio event reads only the
+Select the audio indicator to show supported MPRIS controls inline. The source
+counter or a secondary click switches players. A game or call that only exposes
+a playback stream opens sound settings. The panel queries MPRIS on a worker and
+uses the unique session bus owner for commands. Pulse stream changes use the
+existing audio subscription, with a 30-second fallback scan.
+
+The desktop is the panel's separate `--widgets` mode on the bottom layer.
+It takes no keyboard focus or exclusive zone. The sliders beside the date edit
+the widgets. Switches add or remove a card, arrows move it up, and the minus
+button folds the group. The layout is saved in `$XDG_CONFIG_HOME/nodalix/widgets`
+(default `~/.config/nodalix/widgets`) and shared by the displays. The week opens
+Calendar. Focus uses a monotonic deadline and notifies once at the end of the
+session, even when folded. The two-minute CPU and memory histories open Monitor.
+Sampling pauses while the group is folded or the performance widget is disabled.
+
+Panel sources share a bounded wakeup. A sink volume event reads only the
 volume. Changes to "do not disturb" and notifications have separate signals.
 The panel asks the current Nodalix notification service for the newest
 timestamp, falling back to History only with an older service. The clock
@@ -228,7 +243,12 @@ title bars are drawn by it, not yet in Nodalia Design.
 ## Dock
 
 `nodalix-dock` shows pinned applications, the other open ones after a line, and the button of
-the application view. A click starts an application or brings it forward, and
+the application view. The themed application grid and home trash stay fixed
+on every page. Click the bin to open Archivador or right-click to request its
+normal empty-trash confirmation after the listing loads. The shell never deletes
+files. The `show-trash` switch in Settings hides the bin on all displays.
+
+A click starts an application or brings it forward, and
 cycles through its windows when it is already in front. Middle-click opens
 another window. Right-click lists the windows by title and shows a pin or unpin
 action for installed apps. The dot marks the active window. Arrows page through

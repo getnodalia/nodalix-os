@@ -127,6 +127,7 @@ pub struct Archivador {
     picture_for: Option<PathBuf>,
     /// Properties are asked for once the files are selected.
     show_properties: bool,
+    ask_empty_for: Option<u64>,
 }
 
 impl Archivador {
@@ -169,6 +170,7 @@ impl Archivador {
             chooser: None,
             picture_for: None,
             show_properties: false,
+            ask_empty_for: None,
         }
     }
 
@@ -1849,6 +1851,14 @@ impl Screen for Archivador {
             .and_then(|a| serde_json::from_str::<Launch>(a).ok());
         if let Some(launch) = launch {
             self.start(shell, launch);
+            // The dock can only request the same confirmation as the window.
+            if arguments
+                .get(1)
+                .is_some_and(|arg| arg == "--confirm-empty-trash")
+                && self.pane().is_some_and(Pane::is_in_trash)
+            {
+                self.ask_empty_for = self.pane().map(|pane| pane.id);
+            }
         }
     }
 
@@ -1899,6 +1909,17 @@ impl Screen for Archivador {
         self.receive(shell);
         for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
             pane.poll();
+        }
+        // The action is enabled only after a non-empty listing has arrived.
+        if let Some(id) = self.ask_empty_for {
+            let pane = self.pane().filter(|p| p.id == id && p.is_in_trash());
+            if !pane.is_some_and(Pane::is_loading) {
+                let ready = pane.is_some();
+                self.ask_empty_for = None;
+                if ready {
+                    self.act(shell, Act::EmptyTrash);
+                }
+            }
         }
         if self.show_properties {
             let selected = self.pane().map(Pane::selected).unwrap_or_default();

@@ -39,6 +39,10 @@ pub const APP_ID: &str = "os.nodalix.Archivador";
 
 /// One window, showing what `launch` says.
 fn window(launch: &Launch) -> ExitCode {
+    open_window(launch, false)
+}
+
+fn open_window(launch: &Launch, ask_empty: bool) -> ExitCode {
     let argument = match serde_json::to_string(launch) {
         Ok(text) => text,
         Err(error) => {
@@ -69,7 +73,11 @@ fn window(launch: &Launch) -> ExitCode {
         apart: true,
         ..Start::default()
     };
-    nodalix_nui::run_with(spec, start, vec![argument], Archivador::new)
+    let mut args = vec![argument];
+    if ask_empty {
+        args.push("--confirm-empty-trash".into());
+    }
+    nodalix_nui::run_with(spec, start, args, Archivador::new)
 }
 
 /// The windows of a command line: the first is this process, the rest get their own.
@@ -121,6 +129,12 @@ fn main() -> ExitCode {
     match arguments.first().map(String::as_str) {
         // The file chooser the desktop asks for, started by D-Bus: see `portal`.
         Some("--portal") => portal::run(),
+        Some("--confirm-empty-trash") if arguments.len() == 1 => {
+            let Some(trash) = external::locations(vec![Target::Trash], Vec::new()).pop() else {
+                return ExitCode::FAILURE;
+            };
+            open_window(&trash, true)
+        }
         // "Show in folder", started by D-Bus: see `external`.
         Some("--gapplication-service") => external::run(),
         // One of the chooser's dialogs, with its question on the standard input.
