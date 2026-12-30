@@ -64,6 +64,8 @@ type Picture =
 const FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
 
 struct Screen {
+    /// What the kernel calls its socket.
+    name: String,
     crtc: crtc::Handle,
     connector: connector::Handle,
     output: Output,
@@ -116,7 +118,7 @@ pub struct Session {
     /// In the order they were plugged in, which is their order from left to right.
     screens: Vec<Screen>,
     /// The arrangement GNOME's settings kept for the screens that are plugged in.
-    kept: Vec<monitors::Chosen>,
+    kept: monitors::Arrangement,
     cursors: Cursors,
     handle: LoopHandle<'static, State>,
     /// False while another console has the screens.
@@ -145,30 +147,6 @@ fn socket_name(connector: &connector::Info) -> String {
         connector.interface().as_str(),
         connector.interface_id()
     )
-}
-
-/// The arrangement kept for the screens there will be once `events` are dealt with.
-fn arrangement(screens: &[Screen], events: &[DrmScanEvent]) -> Vec<monitors::Chosen> {
-    let mut there: Vec<String> = screens
-        .iter()
-        .filter(|screen| screen.picture.is_some())
-        .map(|screen| screen.output.name())
-        .collect();
-    for event in events {
-        match event {
-            DrmScanEvent::Connected { connector, .. } | DrmScanEvent::Changed { connector, .. } => {
-                let name = socket_name(connector);
-                if !there.contains(&name) {
-                    there.push(name);
-                }
-            }
-            DrmScanEvent::Disconnected { connector, .. } => {
-                let name = socket_name(connector);
-                there.retain(|kept| *kept != name);
-            }
-        }
-    }
-    monitors::kept(&there.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// How much to enlarge a screen: `NODALIX_SCALE`, or a guess from its dots per inch.
@@ -266,7 +244,7 @@ pub fn init(
         manager,
         scanner: DrmScanner::new(),
         screens: Vec::new(),
-        kept: Vec::new(),
+        kept: Default::default(),
         cursors: Cursors::new(),
         handle: event_loop.handle(),
         active: true,
@@ -415,41 +393,64 @@ impl State {
             return;
         };
         match session.scanner.scan_connectors(session.manager.device()) {
+            // What left, or changed its ways of showing a picture, is let go of first.
             Ok(events) => {
-                let events: Vec<_> = events.into_iter().collect();
-                session.kept = arrangement(&session.screens, &events);
                 for event in events {
                     match event {
-                        DrmScanEvent::Connected {
-                            connector,
-                            crtc: Some(crtc),
-                        } => self.plug(&mut session, &connector, crtc),
-                        DrmScanEvent::Disconnected {
-                            connector,
-                            crtc: Some(_),
-                        } => self.unplug(&mut session, connector.handle()),
-                        DrmScanEvent::Changed {
-                            connector,
-                            crtc: Some(crtc),
-                        } => {
+                        DrmScanEvent::Disconnected { connector, .. }
+                        | DrmScanEvent::Changed { connector, .. } => {
                             self.unplug(&mut session, connector.handle());
-                            self.plug(&mut session, &connector, crtc);
                         }
-                        _ => {}
+                        DrmScanEvent::Connected { .. } => {}
                     }
                 }
             }
             Err(error) => tracing::warn!(%error, "could not look for screens"),
         }
+        self.show_wanted(&mut session);
         self.lay_out(&session);
         self.backend = Some(Backend::Session(session));
         self.wallpaper_source.resize(self.largest_screen());
         self.queue_redraw();
     }
 
+    /// Lights the screens that are plugged in and wanted, and darkens those turned off.
+    fn show_wanted(&mut self, session: &mut Session) {
+        let mut connected: Vec<(connector::Info, crtc::Handle)> = session
+            .scanner
+            .crtcs()
+            .filter(|(info, _)| info.state() == connector::State::Connected)
+            .map(|(info, crtc)| (info.clone(), crtc))
+            .collect();
+        // Left to right in the order of their sockets, when nothing says otherwise.
+        connected.sort_by_key(|(info, _)| socket_name(info));
+        let names: Vec<String> = connected
+            .iter()
+            .map(|(info, _)| socket_name(info))
+            .collect();
+        session.kept = monitors::kept(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let lit = |session: &Session, handle| {
+            session
+                .screens
+                .iter()
+                .any(|screen| screen.connector == handle && screen.picture.is_some())
+        };
+        // The wanted ones first, so that a screen is left to move to.
+        for (info, crtc) in &connected {
+            if !session.kept.is_off(&socket_name(info)) && !lit(session, info.handle()) {
+                self.plug(session, info, *crtc);
+            }
+        }
+        for (info, _) in &connected {
+            if session.kept.is_off(&socket_name(info)) && lit(session, info.handle()) {
+                self.unplug(session, info.handle());
+            }
+        }
+    }
+
     fn plug(&mut self, session: &mut Session, connector: &connector::Info, crtc: crtc::Handle) {
         let name = socket_name(connector);
-        let kept = monitors::chosen(&session.kept, &name);
+        let kept = monitors::chosen(&session.kept.screens, &name);
         let modes = connector.modes();
         let known: Vec<_> = modes
             .iter()
@@ -470,6 +471,7 @@ impl State {
         let mode = Mode::from(wanted);
         let (width_mm, height_mm) = connector.size().unwrap_or_default();
         let chosen_scale = kept.map(|kept| kept.scale);
+        let transform = kept.map_or(Transform::Normal, |kept| kept.transform);
         let unseen = session
             .screens
             .iter()
@@ -503,7 +505,7 @@ impl State {
         output.set_preferred(mode);
         output.change_current_state(
             Some(mode),
-            Some(Transform::Normal),
+            Some(transform),
             Some(Scale::Fractional(scale)),
             None,
         );
@@ -537,6 +539,7 @@ impl State {
         }
         tracing::info!(name, ?mode, scale, "screen connected");
         session.screens.push(Screen {
+            name,
             crtc,
             connector: connector.handle(),
             output,
@@ -588,22 +591,27 @@ impl State {
     /// left where no screen is.
     fn lay_out(&mut self, session: &Session) {
         let asked = std::env::var_os("NODALIX_SCALE").is_some();
-        let kept = |screen: &Screen| monitors::chosen(&session.kept, &screen.output.name());
+        let kept = |screen: &Screen| monitors::chosen(&session.kept.screens, &screen.name);
+        let mut order: Vec<&Screen> = session.screens.iter().collect();
+        // Those with a place of their own first, so that the rest go past them; then by
+        // the order that was kept, and the unknown ones last.
+        order.sort_by_key(|screen| {
+            kept(screen).map_or((true, true, 0), |kept| (false, !kept.exact, kept.x))
+        });
         let mut x = 0;
-        // Those with a place first, so that the rest go past them.
-        let (placed, loose): (Vec<_>, Vec<_>) = session
-            .screens
-            .iter()
-            .partition(|screen| kept(screen).is_some());
-        for screen in placed.into_iter().chain(loose) {
+        for screen in order {
             let chosen = kept(screen);
-            let at = chosen.map_or((x, 0), |kept| (kept.x, kept.y));
+            let at = match chosen {
+                Some(kept) if kept.exact => (kept.x, kept.y),
+                _ => (x, 0),
+            };
             let scale = chosen
                 .filter(|_| !asked)
                 .map(|kept| Scale::Fractional(kept.scale));
+            let transform = chosen.map(|kept| kept.transform);
             screen
                 .output
-                .change_current_state(None, None, scale, Some(at.into()));
+                .change_current_state(None, transform, scale, Some(at.into()));
             self.space.map_output(&screen.output, at);
             x = x.max(
                 at.0 + self
