@@ -108,8 +108,26 @@ fn mark(p: &Painter, box_: Rect) {
 /// The content area left after the rail, or the whole output on compact screens.
 pub fn rail(ui: &Ui, look: &Look, steps: &[&str], stage: usize) -> Rect {
     let mut rect = ui.ctx().content_rect();
-    ui.painter()
-        .rect_filled(rect, 0, look.color(look.palette.surface_window));
+    let base = look.color(look.palette.surface_window);
+    if look.system.high_contrast {
+        ui.painter().rect_filled(rect, 0, base);
+    } else {
+        // Extend the light on the rail into the page without blurring the form.
+        let accent = look.color(look.palette.accent_default);
+        let panel = look.color(look.palette.surface_panel);
+        let mut face = Mesh::default();
+        for (point, tint) in [
+            (rect.left_top(), base.lerp_to_gamma(panel, 0.35)),
+            (rect.right_top(), base.lerp_to_gamma(panel, 0.62)),
+            (rect.left_bottom(), base.lerp_to_gamma(accent, 0.09)),
+            (rect.right_bottom(), base),
+        ] {
+            face.colored_vertex(point, tint);
+        }
+        face.add_triangle(0, 1, 2);
+        face.add_triangle(1, 2, 3);
+        ui.painter().add(ui::Shape::mesh(face));
+    }
     let scale = look.system.text_scale.max(1.0);
     if rect.width() < 960. * scale || rect.height() < 610. * scale || steps.is_empty() {
         return rect;
