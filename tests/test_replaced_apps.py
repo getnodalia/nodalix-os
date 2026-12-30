@@ -61,12 +61,19 @@ class RetireReplacedAppsTests(unittest.TestCase):
             self.assertNotIn(gnome, shipped)
             self.assertNotIn(gnome + ':', session)
 
-    def test_gnome_weather_stays_while_the_clock_menu_forecast_needs_it(self):
-        # GNOME Shell shows the forecast only when org.gnome.Weather is installed.
+    def test_weather_is_native_on_clean_installs_and_keeps_old_locations_on_upgrades(self):
+        # A previous installation is still usable in the legacy session.
         pacman = Pacman(NEW | {'gnome-weather'})
         self.retire(self.root, pacman)
         self.assertIn('gnome-weather', pacman.installed)
-        self.assertIn('gnome-weather', (ROOT / 'iso/installer/packages.txt').read_text().split())
+        packages = (ROOT / 'iso/installer/packages.txt').read_text().split()
+        self.assertNotIn('gnome-weather', packages)
+        self.assertIn('nodalix-weather', packages)
+        session = (ROOT / 'packaging/nodalix-gnome/PKGBUILD').read_text()
+        self.assertNotIn('gnome-weather:', session)
+        self.assertIn('"nodalix-weather"', session)
+        self.assertIn('weather-panel', (ROOT / 'packaging/nodalix-native-apps/PKGBUILD').read_text())
+        self.assertIn('os.nodalix.Weather.desktop', (ROOT / 'gnome/nodalix-shell/panel.js').read_text())
 
     def test_the_second_monitor_calendar_knows_nodalix_calendar(self):
         source = (ROOT / 'gnome/extensions/multi-monitors-bar@frederykabryan/mmcalendar.js').read_text()

@@ -49,8 +49,10 @@ cargo run -p nodalix-maps        # needs libsoup 3
 cargo run -p nodalix-store-app   # needs NXPM on the session bus
 ```
 
-The system font is Nodalia Arco (`packaging/nodalix-fonts`), with Adwaita Sans behind it and Adwaita
-Mono for code: `crates/nodalix-nui/src/theme.rs` loads it, and follows the system's text size. Every
+The system font is Nodalia Arco (`packaging/nodalix-fonts`), with Arco Mono for Terminal and
+code and Adwaita Sans and Mono as fallbacks. When installed, Nodalia Emoji is the next
+face after the text family. NodUI can otherwise discover a monochrome last-resort face before
+its generic emoji query. A shared file mapping keeps the colour font outside the binaries. `crates/nodalix-nui/src/theme.rs` follows the system text size. Every
 colour comes from an NDL token; apps never name one.
 
 Strings are English in the source with a Spanish table in each app's `i18n.rs`; a test fails for a
@@ -67,7 +69,8 @@ Text Editor (text and code) are the system's default for those types, in `/etc/x
 what a person picks in Settings wins over it. Terminal is the default terminal, through
 `xdg-terminals.list`, the keyboard's calculator key opens Calculator and Print opens Screenshot.
 Calendar and Maps replace GNOME Calendar and GNOME Maps in the same way, and are the default for
-`.ics` files and `geo:` links. Reminders and Notes are new. Weather is installed beside GNOME
-Weather, which stays: GNOME Shell only shows the forecast in the clock menu when it is installed.
+`.ics` files and `geo:` links. Reminders and Notes are new. On new installations the clock menu uses Nodalix Weather
+directly. The clock reads the selected place, unit and time zone with the same code as the app.
+A previous GNOME Weather installation and its saved locations survive upgrades.
 
 To try them as installed apps from a checkout: `tools/install-native-apps-local.sh`.

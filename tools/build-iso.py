@@ -242,7 +242,7 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
     # /usr/share/nodalix-installer/packages and is installed into the
     # target system by the installer. Installing all of them into the
     # live root as well duplicates large assets such as wallpapers and
-    # emoji fonts and can push the ISO over GitHub Releases 2 GiB limit.
+    # large font collections and can push the ISO over GitHub Releases 2 GiB limit.
     live_nodalix_packages = [
         "nodalix-gnome",
         "nodalix-gnome-shell",
@@ -265,6 +265,7 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
         "nodalix-integrations",
         "nodalix-wallpapers",
         "nodalix-cursor-theme",
+        "nodalix-emoji",
         "nodalix-fonts",
         "nodalix-colloid-icons",
         "nodalix-phone-link",
@@ -363,7 +364,24 @@ passwd -d nodalix
 install -d /etc/dconf/db/local.d /etc/dconf/profile
 printf 'user-db:user\\n system-db:local\\n' | sed 's/^ //' > /etc/dconf/profile/user
 printf '[org/gnome/desktop/session]\\nidle-delay=uint32 0\\n[org/gnome/desktop/screensaver]\\nlock-enabled=false\\n' > /etc/dconf/db/local.d/00-live
+# Live defaults have to survive the extra schemas installed by archiso.
+# The writable per-user database stays first in the profile.
+cat > /etc/dconf/db/local.d/10-nodalix-wallpaper <<'WALLPAPER'
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'
+[org/gnome/desktop/screensaver]
+picture-uri='file:///usr/share/backgrounds/nodalix/static/nodalix-pliegue.jpg'
+WALLPAPER
 dconf update
+# Seed only this disposable live account. Give the first-login migration
+# an explicit still image, even if a legacy wallpaper preference is in skel.
+install -d -m700 /home/nodalix/.config/dconf
+live_seed=$(mktemp -d)
+cp /etc/dconf/db/local.d/10-nodalix-wallpaper "$live_seed/"
+dconf compile /home/nodalix/.config/dconf/user "$live_seed"
+rm -f "$live_seed/10-nodalix-wallpaper"
+rmdir "$live_seed"
 chown -R nodalix:nodalix /home/nodalix
 
 # Documentation and package caches are unnecessary on the ephemeral live
@@ -427,9 +445,23 @@ printf 'LANG=en_US.UTF-8\\n' > /etc/locale.conf
         "Type=Application\n"
         "Name=Install Nodalix\n"
         "Name[es]=Instalar Nodalix\n"
-        "Exec=nodalix-terminal --title=Install-Nodalix -- sudo /usr/local/bin/nodalix-install\n"
+        "Exec=nodalix-settings --install\n"
         "Icon=system-software-install\n"
-        "Categories=System;\n",
+        "Categories=System;\n"
+        "Actions=Terminal;\n"
+        "\n[Desktop Action Terminal]\n"
+        "Name=Open the terminal installer\n"
+        "Name[es]=Abrir el instalador en Terminal\n"
+        "Exec=nodalix-terminal --title=Install-Nodalix -- sudo /usr/local/bin/nodalix-install\n",
+        encoding="utf-8",
+    )
+
+    # Only the ephemeral live user's desktop starts the wizard automatically.
+    autostart = root / "etc/xdg/autostart"
+    autostart.mkdir(parents=True, exist_ok=True)
+    (autostart / "nodalix-install.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Nodalix\n"
+        "TryExec=nodalix-settings\nExec=nodalix-settings --install\n",
         encoding="utf-8",
     )
 

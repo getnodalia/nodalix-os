@@ -284,3 +284,28 @@ fn every_sky_can_be_drawn() {
     harness.step();
     assert_eq!(sky("rainandthunder_night").sky, Sky::Thunder);
 }
+
+#[test]
+fn the_clock_shows_the_next_hours_in_the_selected_units_and_zone() {
+    let mut forecast = tiempo_core::parse(FORECAST.as_bytes()).unwrap();
+    let zone = glib::TimeZone::from_identifier(Some("+01:00")).unwrap();
+    let rows = crate::panel::hours(&forecast, NOW, &zone, Units::Imperial);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["time"], "22:00");
+    assert_eq!(rows[0]["temperature"], "45°");
+    assert_eq!(rows[0]["icon"], "weather-showers-scattered-symbolic");
+    assert!(crate::panel::hours(&forecast, NOW + 3 * 86400, &zone, Units::Metric).is_empty());
+    let mut hour = forecast.moments.remove(0);
+    hour.time = NOW;
+    forecast.moments = (0..15)
+        .map(|i| {
+            let mut row = hour.clone();
+            row.time += i * 1800;
+            row
+        })
+        .collect();
+    let rows = crate::panel::hours(&forecast, NOW, &zone, Units::Metric);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0]["temperature"], "8°");
+    assert_eq!(rows[4]["time"], "01:30");
+}

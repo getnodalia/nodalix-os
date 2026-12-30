@@ -86,3 +86,68 @@ class IsoPolicyTests(unittest.TestCase):
             self.assertTrue((target/'home/fresh/.config').is_dir())
             self.assertTrue((target/'home/fresh/.local').is_dir())
             command.assert_called_once()
+
+    def test_graphical_setup_and_terminal_fallback(self):
+        builder = (ROOT / 'tools/build-iso.py').read_text(encoding='utf-8')
+        self.assertIn('Exec=nodalix-settings --install', builder)
+        self.assertIn('etc/xdg/autostart', builder)
+        self.assertIn('[Desktop Action Terminal]', builder)
+        self.assertIn('"nodalix-fonts"', builder)
+        self.assertLess(builder.index('Exec=nodalix-settings --install'),
+                        builder.index('[Desktop Action Terminal]'))
+
+    def installer_choices(self, *args):
+        import sys
+        from unittest import mock
+
+        entry = str(ROOT / 'iso/installer/nodalix-install')
+        with mock.patch.object(sys, 'argv', [entry, *args]), \
+                mock.patch('os.geteuid', return_value=0), \
+                mock.patch.object(Path, 'exists', return_value=True), \
+                mock.patch.object(Path, 'is_file', return_value=True), \
+                mock.patch.object(Path, 'read_text', return_value='0.8.0'), \
+                mock.patch.object(Path, 'write_text') as write, \
+                mock.patch('builtins.input', return_value=''), \
+                mock.patch('subprocess.run') as probe, \
+                mock.patch('os.execvp') as launch:
+            probe.return_value.stdout = ''
+            runpy.run_path(entry)
+            launch.assert_called_once_with('archinstall', [
+                'archinstall', '--config', '/run/nodalix-install.json'])
+            write.assert_called_once()
+            return json.loads(write.call_args.args[0])
+
+    def test_setup_only_prefills_regional_preferences(self):
+        defaults = self.installer_choices()
+        answer = self.installer_choices('--regional', 'en_US', 'es', 'Atlantic/Canary')
+        self.assertEqual(answer.pop('locale_config'), {
+            'sys_lang': 'en_US', 'kb_layout': 'es', 'sys_enc': 'UTF-8'})
+        self.assertEqual(answer.pop('timezone'), 'Atlantic/Canary')
+        self.assertEqual(answer, defaults)
+
+    def test_hostname_prefills_only_the_machine_name(self):
+        args = ('--regional', 'es_ES', 'es', 'Europe/Madrid')
+        defaults = self.installer_choices(*args)
+        self.assertEqual(defaults['hostname'], 'nodalix')
+        for name in ('n', 'torre-2', 'a' * 63):
+            with self.subTest(name=name):
+                settings = self.installer_choices(*args, '--hostname', name)
+                self.assertEqual(settings, dict(defaults, hostname=name))
+
+    def test_setup_rejects_malformed_names_and_extra_flags(self):
+        args = ('--regional', 'es_ES', 'es', 'UTC')
+        for name in ('', '0', '-a', 'a-', 'a' * 64, 'A', 'ñ', 'a b', 'a\nb',
+                     'a/b', 'a.b', '--silent', 'a;exit', 'n\n'):
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.installer_choices(*args, '--hostname', name)
+        for extra in [('--hostname',), ('--disk', 'sda'),
+                      ('--hostname', 'nodalix', '--silent')]:
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                self.installer_choices(*args, *extra)
+
+    def test_setup_rejects_unknown_or_incomplete_arguments(self):
+        for args in [('--regional',), ('--regional', 'es_ES', 'es', '/tmp/tz'),
+                     ('--regional', 'es_ES', 'es', 'UTC', '--silent'),
+                     ('--config', 'en_US', 'us', 'UTC')]:
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                self.installer_choices(*args)

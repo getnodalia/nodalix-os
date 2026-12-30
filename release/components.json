@@ -69,10 +69,10 @@
       "restart": "system"
     },
     {
-      "id": "fluent-emoji",
-      "name": "Microsoft Fluent Emoji",
-      "package": "nodalix-fluent-emoji",
-      "version": "0.8.5",
+      "id": "nodalia-emoji",
+      "name": "Nodalia Emoji",
+      "package": "nodalix-emoji",
+      "version": "1.0.0",
       "required": true,
       "restart": "none"
     },
@@ -80,7 +80,15 @@
       "id": "fonts",
       "name": "Nodalia Arco",
       "package": "nodalix-fonts",
-      "version": "1.2.0",
+      "version": "1.2.50",
+      "required": true,
+      "restart": "none"
+    },
+    {
+      "id": "fonts-world",
+      "name": "Nodalix World Fonts",
+      "package": "nodalix-fonts-world",
+      "version": "17.0.1",
       "required": true,
       "restart": "none"
     },
@@ -88,7 +96,7 @@
       "id": "wallpapers",
       "name": "Nodalix wallpaper collection",
       "package": "nodalix-wallpapers",
-      "version": "0.5.0",
+      "version": "0.8.0",
       "required": true,
       "restart": "none"
     },

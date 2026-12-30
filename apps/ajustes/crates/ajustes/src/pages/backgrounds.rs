@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use ajustes_core::wallpapers::{self, PlayerState, Wallpaper, PAUSE_CHOICES};
 use gio::prelude::*;
 use glib::variant::ToVariant;
-use nodalix_nui::theme::{focus_ring, Look};
-use nodalix_nui::ui::{self, vec2, Color32, CornerRadius, Rect, Response, Sense, Ui, WidgetInfo};
+use nodalix_nui::theme::Look;
+use nodalix_nui::ui::{self, vec2, CornerRadius, Rect, Response, Sense, Ui, WidgetInfo};
 use nodalix_nui::{widgets, Reply};
 
 use crate::app::Cx;
@@ -38,7 +38,22 @@ const FIT: [(&str, gs::Val); 5] = [
     s("Tile", "wallpaper"),
 ];
 
-/// Pictures in the system and personal background folders, one level down, in name order.
+const COLLECTION: &str = "/usr/share/backgrounds/nodalix/static";
+
+fn original(path: &Path) -> Option<(u8, &'static str)> {
+    if path.parent()? != Path::new(COLLECTION) {
+        return None;
+    }
+    match path.file_name()?.to_str()? {
+        "nodalix-pliegue.jpg" => Some((0, "Pliegue")),
+        "nodalix-caliza.jpg" => Some((1, "Caliza")),
+        "nodalix-umbria.jpg" => Some((2, "Umbría")),
+        "nodalix-paramo.jpg" => Some((3, "Páramo")),
+        _ => None,
+    }
+}
+
+/// Show the collection first, retaining the folder order for the other pictures.
 pub fn pictures(roots: &[PathBuf]) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -64,12 +79,15 @@ pub fn pictures(roots: &[PathBuf]) -> Vec<PathBuf> {
     for root in roots {
         walk(root, 1, &mut out);
     }
+    out.sort_by_key(|path| original(path).map_or(u8::MAX, |(rank, _)| rank));
     out.truncate(MAX_PICTURES);
     out
 }
 
 fn roots() -> Vec<PathBuf> {
     vec![
+        // The general scan stops one level above static and its Estáticos alias.
+        PathBuf::from(COLLECTION),
         PathBuf::from("/usr/share/backgrounds"),
         glib::user_data_dir().join("backgrounds"),
     ]
@@ -233,16 +251,11 @@ fn tile(
         }
     }
     if response.has_focus() || response.hovered() {
+        let mark = Rect::from_center_size(rect.center_bottom() + vec2(0.0, 5.0), vec2(32.0, 3.0));
         ui.painter()
-            .rect_stroke(rect, round, focus_ring(look), ui::StrokeKind::Outside);
+            .rect_filled(mark, 2.0, look.color(look.palette.accent_default));
     }
     if chosen {
-        ui.painter().rect_stroke(
-            rect,
-            round,
-            ui::Stroke::new(3.0, look.color(look.palette.accent_default)),
-            ui::StrokeKind::Outside,
-        );
         let at = rect.right_bottom() - vec2(16.0, 16.0);
         ui.painter()
             .circle_filled(at, 11.0, look.color(look.palette.accent_default));
@@ -250,7 +263,7 @@ fn tile(
             ui,
             Rect::from_center_size(at, vec2(14.0, 14.0)),
             "check",
-            Color32::WHITE,
+            look.color(look.palette.text_on_accent),
         );
     }
     response.on_hover_text(name)
@@ -360,9 +373,9 @@ impl Backgrounds {
         let (pictures, thumbs) = (&self.pictures, &mut self.thumbs);
         gallery(ui, pictures.len(), |ui, index| {
             let path = &pictures[index];
-            let name = path
-                .file_stem()
-                .map(|n| n.to_string_lossy().into_owned())
+            let name = original(path)
+                .map(|(_, title)| title.to_owned())
+                .or_else(|| path.file_stem().map(|n| n.to_string_lossy().into_owned()))
                 .unwrap_or_default();
             let thumb = if ui.is_rect_visible(Rect::from_min_size(
                 ui.cursor().min,
@@ -477,5 +490,25 @@ impl Backgrounds {
                 true,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_installed_artwork_has_collection_priority() {
+        let root = Path::new(COLLECTION);
+        assert_eq!(roots()[0], root);
+        assert_eq!(
+            original(&root.join("nodalix-pliegue.jpg")),
+            Some((0, "Pliegue"))
+        );
+        assert_eq!(
+            original(&root.join("nodalix-paramo.jpg")),
+            Some((3, "Páramo"))
+        );
+        assert_eq!(original(Path::new("/tmp/nodalix-paramo.jpg")), None);
     }
 }

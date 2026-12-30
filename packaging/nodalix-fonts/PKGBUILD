@@ -1,9 +1,9 @@
 pkgname=nodalix-fonts
-pkgver=1.2.0
+pkgver=1.2.50
 pkgrel=1
-_fonts_commit=a1dfea878bae8ed98d43e7171fac5ad5cf41c6b0
+_fonts_commit=230b07dc968cd1d6dcfa50edc93f8310b3ea815a
 options=("!strip")
-pkgdesc="Nodalia Arco and Nodalia Arco Técnica, the typefaces of Nodalix"
+pkgdesc="Nodalia Arco, Arco Técnica and Arco Mono, the typefaces of Nodalix"
 arch=('any')
 url="https://github.com/getnodalia/foundation/tree/nodalia/fonts"
 license=('OFL-1.1')
@@ -35,38 +35,71 @@ source=(
   "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-BoldItalic.ttf"
   "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-ExtraBold.ttf"
   "$_raw/nodalia-arco-tecnica/NodaliaArcoTecnica-ExtraBoldItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Light.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-LightItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Regular.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Italic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Medium.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-MediumItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-SemiBold.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-SemiBoldItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-Bold.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-BoldItalic.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-ExtraBold.ttf"
+  "$_raw/nodalia-arco-mono/NodaliaArcoMono-ExtraBoldItalic.ttf"
   "$_raw/nodalia-arco/OFL.txt"
 )
 sha256sums=(
-  '4fae7815d3b9db50d9e8ab74c8c65dcb758d99b6ede35705c2e70691067075c2'
-  '02bbc8ad1fc0fa51057adc07966623dc428e789c8ebfa5cc6e907ee5e6e06922'
-  '5ca89ee4f3cbf8b458a6debbd27971490454bd8e8e78d21511388d50f3fe3516'
-  '70e2d256860a8c2e9de768f71fa815c628120f5de6bc45c047854bdda681d403'
-  '40406dd7c795ffbbe26971270d738730d0290d67b4455815b04aaaa478f56ee9'
-  'e3e76f2b6cdcec141ff5ea9905e50c652f306ba95fc0baa116bba619e516852d'
-  '51617ac3315179fe572ece555f39ee35e0abf68b830166f39012c17510683075'
-  'bec64eaa86e971291fd0fad35c792fa5d94aea871c60b4f6be92748244cb5a45'
-  '07ddf8f521924ca46c9de0b1fe4246d6ba76ab517e596cc4c5e04eea43d44e5b'
-  'ed3a77075522763b3ae2dc667e8bb7a52fa214b6b213cf7e0871f598c0123b26'
-  '96435790dba79db15079539d6c49876ad5eca47927a09bd9cfa155aa1182647b'
-  'cd2af33fadc4cba76ee4c195e4f309b00b998786abc4d9fd7261e6de8daf9f2a'
-  '24004d803ab1dae73cdcbecd919696986b1b64592d3ea8dfa1258f436888e148'
-  '5211206aae9dd9032b1fa85670f2cb02bc99b0ce676a986983d7094b0f065437'
-  'ff8bd30bad66726903215590b5a6f660207c93e99a16fc8f9076b751e71ea205'
-  'a6be76c0c04c3c5aa340083d58df9856743110f60d27c29a4ef0c5a67a93c642'
-  'fb5cc0952ee9499126823db64f133bbd3ca66117d85750054fc6401ee18feb3e'
-  '8b9e6f53745f5398e411a4eb4436ea6c87c53c85d6c9d59c8e80252a81b1f027'
-  '4acb84d71a6c53d2711cb4ea2fe87c2d1fce4352f90b204fcb265431a9671bbb'
-  '9f0139ae28ce4db6ba489c0fb63b89d4015b4254ed0708684d9cb6428886c62b'
-  'ae97f53bbb6d4d61accb176445925d244f8fc741c480723d79c17c6f38806f37'
-  '8b99f761a5001eb75061bdb113b3c012129d77ef436bce6f765a871bfb2686fd'
-  '2a9cf701ca9df24ff912afb6fea258f5a2d32a4cc2038267d89a3c9805fd041c'
-  'a10baeeb0b7f1dcac97703fdd8751545aac4097bcabf7445dd783a258ddf22ea'
+  'e63bf72fb043b27cc4a9b4859f6f9ea3249bb736a8d5d7799086a81e6b5edab9'
+  'd910e785d56aa6e69555a2842ddf51c7d3bdd0d94d0c6663db59eb6728c75d02'
+  'e302c6669b7cc1bb3fc0df47a33483a93366743462227291923666028ccd505e'
+  '6c8c060b03c911f33c40089e040564df341b26d6e197b0dd05641376c59b5863'
+  'fe9a4374f2b6c55710af20d5577367a199c191dd9d997f5b6b6dcb9ed2434ae9'
+  '59ed714be3c2266a96b4be6e19b280c6ffe8806a1483c471bf3e8214ffde43ae'
+  '4019b5fbd346fc565feb19ab345407e1c167e8de45b129ff679d80c4cb2f350b'
+  '2b5b9a14e1732b65c35c4fe2bbfac4cf5a6e909e969c0d671102c54c6766deb7'
+  '23f606e7dafaf7e5f922caa4b253319fd8ba0e343c4d9afc57e8e6fd3de8d397'
+  'd5bc8904441de0ef07391e7f07deae536148f80247769ae8ec53fd289c8a988a'
+  'f9fa3e574718d5b9cad57fc5f395448b6a9028f608e6d9aedf7dbe7e1ac200f9'
+  'f67039dff5bf85c170deb384dbc73ffe357feb5cce5e3e84d384b21a7ff9b74c'
+  'ace3271bac8be79f921de8444aad0a21513fb6b59f9e7ce31b5e398fcdfc79b6'
+  'e50929eace754e53eb78af733eb60de00b68d38ae3e8937753e23cbac2e0f3f4'
+  '4c1f2797edae989769a31250d1b193fa8e182a943f4619681c1e0aebf0c38810'
+  '2530728edd8d254e56bad182b921e14f2750860e7f1395fa467abb655fb19ba1'
+  'a90c68f035a7abd17524c6f9b926e2818188d9e632a001b418988b6e8e54b684'
+  '1e73c058cc96e4a275af4eceb0abe9d5942bb9b534f87d054b2f8eccea18a254'
+  'c23ec14fa0fb68b408606d7189f340311a24bbdabb40c8c0f193ea55afe050e1'
+  'd257dd261988a421b2638de70e6f2046f2cb2a61040f1de9bd9bdf66fb8740c7'
+  '31c54a1beb20f8b32c04d7b22b1c1039fd0e937ef9b43cab2fdfc37f6b1c76a3'
+  '6156c0b0c61819193b30eca2152ccdd5f537240d2d3c8c179fa37f0de4e637fd'
+  'd3f4c53ecc82f68f3e8b0998a160577e33d5469ad7f1bb1760f4694fa31c7eae'
+  '18a99000ade6eaef502c849f14e7986eafcc744f3a6002a8e134db1668286a1d'
+  '90e3f916b9744e8aa5131f40717963ed8e7c72a103f078fbfea643e19f479e26'
+  'b3dc513940d6c4df4d4f0952244d014cd8732f6d300e9331d1f55d73dfc31556'
+  '8d971570344d033867c47e1d19c69bf271d6939f72d4b374da10d829834b2bbe'
+  '46eb3d198f538cdb01ca7467bbfd156d75949f36d3bbadc8ee4643e81746cabc'
+  'f5830df4f4678b8abca5e9f92a1d6886628748d6d19456611629533ed6cff5eb'
+  'c31ff4aee658db652def996f54265799dca3f679a0cb4057bbaafb6e2d1d15ea'
+  'b9701b138fbffb9685b228e9bd7424912e5a8f275ab37a84ead96f461b3f4d24'
+  '4f19d445f37d0b83ba77e0df2422336a40608bcacb4eec2cbf91973782d28701'
+  '3f1d199c3bc3f31f4327f47d83de47be72a9a64a1d7cf57e5fb5984c7ae0d110'
+  '8d4fd80685fddfd57d85564f3a23609d9d2b05869525f3c73c25bb819ea2644b'
+  'daee5c094b1ab766939f30123b10e42134f5879f511a2f4a434572ea9b413cb4'
+  '37542bec9b66a2c1d35f75ac9e7dfea8e3e4dd955b460e0841cd372e08a05881'
   'd37eb93ebcfbd342736c8cc93a4f7807db311450d8826372fc8697d1cc40cac9'
 )
 
 package() {
-  install -d "$pkgdir/usr/share/fonts/nodalia"
+  install -d "$pkgdir/usr/share/fonts/nodalia" "$pkgdir/etc/fonts/conf.avail" "$pkgdir/etc/fonts/conf.d"
+  cat > "$pkgdir/etc/fonts/conf.avail/56-nodalix-arco.conf" <<'XML'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <alias><family>sans-serif</family><prefer><family>Nodalia Arco</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>Nodalia Arco Mono</family></prefer></alias>
+</fontconfig>
+XML
+  ln -s ../conf.avail/56-nodalix-arco.conf "$pkgdir/etc/fonts/conf.d/56-nodalix-arco.conf"
   install -m644 "$srcdir"/NodaliaArco*.ttf "$pkgdir/usr/share/fonts/nodalia/"
   install -Dm644 "$srcdir/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
 }

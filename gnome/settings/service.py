@@ -200,6 +200,10 @@ def wallpaper_snapshot():
         if not state['requested']:
             state['message']='Elige una miniatura para usar un fondo animado'
         else:
+            effects = installed_settings('os.nodalix.shell.effects')
+            if effects and effects.props.settings_schema.has_key('low-power') and effects.get_boolean('low-power'):
+                state['message'] = 'Fondo animado en pausa por el modo de bajo consumo'
+                return json.dumps(state, ensure_ascii=False)
             info=extension_info()
             if not info:
                 state['message']='Fondo seleccionado. Cierra sesión y vuelve a entrar para activar la animación.'
@@ -378,7 +382,7 @@ class SettingsService:
         try:
             result = subprocess.run(['/usr/bin/pacman','-Q'],capture_output=True,text=True,timeout=15)
             if result.returncode: return None
-            critical = {'systemd','glibc','gnome-shell','mutter','linux','linux-lts','linux-zen','linux-hardened'}
+            critical = {'systemd','glibc','gnome-shell','nodalix-gnome-shell','mutter','linux','linux-lts','linux-zen','linux-hardened'}
             for pkgbase in Path('/usr/lib/modules').glob('*/pkgbase'):
                 try: critical.add(pkgbase.read_text().strip())
                 except OSError: pass
@@ -771,8 +775,9 @@ class SettingsService:
             elif method == 'CheckUpdates':
                 self.check()
             elif method == 'Restart':
-                if self.state['busy']:
-                    raise ValueError('Espera a que termine la actualización')
+                with self.lock:
+                    if self.state['busy'] or self.state['checking'] or self.state['automatic_busy']:
+                        raise ValueError('Espera a que termine la actualización')
                 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
                 bus.call_sync('org.freedesktop.login1', '/org/freedesktop/login1',
                               'org.freedesktop.login1.Manager', 'Reboot',

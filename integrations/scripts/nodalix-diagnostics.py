@@ -38,15 +38,28 @@ def memory():
     return {key:int(value)*1024 for key,value in re.findall(r'^(\w+):\s+(\d+) kB',text,re.M) if key in wanted}
 
 
-def processes(proc=Path('/proc')):
+def shell_low_power():
+    # Report the preference, not an inference about what the compositor rendered.
+    try:
+        from gi.repository import Gio
+        source = Gio.SettingsSchemaSource.get_default()
+        schema = source.lookup('os.nodalix.shell.effects', True) if source else None
+        if schema and schema.has_key('low-power'):
+            return Gio.Settings.new_full(schema, None, None).get_boolean('low-power')
+    except (ImportError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def processes(proc=Path('/proc'), *, include_pss=True):
     result = {}
     allowed = ('gnome-shell','gjs','rclone','pipewire','wireplumber','nodalix','steam-auto','global-menu','python')
     for directory in proc.glob('[0-9]*'):
         try:
             name=(directory/'comm').read_text().strip()
             # Python is included only when its cgroup names an installed Nodalix unit.
-            cgroup=(directory/'cgroup').read_text()
             if name.startswith('python'):
+                cgroup=(directory/'cgroup').read_text()
                 if not re.search(r'/(?:nodalix-|steam-(?:auto|desktop))[^/]*\.service',cgroup):continue
                 name='nodalix-python'
             elif not name.startswith(allowed):continue
@@ -55,10 +68,11 @@ def processes(proc=Path('/proc')):
             rss=re.search(r'^VmRSS:\s+(\d+)',status,re.M)
             switches=sum(int(v) for v in re.findall(r'^\w*voluntary_ctxt_switches:\s+(\d+)',status,re.M))
             pss=None
-            try:
-                match=re.search(r'^Pss:\s+(\d+)',(directory/'smaps_rollup').read_text(),re.M)
-                if match:pss=int(match[1])*1024
-            except OSError:pass
+            if include_pss:
+                try:
+                    match=re.search(r'^Pss:\s+(\d+)',(directory/'smaps_rollup').read_text(),re.M)
+                    if match:pss=int(match[1])*1024
+                except OSError:pass
             # Start time prevents PID reuse from becoming a false CPU delta.
             result[(directory.name,stat[19])]={'name':name, 'ticks':int(stat[11])+int(stat[12]),
                 'rss_bytes':int(rss[1])*1024 if rss else 0,'pss_bytes':pss,'context_switches':switches}
@@ -105,12 +119,19 @@ def display_state():
 def support_report():
     release=read('/etc/nodalix-release') or ''
     match=re.search(r'^VERSION_ID="?([^"\n]+)',release,re.M)
-    packages=command('pacman','-Q','gnome-shell','mutter','pipewire','wireplumber','power-profiles-daemon','zram-generator')
-    versions={line.split()[0]:line.split()[1] for line in (packages or '').splitlines() if len(line.split())==2}
-    # Query each separately so a missing optional package does not hide all versions.
-    for name in ('gnome-shell','mutter','pipewire','wireplumber','power-profiles-daemon','zram-generator'):
-        value=command('pacman','-Q',name)
-        if value and len(value.split())==2:versions[name]=value.split()[1]
+    # Optional packages can be absent, so preserve the successful rows even
+    # when pacman returns a nonzero status. Only include the requested names.
+    names = ('nodalix-gnome-shell', 'gnome-shell', 'mutter', 'pipewire', 'wireplumber',
+             'power-profiles-daemon', 'zram-generator')
+    versions = {}
+    try:
+        query = subprocess.run(['pacman', '-Q', *names], capture_output=True, text=True, timeout=8)
+        for line in query.stdout.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[0] in names:
+                versions[fields[0]] = fields[1]
+    except (OSError, subprocess.SubprocessError):
+        pass
     def failed(user):
         output=command('systemctl',*(['--user'] if user else []),'--failed','--no-legend','--plain','--no-pager')
         return {'count':len(output.splitlines()) if output is not None else None,
@@ -145,8 +166,11 @@ def support_report():
 
 
 def sample(seconds):
-    start=processes();clock=time.monotonic();time.sleep(seconds)
+    low_power = shell_low_power()
+    # Only the final PSS is used. Reading smaps_rollup walks page tables.
+    start=processes(include_pss=False);clock=time.monotonic();time.sleep(seconds)
     end=processes();elapsed=time.monotonic()-clock;hz=os.sysconf('SC_CLK_TCK')
+    final_low_power = shell_low_power()
     groups={}
     for key,row in end.items():
         old=start.get(key)
@@ -158,7 +182,11 @@ def sample(seconds):
         if old:
             group['cpu_percent_one_core']+=max(0,row['ticks']-old['ticks'])/hz/elapsed*100
             group['context_switches_per_second']+=max(0,row['context_switches']-old['context_switches'])/elapsed
+    for group in groups.values():
+        if not group['pss_available']:
+            group['pss_bytes'] = None
     return {'sample_seconds':elapsed,'process_groups':groups,'memory':memory(),'sensors':sensors(),
+            'shell_low_power_start':low_power,'shell_low_power_end':final_low_power,
             'limitations':['Context switches are not hardware wakeups.','Processes that exit during the sample are not included.',
                 'RSS double-counts shared pages; prefer PSS when available.',
                 'GPU, disk I/O, frame times and package watts require separate hardware-specific tools.',

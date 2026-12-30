@@ -1,4 +1,32 @@
-# Nodalix Shell — GNOME nativo, mantenido por Nodalix
+# Nodalix Shell
+
+## Sesión Wayland de 0.8.0 en pruebas
+
+La nueva sesión está en [compositor](../compositor/README.md). El compositor
+de Nodalix controla las ventanas con Rust y Smithay. Sus procesos de interfaz
+usan NodUI y los componentes de Nodalia Design. La sesión puede arrancar sin
+GNOME Shell ni Mutter. Aún se usan servicios de Linux como PAM, polkit,
+dconf, D-Bus y los portales.
+
+Para probarla desde un escritorio Linux, ejecutar `bash tools/preview-nodalix.sh`.
+La prueba abre una ventana y se cierra con Alt+Mayús+E. En la ventana,
+Alt+Espacio abre las aplicaciones, Alt+W la vista general y Alt+T el mosaico.
+El modo anidado mantiene el bloqueo, el agente de permisos y la gestión de
+energía en la sesión anfitriona.
+
+El código de partida de `claude/motor-ventanas` se conserva en `d51a4db`.
+Las aplicaciones, la Tienda, los temas y las fuentes siguen sus proyectos y
+paquetes existentes. El dock y el lanzador usan la misma revisión de NodUI
+y Nodalia Design que las aplicaciones del sistema.
+
+Antes de cambiar la sesión predeterminada quedan por validar en equipos reales
+el bloqueo y desbloqueo, la autorización, suspensión y reanudación, varias
+pantallas y el rendimiento en reposo y durante las transiciones. También
+faltan el menú global y los eventos del calendario. La ISO y su prueba de
+arranque siguen utilizando la sesión de compatibilidad que se describe debajo.
+
+## Sesión de compatibilidad con GNOME Shell
+
 
 ## Visión
 
@@ -99,9 +127,10 @@ importarlos en lugar de `_colors.scss` y hace que `_common.scss` lea los radios
 de NDL (control 10 px, ventana emergente 16 px, diálogo 20 px). Si el código de
 GNOME no coincide con las anclas, la preparación falla y no cambia nada.
 
-Esto es solo la capa 0: color y radios. Las formas de los widgets, la
-tipografía y los iconos siguen siendo los de GNOME hasta las fases siguientes
-del diseño (`docs/superpowers/specs/2026-12-19-nodalix-shell-ndl-design.md`).
+La capa 0 cubre color y radios. La sesión usa Nodalia Arco y Arco Mono por
+defecto y conserva las preferencias tipográficas del usuario. El tema Nodalix
+aporta los iconos del sistema y del cursor. Los iconos sin equivalente propio
+siguen resolviéndose mediante los temas heredados.
 El acento sigue siendo el del escritorio (`-st-accent-color`). Comprobado:
 `prepare` sobre el código de GNOME Shell 51.1 fijado y compilación con libsass
 de las tres variantes. **No se ha visto en una sesión real**: hay que probar
@@ -113,8 +142,9 @@ claro y oscuro en una VM y en el PC antes de publicar.
 `theme/nodalix-widgets.scss` se importa justo después de los widgets de GNOME
 y cambia la forma de la barra superior, los menús, los ajustes rápidos, el
 calendario, las notificaciones y la vista de apps: radios, borde, sombra y peso
-de letra de NDL. No sustituye ningún módulo ni cambia qué hace cada widget; los
-módulos propios `panel` y `appview` del diseño no están hechos.
+de letra de NDL. Los módulos propios del reloj y de la rejilla se compilan
+aparte de los estilos. El resto de la barra y el buscador siguen en la base
+de GNOME Shell y sus módulos.
 
 blur-my-shell dibuja el desenfoque de las ventanas emergentes con sus propios
 radios, así que `90-nodalix-popup-radii.gschema.override` los iguala a los de la
@@ -159,6 +189,83 @@ así que volver a la versión anterior conserva lo elegido entonces.
 Interruptor de emergencia: `NODALIX_SHELL_LEGACY_MODULES=1` en
 `~/.config/environment.d/` vuelve a cargar las copias instaladas como antes. Lo
 mismo ocurre si falta el esquema.
+
+### Acceso, bloqueo y bajo consumo (desarrollo de 0.8.0)
+
+El fondo de GDM se compila en la shell desde `gnome/settings/login-background`.
+El perfil de GDM sigue decidiendo si se activa. La copia instalada sigue
+disponible con `NODALIX_SHELL_LEGACY_MODULES=1` en el entorno de GDM.
+El acceso y el desbloqueo conservan los controles de GNOME. Las reglas NDL
+cubren las entradas, los avisos, las notificaciones de bloqueo y los diálogos
+de Polkit y del llavero. La shell oculta Enlace móvil al bloquear, deja de
+observar el servicio y lo vuelve a observar al desbloquear.
+
+En **Ajustes → Escritorio y dock → Efectos del escritorio**, el modo de bajo
+consumo pausa Hanabi, Blur My Shell y Rounded Window Corners sin alterar la
+lista de extensiones. Viene desactivado. Para comparar la misma sesión con
+y sin estos efectos, cambiar la clave `low-power` de `os.nodalix.shell.effects`.
+El desenfoque propio del bloqueo sigue activo. Antes de publicar, comparar
+CPU y memoria de la shell y del reproductor, así como el uso de GPU, con el
+mismo fondo y los mismos monitores tras estabilizar la sesión en cada modo.
+Comprobar que al volver al modo normal solo se recuperan los efectos elegidos.
+
+Tomar al menos tres muestras por modo con `nodalix-diagnostics --sample 30 --json`.
+En `performance`, verificar que `shell_low_power_start` y `shell_low_power_end`
+coinciden con el modo elegido y comparar las medianas de `cpu_percent_one_core`
+y `pss_bytes` del grupo `gnome-shell`. Un valor nulo indica que falta la
+medición. El grupo `gjs` puede contener otros programas y el porcentaje de GPU
+es una lectura instantánea del dispositivo entero.
+
+**Ajustes → Actualizaciones** consulta al servicio de sesión las programaciones
+de Nodalix, sistema, Flatpak y firmware. Solo se ofrecen las que devuelve el
+servicio. Probar una autorización cancelada, una reparación parcial de Flatpak
+y un usuario distinto del que dio permiso. Comprobar que al cerrar Ajustes y
+abrirlo de nuevo se conserva el estado real de los temporizadores.
+
+### Aplicaciones y favoritos (0.8.0)
+
+`nodalix/appview.js` organiza la rejilla y las carpetas de Súper+Espacio.
+Indexa las posiciones una vez por actualización y evita mover un icono que
+ya está en su sitio. Conserva los actores, los filtros de visibilidad y el
+control parental de la shell. Durante el arrastre con marcador provisional
+se usa la rutina anterior.
+
+El lanzador resuelve los identificadores antiguos al leer favoritos, páginas,
+carpetas y exclusiones. Si una aplicación anterior sigue instalada, conserva
+su acceso. Las entradas ocultas que instala Nodalix para compatibilidad con
+Nautilus, Ajustes y Monitor se resuelven al identificador de su aplicación.
+Si hay dos posiciones gana la asignada explícitamente a la aplicación nueva.
+El módulo no escribe preferencias. Al editar el usuario una carpeta o mover un
+favorito, la shell guarda la nueva selección con su procedimiento habitual.
+
+En la VM, conservar una carpeta con exclusiones y un favorito de Nautilus desde
+la versión anterior. Probar también un lanzador local, la coexistencia de dos
+visores y aplicaciones restringidas. Mover un icono entre páginas, extraerlo de
+una carpeta y fijarlo al dock. Comprobar la persistencia tras cerrar sesión.
+Con `NODALIX_SHELL_LEGACY_MODULES=1` deben usarse los identificadores originales
+y el algoritmo de GNOME.
+
+### Panel del reloj y Tiempo (0.8.0)
+
+El menú del reloj llama al modo sin ventana de Tiempo en el monitor que se abre.
+La interfaz se compila como `nodalix/panel.js`. Las barras comparten una petición
+mientras estén abiertas. El último cierre, el bloqueo y desactivar la tarjeta
+cancelan la consulta. Sin una configuración guardada no se inicia el proceso.
+En **Ajustes → Escritorio y dock → Barra superior** se puede desactivar Tiempo.
+El esquema es `os.nodalix.shell.panel` y su clave es `weather`.
+
+Para una ciudad elegida se usan el proveedor, la caché, la zona horaria y las
+unidades de Tiempo. Para «Mi ubicación» solo se lee la previsión guardada. La
+tarjeta nunca solicita acceso a la ubicación. Si falta el ejecutable compatible,
+el esquema o se activa el modo de recuperación, se usa la sección anterior.
+La instalación nueva ya no incluye GNOME Weather. Las actualizaciones conservan
+el programa y sus datos para quien lo tenía instalado.
+
+En la VM, abrir el reloj sin lugares guardados y pulsar la tarjeta para elegir
+una ciudad. Comparar las cinco horas siguientes en ambos monitores, cambiar
+unidades, desconectar la red, desactivar la tarjeta y bloquear con la consulta
+en curso. Comprobar también la vuelta al modo heredado. El nombre de sesión
+es Nodalix. Se mantiene la identidad GNOME para portales y servicios de sesión.
 
 ### Construcción y comprobación
 
@@ -250,8 +357,8 @@ Nodalix para no depender de ajustes manuales en cada instalación:
 El perfil excluye identificadores de monitores, huellas de LocalSend, rutas
 personales, aplicaciones favoritas y fondos animados, que pertenecen a cada
 usuario o a sus propios paquetes. La tipografía es Nodalia Arco
-(`nodalix-fonts`), fijada en `90-nodalix.gschema.override`, y Adwaita Mono para
-el código; quien haya elegido otra conserva la suya.
+(`nodalix-fonts`), fijada en `90-nodalix.gschema.override`, y Arco Mono para
+el código. Quien haya elegido otra conserva la suya.
 
 ## Definición de listo para uso diario
 

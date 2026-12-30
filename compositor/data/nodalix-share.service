@@ -1,0 +1,8 @@
+[Unit]
+Description=LocalSend for Nodalix Quick Settings
+PartOf=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/nodalix/shell/nodalix-quick --local-send-service
+TimeoutStopSec=10

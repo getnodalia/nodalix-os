@@ -22,4 +22,16 @@
       <summary>Switches that already took over the choice made as an extension</summary>
     </key>
   </schema>
+  <schema id="os.nodalix.shell.effects" path="/os/nodalix/shell/effects/">
+    <key name="low-power" type="b">
+      <default>false</default>
+      <summary>Pause video wallpapers, extra blur and window rounding</summary>
+    </key>
+  </schema>
+  <schema id="os.nodalix.shell.panel" path="/os/nodalix/shell/panel/">
+    <key name="weather" type="b">
+      <default>true</default>
+      <summary>Show the forecast from Nodalix Weather in the clock menu</summary>
+    </key>
+  </schema>
 </schemalist>

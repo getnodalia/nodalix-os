@@ -150,6 +150,28 @@ class CursorMigrationTests(unittest.TestCase):
         self.assertEqual(default.read_text(), "[Icon Theme]\nInherits=Custom\n")
         self.assertEqual((icons / "Nodalix/cursors/left_ptr").read_text(), "customized")
 
+    def test_sync_under_a_linked_data_directory_rejects_external_aliases(self):
+        source = self.root / "usr/share/nodalix/cursor-theme/Nodalix"
+        state = self.root / "state"
+        state.mkdir()
+        (state / "Nodalix.json").write_text("[]")
+        data = self.root / "data"
+        data.mkdir()
+        link = self.root / "linked"
+        link.symlink_to(data, target_is_directory=True)
+        icons = link / "icons"
+        SYNC(source, icons, state)
+        target = icons / "Nodalix/cursors/left_ptr"
+        self.assertEqual(target.read_text(), "packaged")
+        external = data / "outside"
+        external.write_text("custom")
+        target.unlink()
+        target.symlink_to(external)
+        (source / "index.theme").write_text("[Icon Theme]\nName=Next\n")
+        SYNC(source, icons, state)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(external.read_text(), "custom")
+
     def test_package_does_not_claim_legacy_cursor_path(self) -> None:
         pkgbuild = PKGBUILD.read_text(encoding="utf-8")
 

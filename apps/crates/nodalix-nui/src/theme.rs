@@ -213,7 +213,7 @@ fn faces() -> [Face; 5] {
         Face {
             name: "mono",
             family: FontFamily::Monospace,
-            arco: None,
+            arco: Some("NodaliaArcoMono-Regular.ttf"),
             adwaita: "AdwaitaMono-Regular.ttf",
             pattern: "Adwaita Mono,monospace",
             weight: None,
@@ -241,20 +241,46 @@ impl Face {
     }
 }
 
-/// Nodalia Arco and Adwaita Mono, as the rest of Nodalix uses, with Nodalia UI's own fonts behind
-/// them for symbols and emoji. Nothing is shipped with the apps: a system without Arco reads in
-/// Adwaita Sans, and one without either still reads.
+const EMOJI_FILE: &str = "NodaliaEmoji-Regular.ttf";
+const EMOJI_NAME: &str = "Nodalia Emoji";
+
+/// Map the package file like NodUI's system provider. Windows and families can share the
+/// same pages without embedding the font or copying its contents into every process.
+fn emoji_face(dir: &Path) -> Option<FontData> {
+    use fontique::{SourceCache, SourceCacheOptions, SourceId, SourceInfo, SourceKind};
+
+    let source = SourceInfo::new(
+        SourceId::new(),
+        SourceKind::Path(dir.join(EMOJI_FILE).into()),
+    );
+    let blob = SourceCache::new(SourceCacheOptions::default()).get(&source)?;
+    let (bytes, _) = blob.into_raw_parts();
+    Some(FontData::from_blob(bytes, 0))
+}
+
+/// Keep Arco (or Adwaita) first for ordinary text. The generic system provider may find
+/// Unifont before reaching its emoji query, so prefer the installed colour face explicitly.
+/// Recovery sessions without the optional file keep all of NodUI's built-in fallbacks.
 fn fonts(arco: &Path) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let behind = |family: &FontFamily| fonts.families.get(family).cloned().unwrap_or_default();
     let proportional = behind(&FontFamily::Proportional);
     let monospace = behind(&FontFamily::Monospace);
+    let emoji = emoji_face(arco).map(Arc::new);
+    if let Some(data) = &emoji {
+        fonts
+            .font_data
+            .insert(EMOJI_NAME.to_owned(), Arc::clone(data));
+    }
     for face in faces() {
         let mut list = if face.family == FontFamily::Monospace {
             monospace.clone()
         } else {
             proportional.clone()
         };
+        if emoji.is_some() {
+            list.insert(0, EMOJI_NAME.to_owned());
+        }
         if let Some(data) = face.read(arco) {
             fonts
                 .font_data
@@ -285,6 +311,7 @@ mod tests {
     #[test]
     fn every_face_has_something_to_draw_with() {
         let fonts = fonts(Path::new("/nowhere"));
+        assert!(!fonts.font_data.contains_key(EMOJI_NAME));
         for family in [
             FontFamily::Proportional,
             FontFamily::Monospace,
@@ -302,14 +329,22 @@ mod tests {
     fn arco_leads_every_text_face_where_it_is_installed() {
         let dir = std::env::temp_dir().join(format!("nodalix-arco-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a folder");
+        assert!(faces().iter().any(|face| {
+            face.family == FontFamily::Monospace && face.arco == Some("NodaliaArcoMono-Regular.ttf")
+        }));
         for file in faces().iter().filter_map(|f| f.arco) {
             std::fs::write(dir.join(file), file).expect("a face");
         }
+        std::fs::write(dir.join(EMOJI_FILE), b"colour fixture").expect("emoji fixture");
         let fonts = fonts(&dir);
         std::fs::remove_dir_all(&dir).expect("clean up");
         for face in faces() {
             let Some(file) = face.arco else { continue };
-            assert_eq!(fonts.families[&face.family][0], face.name);
+            let stack = &fonts.families[&face.family];
+            assert_eq!(stack[0], face.name);
+            assert_eq!(stack[1], EMOJI_NAME);
+            assert_eq!(stack.iter().filter(|name| *name == EMOJI_NAME).count(), 1);
+            assert_eq!(fonts.font_data[EMOJI_NAME].bytes(), b"colour fixture");
             let data = &fonts.font_data[face.name];
             let bytes: &[u8] = (*data.font).as_ref();
             assert_eq!(bytes, file.as_bytes());

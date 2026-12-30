@@ -13,7 +13,7 @@ import shutil
 import sys
 
 GNOME_VERSION = "51.1"
-RESOURCES = ("main.js", "connect.js", "modules.js", "modules.json", "handoff.js", "transition.js")
+RESOURCES = ("main.js", "connect.js", "modules.js", "modules.json", "handoff.js", "transition.js", "panel.js", "appview.js")
 
 
 
@@ -22,15 +22,43 @@ def feature_files(overlay: Path) -> dict[str, Path]:
 
     The files stay in gnome/extensions/<id>/, which the stock-GNOME package installs as extensions.
     """
-    features = json.loads((overlay / "modules.json").read_text(encoding="utf-8"))["features"]
+    manifest = json.loads((overlay / "modules.json").read_text(encoding="utf-8"))
     found = {}
-    for uuid in features:
-        folder = overlay.parent / "extensions" / uuid
+    greeter = manifest["greeter"]
+    if greeter not in manifest["desktopPackages"] or greeter in manifest["features"]:
+        raise ValueError("The greeter must retain its separate packaged fallback")
+    for uuid in [*manifest["features"], greeter]:
+        folder = (overlay.parent / "settings/login-background" if uuid == greeter
+                  else overlay.parent / "extensions" / uuid)
+        metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
+        if metadata["uuid"] != uuid or not (folder / "extension.js").is_file():
+            raise ValueError(f"Missing entry point or mismatched identity for {uuid}")
+        if uuid == greeter and metadata.get("session-modes") != ["gdm"]:
+            raise ValueError("Login background must only run in GDM")
         for path in (folder / "metadata.json", *sorted(folder.glob("*.js"))):
             found[f"features/{uuid}/{path.name}"] = path
     return found
 
 
+APP_IMPORT = "import Shell from 'gi://Shell';\n"
+APP_REDRAW = "    _redisplay() {\n        const oldApps = this._orderedItems.slice();\n"
+FAVORITES_READ = "global.settings.get_strv(this.FAVORITE_APPS_KEY)"
+APP_HOOKS = (
+    *((file, APP_IMPORT, APP_IMPORT + "import * as NodalixApps from '../nodalix/appview.js';\n", 1)
+      for file in ("appDisplay.js", "appFavorites.js")),
+    ("appDisplay.js", APP_REDRAW,
+     "    _redisplay() {\n"
+     "        if (NodalixApps.redisplay(this, Shell.AppSystem.get_default()))\n"
+     "            return;\n"
+     "        const oldApps = this._orderedItems.slice();\n", 1),
+    ("appFavorites.js", FAVORITES_READ,
+     f"NodalixApps.resolveIds({FAVORITES_READ}, this._appSystem)", 1),
+    *(("appDisplay.js", f"this._folder.get_strv('{key}')",
+       f"NodalixApps.resolveIds(this._folder.get_strv('{key}'), Shell.AppSystem.get_default())", count)
+      for key, count in (("apps", 4), ("excluded-apps", 3))),
+)
+DATE_IMPORT = "import * as Weather from '../misc/weather.js';\n"
+DATE_WEATHER = "        this._weatherItem = new WeatherSection();\n"
 MAIN_IMPORT = "import * as Panel from './panel.js';\n"
 MAIN_INITIALIZE = "    await _initializeUI();\n"
 MAIN_LAYOUT = "    layoutManager = new Layout.LayoutManager();\n"
@@ -89,12 +117,24 @@ def prepare(source: Path, overlay: Path) -> None:
     if f"version: '{GNOME_VERSION}'" not in meson or "mutter_api_version = '51'" not in meson:
         raise ValueError("Nodalix Shell requires the explicitly pinned GNOME Shell 51.1 / Mutter 51 sources")
 
+    app_sources = {}
+    for filename, needle, replacement, expected in APP_HOOKS:
+        path = source / "js/ui" / filename
+        if path not in app_sources:
+            app_sources[path] = path.read_text(encoding="utf-8")
+        if app_sources[path].count(needle) != expected:
+            raise ValueError(f"{path}: app picker anchor differs; port and test before building")
+        app_sources[path] = app_sources[path].replace(needle, replacement)
+
+    date_menu = source / "js/ui/dateMenu.js"
     main = source / "js/ui/main.js"
     resources = source / "js/js-resources.gresource.xml"
     extensions = source / "js/ui/extensionSystem.js"
     gettext = source / "js/extensions/sharedInternals.js"
     layout = source / "js/ui/layout.js"
     for path, needle in (
+        (date_menu, DATE_IMPORT),
+        (date_menu, DATE_WEATHER),
         (main, MAIN_REGISTER),
         (layout, LAYOUT_IMPORT),
         (layout, LAYOUT_FIRST_FRAME),
@@ -143,6 +183,17 @@ def prepare(source: Path, overlay: Path) -> None:
         (destination / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination / name)
 
+    for path, content in app_sources.items():
+        path.write_text(content, encoding="utf-8")
+    replace_once(
+        date_menu, DATE_IMPORT,
+        DATE_IMPORT + "import {clockWeather} from '../nodalix/panel.js';\n")
+    replace_once(
+        date_menu, DATE_WEATHER,
+        "        this._weatherItem = clockWeather(Main.sessionMode, () => {\n"
+        "            this.menu.close();\n"
+        "            Main.overview.hide();\n"
+        "        }, () => new WeatherSection());\n")
     replace_once(
         main, MAIN_IMPORT,
         MAIN_IMPORT + "import * as Nodalix from '../nodalix/main.js';\n")

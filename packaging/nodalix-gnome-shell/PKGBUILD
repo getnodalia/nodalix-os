@@ -66,13 +66,17 @@ build() {
 
 check() {
   local module
-  for module in main.js connect.js modules.js modules.json handoff.js transition.js; do
+  for module in main.js connect.js modules.js modules.json handoff.js transition.js panel.js appview.js; do
     gresource extract build/src/libshell-51.so "/org/gnome/shell/nodalix/$module" |
       cmp - "$srcdir/gnome/nodalix-shell/$module"
   done
   for module in "$srcdir"/gnome/extensions/{nodalix-shake-pointer@getnodalia.com,nodalix-startup-cursor@local,nodalix-web-search@getnodalia.com,nodalix-auto-tiling@getnodalia.com}/{*.js,metadata.json}; do
     gresource extract build/src/libshell-51.so "/org/gnome/shell/nodalix/features/${module#"$srcdir"/gnome/extensions/}" |
       cmp - "$module"
+  done
+  for module in extension.js metadata.json; do
+    gresource extract build/src/libshell-51.so "/org/gnome/shell/nodalix/features/nodalix-login-background@getnodalia.com/$module" |
+      cmp - "$srcdir/gnome/settings/login-background/$module"
   done
   if pkg-config --exists libmutter-test-51; then
     meson test -C build --print-errorlogs

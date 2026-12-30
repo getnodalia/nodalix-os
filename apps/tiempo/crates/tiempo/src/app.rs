@@ -143,7 +143,10 @@ impl Weather {
     }
 
     fn now(&self) -> i64 {
-        self.frozen.unwrap_or_else(|| glib::real_time() / 1_000_000)
+        match self.frozen {
+            Some(timestamp) => timestamp,
+            None => glib::real_time() / 1_000_000,
+        }
     }
 
     // ----- places ---------------------------------------------------------------------------
@@ -156,7 +159,7 @@ impl Weather {
             .collect()
     }
 
-    fn current(&self) -> Option<Place> {
+    pub(crate) fn current(&self) -> Option<Place> {
         self.rows()
             .into_iter()
             .find(|(key, _)| *key == self.selected)

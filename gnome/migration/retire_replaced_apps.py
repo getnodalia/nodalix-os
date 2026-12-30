@@ -11,7 +11,7 @@ import sys
 
 # Old package: the Nodalix package that replaces it.
 # Removed in this order: the previewer (Space in the old file manager) goes before the viewer it uses.
-# gnome-weather stays: GNOME Shell only shows the forecast in the clock menu when it is installed.
+# Keep existing GNOME Weather installations and their saved locations for rollback.
 REPLACED = {
     'sushi': 'nodalix-vista',
     'gnome-calculator': 'nodalix-calculator',

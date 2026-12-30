@@ -1,6 +1,6 @@
 pkgname=nodalix-cursor-theme
 pkgver=0.5.1
-pkgrel=7
+pkgrel=8
 options=("!strip")
 pkgdesc="Nodalix cursors in the scalable GNOME format and Xcursor"
 arch=("any")
@@ -16,7 +16,7 @@ sha256sums=("f1409a4181bb677f3227235d8faeb2175e41dbd00846377ec440be8155f38c1f"
             "940bccb9b018c6bd360f0c18ccdd8669662e02c0ade0e4e51c44578c56eecb7a"
             "ee28263e9818b74c174b542a7a86ba5260d4f7bdf0b42e5a4e0ae2b235f15b3b"
             "85589b27c7ed21f831d3958189a635f56c0572bdbe38308305d8eb380785e1f9"
-            "8f83d507f3428122c821ae61ffca526633b0a5b85bb0c51282753e74f41cbd1d"
+            "3c78c827dfaa031054ef77f43b8419e2e8ad653b233ce1695965687d0a7a173e"
             "996a72736b47a3f3a9808a77415a5b26e3c3a6cce81269d7521cc08a767c6baf"
             "1c0c950c7f7239c7a2c1e36ecf6b84d61048f6be2316e070089820b310a9d9eb")
 

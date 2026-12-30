@@ -121,10 +121,10 @@ pub fn sheet(ctx: &Context, look: &Look, id: Id, width: f32, add: impl FnOnce(&m
     let appear = ctx.animate_bool_responsive(id.with("appear"), true);
     let frame = Frame::NONE
         .fill(look.color(look.palette.surface_overlay))
-        .corner_radius(CornerRadius::same(16))
+        .corner_radius(CornerRadius::same(20))
         .shadow(egui::Shadow {
-            offset: [0, 10],
-            blur: 36,
+            offset: [0, 6],
+            blur: 24,
             spread: 0,
             color: look.color(look.palette.elevation_overlay.color),
         })
@@ -137,7 +137,7 @@ pub fn sheet(ctx: &Context, look: &Look, id: Id, width: f32, add: impl FnOnce(&m
         )
         .show(ctx, |ui| {
             ui.set_opacity(appear);
-            ui.set_width((width - 40.0).min(ctx.content_rect().width() - 80.0));
+            ui.set_width(sheet_width(width, ctx.content_rect().width()));
             add(ui);
         })
         .should_close()
@@ -449,4 +449,15 @@ fn shortcut_row(ui: &mut Ui, look: &Look, name: &str, keys: &str) {
         look.regular(12.5),
         look.quiet(),
     );
+}
+
+fn sheet_width(width: f32, viewport: f32) -> f32 {
+    (width - 40.0).min(viewport - 80.0).max(1.0)
+}
+
+#[test]
+fn sheets_keep_their_gutters_even_on_a_narrow_screen() {
+    assert_eq!(sheet_width(420.0, 1024.0), 380.0);
+    assert_eq!(sheet_width(420.0, 320.0), 240.0);
+    assert_eq!(sheet_width(420.0, 48.0), 1.0);
 }
