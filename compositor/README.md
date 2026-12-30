@@ -378,6 +378,18 @@ current mute state and channel balance. When an application has several
 streams, the slider shows the highest channel level, capped at 100%, and
 sets the peak of each stream. Notification sounds are excluded.
 
+When two or more outputs are available, press the output beside an application
+to send its current streams to a different device. For example, keep music on
+the speakers and move a call to headphones. “Varias salidas” means the streams
+are split across devices. The dot marks a confirmed destination. Escape folds
+the chooser. “Salida general” still changes the system default.
+
+The chooser uses Pulse sink indices, independently of wpctl's device IDs. It
+closes when the devices or the application's streams change. A move rechecks
+the stream group and the destination, skips streams already there and stops
+on the first rejected command. Moves are per stream, so the list is read back
+even after a partial failure. The Shell does not save routing preferences.
+
 The mixer uses the PulseAudio interface of PipeWire. It reads playback streams
 when the list opens and on changes. Before writing, it checks that the streams
 still belong to the same application. If a target has changed, it refreshes

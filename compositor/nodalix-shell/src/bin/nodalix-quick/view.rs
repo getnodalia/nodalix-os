@@ -15,7 +15,7 @@ use nodalia_theme::{
 use nodalix_shell::{secret::Entry, signs, theme};
 
 use crate::{
-    mixer::{App, Change, Stream},
+    mixer::{App, Change, Route, Sink, Stream, Target},
     sound::Device,
     system::{Action, List, Power, Secret, Status, next_profile, wifi},
 };
@@ -44,6 +44,8 @@ pub enum Spot {
     Microphone(u32),
     AppMute(Stream),
     AppVolume(Stream),
+    AppOutput(Stream),
+    Destination(Stream, u32),
     Volume,
     Light,
     KeyboardToggle,
@@ -85,6 +87,8 @@ pub struct View {
     microphone: nodalix_shell::level::Meter,
     /// The list that is open.
     open: Option<List>,
+    /// Close this chooser if either end of the pending gesture changes.
+    choosing: Option<(Target, Vec<Sink>)>,
     /// The network whose password is being written.
     writing: Option<(String, Entry)>,
     /// Bring the password field into view once, without fighting later scrolls.
@@ -135,7 +139,14 @@ impl View {
 
     /// Use the same capsule and input handling as NodUI applications. Keep the
     /// identity tied to the device control even when another device disappears.
-    fn slider(&mut self, ui: &mut Ui, spot: Spot, area: Rect, level: f32) -> Option<f32> {
+    fn slider(
+        &mut self,
+        ui: &mut Ui,
+        spot: Spot,
+        area: Rect,
+        level: f32,
+        muted: bool,
+    ) -> Option<f32> {
         const HEIGHT: f32 = 26.0;
         let mut value = level.clamp(0.0, 1.0);
         let mut row = ui.new_child(
@@ -144,6 +155,10 @@ impl View {
                 .max_rect(area)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
+        // A muted app keeps its gain and can still be adjusted before unmuting.
+        if muted {
+            row.multiply_opacity(0.6);
+        }
         let response = row.add(
             Slider::new(&mut value, 0.0..=1.0)
                 .width(area.width())
@@ -156,7 +171,11 @@ impl View {
             spot,
             response.rect.shrink2(vec2(Capsule::overhang(HEIGHT), 0.0)),
         ));
-        response.changed().then_some(value)
+        let changed = response.changed();
+        if muted {
+            response.on_hover_text("En silencio");
+        }
+        changed.then_some(value)
     }
 
     /// A switch of the grid: what it is and how it stands.
@@ -275,6 +294,7 @@ impl View {
     /// Opens a list, or folds it away if it is the one open.
     fn turn(&mut self, ui: &Ui, list: List) -> Option<Action> {
         self.writing = None;
+        self.choosing = None;
         ui.ctx().request_repaint();
         if self.open == Some(list) {
             self.open = None;
@@ -322,7 +342,8 @@ impl View {
         chosen: bool,
     ) -> bool {
         let response = self.spot(ui, spot, area, Sense::click());
-        if response.hovered() {
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name));
+        if response.hovered() || response.has_focus() {
             ui.painter()
                 .rect_filled(area, 10.0, color(palette.control_bg_hover));
         }
@@ -334,15 +355,18 @@ impl View {
             );
         }
         let at = area.left_center() + vec2(24.0, 0.0);
-        let room = Rect::from_min_max(area.min, pos2(area.right() - 110.0, area.bottom()));
         let painter = ui.painter();
-        painter.with_clip_rect(room).text(
-            at,
-            Align2::LEFT_CENTER,
-            name,
-            FontId::proportional(14.0),
-            color(palette.text_primary),
-        );
+        let room = area.right() - at.x - if said.is_empty() { 10. } else { 110. };
+        let ink = color(palette.text_primary);
+        let mut label = LayoutJob::simple_singleline(name.into(), FontId::proportional(14.), ink);
+        label.wrap = TextWrapping::truncate_at_width(room.max(0.));
+        let text = painter.layout_job(label);
+        let response = if text.elided {
+            response.on_hover_text(name)
+        } else {
+            response
+        };
+        painter.galley(at - vec2(0., text.size().y / 2.), text, ink);
         painter.text(
             area.right_center() - vec2(10.0, 0.0),
             Align2::RIGHT_CENTER,
@@ -363,15 +387,67 @@ impl View {
         status: &Status,
     ) -> Option<Action> {
         let mut action = None;
+        let outputs = &status.sinks;
+        if let Some((target, previous)) = &self.choosing
+            && (previous != outputs
+                || !status
+                    .playback
+                    .iter()
+                    .any(|app| &app.target == target && app.route(outputs).is_some()))
+        {
+            self.choosing = None;
+        }
         if !status.playback.is_empty() {
             note(ui, palette, pos2(left + 10., *top), "Aplicaciones");
             *top += 22.;
             for app in &status.playback {
-                let area = Rect::from_min_size(pos2(left, *top), vec2(width, TILE));
-                if let Some(selected) = self.playback_row(ui, palette, area, app) {
+                let route = if outputs.len() > 1 && width >= 216. {
+                    app.route(outputs)
+                } else {
+                    None
+                };
+                let height = if route.is_some() { TILE + GAP } else { TILE };
+                let area = Rect::from_min_size(pos2(left, *top), vec2(width, height));
+                if let Some(selected) = self.playback_row(ui, palette, area, app, route, outputs) {
                     action = Some(selected);
                 }
-                *top += TILE + GAP;
+                *top += height;
+                if let Some(route) = route
+                    && self
+                        .choosing
+                        .as_ref()
+                        .is_some_and(|(target, _)| target == &app.target)
+                {
+                    let inset = ROW + GAP;
+                    let list = Rect::from_min_size(
+                        pos2(left + inset, *top),
+                        vec2(width - inset, LINE * outputs.len() as f32),
+                    );
+                    ui.painter()
+                        .rect_filled(list, 12., color(palette.control_bg));
+                    for sink in outputs {
+                        let current = route == Route::One(sink);
+                        let row =
+                            Rect::from_min_size(pos2(list.left(), *top), vec2(list.width(), LINE));
+                        if self.line(
+                            ui,
+                            palette,
+                            Spot::Destination(app.first(), sink.index),
+                            row,
+                            &sink.label,
+                            "",
+                            current,
+                        ) {
+                            self.choosing = None;
+                            if !current {
+                                action = Some(Action::Route(app.target.clone(), sink.clone()));
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                        *top += LINE;
+                    }
+                }
+                *top += GAP;
             }
         }
         if status.mixer_failed {
@@ -385,7 +461,7 @@ impl View {
         }
         let mut row = 0;
         let lists: [(&str, &[Device], Choose); 2] = [
-            ("Salida", &status.sound.outputs, Action::Output),
+            ("Salida general", &status.sound.outputs, Action::Output),
             ("Entrada", &status.sound.inputs, Action::Input),
         ];
         for (title, devices, choose) in lists {
@@ -447,6 +523,8 @@ impl View {
         palette: &Palette,
         area: Rect,
         app: &App,
+        route: Option<Route<'_>>,
+        outputs: &[Sink],
     ) -> Option<Action> {
         let stream = app.first();
         let button =
@@ -475,27 +553,52 @@ impl View {
             let ink = color(palette.text_primary);
             let mut label =
                 LayoutJob::simple_singleline(app.name.clone(), FontId::proportional(13.), ink);
-            let level = if app.muted && width >= 176. {
+            let level = if app.muted && route.is_none() && width >= 176. {
                 format!("En silencio · {} %", app.percent)
             } else {
                 format!("{} %", app.percent)
             };
+            let center = area.top() + if route.is_some() { 13. } else { 10. };
             let value = ui.painter().text(
-                area.right_top() + vec2(-4., 2.),
-                Align2::RIGHT_TOP,
+                pos2(area.right() - 4., center),
+                Align2::RIGHT_CENTER,
                 level,
                 FontId::proportional(12.),
                 color(palette.text_secondary),
             );
-            label.wrap = TextWrapping::truncate_at_width((value.left() - left - GAP).max(0.));
+            let mut end = value.left() - GAP;
+            if let Some(route) = route {
+                let size = (width * 0.51).min(end - left - 62.).min(150.);
+                let pill = Rect::from_min_size(pos2(end - size, center - 13.), vec2(size, 26.));
+                let name = match route {
+                    Route::One(sink) => &sink.label,
+                    Route::Mixed => "Varias salidas",
+                };
+                if self.output_button(ui, palette, pill, app, name) {
+                    self.choosing = if self
+                        .choosing
+                        .as_ref()
+                        .is_some_and(|(target, _)| target == &app.target)
+                    {
+                        None
+                    } else {
+                        Some((app.target.clone(), outputs.to_vec()))
+                    };
+                    ui.ctx().request_repaint();
+                }
+                end = pill.left() - GAP;
+            }
+            label.wrap = TextWrapping::truncate_at_width((end - left).max(0.));
             let text = ui.painter().layout_job(label);
-            ui.painter().galley(pos2(left, area.top() + 2.), text, ink);
-            let track = Rect::from_min_max(pos2(left, area.top() + 20.), area.max);
+            ui.painter()
+                .galley(pos2(left, center - text.size().y / 2.), text, ink);
+            let track = Rect::from_min_max(pos2(left, area.bottom() - 32.), area.max);
             if let Some(level) = self.slider(
                 ui,
                 Spot::AppVolume(stream),
                 track,
                 f32::from(app.percent) / 100.,
+                app.muted,
             ) {
                 let percent = (level * 100.).round() as u8;
                 if percent != app.percent {
@@ -504,6 +607,46 @@ impl View {
             }
         }
         clicked.then(|| Action::Mix(app.target.clone(), Change::Mute(!app.muted)))
+    }
+
+    fn output_button(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        area: Rect,
+        app: &App,
+        name: &str,
+    ) -> bool {
+        let open = self
+            .choosing
+            .as_ref()
+            .is_some_and(|(target, _)| target == &app.target);
+        let response = self.spot(ui, Spot::AppOutput(app.first()), area, Sense::click());
+        let help = format!("Salida de {} · {name}", app.name);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &help));
+        let active = open || response.hovered() || response.has_focus();
+        let fill = if active {
+            palette.control_bg_hover
+        } else {
+            palette.control_bg
+        };
+        ui.painter().rect_filled(area, 13., color(fill));
+        let ink = if active {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        chevron(ui, area.right_center() - vec2(13., 0.), open, ink);
+        let mut label =
+            LayoutJob::simple_singleline(name.into(), FontId::proportional(12.), color(ink));
+        label.wrap = TextWrapping::truncate_at_width((area.width() - 32.).max(0.));
+        let text = ui.painter().layout_job(label);
+        ui.painter().galley(
+            area.left_center() + vec2(10., -text.size().y / 2.),
+            text,
+            color(ink),
+        );
+        response.on_hover_text(help).clicked()
     }
 
     fn microphone_row(
@@ -716,7 +859,9 @@ impl View {
         let outside = ui.interact(whole, ui.scope_id().with("outside"), Sense::click());
         let typed = self.typing(ui);
         self.ask_again(status);
-        if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+        if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+            && self.choosing.take().is_none()
+        {
             return Outcome::Close;
         }
         let card_width = WIDTH.min((whole.width() - 2.0 * MARGIN).max(2.0 * PAD));
@@ -901,7 +1046,7 @@ impl View {
             }
             signs::speaker(signs::percent(level), muted).paint(ui, button, palette.text_primary);
             let shown = if muted { 0.0 } else { level };
-            if let Some(level) = self.slider(ui, Spot::Volume, bar, shown)
+            if let Some(level) = self.slider(ui, Spot::Volume, bar, shown, muted)
                 // Programs are told in hundredths, and only of a change.
                 && (level * 100.0).round() != (shown * 100.0).round()
             {
@@ -930,7 +1075,7 @@ impl View {
             let (mark, bar) = row(top);
             signs::BRIGHTNESS.paint(ui, mark, palette.text_primary);
             let level = *light as f32 / *most as f32;
-            if let Some(level) = self.slider(ui, Spot::Light, bar, level) {
+            if let Some(level) = self.slider(ui, Spot::Light, bar, level, false) {
                 let value = ((level.max(DARKEST) * *most as f32).round() as u32)
                     .max(1)
                     .min(*most);
@@ -951,7 +1096,7 @@ impl View {
             }
             signs::keyboard(ui, button, palette.text_primary);
             let level = *light as f32 / *most as f32;
-            if let Some(level) = self.slider(ui, Spot::KeyboardLight, bar, level) {
+            if let Some(level) = self.slider(ui, Spot::KeyboardLight, bar, level, false) {
                 let value = ((level * *most as f32).round() as u32).min(*most);
                 if value != *light {
                     outcome = act(Action::KeyboardLight(device.clone(), value));
@@ -1591,6 +1736,138 @@ mod tests {
             screen.click(Spot::Sound),
             Outcome::Act(Action::Look(List::Sound))
         );
+    }
+
+    #[test]
+    fn the_app_route_is_separate_from_the_system_output_on_a_small_screen() {
+        let mut screen = with_routes();
+        screen.size = vec2(320., 340.);
+        screen.frame(vec![]);
+        let app = screen.status.playback[0].clone();
+        let chooser = Spot::AppOutput(app.first());
+        assert!(screen.at(chooser).bottom() < screen.at(Spot::AppVolume(app.first())).top());
+        assert_eq!(screen.click(chooser), Outcome::Stay);
+        let current = Spot::Destination(app.first(), 4);
+        let other = Spot::Destination(app.first(), 9);
+        let card = screen.view.card.unwrap().0;
+        assert!(card.contains_rect(screen.at(other)));
+        assert!(
+            screen.at(other).bottom()
+                < screen
+                    .at(Spot::AppOutput(screen.status.playback[1].first()))
+                    .top()
+        );
+        assert_eq!(screen.click(current), Outcome::Stay);
+        assert!(screen.view.choosing.is_none());
+        screen.click(chooser);
+        assert_eq!(
+            screen.click(other),
+            Outcome::Act(Action::Route(app.target, screen.status.sinks[1].clone()))
+        );
+        assert!(screen.view.choosing.is_none());
+        screen.size = vec2(1280., 720.);
+        screen.frame(vec![]);
+        assert_eq!(screen.click(Spot::Row(1)), Outcome::Act(Action::Output(77)));
+    }
+
+    fn with_routes() -> Screen {
+        let mut screen = Screen::new();
+        screen.click(Spot::Sound);
+        screen.status.playback = crate::mixer::parse(
+            r#"[
+            {"index":11,"client":3,"sink":4,"mute":true,"volume":{"mono":{"value":8192}},
+             "properties":{"application.name":"Llamada"}},
+            {"index":17,"client":5,"sink":9,"mute":false,"volume":{"mono":{"value":8192}},
+             "properties":{"application.name":"Vinilo"}}
+        ]"#,
+        )
+        .apps;
+        screen.status.sinks = crate::mixer::sinks(
+            r#"[
+            {"index":4,"name":"speakers","description":"Altavoces"},
+            {"index":9,"name":"bt","description":"Auriculares"}
+        ]"#,
+        );
+        screen.status.sound.outputs = vec![
+            Device {
+                id: 54,
+                name: "Altavoces".into(),
+                current: true,
+            },
+            Device {
+                id: 77,
+                name: "Auriculares".into(),
+                current: false,
+            },
+        ];
+        screen.frame(vec![]);
+        screen
+    }
+
+    #[test]
+    fn escape_and_folding_sound_dismiss_the_app_chooser() {
+        let mut screen = with_routes();
+        let first = screen.status.playback[0].first();
+        let next = screen.status.playback[1].first();
+        screen.click(Spot::AppOutput(first));
+        screen.click(Spot::AppOutput(next));
+        assert!(
+            screen
+                .view
+                .spots
+                .iter()
+                .all(|(s, _)| *s != Spot::Destination(first, 9))
+        );
+        assert!(
+            screen
+                .view
+                .spots
+                .iter()
+                .any(|(s, _)| *s == Spot::Destination(next, 9))
+        );
+        assert_eq!(screen.frame(vec![key(Key::Escape)]), Outcome::Stay);
+        assert!(screen.view.choosing.is_none());
+        assert!(screen.view.sound_open());
+        assert!(screen.at(Spot::AppOutput(next)).is_positive());
+        screen.frame(vec![]);
+        screen.click(Spot::AppOutput(first));
+        screen.click(Spot::Sound);
+        assert!(screen.view.choosing.is_none());
+        assert_eq!(screen.frame(vec![key(Key::Escape)]), Outcome::Close);
+    }
+
+    #[test]
+    fn a_replaced_headset_cannot_receive_a_press_started_on_the_old_one() {
+        let mut screen = with_routes();
+        let stream = screen.status.playback[0].first();
+        screen.click(Spot::AppOutput(stream));
+        let pos = screen.at(Spot::Destination(stream, 9)).center();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        screen.frame(vec![Event::PointerMoved(pos)]);
+        assert_eq!(screen.frame(vec![click(true)]), Outcome::Stay);
+        screen.status.sinks = crate::mixer::sinks(
+            r#"[
+            {"index":4,"name":"speakers","description":"Altavoces"},
+            {"index":9,"name":"replacement","description":"Auriculares"}
+        ]"#,
+        );
+        assert_eq!(screen.frame(vec![click(false)]), Outcome::Stay);
+        assert!(screen.view.choosing.is_none());
+        screen.status.sinks.pop();
+        screen.frame(vec![]);
+        assert!(
+            !screen
+                .view
+                .spots
+                .iter()
+                .any(|(s, _)| matches!(s, Spot::AppOutput(_)))
+        );
+        assert!(screen.at(Spot::AppVolume(stream)).is_positive());
     }
 
     #[test]

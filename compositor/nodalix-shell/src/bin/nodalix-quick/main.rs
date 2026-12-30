@@ -156,6 +156,19 @@ fn playback() -> mixer::Mixer {
         .unwrap_or_default()
 }
 
+fn sinks() -> Vec<mixer::Sink> {
+    answer("pactl", &["--format=json", "list", "sinks"])
+        .map(|json| mixer::sinks(&json))
+        .unwrap_or_default()
+}
+
+fn pactl(args: &[String]) -> bool {
+    Command::new("pactl")
+        .args(args)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn current_input(devices: &sound::Devices) -> Option<u32> {
     devices
         .inputs
@@ -241,6 +254,9 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>
     let (sender, asked) = mpsc::channel::<(Action, Revision)>();
     let working = thread::spawn(move || {
         let mut slow = Vec::new();
+        // Reuse the last device list across volume drags. A hotplug or a
+        // route request refreshes it together with the streams below.
+        let mut outputs = Vec::new();
         while let Ok((first, mut revision)) = asked.recv() {
             let mut waiting = vec![first];
             while let Ok((next, latest)) = asked.try_recv() {
@@ -251,6 +267,7 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>
             let mut refresh = false;
             let mut check_speaker = false;
             let mut read_mixer = false;
+            let mut read_sinks = false;
             let mut mixer_failed = false;
             let mut mic = None;
             for action in waiting {
@@ -258,15 +275,17 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>
                     Action::Look(List::Sound) => {
                         refresh = true;
                         read_mixer = true;
+                        read_sinks = true;
                     }
                     Action::RefreshMixer => read_mixer = true,
                     Action::Mix(ref target, change) => {
-                        mixer_failed |= !playback().apply(target, change, |args| {
-                            Command::new("pactl")
-                                .args(args)
-                                .status()
-                                .is_ok_and(|s| s.success())
-                        });
+                        mixer_failed |= !playback().apply(target, change, pactl);
+                        read_mixer = true;
+                    }
+                    Action::Route(ref target, ref output) => {
+                        let available = sinks();
+                        mixer_failed |= !playback().move_to(target, output, &available, pactl);
+                        read_sinks = true;
                         read_mixer = true;
                     }
                     Action::Look(_) | Action::Join(..) | Action::Connect(..) => {
@@ -307,8 +326,16 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>
                     _ => carry_out(&action),
                 }
             }
+            if read_sinks {
+                outputs = sinks();
+            }
             if read_mixer {
-                let _ = told.send(News::Mixer(revision.mixer, playback().apps, mixer_failed));
+                let _ = told.send(News::Mixer(
+                    revision.mixer,
+                    playback().apps,
+                    outputs.clone(),
+                    mixer_failed,
+                ));
             }
             if refresh {
                 let _ = told.send(sound(revision, mic));

@@ -14,7 +14,7 @@ pub use nodalix_shell::{
 };
 
 use crate::{
-    mixer::{App, Change, Target},
+    mixer::{App, Change, Sink, Target},
     sound::Devices,
 };
 
@@ -52,6 +52,7 @@ pub struct Status {
     /// Where the sound can go and come from.
     pub sound: Devices,
     pub playback: Vec<App>,
+    pub sinks: Vec<Sink>,
     pub mixer_failed: bool,
     pub revision: Revision,
     /// Confirmed gain and mute of the selected input only.
@@ -85,7 +86,7 @@ pub enum News {
         mic_failed: bool,
     },
     Speaker(Revision, Option<(f32, bool)>),
-    Mixer(u64, Vec<App>, bool),
+    Mixer(u64, Vec<App>, Vec<Sink>, bool),
     Networks(Vec<wifi::Network>),
     Sharing(Option<bool>, bool),
     /// A network has let us in or not, and what is used now.
@@ -112,6 +113,7 @@ pub enum Action {
     RestoreVolume(f32),
     Mic(u32, bool),
     Mix(Target, Change),
+    Route(Target, Sink),
     RefreshMixer,
     Mute(bool),
     Brightness(String, u32),
@@ -182,9 +184,10 @@ impl Status {
                     self.volume = volume.or(self.volume);
                 }
             }
-            News::Mixer(revision, apps, failed) => {
+            News::Mixer(revision, apps, sinks, failed) => {
                 if revision == self.revision.mixer {
                     self.playback = apps;
+                    self.sinks = sinks;
                     self.mixer_failed |= failed;
                 }
             }
@@ -223,6 +226,11 @@ impl Status {
                 self.volume = self.volume.map(|(level, _)| (level, *on));
             }
             Action::RefreshMixer => {}
+            Action::Route(..) => {
+                // Show the actual destination until the server confirms the move.
+                self.revision.mixer += 1;
+                self.mixer_failed = false;
+            }
             Action::Mix(target, change) => {
                 self.revision.mixer += 1;
                 self.mixer_failed = false;
@@ -278,6 +286,7 @@ impl Status {
             Action::Look(List::Sound) => {
                 self.revision.mixer += 1;
                 self.playback.clear();
+                self.sinks.clear();
                 self.mixer_failed = false;
                 self.revision.devices += 1;
                 self.microphone = None;
@@ -310,6 +319,7 @@ pub fn queue(waiting: &mut Vec<Action>, action: Action) {
                 | Action::Output(_)
                 | Action::Input(_)
                 | Action::Mic(..)
+                | Action::Route(..)
                 | Action::Mix(_, Change::Mute(_))
         )
     };
@@ -425,6 +435,7 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
         ],
         // Asked over the bus or of the machine, not by running one program.
         Action::Mix(..)
+        | Action::Route(..)
         | Action::RefreshMixer
         | Action::Sharing(_)
         | Action::Send

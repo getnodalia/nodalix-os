@@ -26,6 +26,8 @@ pub struct App {
     pub name: String,
     pub percent: u8,
     pub muted: bool,
+    // Output per stream, independent of the identity used by volume gestures.
+    destinations: BTreeMap<u32, Option<u32>>,
 }
 
 impl App {
@@ -33,6 +35,92 @@ impl App {
     pub fn first(&self) -> Stream {
         self.target.streams[0]
     }
+
+    pub fn route<'a>(&self, outputs: &'a [Sink]) -> Option<Route<'a>> {
+        let mut current = None;
+        for id in self.destinations.values() {
+            let id = (*id)?;
+            let sink = outputs.iter().find(|s| s.index == id)?;
+            current = Some(match current {
+                None => Route::One(sink),
+                Some(Route::One(other)) if other == sink => Route::One(sink),
+                _ => Route::Mixed,
+            });
+        }
+        current
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route<'a> {
+    One(&'a Sink),
+    Mixed,
+}
+
+/// Pulse indices are independent of the PipeWire node IDs used by wpctl.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sink {
+    pub index: u32,
+    pub label: String,
+    name: String,
+    serial: Option<u64>,
+}
+
+fn caption(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(72)
+        .collect()
+}
+
+fn index(value: &Value) -> Option<u32> {
+    let id = u32::try_from(number(value)?).ok()?;
+    (id != u32::MAX).then_some(id)
+}
+
+pub fn sinks(json: &str) -> Vec<Sink> {
+    let Ok(items) = serde_json::from_str::<Vec<Value>>(json) else {
+        return Vec::new();
+    };
+    let mut found = BTreeMap::new();
+    let mut counts = BTreeMap::new();
+    for item in items {
+        let (Some(index), Some(name)) = (index(&item["index"]), item["name"].as_str()) else {
+            continue;
+        };
+        if name.trim().is_empty() {
+            continue;
+        }
+        let label = item["description"]
+            .as_str()
+            .map(caption)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| caption(name));
+        if label.is_empty() {
+            continue;
+        }
+        *counts.entry(label.clone()).or_insert(0) += 1;
+        let sink = Sink {
+            index,
+            name: name.into(),
+            label,
+            serial: number(&item["properties"]["object.serial"]),
+        };
+        if found.insert(index, sink).is_some() {
+            // No safe choice when a snapshot assigns two devices the same id.
+            return Vec::new();
+        }
+    }
+    found
+        .into_values()
+        .map(|mut sink| {
+            if counts[&sink.label] > 1 {
+                sink.label = format!("#{} · {}", sink.index, sink.label);
+            }
+            sink
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +136,8 @@ fn number(value: &Value) -> Option<u64> {
 fn key(input: &Value) -> Option<Stream> {
     let props = &input["properties"];
     Some(Stream {
-        index: number(&input["index"])?.try_into().ok()?,
-        client: number(&input["client"])?.try_into().ok()?,
+        index: index(&input["index"])?,
+        client: index(&input["client"])?,
         serial: number(&props["object.serial"]),
         pid: number(&props["application.process.id"]).and_then(|n| n.try_into().ok()),
     })
@@ -101,12 +189,7 @@ pub fn parse(json: &str) -> Mixer {
         ) else {
             continue;
         };
-        let clean: String = name
-            .trim()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(72)
-            .collect();
+        let clean = caption(name);
         if clean.is_empty() || levels.contains_key(&stream) {
             continue;
         }
@@ -128,12 +211,14 @@ pub fn parse(json: &str) -> Mixer {
             name: clean,
             percent: 0,
             muted: true,
+            destinations: BTreeMap::new(),
         });
         let peak = values.iter().copied().max().unwrap_or(0);
         let percent = ((peak * 100 + NORMAL / 2) / NORMAL).min(100) as u8;
         app.percent = app.percent.max(percent);
         app.muted &= muted;
         app.target.streams.push(stream);
+        app.destinations.insert(stream.index, index(&input["sink"]));
         levels.insert(stream, values);
     }
     let mut apps: Vec<App> = groups.into_values().collect();
@@ -145,6 +230,31 @@ pub fn parse(json: &str) -> Mixer {
 }
 
 impl Mixer {
+    /// Validate both ends of a move on fresh snapshots. Only send indices to
+    /// pactl. Moving a stream that's already on the right sink can fail.
+    pub fn move_to(
+        &self,
+        target: &Target,
+        output: &Sink,
+        available: &[Sink],
+        mut run: impl FnMut(&[String]) -> bool,
+    ) -> bool {
+        let Some(app) = self.apps.iter().find(|app| &app.target == target) else {
+            return false;
+        };
+        if !available.contains(output) || app.route(available).is_none() {
+            return false;
+        }
+        app.destinations.iter().all(|(stream, current)| {
+            *current == Some(output.index)
+                || run(&[
+                    "move-sink-input".into(),
+                    stream.to_string(),
+                    output.index.to_string(),
+                ])
+        })
+    }
+
     /// Check a fresh snapshot in the worker. If a stream was replaced,
     /// refresh the list without applying an old gesture to the new client.
     pub fn apply(
@@ -202,6 +312,149 @@ mod tests {
 
     fn snapshot(inputs: &[Value]) -> Mixer {
         parse(&serde_json::to_string(inputs).unwrap())
+    }
+
+    fn devices() -> Vec<Sink> {
+        sinks(
+            r#"[
+            {"index":"8","name":"bt","description":"Auriculares","properties":{"object.serial":"110"}},
+            {"index":0,"name":"analog","description":"Altavoces"}
+        ]"#,
+        )
+    }
+
+    fn playing(id: u32, sink: u32) -> Value {
+        let mut stream = input(id, 12, "player");
+        stream["sink"] = sink.into();
+        stream
+    }
+
+    #[test]
+    fn sink_labels_are_distinguishable_and_malformed_indices_are_not_targets() {
+        let outputs = sinks(
+            r#"[
+            {"index":"0","name":"a","description":" US\nB "},
+            {"index":2,"name":"b","description":"USB"},
+            {"index":5,"name":"HDMI","description":""},
+            {"index":4294967295,"name":"absent"},
+            {"index":-1,"name":"invalid"},
+            {"index":8,"name":""}
+        ]"#,
+        );
+        assert_eq!(
+            outputs.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+            ["#0 · USB", "#2 · USB", "HDMI"]
+        );
+        assert!(sinks(r#"[{"index":1,"name":"a"},{"index":1,"name":"b"}]"#).is_empty());
+        assert!(sinks("unavailable").is_empty());
+    }
+
+    #[test]
+    fn only_move_the_selected_apps_streams_that_need_to_change_output() {
+        let outputs = devices();
+        let mut already_there = playing(20, 8);
+        already_there["sink"] = "8".into();
+        let mut other = input(7, 42, "call");
+        other["sink"] = 0.into();
+        let data = snapshot(&[playing(12, 0), other, already_there, playing(2, 0)]);
+        let app = &data.apps[1];
+        assert_eq!(app.route(&outputs), Some(Route::Mixed));
+        let mut calls = Vec::new();
+        assert!(data.move_to(&app.target, &outputs[1], &outputs, |args| {
+            calls.push(args.join(" "));
+            true
+        }));
+        assert_eq!(calls, ["move-sink-input 2 8", "move-sink-input 12 8"]);
+        let moved = snapshot(&[playing(12, 8), playing(20, 8), playing(2, 8)]);
+        assert_eq!(moved.apps[0].route(&outputs), Some(Route::One(&outputs[1])));
+        assert!(
+            moved.move_to(&app.target, &outputs[1], &outputs, |_| panic!(
+                "already there"
+            ))
+        );
+    }
+
+    #[test]
+    fn missing_routes_do_not_disable_volume_or_partially_move_a_group() {
+        let outputs = devices();
+        for missing in [json!(null), json!("N/A"), json!(42), json!(-1)] {
+            let mut unknown = playing(7, 0);
+            unknown["sink"] = missing;
+            let data = snapshot(&[playing(1, 0), playing(2, 8), unknown]);
+            let app = &data.apps[0];
+            assert_eq!(app.route(&outputs), None);
+            assert!(
+                !data.move_to(&app.target, &outputs[1], &outputs, |_| panic!(
+                    "partial move"
+                ))
+            );
+            assert!(data.apply(&app.target, Change::Volume(32), |_| true));
+        }
+    }
+
+    #[test]
+    fn unplug_reused_ids_and_stream_rollover_are_checked_before_a_move() {
+        let outputs = devices();
+        let data = snapshot(&[playing(1, 0), playing(2, 0)]);
+        let target = &data.apps[0].target;
+        let mut recycled = outputs.clone();
+        recycled[1].serial = Some(111);
+        let mut renamed = outputs.clone();
+        renamed[1].name = "hdmi".into();
+        for now in [&outputs[..1], &recycled, &renamed] {
+            assert!(!data.move_to(target, &outputs[1], now, |_| panic!("stale output")));
+        }
+        let mut stream = playing(2, 0);
+        stream["properties"]["object.serial"] = 725.into();
+        let fresh = snapshot(&[playing(1, 0), stream]);
+        assert!(!fresh.move_to(target, &outputs[1], &outputs, |_| panic!("stale stream")));
+        let mut attempted = 0;
+        assert!(!data.move_to(target, &outputs[1], &outputs, |_| {
+            attempted += 1;
+            false
+        }));
+        assert_eq!(attempted, 1);
+    }
+
+    #[test]
+    fn routing_separates_drags_and_only_confirmed_destinations_are_displayed() {
+        let outputs = devices();
+        let apps = snapshot(&[playing(1, 0)]).apps;
+        let target = &apps[0].target;
+        let move_app = Action::Route(target.clone(), outputs[1].clone());
+        let drag = |level| Action::Mix(target.clone(), Change::Volume(level));
+        let mut waiting = Vec::new();
+        for action in [drag(20), drag(35), move_app.clone(), drag(45), drag(30)] {
+            queue(&mut waiting, action);
+        }
+        assert_eq!(waiting, [drag(35), move_app.clone(), drag(30)]);
+        let mut status = Status {
+            playback: apps.clone(),
+            volume: Some((0.7, false)),
+            microphone: Some((0.4, true)),
+            ..Status::default()
+        };
+        status.hear(News::Mixer(0, apps.clone(), outputs.clone(), false));
+        status.take(&move_app);
+        status.hear(News::Mixer(0, vec![], vec![], true));
+        assert!(!status.mixer_failed);
+        assert_eq!(
+            status.playback[0].route(&status.sinks),
+            Some(Route::One(&outputs[0]))
+        );
+        status.hear(News::Mixer(
+            1,
+            snapshot(&[playing(1, 8)]).apps,
+            outputs.clone(),
+            false,
+        ));
+        assert_eq!(
+            status.playback[0].route(&status.sinks),
+            Some(Route::One(&outputs[1]))
+        );
+        assert_eq!(status.volume, Some((0.7, false)));
+        assert_eq!(status.microphone, Some((0.4, true)));
+        assert!(crate::system::command(&move_app, None).is_none());
     }
 
     #[test]
@@ -325,10 +578,10 @@ mod tests {
             ..Status::default()
         };
         status.take(&mix(0, 20));
-        status.hear(News::Mixer(0, apps.clone(), false));
+        status.hear(News::Mixer(0, apps.clone(), vec![], false));
         assert_eq!(status.playback[0].percent, 20);
         assert_eq!(status.playback[1].percent, 50);
-        status.hear(News::Mixer(1, apps, true));
+        status.hear(News::Mixer(1, apps, vec![], true));
         assert_eq!(status.playback[0].percent, 50);
         assert!(status.mixer_failed);
         assert_eq!(status.volume, Some((0.7, false)));
