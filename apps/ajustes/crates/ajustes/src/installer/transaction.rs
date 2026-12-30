@@ -148,6 +148,30 @@ fn interpret(line: &str) -> Event {
             Event::Error("Hay otra instalación o un destino montado. Reinicia desde la ISO.")
         }
         "error incomplete" => Event::Error("Falta verificar el arranque, la cuenta o los archivos instalados. No reinicies desde el disco."),
+        "error mount" => {
+            Event::Error("No se pudieron montar las particiones del disco de destino.")
+        }
+        "error sync" => {
+            Event::Error("Falló la comprobación de la hora o de las claves de los repositorios.")
+        }
+        "error base" => Event::Error(
+            "No se pudo instalar el sistema base. Comprueba la conexión y el espacio disponible.",
+        ),
+        "error bootloader" => {
+            Event::Error("No se pudo instalar el gestor de arranque. No reinicies desde el disco.")
+        }
+        "error netconfig" => Event::Error("No se pudo configurar la red del sistema instalado."),
+        "error users" => Event::Error("No se pudo configurar la cuenta en el sistema instalado."),
+        "error desktop" => Event::Error("No se pudieron instalar las dependencias del escritorio."),
+        "error deploy" => Event::Error(
+            "No se pudo completar la instalación de los paquetes y la sesión de Nodalix.",
+        ),
+        "error packages" => Event::Error("Falló la instalación o la verificación de los paquetes de Nodalix."),
+        "error migration" => Event::Error("No se pudo configurar la sesión del escritorio de Nodalix."),
+        "error hardware" => Event::Error("No se pudo completar la configuración del hardware."),
+        "error fstab" => {
+            Event::Error("No se pudo guardar la tabla de montaje. No reinicies desde el disco.")
+        }
         "error network" => {
             Event::Error("No se pudo acceder a los repositorios. Revisa la conexión a Internet.")
         }
@@ -208,6 +232,33 @@ pub(super) fn start(ctx: Context, mut data: Vec<u8>) -> Receiver<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn install_failures_identify_the_phase_without_echoing_details() {
+        for phase in [
+            "mount",
+            "sync",
+            "base",
+            "bootloader",
+            "netconfig",
+            "users",
+            "desktop",
+            "deploy",
+            "packages",
+            "migration",
+            "hardware",
+            "fstab",
+        ] {
+            assert!(matches!(
+                interpret(&format!("error {phase}")),
+                Event::Error(message) if message != FAILURE
+            ));
+        }
+        assert_eq!(
+            interpret("error base private-output"),
+            Event::Error(FAILURE)
+        );
+    }
+
     #[test]
     fn credentials_must_match_and_encryption_is_independent() {
         let mut a = Account::default();
