@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "ajustes-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "libc",
  "monitor-core",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "archivador-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "libc",
  "serde",
@@ -638,11 +638,11 @@ dependencies = [
 
 [[package]]
 name = "calculadora-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 
 [[package]]
 name = "calendario-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "glib",
  "nodalix-pim",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "capturas-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 
 [[package]]
 name = "cbc"
@@ -1007,7 +1007,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "editor-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "ropey",
  "syntect",
@@ -1026,7 +1026,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1060,7 +1060,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1079,7 +1079,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1098,7 +1098,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -1123,7 +1123,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1136,7 +1136,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "egui",
  "kittest",
@@ -1148,7 +1148,7 @@ dependencies = [
 [[package]]
 name = "egui_system_font_provider"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "epaint",
  "fontique",
@@ -1168,7 +1168,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "bytemuck",
 ]
@@ -1217,7 +1217,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1243,7 +1243,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 
 [[package]]
 name = "equivalent"
@@ -2331,7 +2331,7 @@ dependencies = [
 
 [[package]]
 name = "mapas-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "libc",
 ]
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-archivador"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "archivador-core",
  "eframe",
@@ -2526,14 +2526,14 @@ dependencies = [
 
 [[package]]
 name = "nodalix-base"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "glib",
 ]
 
 [[package]]
 name = "nodalix-calculator"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "calculadora-core",
  "egui_kittest",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-calendar"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "calendario-core",
  "egui_kittest",
@@ -2552,11 +2552,12 @@ dependencies = [
  "nodalix-base",
  "nodalix-nui",
  "nodalix-pim",
+ "serde_json",
 ]
 
 [[package]]
 name = "nodalix-code"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "editor-core",
  "nodalix-base",
@@ -2565,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-editor"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "editor-core",
  "egui_kittest",
@@ -2578,7 +2579,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-icons"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui",
  "gdk-pixbuf",
@@ -2588,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-maps"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2602,7 +2603,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-monitor"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2614,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-notes"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2627,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-nui"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "cairo-rs",
  "eframe",
@@ -2645,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-online"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "gio",
  "glib",
@@ -2656,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-pim"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "chrono",
  "gio",
@@ -2666,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-reminders"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2679,7 +2680,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-screenshot"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "capturas-core",
  "egui_kittest",
@@ -2692,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-settings"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "ajustes-core",
  "egui_kittest",
@@ -2710,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-store-app"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "gio",
@@ -2726,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-terminal"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "nodalia-theme",
@@ -2737,7 +2738,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-vista"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "archivador-core",
  "cairo-rs",
@@ -2758,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-weather"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "egui_kittest",
  "glib",
@@ -2786,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "notas-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 
 [[package]]
 name = "num-integer"
@@ -3587,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "recordatorios-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "glib",
  "nodalix-pim",
@@ -4220,7 +4221,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "alacritty_terminal",
  "libc",
@@ -4270,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "tiempo-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "glib",
  "serde",
@@ -4279,7 +4280,7 @@ dependencies = [
 
 [[package]]
 name = "tienda-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -4594,7 +4595,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vista-core"
-version = "0.7.0"
+version = "0.8.0-beta.1"
 dependencies = [
  "archivador-core",
  "lopdf",
@@ -5199,7 +5200,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/getnodalia/nodalia-ui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
+source = "git+https://github.com/getnodalia/nodui?rev=02193731079413d40f6d30da37961c13a64a3afb#02193731079413d40f6d30da37961c13a64a3afb"
 dependencies = [
  "ahash",
  "android-activity",

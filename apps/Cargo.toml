@@ -5,7 +5,7 @@ resolver = "2"
 members = ["crates/*", "notas/crates/*", "calendario/crates/*", "recordatorios/crates/*", "tiempo/crates/*", "mapas/crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*", "tienda/crates/*"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0-beta.1"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
@@ -54,7 +54,7 @@ egui_system_font_provider = "0.37"
 fontique = "0.11.1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # Drives a window in tests, without a display. From the same commit as the patch below.
-egui_kittest = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui_kittest = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
 # The Nodalia Design Language for Nodalia UI. This is the newest commit of its egui 0.37 line.
 nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "1c522c3b3e2ba539c4cb0862f4303141004a6c69", features = ["egui", "enterprise"] }
 libc = "0.2"
@@ -71,13 +71,13 @@ soup3 = "0.9"
 
 # Nodalia UI 0.4.0. Every egui-family crate and winit come from the same commit of one release.
 [patch.crates-io]
-ecolor = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-eframe = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-egui-winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-egui_glow = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-egui_system_font_provider = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-emath = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-epaint = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-epaint_default_fonts = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+ecolor = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+eframe = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui-winit = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui_glow = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui_system_font_provider = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+emath = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+epaint = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+epaint_default_fonts = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+winit = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }

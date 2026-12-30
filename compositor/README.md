@@ -1,8 +1,10 @@
 # Nodalix compositor
 
 Nodalix's window engine is written in Rust on top of Smithay. It can run nested,
-take the displays from a console or run as a separate Wayland login. The current
-ISO keeps its existing session until hardware and recovery tests have passed.
+take the displays from a console or run as a separate Wayland login. The 0.8.0
+candidate boots this session on the live ISO. The graphical installer and
+the shell run as the live user. The compatibility session remains available
+for recovery and is exercised in a second VM. See [ISO setup](../docs/iso.md).
 
 ## Standalone session package for Arch test machines
 
@@ -52,6 +54,18 @@ connected, the sound or that it is silenced, "do not disturb", and the battery
 with its number. A dot beside the time says that a notification has come since
 the clock's menu was last opened. A sign with nothing to tell is left out.
 
+Panel sources share a bounded wakeup. An audio event reads only the
+volume. Changes to "do not disturb" and notifications have separate signals.
+The panel asks the current Nodalix notification service for the newest
+timestamp, falling back to History only with an older service. The clock
+menu still gets the full list. Monitored commands have a one-minute safety
+refresh. If a monitor exits its source returns to a five-second check.
+Battery, network and Bluetooth keep their separate five-second schedule.
+
+Keyboard repeats belong to the surface that received the press. Detaching
+a monitor or switching focus clears pressed keys and modifiers. The shell
+also accepts ISO Left Tab for backwards keyboard navigation.
+
 The grid remembers the view in the user state directory. Ctrl+1 shows all apps and
 Ctrl+2 groups them by desktop categories. Enter opens a folder, Esc or Backspace goes back
 and typing searches across folders. Super+M minimises the focused window. Activate it
@@ -62,8 +76,22 @@ the full application grid (`nodalix-launcher --grid`). Both use installed
 desktop entries and the same icon cache and calculator. The engine looks
 for the launcher beside its own program. Set `NODALIX_LAUNCHER` to override it.
 
-Use the arrows, Return and Escape in Spotlight. It matches applications and
-local file names. On demand, a worker inspects at most 12,000 entries under
+Use the arrows, Page Up, Page Down, Return and Escape in Spotlight.
+It matches applications and local file names. You can enter words in any
+order. Prefixes and contiguous phrases come first. The search field in
+Spotlight, the app grid and the LocalSend picker uses NodUI. Ctrl+A selects
+the text, Ctrl+Z undoes an edit and Ctrl+Y redoes it.
+
+In Spotlight, click a filter or use Ctrl+1 (Todo), Ctrl+2 (Aplicaciones)
+or Ctrl+3 (Archivos). Todo shows up to three matching apps and three files
+while typing. Aplicaciones lists all matching apps without starting a file
+scan. Archivos shows up to 80 files, including with an empty query. Neither
+local filter submits to the web or Lumbre. Clear the query with the × button
+without leaving the filter. Switching filters keeps the text and resets the
+selection. If files arrive just as Return is pressed, a newly highlighted
+file waits for a new press. LocalSend always stays in its own file picker.
+
+On demand, a worker inspects at most 12,000 entries under
 home, descending four directory levels and skipping hidden entries, build
 trees and symlinks. It keeps names in memory only for this invocation.
 Selecting a document opens it with xdg-open. Return on a calculation copies
@@ -108,6 +136,86 @@ sets the size by hand (`1.25`), `NODALIX_DRM_DEVICE` chooses the graphics card
 picture, for hardware that shows it wrongly. Only the screens wired to one
 graphics card are used.
 
+### Per-monitor layout for the native session
+
+In a native session open Settings → Displays (`nodalix-settings display`).
+Select a screen in the diagram or by connector. Choose the order, alignment
+and scale. Pick a resolution and refresh rate for each connected screen.
+Apply previews the changes immediately and opens a 20-second
+confirmation. Keep changes commits the live layout and saves it for later
+sessions. Escape, closing the page or choosing Revert settings cancels the
+preview. Reload refreshes the connector list when there are no unsaved edits.
+GNOME sessions keep using Mutter and its timed confirmation.
+
+The native compositor owns the deadline. It restores the previous profile
+and connector order on timeout, disconnect, screen lock, seat switch or a
+hardware rescan. A private Unix socket beside the Wayland display carries a
+bounded profile and the decision on the same connection. It accepts a single
+trial at a time. Only a pending trial needs a timer. The compositor reads no
+paths from clients. Settings checks the original file before previewing and
+before confirming. A write failure after confirmation leaves the new layout
+active for the session and shows a warning.
+
+The compositor reports the available resolutions, refresh rates and automatic
+scale per mode. Drag one display onto another in the diagram to reorder
+connected screens.
+Escape cancels the drag. The Position selector also works with the keyboard.
+Disconnected ports keep their slots when dragging. Apply starts the trial.
+The diagram follows the selection. Automatic resolution uses
+the preferred mode. Changing resolution selects the nearest available rate.
+While the page is open, a hardware rescan refreshes the diagram and mode
+choices without a restart or a polling timer. Settings follows the selected
+connector if still connected. It keeps pending layout and scale edits and
+resets only new timings the hardware can no longer display. A rescan during
+a trial cancels it. Applying the remaining edits requires confirmation again.
+The compositor sends a snapshot and registers the watch together. It closes
+up to 16 one-shot subscriptions after a scan, even with no screens left.
+
+Older sessions can answer a manual query. Without a mode catalog, Settings
+falls back to the first advertised DRM
+size and estimates the automatic scale at 100%. This fallback only edits
+logical arrangements. The editor keeps disconnected entries, custom scales
+and comments. It leaves malformed and symlinked files alone and checks for
+external edits before replacing a profile. If two cards use the same port
+name, select a card with `NODALIX_DRM_DEVICE` before editing the layout.
+
+At login the compositor looks for `nodalix/screens.conf` under the absolute
+`XDG_CONFIG_HOME` directory, defaulting to `~/.config`. An example with
+a laptop on the left and a denser external display on the right follows.
+
+```text
+row center
+eDP-1 auto
+DP-1 1.5 3840x2160@59940
+```
+
+The first line chooses `row` (left to right) or `column` (top to bottom),
+then `start`, `center` or `end` on the other axis. The first connected port
+in the list is the fallback screen. Additional displays follow in connection
+order. Use the connector names logged by the compositor. A numeric scale
+from 0.5 to 4 takes precedence over `NODALIX_SCALE`. With `auto` or no
+scale the global setting or the DPI estimate applies. Blank lines and
+comments beginning with `#` are ignored. Invalid entries, duplicates, files
+over 16 KiB or more than 64 ports discard the whole profile. Without a usable
+profile the default is `row start` in connection order. Hand edits load
+at login. The optional third field specifies physical pixels and integer
+millihertz. For example, 59940 means 59.94 Hz. Omit it for the preferred
+mode. An unavailable saved timing falls back to the preferred mode at login.
+
+A preview only accepts timings advertised by the connected monitors. The
+compositor stages lighter modes first and unwinds partial failures. A new
+timing must produce a frame with the requested mode within three seconds
+before the confirmation countdown can begin. A failed trial restores the
+actual previous modes, including when a saved mode was unavailable. The
+screen may briefly go dark during a physical mode switch.
+
+Super+Ctrl+Arrow moves the focused window to the adjacent display on the
+native desktop. In the overview this moves the selected window. The shortcut
+is left to applications on a single screen. Reconnecting displays updates
+positions of visible, minimized and parked windows and their saved floating
+rectangles. The pointer follows a surviving monitor. A removed monitor's
+windows return to the first work area, keeping local offsets where they fit.
+
 ## X11 programs
 
 Games and older applications that only speak X11 open through
@@ -121,8 +229,10 @@ title bars are drawn by it, not yet in Nodalia Design.
 
 `nodalix-dock` shows pinned applications, the other open ones after a line, and the button of
 the application view. A click starts an application or brings it forward, and
-walks its windows when it is already in front; the middle button opens another
-window; the right button offers to pin or unpin it. Drag pinned apps to change
+cycles through its windows when it is already in front. Middle-click opens
+another window. Right-click lists the windows by title and shows a pin or unpin
+action for installed apps. The dot marks the active window. Arrows page through
+more than five windows. Moving the pointer off the menu and dock dismisses it. Drag pinned apps to change
 their order. Targets shrink to 40 logical pixels on a crowded screen, then
 arrows expose the rest. The launcher stays in place. Drop on an arrow to
 move a pin across a page boundary. An uninstalled app keeps its slot.
@@ -134,6 +244,15 @@ edge to call it back. Every screen has its own bar and dock, each gives way on
 its own, and the application view and the cards open on the screen the pointer
 is on. On the real screens it starts with the engine; inside a
 window add `--spawn ./target/release/nodalix-dock`.
+
+In the native session, Settings → Desktop and dock controls the resting icon
+size (28–64 logical pixels, 44 by default), magnification, names and running
+marks. The primary click can cycle windows (the default), minimize the active
+window or open the chooser for an app with multiple windows. With one window,
+the chooser mode activates it directly. Each output fits the icon size to its
+width independently. The dock reads
+`os.nodalix.dock` once at startup and applies monitor events without starting
+another process for each slider step.
 
 The panel, dock, launcher and notifications reload theme artwork on a change
 between Glass, Flat or a custom theme. Dock targets stay put during hover and
@@ -160,6 +279,11 @@ does not have is not shown. Restarting and powering off take a second press,
 also inside a window, where they act on the real computer. Logging out is only
 offered when the engine is the session.
 
+On short screens the controls scroll below the fixed Settings and power buttons.
+Use the wheel, Page Up, Page Down, Home or End. Opening the power menu shows
+its first entry. The password field scrolls into view when first requested or
+after a refused connection.
+
 The arrows open the lists. Next to the volume, where the sound goes and comes
 from. On Wi-Fi, the networks in reach: one that needs nothing is joined with a
 press, a new one asks for its password, which goes straight to NetworkManager
@@ -185,12 +309,36 @@ on its banner would have done, the cross takes it away and "Borrar" takes them
 all. `nodalix-notifications` keeps the last fifty while the session lasts;
 nothing is written to disk. One that its program marks as passing is not kept.
 
+A dot marks days with events. Pick a date to see its agenda, or use the arrow
+keys for days and weeks, Page Up/Down for months, Home for today and Enter to
+visit that day in Calendar. Ctrl+N or "Nuevo evento" opens a draft for the
+selected date. The user must confirm it in Calendar. On narrow screens the month,
+agenda and notices share a single column. Neither action changes the saved view.
+In the agenda, F5 or the refresh button requests the same six weeks again,
+including after a timeout or a partial read. Repeated clicks share one request.
+
+The optional reader installed by the Calendar package at `/usr/lib/nodalix/agenda`
+takes the first visible date as YYYYMMDD. It reads visible Evolution calendars
+as the session user. The pipe carries six weeks of local time slots and titles,
+with no notes, locations or account IDs. Private series are shown as busy.
+A missing reader or a six-second timeout leaves the month and notices usable.
+A partial result (including over 32 events in a day) is marked as incomplete.
+Changing months or closing the menu stops the reader. No service is kept alive.
+
 ## Media keys
 
-The keys of volume, microphone, screen light and playback are taken by the
+The keys of volume, microphone, screen and keyboard light, and playback are taken by the
 engine, which starts `nodalix-osd` with what was asked. It turns the sound with
 `wpctl`, the light through logind and the player over MPRIS, and shows a pill
 with the new level for a moment. Holding volume or light goes on stepping.
+
+The keyboard light also has a quick settings slider and an on/off button.
+Only a readable `kbd_backlight` or `*:kbd_backlight` LED with a positive maximum
+enables it. If several qualify, the first by name wins. The two brightness keys
+step through hardware levels and the switch toggles once between off and full.
+The keyboard can go all the way to zero. On the display, quick settings always
+keep at least one hardware step. Both go through the active session's logind
+interface. No direct writes to sysfs or additional privileges are needed.
 
 ## The lock screen
 
@@ -201,7 +349,11 @@ keys still work. If the lock's program dies the screen stays locked and the
 engine starts another, up to three times, after which Super+L starts it again.
 The password is checked by PAM with the rules of `data/nodalix-lock.pam`, to be
 installed as `/etc/pam.d/nodalix-lock`, and with those of logging in where they
-are not. "Suspender" locks first.
+are not. Quick settings asks for suspend only after the lock client confirms that
+the compositor has covered the screen. A missing client, an early exit, an
+unexpected reply or three seconds without confirmation cancels the request.
+A late lock can still cover the screen. It cannot trigger a late suspend.
+The separate logind delay inhibitor for external sleep requests is time limited.
 
 `nodalix-idle`, which draws nothing, looks after an unattended computer. After
 the time of `org.gnome.desktop.session idle-delay` with nobody there (0 is
@@ -228,7 +380,9 @@ to the shell and to `xdg-desktop-portal-wlr`.
 Other programs ask through the desktop portals. `nodalix-capture --portal` answers
 the screenshot portal, and screens and windows are shared by
 `xdg-desktop-portal-wlr`, which asks what to share with `nodalix-capture --choose`.
-The files that tie this together are in `data/portal/`: `nodalix.portal` goes to
+Archivador owns the independent `nodalix` file chooser. Capture uses its own
+D-Bus name and portal descriptor so that both backends can run together.
+The session installs the files from `data/portal/`. `nodalix-capture.portal` goes to
 `/usr/share/xdg-desktop-portal/portals/`, `nodalix-portals.conf` to
 `/usr/share/xdg-desktop-portal/`, the `.service` file to
 `/usr/share/dbus-1/services/` and `xdg-desktop-portal-wlr.conf` to
@@ -237,8 +391,14 @@ The files that tie this together are in `data/portal/`: `nodalix.portal` goes to
 ## Switching windows
 
 Alt+Tab (and Super+Tab) shows every window of every workspace small and named,
-the last used first; a quick tap goes straight to the previous one. The arrows
-and the pointer also move the mark.
+the last used first. A quick tap goes straight to the previous one. The
+card fits its output, with up to six columns and four rows. When more windows
+are open, only the selected page draws previews. A counter shows the position
+in the full list. The arrow keys follow the rows. Home, End, Page Up and Page
+Down move through the list. The wheel or a vertical trackpad gesture changes
+the selection without scrolling the application underneath. Releasing Alt
+or Super accepts the choice. Escape, a click outside the card, locking the
+session or unplugging its display dismisses the switcher.
 
 ## Overview
 
@@ -335,8 +495,8 @@ when xwayland-satellite is installed. Programs can hold the mouse, as games do.
 
 ## What is missing
 
-A second graphics card, settings for the screens (place, size, refresh rate),
-suspend, the keys of the keyboard's light, animated wallpapers, the global menu and the events of the calendar.
+A second graphics card, arbitrary monitor positions, suspend, animated
+wallpapers and the global menu.
 
 ## What only the shell may do
 

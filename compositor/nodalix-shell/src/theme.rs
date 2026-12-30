@@ -59,16 +59,18 @@ pub enum Finish {
     Dock,
     Notice,
     Grid,
+    Folder,
 }
 
 fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
     use egui::Color32;
     let light = ink.r() > 128;
     let (top, bottom) = match finish {
-        Finish::Panel => (0.86, 0.62),
-        Finish::Dock => (0.72, 0.36),
+        Finish::Panel => (0.92, 0.76),
+        Finish::Dock => (0.78, 0.46),
         Finish::Notice => (0.94, 0.78),
-        Finish::Grid => (0.68, 0.44),
+        Finish::Grid => (0.72, 0.52),
+        Finish::Folder => (0.96, 0.72),
     };
     let (sky, base) = if light {
         (Color32::WHITE, Color32::from_rgb(211, 221, 234))
@@ -77,6 +79,8 @@ fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
     };
     let top_ink = ink.lerp_to_gamma(sky, 0.70);
     let base_ink = ink.lerp_to_gamma(base, 0.54);
+    // A soft shoulder at each end avoids a visible band at the bottom of a menu.
+    let t = t * t * (3.0 - 2.0 * t);
     let amount = top + (bottom - top) * t;
     top_ink.lerp_to_gamma(base_ink, t).gamma_multiply(amount)
 }
@@ -115,10 +119,14 @@ pub fn material(
 pub fn card(ctx: &egui::Context, rect: egui::Rect, palette: &Palette) -> egui::Shape {
     use egui::{Color32, Shape, epaint::Shadow};
     let shadow = Shadow {
-        offset: [0, 4],
-        blur: 20,
+        offset: [0, 6],
+        blur: 24,
         spread: 0,
-        color: Color32::from_black_alpha(42),
+        color: Color32::from_black_alpha(if for_egui::color(palette.surface_panel).r() > 128 {
+            34
+        } else {
+            72
+        }),
     };
     Shape::Vec(vec![
         Shape::Rect(shadow.as_shape(rect, 20)),
@@ -235,16 +243,23 @@ mod tests {
 
     #[test]
     fn every_surface_has_a_gradual_tint_in_both_modes() {
-        use Finish::{Dock, Grid, Notice, Panel};
+        use Finish::{Dock, Folder, Grid, Notice, Panel};
         for mode in [Mode::Light, Mode::Dark] {
             let ink = for_egui::color(mode.palette_with(Accent::Nodalix).surface_panel);
-            for kind in [Panel, Dock, Notice, Grid] {
+            for kind in [Panel, Dock, Notice, Grid, Folder] {
                 let top = tint(ink, kind, 0.0);
                 let middle = tint(ink, kind, 0.5);
                 let bottom = tint(ink, kind, 1.0);
                 assert!(top.a() > middle.a() && middle.a() > bottom.a());
                 assert!(bottom.a() > 0 && top.a() < 255);
                 assert!(top.r() > bottom.r());
+                let ramp: Vec<_> = (0..64)
+                    .map(|i| tint(ink, kind, i as f32 / 63.0).a())
+                    .collect();
+                assert!(
+                    ramp.windows(2)
+                        .all(|pair| pair[0] >= pair[1] && pair[0] - pair[1] <= 3)
+                );
             }
         }
     }

@@ -1,7 +1,7 @@
 # Nodalix Settings
 
 The settings app of Nodalix OS, written in Rust on
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui) in the
+[NodUI](https://github.com/getnodalia/nodui) in the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design). It replaces the GNOME
 Control Center that Nodalix has been shipping with its own pages.
 

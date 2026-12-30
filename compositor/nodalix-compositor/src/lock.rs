@@ -185,6 +185,7 @@ impl SessionLockHandler for State {
         if !self.lock.locked {
             self.lock.restarts = 0;
         }
+        self.cancel_screen_trial();
         self.lock.holder = Some(confirmation.ext_session_lock().clone());
         self.lock.surfaces.clear();
         self.lock.locked = true;
@@ -193,6 +194,7 @@ impl SessionLockHandler for State {
         self.close_launcher();
         self.close_cards();
         self.close_overview();
+        self.close_switcher();
         self.tap = None;
         self.taken_button = None;
         self.cursor = CursorImageStatus::default_named();
@@ -258,7 +260,22 @@ mod tests {
         assert!(works_locked(Action::Console(2)));
         assert!(works_locked(Action::Media("volume-up")));
         assert!(works_locked(Action::Lock));
-        for action in [Action::Close, Action::Terminal, Action::Apps, Action::Quit] {
+        for action in [
+            Action::Close,
+            Action::Terminal,
+            Action::Apps,
+            Action::Quit,
+            Action::Minimize,
+            Action::Fullscreen,
+            Action::Restore,
+            Action::Overview,
+            Action::NextWorkspace,
+            Action::MoveToNextWorkspace,
+            Action::SwitchWindows {
+                forward: true,
+                held: crate::binds::Modifier::Super,
+            },
+        ] {
             assert!(!works_locked(action), "{action:?}");
         }
     }

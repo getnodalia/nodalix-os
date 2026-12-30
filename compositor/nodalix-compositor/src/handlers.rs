@@ -116,6 +116,20 @@ impl State {
             return;
         };
         if !toplevel.is_initial_configure_sent() {
+            if crate::windows::installer(window)
+                && let Some(output) = self
+                    .pointer_output()
+                    .or_else(|| self.space.outputs().next().cloned())
+                && let Some(screen) = self.space.output_geometry(&output)
+            {
+                toplevel.with_pending_state(|state| {
+                    state.size = Some(screen.size);
+                    state.bounds = Some(screen.size);
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                });
+                toplevel.send_configure();
+                return;
+            }
             let bounds = self
                 .space
                 .outputs()
@@ -138,6 +152,7 @@ impl State {
             }
             // A window that takes its picture away is hidden until it draws again.
             (None, false) => {
+                self.switcher_remove(window);
                 self.space.unmap_elem(window);
                 self.workspaces.retain(|(parked, _)| parked != window);
                 self.minimized.retain(|(parked, _)| parked != window);
@@ -184,6 +199,10 @@ impl State {
             return;
         };
         if !sent {
+            let scale = output.current_scale().fractional_scale();
+            layer.with_surfaces(|_, states| {
+                with_fractional_scale(states, |s| s.set_preferred_scale(scale))
+            });
             layer.layer_surface().send_configure();
         }
         drop(map);
@@ -281,8 +300,23 @@ impl XdgShellHandler for State {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let drawn_on = surface.wl_surface().clone();
         let window = Window::new_wayland_window(surface);
-        let handle = self.foreign_toplevel_state.new_toplevel::<Self>("", "");
-        memory(&window, |m| m.listed = Some(handle));
+        if drawn_on
+            .client()
+            .as_ref()
+            .is_some_and(crate::trust::installer)
+        {
+            memory(&window, |m| {
+                m.installer = true;
+                m.fullscreen = true;
+            });
+            self.close_switcher();
+            self.close_launcher();
+            self.close_cards();
+            self.close_overview();
+        } else {
+            let handle = self.foreign_toplevel_state.new_toplevel::<Self>("", "");
+            memory(&window, |m| m.listed = Some(handle));
+        }
         // Most programs take their picture away before closing: it is kept just before that.
         compositor::add_pre_commit_hook::<Self, _>(&drawn_on, |state, _, surface| {
             let going = compositor::with_states(surface, |states| {
@@ -303,6 +337,7 @@ impl XdgShellHandler for State {
         if let Some(handle) = memory(&window, |m| m.listed.take()) {
             handle.send_closed();
         }
+        self.switcher_remove(&window);
         self.leave_ghost(&window);
         self.pending.retain(|pending| *pending != window);
         self.space.unmap_elem(&window);
@@ -423,7 +458,9 @@ impl XdgShellHandler for State {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        if let Some(window) = self.window_for(surface.wl_surface()) {
+        if let Some(window) = self.window_for(surface.wl_surface())
+            && !crate::windows::installer(&window)
+        {
             if self.pending.contains(&window) {
                 memory(&window, |m| m.snap = Some(Snap::Maximized));
             } else {
@@ -652,9 +689,56 @@ impl DmabufHandler for State {
     }
 }
 
+impl State {
+    // Smithay only sends an event when the preferred scale changes. Include
+    // popups and subsurfaces so menus follow the same output as the window.
+    pub fn refresh_window_scale(&self, window: &Window) {
+        if let Some(output) = self.output_of(window) {
+            let scale = output.current_scale().fractional_scale();
+            window.with_surfaces(|_, states| {
+                with_fractional_scale(states, |s| s.set_preferred_scale(scale));
+            });
+        }
+    }
+
+    pub fn refresh_output_scales(&self) {
+        for window in self.space.elements() {
+            self.refresh_window_scale(window);
+        }
+        for output in self.space.outputs() {
+            let scale = output.current_scale().fractional_scale();
+            for layer in layer_map_for_output(output).layers() {
+                layer.with_surfaces(|_, states| {
+                    with_fractional_scale(states, |s| s.set_preferred_scale(scale));
+                });
+            }
+        }
+    }
+}
+
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let Some(output) = self.space.outputs().next() else {
+        let mut root = surface.clone();
+        while let Some(parent) = compositor::get_parent(&root) {
+            root = parent;
+        }
+        let assigned = self
+            .window_for(&root)
+            .and_then(|w| self.output_of(&w))
+            .or_else(|| {
+                self.space
+                    .outputs()
+                    .find(|output| {
+                        layer_map_for_output(output)
+                            .layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)
+                            .is_some()
+                    })
+                    .cloned()
+            });
+        let Some(output) = assigned
+            .or_else(|| self.pointer_output())
+            .or_else(|| self.space.outputs().next().cloned())
+        else {
             return;
         };
         let scale = output.current_scale().fractional_scale();

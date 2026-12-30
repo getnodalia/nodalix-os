@@ -23,9 +23,9 @@ data=$here/data
 install -Dm644 "$data/nodalix-share.service" "$root/usr/lib/systemd/user/nodalix-share.service"
 share=$root/usr/share
 install -Dm644 "$data/nodalix-lock.pam" "$root/etc/pam.d/nodalix-lock"
-install -Dm644 "$data/portal/nodalix.portal" "$share/xdg-desktop-portal/portals/nodalix.portal"
+install -Dm644 "$data/portal/nodalix-capture.portal" "$share/xdg-desktop-portal/portals/nodalix-capture.portal"
 install -Dm644 "$data/portal/nodalix-portals.conf" "$share/xdg-desktop-portal/nodalix-portals.conf"
-service=org.freedesktop.impl.portal.desktop.nodalix.service
+service=org.freedesktop.impl.portal.desktop.nodalix.capture.service
 install -Dm644 "$data/portal/$service" "$share/dbus-1/services/$service"
 install -Dm644 "$data/portal/xdg-desktop-portal-wlr.conf" "$root/etc/xdg/xdg-desktop-portal-wlr/Nodalix"
 
@@ -33,6 +33,7 @@ install -Dm644 "$data/portal/xdg-desktop-portal-wlr.conf" "$root/etc/xdg/xdg-des
 # schemas are installed here. Shell, Mutter and keybindings are unrelated.
 schemas=$share/glib-2.0/schemas
 install -d "$schemas"
+install -Dm644 "$data/os.nodalix.dock.gschema.xml" "$schemas/os.nodalix.dock.gschema.xml"
 defaults=$schemas/30-nodalix-native.gschema.override
 awk '/^\[/ { keep=($0 ~ /^\[org\.gnome\.desktop\.(background|screensaver|interface)\]$/) }
      keep && !/^enable-hot-corners=/' "$here/../gnome/session/90-nodalix.gschema.override" > "$defaults"

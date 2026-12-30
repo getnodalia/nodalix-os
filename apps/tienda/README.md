@@ -1,7 +1,7 @@
 # Store
 
 The app store of Nodalix OS ("Tienda"), in Rust with
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui). It talks to NXPM, which does every
+[NodUI](https://github.com/getnodalia/nodui). It talks to NXPM, which does every
 install, removal and update.
 
 ## What is in it

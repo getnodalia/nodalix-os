@@ -2,6 +2,7 @@ import json
 import re
 import unittest
 from pathlib import Path
+from tools.versioning import to_pkgver
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,7 +19,8 @@ class NodalixStorePackagingTests(unittest.TestCase):
         components = json.loads((ROOT / "release/components.json").read_text(encoding="utf-8"))
         row = next(item for item in components["components"] if item["package"] == "nodalix-store")
         self.assertTrue(row["required"])
-        self.assertEqual(row["version"], re.search(r"^pkgver=(.+)$", pkgbuild, re.M).group(1))
+        self.assertEqual(row["version"], (ROOT / "VERSION").read_text().strip())
+        self.assertEqual(to_pkgver(row["version"]), re.search(r"^pkgver=(.+)$", pkgbuild, re.M).group(1))
         self.assertIn("nodalix-store", (ROOT / "iso/installer/packages.txt").read_text(encoding="utf-8").split())
         self.assertIn('"nodalix-store"', (ROOT / "packaging/nodalix-release/PKGBUILD").read_text(encoding="utf-8"))
 

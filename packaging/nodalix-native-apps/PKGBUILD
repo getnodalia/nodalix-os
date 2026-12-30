@@ -24,7 +24,7 @@ pkgbase=nodalix-native-apps
 pkgname=(nodalix-ajustes nodalix-monitor nodalix-archivador nodalix-terminal nodalix-vista
          nodalix-calculator nodalix-editor nodalix-screenshot nodalix-calendar
          nodalix-reminders nodalix-notes nodalix-weather nodalix-maps)
-pkgver=0.7.0
+pkgver=0.8.0beta.1
 pkgrel=2
 pkgdesc="Native Nodalix apps on the Nodalia Design Language"
 arch=("x86_64")
@@ -310,6 +310,7 @@ package_nodalix-calendar() {
   depends=("pango" "cairo" "glib2" "fontconfig" "libglvnd" "wayland" "libxkbcommon"
            "adwaita-fonts" "xdg-desktop-portal" "evolution-data-server")
   _app nodalix-calendar calendario os.nodalix.Calendar
+  install -Dm755 "$srcdir/target/release/nodalix-agenda" "$pkgdir/usr/lib/nodalix/agenda"
   _licenses
   _nui_licenses
 }

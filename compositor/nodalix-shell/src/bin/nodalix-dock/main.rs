@@ -3,8 +3,10 @@
 //! program of its own on the layer-shell protocol, like the bar; the engine hides it when a
 //! window needs the room.
 
+mod menu;
 mod model;
 mod pins;
+mod preferences;
 mod view;
 
 use std::{collections::HashMap, path::PathBuf};
@@ -47,6 +49,8 @@ struct Dock {
     screen: Screen,
     /// Kept so that it is stopped with the dock.
     watching: Option<Watch>,
+    settings_watch: Option<Watch>,
+    preferences: preferences::Preferences,
 }
 
 impl Dock {
@@ -65,6 +69,8 @@ impl Dock {
             views: HashMap::new(),
             screen: 0,
             watching: None,
+            settings_watch: None,
+            preferences: preferences::Preferences::read(),
         }
     }
 
@@ -103,7 +109,9 @@ impl App for Dock {
     }
 
     fn available(&mut self, screen: Screen, width: u32) {
-        self.views.entry(screen).or_default().width = Some(width);
+        let view = self.views.entry(screen).or_default();
+        view.width = Some(width);
+        view.preferences = self.preferences;
     }
 
     fn forget(&mut self, screen: Screen) {
@@ -111,7 +119,8 @@ impl App for Dock {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
-        let items = self.items();
+        let windows = self.windows.list();
+        let items = model::items(&self.pins, &self.apps, &windows);
         let (apps, data_dirs, themes) = (&self.apps, &self.data_dirs, &self.themes);
         let mut draw = |item: &Item, side: u32| {
             // A window no application claims may still have an icon under its own name.
@@ -124,22 +133,29 @@ impl App for Dock {
             icons::render(&file, side)
         };
         let view = self.views.entry(self.screen).or_default();
+        view.preferences = self.preferences;
         let was_open = view.menu_open();
-        let clicked = view.show(ui, palette, &items, &mut draw);
+        let clicked = view.show(ui, palette, &items, &windows, &mut draw);
         let open = view.menu_open();
         match clicked {
             Some(Click::Item(index)) => {
                 let Some(item) = items.get(index) else {
                     return true;
                 };
-                match model::press(item, &self.windows.list()) {
+                match model::press(item, &windows, self.preferences.primary) {
                     Action::Launch(entry) => self.start(entry),
                     Action::Activate(id) => {
                         if let Some(seat) = seat {
                             self.windows.activate(id, seat);
                         }
                     }
+                    Action::Minimize(id) => self.windows.minimize(id),
                     Action::Nothing => {}
+                }
+            }
+            Some(Click::Window(id)) => {
+                if let Some(seat) = seat {
+                    self.windows.activate(id, seat);
                 }
             }
             Some(Click::NewWindow(index)) => {
@@ -177,24 +193,42 @@ impl App for Dock {
     fn shape(&self) -> Option<Shape> {
         let items = self.items();
         let layout = self.views.get(&self.screen).map_or_else(
-            || view::Layout::new(&items, 800, 0),
+            || view::Layout::new(&items, 800, 0, self.preferences.icon_size),
             |view| view.layout(&items),
         );
-        let pill = layout.pill();
+        let painted = self
+            .views
+            .get(&self.screen)
+            .and_then(View::painted)
+            .unwrap_or(layout);
+        let pill = painted.pill();
         let (left, width) = (pill.left() as i32, pill.width().round() as i32);
         Some(Shape {
             size: layout.size(),
             body: [left, pill.top() as i32, width, pill.height() as i32],
-            // The room over the pill, where the menu is.
-            extra: self
-                .views
-                .get(&self.screen)
-                .is_some_and(View::menu_open)
-                .then_some([left, 0, width, pill.top() as i32]),
+            extra: painted.menu_input(),
         })
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        if let Some((watch, channel)) = nodalix_shell::watch::mapped(
+            "gsettings",
+            &preferences::MONITOR,
+            preferences::Change::monitor,
+        ) {
+            match handle.insert_source(channel, |event, (), host: &mut Host| {
+                if let Event::Msg(change) = event {
+                    let before = host.app.preferences;
+                    host.app.preferences.apply(change);
+                    if host.app.preferences != before {
+                        host.redraw();
+                    }
+                }
+            }) {
+                Ok(_) => self.settings_watch = Some(watch),
+                Err(error) => tracing::warn!(%error, "dock preferences are not watched"),
+            }
+        }
         let Some((watching, channel)) = pins::watch() else {
             return;
         };

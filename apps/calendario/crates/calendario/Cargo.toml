@@ -1,5 +1,6 @@
 [package]
 name = "nodalix-calendar"
+default-run = "nodalix-calendar"
 description = "Nodalix Calendar, built with Nodalia UI and the Nodalia Design Language."
 version.workspace = true
 edition.workspace = true
@@ -17,6 +18,7 @@ glib.workspace = true
 nodalix-base.workspace = true
 nodalix-nui.workspace = true
 nodalix-pim.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 egui_kittest.workspace = true

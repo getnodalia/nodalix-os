@@ -99,6 +99,60 @@ class BridgeTests(unittest.TestCase):
     def fixture(self,path,version='0.3.0'):
         asset=f'nodalix-updater-{version}-1-any.pkg.tar.zst';(path/asset).write_bytes(b'bridge')
         return {'schema_version':1,'version':version,'components':[{'package':'nodalix-updater','version':version,'asset':asset,'sha256':hashlib.sha256(b'bridge').hexdigest()}]}
+    def beta_fixture(self, path):
+        data = self.fixture(path, '0.8.0-beta.1')
+        data['channel'] = 'beta'
+        entry = data['components'][0]
+        arch_asset = 'nodalix-updater-0.8.0beta.1-1-any.pkg.tar.zst'
+        (path / entry['asset']).rename(path / arch_asset)
+        entry['asset'] = arch_asset
+        (path / 'VERSION').write_text(data['version'] + '\n')
+        return data
+
+    def test_only_the_local_ci_candidate_accepts_the_arch_beta_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            data = self.beta_fixture(path)
+            runner = mock.Mock(return_value=subprocess.CompletedProcess(
+                [], 0, stdout='pkgname = nodalix-updater\npkgver = 0.8.0beta.1-1\n'))
+            with mock.patch.object(BRIDGE, '__file__', str(path / 'updater/bridge')), \
+                    mock.patch.dict(BRIDGE.os.environ, NODALIX_CI_CONTAINER='1'):
+                BRIDGE.install_bridge(data, path, runner, offline=True)
+                self.assertEqual(runner.call_args_list[1].args[0][-1],
+                                 str(path / data['components'][0]['asset']))
+                self.assertEqual(runner.call_args_list[2].args[0][-2:], ['--assets', str(path.resolve())])
+                runner.reset_mock()
+                with self.assertRaises(ValueError):
+                    BRIDGE.install_bridge(data, path, runner)
+                with mock.patch.dict(BRIDGE.os.environ, NODALIX_CI_CONTAINER='0'):
+                    with self.assertRaises(ValueError):
+                        BRIDGE.install_bridge(data, path, runner, offline=True)
+                (path / 'VERSION').write_text('0.8.0-beta.2')
+                with self.assertRaises(ValueError):
+                    BRIDGE.install_bridge(data, path, runner, offline=True)
+                runner.assert_not_called()
+
+    def test_beta_bridge_rejects_mismatches_before_pacman(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            data = self.beta_fixture(path)
+            runner = mock.Mock(return_value=subprocess.CompletedProcess(
+                [], 0, stdout='pkgname = nodalix-updater\npkgver = 0.8.0beta.1-2\n'))
+            with mock.patch.object(BRIDGE, '__file__', str(path / 'updater/bridge')), \
+                    mock.patch.dict(BRIDGE.os.environ, NODALIX_CI_CONTAINER='1'):
+                for patch in [{'channel': 'stable'}, {'version': '0.8.0-beta.01'},
+                              {'version': '0.8.0-rc.1'}, {'version': '0.3.0-beta.1'}]:
+                    with self.subTest(patch=patch), self.assertRaises(ValueError):
+                        BRIDGE.install_bridge({**data, **patch}, path, runner, offline=True)
+                runner.assert_not_called()
+                with self.assertRaises(ValueError):
+                    BRIDGE.install_bridge(data, path, runner, offline=True)
+                self.assertEqual(runner.call_count, 1)
+                (path / data['components'][0]['asset']).write_bytes(b'changed')
+                with self.assertRaises(ValueError):
+                    BRIDGE.install_bridge(data, path, runner, offline=True)
+                self.assertEqual(runner.call_count, 1)
+
     def test_bridge_accepts_stable_nodalix_050(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
@@ -178,7 +232,10 @@ class UserMigrationTests(unittest.TestCase):
 import os,sys
 from pathlib import Path
 with Path(os.environ['COMMAND_LOG']).open('a') as f:f.write(' '.join(sys.argv[1:])+'\\n')
-if 'is-enabled' in sys.argv:print('enabled')
+if 'is-enabled' in sys.argv:
+    if 'nodalix-wallpaper.service' in sys.argv:sys.exit(1)
+    print('enabled')
+if 'daemon-reload' in sys.argv and os.environ.get('SIMULATE_FAILED_RELOAD'):sys.exit(1)
 if 'mask' in sys.argv:
     assert '--force' in sys.argv
     p=Path(os.environ['HOME'])/'.config/systemd/user/nodalix-shell.service'
@@ -188,11 +245,33 @@ if 'mask' in sys.argv:
             log=root/'commands.log'
             env={**os.environ,'PATH':str(commands)+':'+os.environ['PATH'],'HOME':str(home),'XDG_CONFIG_HOME':str(home/'.config'),'XDG_STATE_HOME':str(root/'state'),'XDG_CURRENT_DESKTOP':'GNOME','GSETTINGS_BACKEND':'memory','COMMAND_LOG':str(log),'NODALIX_PREFERENCES_DIR':str(ROOT/'gnome/migration')}
             helper=ROOT/'gnome/migration/user-030.sh'
+            failed = subprocess.run(['sh', str(helper)], capture_output=True,
+                                    env={**env, 'SIMULATE_FAILED_RELOAD': '1'})
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('--user daemon-reload', log.read_text())
+            self.assertFalse(list((root/'state/nodalix/migrations').glob('*.done')))
+            log.write_text('')
             subprocess.run(['sh',str(helper)],env=env,check=True,capture_output=True)
             self.assertEqual(unit.readlink(),Path('/dev/null'))
             saved=list((root/'state/nodalix/migrations').glob('gnome-first-*/user/nodalix-shell.service'))
             self.assertEqual(saved[0].read_text(),'[Service]\nExecStart=personal-shell\n')
             before=log.read_text()
+            calls = before.splitlines()
+            self.assertEqual(calls.count('--user daemon-reload'), 1)
+            for call in calls:
+                if set(call.split()).intersection({'disable', 'mask'}):
+                    self.assertIn('--no-reload', call.split())
+                    self.assertLess(calls.index(call), calls.index('--user daemon-reload'))
+            stopped = next(call.split() for call in calls if 'stop' in call.split())
+            for name in ('nodalix-shell.service', 'nodalix-wallpaper.service',
+                         'nodalix-localsend.service', 'nodalix-app-accent.path'):
+                self.assertIn(name, stopped)
+            record = saved[0].parents[1] / 'unit-states'
+            self.assertEqual(record.read_text().splitlines(), [
+                'nodalix-shell.service enabled',
+                'nodalix-wallpaper.service unknown',
+                'nodalix-app-accent.path enabled',
+            ])
             subprocess.run(['sh',str(helper)],env=env,check=True,capture_output=True)
             self.assertEqual(log.read_text(),before)
 

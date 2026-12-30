@@ -220,3 +220,35 @@ jobs:
         with:
           name: nodalix-upgrade-history-evidence
           path: dist/history-evidence/*
+  native-install:
+    name: Install from ISO and boot the native desktop
+    needs: iso
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nodalix-0.4.0-installable-iso
+          path: dist/iso-output
+      - name: Install VM and capture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui acl ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa
+          if test -c /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+      - name: Exercise the installer and boot from its disposable disk
+        run: python3 tools/qa_install_iso.py dist/iso-output/*.iso dist/native-install
+      - name: Preserve the recording and completion receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nodalix-native-install-evidence
+          path: dist/native-install/
+          if-no-files-found: warn
+          retention-days: 7

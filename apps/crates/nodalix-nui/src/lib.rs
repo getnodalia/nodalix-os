@@ -14,6 +14,7 @@ pub mod desktop;
 pub mod dialogs;
 pub mod forms;
 pub mod print;
+pub mod setup;
 pub mod system;
 pub mod theme;
 pub mod widgets;
@@ -168,6 +169,22 @@ pub fn run_with<S: Screen + 'static>(
     arguments: Vec<String>,
     new: fn(&mut Shell) -> S,
 ) -> ExitCode {
+    run_native(spec, start, arguments, false, new)
+}
+
+/// An opaque, full-output surface for a dedicated setup session.
+/// The screen still decides whether the OS may close it through Screen::close.
+pub fn run_setup<S: Screen + 'static>(spec: Spec, new: fn(&mut Shell) -> S) -> ExitCode {
+    run_native(spec, Start::default(), Vec::new(), true, new)
+}
+
+fn run_native<S: Screen + 'static>(
+    spec: Spec,
+    start: Start,
+    arguments: Vec<String>,
+    setup: bool,
+    new: fn(&mut Shell) -> S,
+) -> ExitCode {
     adopt_locale();
     let waker: Arc<Mutex<Option<egui::Context>>> = Arc::default();
     let wake = {
@@ -184,10 +201,20 @@ pub fn run_with<S: Screen + 'static>(
     let viewport = egui::ViewportBuilder::default()
         .with_app_id(spec.app_id)
         .with_title(spec.title)
-        .with_inner_size(spec.size)
-        .with_min_inner_size(spec.min_size)
         .with_decorations(false)
-        .with_transparent(true);
+        .with_transparent(!setup);
+    let viewport = if setup {
+        viewport
+            .with_fullscreen(true)
+            .with_resizable(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false)
+            .with_close_button(false)
+    } else {
+        viewport
+            .with_inner_size(spec.size)
+            .with_min_inner_size(spec.min_size)
+    };
     let options = eframe::NativeOptions {
         viewport,
         clipboard_shortcuts: start.clipboard_keys,

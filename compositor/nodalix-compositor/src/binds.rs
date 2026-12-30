@@ -3,7 +3,10 @@
 
 use smithay::input::keyboard::{Keysym, ModifiersState};
 
-use crate::{overview::Press, switcher};
+use crate::{
+    overview::{Direction, Press},
+    switcher,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -40,6 +43,7 @@ pub enum Action {
     NextWorkspace,
     MoveToPreviousWorkspace,
     MoveToNextWorkspace,
+    SendToScreen(Direction),
     Quit,
     Lock,
     /// A key of sound, light or playback, by its word.
@@ -105,6 +109,9 @@ pub fn media(keysym: Keysym) -> Option<&'static str> {
         Keysym::XF86_AudioMicMute => "mic-mute",
         Keysym::XF86_MonBrightnessUp => "light-up",
         Keysym::XF86_MonBrightnessDown => "light-down",
+        Keysym::XF86_KbdBrightnessUp => "keyboard-up",
+        Keysym::XF86_KbdBrightnessDown => "keyboard-down",
+        Keysym::XF86_KbdLightOnOff => "keyboard-toggle",
         Keysym::XF86_AudioPlay | Keysym::XF86_AudioPause => "play-pause",
         Keysym::XF86_AudioNext => "next",
         Keysym::XF86_AudioPrev => "previous",
@@ -116,7 +123,7 @@ pub fn media(keysym: Keysym) -> Option<&'static str> {
 pub fn repeats(word: &str) -> bool {
     matches!(
         word,
-        "volume-up" | "volume-down" | "light-up" | "light-down"
+        "volume-up" | "volume-down" | "light-up" | "light-down" | "keyboard-up" | "keyboard-down"
     )
 }
 
@@ -142,6 +149,15 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
     }
     if let Some(shot) = shot(modifier, mods, keysym) {
         return Some(Action::Capture(shot));
+    }
+    if mods.ctrl && mods.logo && !mods.shift && !mods.alt && modifier == Modifier::Super {
+        return match keysym {
+            Keysym::Left => Some(Action::SendToScreen(Direction::Left)),
+            Keysym::Right => Some(Action::SendToScreen(Direction::Right)),
+            Keysym::Up => Some(Action::SendToScreen(Direction::Up)),
+            Keysym::Down => Some(Action::SendToScreen(Direction::Down)),
+            _ => None,
+        };
     }
     if !modifier.held(mods) || mods.ctrl {
         return None;
@@ -196,6 +212,36 @@ mod tests {
             shift,
             ..ModifiersState::default()
         }
+    }
+
+    #[test]
+    fn monitor_shortcuts_leave_the_nested_desktop_and_tiling_combinations_alone() {
+        let mut held = mods(true, false, false);
+        held.ctrl = true;
+        for (key, dir) in [
+            (Keysym::Left, Direction::Left),
+            (Keysym::Right, Direction::Right),
+            (Keysym::Up, Direction::Up),
+            (Keysym::Down, Direction::Down),
+        ] {
+            assert_eq!(
+                action(Modifier::Super, &held, key),
+                Some(Action::SendToScreen(dir))
+            );
+            assert_eq!(action(Modifier::Alt, &held, key), None);
+        }
+        held.shift = true;
+        assert_eq!(action(Modifier::Super, &held, Keysym::Up), None);
+        held.ctrl = false;
+        assert_eq!(
+            action(Modifier::Super, &held, Keysym::Up),
+            Some(Action::Corner { upper: true })
+        );
+        held.shift = false;
+        assert_eq!(
+            action(Modifier::Super, &held, Keysym::Left),
+            Some(Action::SnapLeft)
+        );
     }
 
     #[test]
@@ -354,6 +400,9 @@ mod tests {
         assert_eq!(media(Keysym::XF86_AudioMicMute), Some("mic-mute"));
         assert_eq!(media(Keysym::XF86_MonBrightnessUp), Some("light-up"));
         assert_eq!(media(Keysym::XF86_MonBrightnessDown), Some("light-down"));
+        assert_eq!(media(Keysym::XF86_KbdBrightnessUp), Some("keyboard-up"));
+        assert_eq!(media(Keysym::XF86_KbdBrightnessDown), Some("keyboard-down"));
+        assert_eq!(media(Keysym::XF86_KbdLightOnOff), Some("keyboard-toggle"));
         assert_eq!(media(Keysym::XF86_AudioPlay), Some("play-pause"));
         assert_eq!(media(Keysym::XF86_AudioNext), Some("next"));
         assert_eq!(media(Keysym::XF86_AudioPrev), Some("previous"));
@@ -364,6 +413,9 @@ mod tests {
     fn only_the_steps_repeat_while_held() {
         assert!(repeats("volume-up"));
         assert!(repeats("light-down"));
+        assert!(repeats("keyboard-up"));
+        assert!(repeats("keyboard-down"));
+        assert!(!repeats("keyboard-toggle"));
         assert!(!repeats("mute"));
         assert!(!repeats("play-pause"));
     }

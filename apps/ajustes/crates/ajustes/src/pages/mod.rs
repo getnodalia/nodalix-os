@@ -14,6 +14,7 @@ pub mod displays;
 pub mod keyboard;
 pub mod localsend;
 pub mod multitasking;
+mod native_displays;
 pub mod network;
 pub mod notifications;
 pub mod pointing;
@@ -46,6 +47,7 @@ pub fn build(id: &str, bg: &Bg) -> Box<dyn Page> {
         "localsend" => Box::new(localsend::LocalSend::new(bg)),
         "online-accounts" => Box::new(accounts::Accounts::new(bg)),
         "cloud" => Box::new(cloud::Cloud::new(bg)),
+        "display" if native_displays::active() => Box::new(native_displays::Native::new(bg)),
         "display" => Box::new(displays::Displays::new(bg)),
         "sound" => Box::new(sound::Sound::new(bg)),
         "power" => Box::new(power::Power::new(bg)),

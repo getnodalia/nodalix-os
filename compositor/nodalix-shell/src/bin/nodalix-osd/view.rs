@@ -2,8 +2,8 @@
 //! The pill that says how loud or how bright it now is.
 
 use egui::{Rect, Ui, pos2, vec2};
-use nodalia_theme::{Palette, slider::Capsule};
-use nodalix_shell::signs;
+use nodalia_theme::Palette;
+use nodalix_shell::{level::Meter, signs};
 
 pub const WIDTH: u32 = 280;
 pub const HEIGHT: u32 = 52;
@@ -13,6 +13,7 @@ pub enum Sign {
     Sound { muted: bool },
     Microphone { muted: bool },
     Light,
+    Keyboard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,7 +23,7 @@ pub struct Shown {
     pub level: f32,
 }
 
-pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
+pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown, meter: &mut Meter) {
     let card = ui.max_rect();
     ui.painter().add(nodalix_shell::theme::material(
         ui.ctx(),
@@ -34,30 +35,22 @@ pub fn draw(ui: &mut Ui, palette: &Palette, shown: Shown) {
     ));
     let sign = Rect::from_min_size(card.min + vec2(14.0, 8.0), vec2(36.0, 36.0));
     let percent = signs::percent(shown.level);
-    let symbol = match shown.sign {
-        Sign::Sound { muted } => signs::speaker(percent, muted),
-        Sign::Microphone { muted } => signs::microphone(percent, muted),
-        Sign::Light => signs::BRIGHTNESS,
+    let ink = palette.text_primary;
+    match shown.sign {
+        Sign::Sound { muted } => signs::speaker(percent, muted).paint(ui, sign, ink),
+        Sign::Microphone { muted } => signs::microphone(percent, muted).paint(ui, sign, ink),
+        Sign::Light => signs::BRIGHTNESS.paint(ui, sign, ink),
+        Sign::Keyboard => signs::keyboard(ui, sign, ink),
+    }
+    let (label, muted) = match shown.sign {
+        Sign::Sound { muted } => ("Volumen", muted),
+        Sign::Microphone { muted } => ("Micrófono", muted),
+        Sign::Light => ("Brillo de pantalla", false),
+        Sign::Keyboard => ("Luz del teclado", false),
     };
-    symbol.paint(ui, sign, palette.text_primary);
-    let silent = matches!(
-        shown.sign,
-        Sign::Sound { muted: true } | Sign::Microphone { muted: true }
+    let area = Rect::from_min_max(
+        pos2(sign.right() + 8.0, card.center().y - 14.0),
+        pos2(card.right() - 21.0, card.center().y + 14.0),
     );
-    let level = if silent {
-        0.0
-    } else {
-        shown.level.clamp(0.0, 1.0)
-    };
-    // A read-only view of the same control. Never consume a click or take focus.
-    const HEIGHT: f32 = 22.0;
-    let track = Rect::from_min_max(
-        pos2(sign.right() + 8.0, card.center().y - HEIGHT / 2.0),
-        pos2(card.right() - 16.0, card.center().y + HEIGHT / 2.0),
-    );
-    let response = ui.interact(track, ui.scope_id().with("level"), egui::Sense::hover());
-    let travel = track.shrink2(vec2(Capsule::overhang(HEIGHT), 0.0));
-    Capsule::new(travel, level)
-        .height(HEIGHT)
-        .paint(ui, &response);
+    meter.show(ui, area, palette, label, shown.level, muted);
 }

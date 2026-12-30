@@ -31,6 +31,16 @@ pub fn matching(
     arguments: &[&str],
     keep: fn(&str) -> bool,
 ) -> Option<(Watch, Channel<()>)> {
+    mapped(program, arguments, move |line| keep(line).then_some(()))
+}
+
+/// Pass parsed events straight to the loop so a burst of settings changes
+/// does not have to launch a second command per notification.
+pub fn mapped<T: Send + 'static>(
+    program: &str,
+    arguments: &[&str],
+    parse: impl Fn(&str) -> Option<T> + Send + 'static,
+) -> Option<(Watch, Channel<T>)> {
     let start = |mut command: Command| {
         command
             .stdin(Stdio::null())
@@ -53,7 +63,9 @@ pub fn matching(
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines() {
             let Ok(line) = line else { break };
-            if keep(&line) && sender.send(()).is_err() {
+            if let Some(value) = parse(&line)
+                && sender.send(value).is_err()
+            {
                 break;
             }
         }

@@ -72,6 +72,19 @@ impl Look {
                 font.size *= scale;
             }
             style.interaction.selectable_labels = false;
+            style.visuals.menu_corner_radius = egui::CornerRadius::same(14);
+            style.visuals.popup_shadow = egui::epaint::Shadow {
+                offset: [0, 5],
+                blur: 20,
+                spread: 0,
+                color: Color32::from_black_alpha(if system.high_contrast {
+                    0
+                } else if system.dark {
+                    68
+                } else {
+                    32
+                }),
+            };
             style.animation_time = if system.reduced_motion { 0.0 } else { 0.14 };
         });
     }
@@ -221,6 +234,14 @@ fn faces() -> [Face; 5] {
     ]
 }
 
+// Fontconfig may match a web font when Adwaita isn't installed. Passing a
+// compressed WOFF container to the native text renderer panics on first paint.
+fn fallback_font(bytes: Vec<u8>) -> Option<FontData> {
+    let signature = bytes.get(..4)?;
+    matches!(signature, b"\x00\x01\x00\x00" | b"OTTO" | b"ttcf" | b"true")
+        .then(|| FontData::from_owned(bytes))
+}
+
 impl Face {
     /// Arco's file when `arco` has it, else Adwaita's at the face's weight.
     fn read(&self, arco: &Path) -> Option<FontData> {
@@ -230,7 +251,7 @@ impl Face {
         {
             return Some(FontData::from_owned(data));
         }
-        let data = FontData::from_owned(std::fs::read(find(self.adwaita, self.pattern)?).ok()?);
+        let data = fallback_font(std::fs::read(find(self.adwaita, self.pattern)?).ok()?)?;
         Some(match self.weight {
             Some(weight) => data.tweak(FontTweak {
                 coords: VariationCoords::new([("wght", weight)]),
@@ -295,8 +316,23 @@ fn fonts(arco: &Path) -> FontDefinitions {
 /// The fill of a selected or hovered row, between nothing and `selected`.
 pub fn row_fill(look: &Look, hover: f32, selected: bool) -> Color32 {
     // A tint of the text's colour shows on the window and on an island, in light and in dark.
-    let strength = if selected { 0.09 } else { 0.045 * hover };
-    look.ink().gamma_multiply(strength)
+    let t = hover.clamp(0.0, 1.0);
+    let ease = t * t * (3.0 - 2.0 * t);
+    if selected {
+        let opacity = if look.system.high_contrast {
+            0.24
+        } else {
+            0.13
+        };
+        look.color(look.palette.accent_default)
+            .gamma_multiply(opacity + ease * 0.04)
+    } else {
+        look.ink().gamma_multiply(if look.system.high_contrast {
+            0.12 * ease
+        } else {
+            0.055 * ease
+        })
+    }
 }
 
 /// The stroke that shows where the keyboard is.
@@ -307,6 +343,17 @@ pub fn focus_ring(look: &Look) -> egui::Stroke {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_web_font_match_falls_back_to_the_embedded_face() {
+        for bytes in [b"wOF2".as_slice(), b"wOFF", b"OT", b""] {
+            assert!(fallback_font(bytes.to_vec()).is_none());
+        }
+        let defaults = FontDefinitions::default();
+        let name = &defaults.families[&FontFamily::Proportional][0];
+        let font = &defaults.font_data[name];
+        assert!(fallback_font(font.font.as_ref().as_ref().to_vec()).is_some());
+    }
 
     #[test]
     fn every_face_has_something_to_draw_with() {

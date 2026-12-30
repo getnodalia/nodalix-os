@@ -15,12 +15,21 @@ pub use nodalix_shell::{
 
 use crate::sound::Devices;
 
+/// A list refresh may arrive after a newer slider drag or route change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Revision {
+    devices: u64,
+    speaker: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     /// From 0 to 1, and whether it is silenced.
     pub volume: Option<(f32, bool)>,
     /// The device, its light and the most it takes.
     pub brightness: Option<(String, u32, u32)>,
+    /// The keyboard LED is independent and can be turned off.
+    pub keyboard: Option<(String, u32, u32)>,
     /// Whether Wi-Fi is on, where there is Wi-Fi.
     pub wifi: Option<bool>,
     /// The connection in use: its name, and whether it goes by cable.
@@ -38,6 +47,11 @@ pub struct Status {
     pub session: bool,
     /// Where the sound can go and come from.
     pub sound: Devices,
+    pub revision: Revision,
+    /// Confirmed gain and mute of the selected input only.
+    pub microphone: Option<(f32, bool)>,
+    pub mic_pending: bool,
+    pub mic_failed: bool,
     /// The networks in reach and the paired devices, once they have been looked for.
     pub networks: Option<Vec<wifi::Network>>,
     pub paired: Option<Vec<bluetooth::Device>>,
@@ -51,8 +65,20 @@ pub struct Status {
 pub enum News {
     /// How the whole machine stands.
     Status(Box<Status>),
+    KeyboardFailed {
+        device: String,
+        value: u32,
+        current: Option<(String, u32, u32)>,
+    },
     /// Where the sound can go, and how loud it is where it goes now.
-    Sound(Devices, Option<(f32, bool)>),
+    Sound {
+        revision: Revision,
+        devices: Devices,
+        volume: Option<(f32, bool)>,
+        microphone: Option<(f32, bool)>,
+        mic_failed: bool,
+    },
+    Speaker(Revision, Option<(f32, bool)>),
     Networks(Vec<wifi::Network>),
     Sharing(Option<bool>, bool),
     /// A network has let us in or not, and what is used now.
@@ -75,8 +101,12 @@ pub enum List {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Volume(f32),
+    /// A drag that starts while muted. Set the new level before restoring sound.
+    RestoreVolume(f32),
+    Mic(u32, bool),
     Mute(bool),
     Brightness(String, u32),
+    KeyboardLight(String, u32),
     Wifi(bool),
     Bluetooth(bool),
     Sharing(bool),
@@ -113,9 +143,40 @@ impl Status {
                 self.share_pending = false;
             }
             News::Status(status) => *self = *status,
-            News::Sound(sound, volume) => {
-                self.sound = sound;
-                self.volume = volume.or(self.volume);
+            News::KeyboardFailed {
+                device,
+                value,
+                current,
+            } => {
+                // A failed request must not jump over a more recent drag.
+                if let Some((name, level, _)) = &self.keyboard
+                    && *name == device
+                    && *level == value
+                {
+                    self.keyboard = current;
+                }
+            }
+            News::Sound {
+                revision,
+                devices,
+                volume,
+                microphone,
+                mic_failed,
+            } => {
+                if revision.devices == self.revision.devices {
+                    self.sound = devices;
+                    self.microphone = microphone;
+                    self.mic_pending = false;
+                    self.mic_failed = mic_failed;
+                }
+                if revision.speaker == self.revision.speaker {
+                    self.volume = volume.or(self.volume);
+                }
+            }
+            News::Speaker(revision, volume) => {
+                if revision.speaker == self.revision.speaker {
+                    self.volume = volume.or(self.volume);
+                }
             }
             News::Networks(found) => self.networks = Some(found),
             News::Joined {
@@ -138,11 +199,30 @@ impl Status {
     /// Shows what has been asked for without waiting to be told of it.
     pub fn take(&mut self, action: &Action) {
         match action {
-            Action::Volume(level) => self.volume = Some((*level, false)),
-            Action::Mute(on) => self.volume = self.volume.map(|(level, _)| (level, *on)),
+            Action::Volume(level) | Action::RestoreVolume(level) => {
+                self.revision.speaker += 1;
+                self.volume = Some((*level, false));
+            }
+            Action::Mute(on) => {
+                self.revision.speaker += 1;
+                self.volume = self.volume.map(|(level, _)| (level, *on));
+            }
+            Action::Mic(..) => {
+                // In particular, never report a microphone as muted before confirmation.
+                self.revision.devices += 1;
+                self.mic_pending = true;
+                self.mic_failed = false;
+            }
             Action::Brightness(_, value) => {
                 if let Some((_, light, _)) = &mut self.brightness {
                     *light = *value;
+                }
+            }
+            Action::KeyboardLight(device, value) => {
+                if let Some((name, light, most)) = &mut self.keyboard
+                    && name == device
+                {
+                    *light = (*value).min(*most);
                 }
             }
             Action::Wifi(on) => {
@@ -158,8 +238,22 @@ impl Status {
             Action::Dark(on) => self.dark = *on,
             Action::Quiet(on) => self.quiet = *on,
             Action::Profile(name) => self.profile = Some(name.clone()),
-            Action::Output(id) => choose(&mut self.sound.outputs, *id),
-            Action::Input(id) => choose(&mut self.sound.inputs, *id),
+            Action::Output(id) => {
+                self.revision.devices += 1;
+                self.revision.speaker += 1;
+                choose(&mut self.sound.outputs, *id);
+            }
+            Action::Input(id) => {
+                self.revision.devices += 1;
+                self.microphone = None;
+                self.mic_failed = false;
+                choose(&mut self.sound.inputs, *id);
+            }
+            Action::Look(List::Sound) => {
+                self.revision.devices += 1;
+                self.microphone = None;
+                self.mic_failed = false;
+            }
             Action::Join(name, _) => {
                 self.busy = Some(name.clone());
                 self.failed = None;
@@ -178,11 +272,29 @@ fn choose(devices: &mut [crate::sound::Device], id: u32) {
 
 /// Adds an action to those waiting, over an earlier one of the same kind.
 pub fn queue(waiting: &mut Vec<Action>, action: Action) {
+    // Never move a volume change across a change of sink, or a microphone
+    // action across a change of source.
+    let boundary = |a: &Action| {
+        matches!(
+            a,
+            Action::RestoreVolume(_) | Action::Output(_) | Action::Input(_) | Action::Mic(..)
+        )
+    };
+    if boundary(&action) {
+        waiting.push(action);
+        return;
+    }
     let kind = std::mem::discriminant(&action);
     match waiting
         .iter_mut()
-        .find(|known| std::mem::discriminant(*known) == kind)
-    {
+        .rev()
+        .take_while(|a| !boundary(a))
+        .find(|known| match (&**known, &action) {
+            (Action::Look(a), Action::Look(b)) => a == b,
+            (Action::KeyboardLight(a, _), Action::KeyboardLight(b, _))
+            | (Action::Brightness(a, _), Action::Brightness(b, _)) => a == b,
+            _ => std::mem::discriminant(*known) == kind,
+        }) {
         Some(known) => *known = action,
         None => waiting.push(action),
     }
@@ -222,7 +334,7 @@ pub fn next_profile(now: &str) -> &'static str {
 pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
     let on_off = |on: bool| if on { "on" } else { "off" };
     let words: Vec<String> = match action {
-        Action::Volume(level) => vec![
+        Action::Volume(level) | Action::RestoreVolume(level) => vec![
             "wpctl".into(),
             "set-volume".into(),
             "@DEFAULT_AUDIO_SINK@".into(),
@@ -233,6 +345,12 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
             .map(String::from)
             .chain([u8::from(*on).to_string()])
             .collect(),
+        Action::Mic(id, on) => vec![
+            "wpctl".into(),
+            "set-mute".into(),
+            id.to_string(),
+            u8::from(*on).to_string(),
+        ],
         Action::Wifi(on) => ["nmcli", "radio", "wifi", on_off(*on)]
             .map(String::from)
             .into(),
@@ -275,6 +393,7 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
         Action::Sharing(_)
         | Action::Send
         | Action::Brightness(..)
+        | Action::KeyboardLight(..)
         | Action::Look(_)
         | Action::Join(..)
         | Action::Connect(..) => {
@@ -284,9 +403,43 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
     Some(words)
 }
 
+/// Execute the second step only after the new level is known to have been accepted.
+pub fn set_speaker(action: &Action, mut run: impl FnMut(&Action) -> bool) -> bool {
+    run(action) && (!matches!(action, Action::RestoreVolume(_)) || run(&Action::Mute(false)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_keyboard_only_keeps_its_latest_request() {
+        let keyboard = |level| Action::KeyboardLight("kbd_backlight".into(), level);
+        let other = Action::KeyboardLight("usb::kbd_backlight".into(), 2);
+        let display = Action::Brightness("panel".into(), 1);
+        let mut waiting = vec![keyboard(1), display.clone()];
+        queue(&mut waiting, other.clone());
+        queue(&mut waiting, keyboard(0));
+        assert_eq!(waiting, [keyboard(0), display, other]);
+        let mut status = Status {
+            keyboard: Some(("kbd_backlight".into(), 2, 3)),
+            ..Status::default()
+        };
+        status.take(&keyboard(1));
+        status.take(&keyboard(0));
+        let failed = |value, current| News::KeyboardFailed {
+            device: "kbd_backlight".into(),
+            value,
+            current,
+        };
+        status.hear(failed(1, None));
+        assert_eq!(status.keyboard, Some(("kbd_backlight".into(), 0, 3)));
+        status.hear(failed(0, Some(("kbd_backlight".into(), 2, 3))));
+        assert_eq!(status.keyboard, Some(("kbd_backlight".into(), 2, 3)));
+        status.take(&keyboard(3));
+        status.hear(failed(3, None));
+        assert_eq!(status.keyboard, None);
+    }
 
     #[test]
     fn a_cable_goes_before_wifi_and_names_keep_their_colons() {
@@ -343,6 +496,23 @@ mod tests {
     }
 
     #[test]
+    fn input_events_coalesce_without_swallowing_other_lists() {
+        let mut waiting = vec![Action::Look(List::Networks)];
+        for _ in 0..50 {
+            queue(&mut waiting, Action::Look(List::Sound));
+        }
+        queue(&mut waiting, Action::Look(List::Devices));
+        assert_eq!(
+            waiting,
+            [
+                Action::Look(List::Networks),
+                Action::Look(List::Sound),
+                Action::Look(List::Devices)
+            ]
+        );
+    }
+
+    #[test]
     fn only_the_latest_of_a_dragged_slider_waits() {
         let mut waiting = vec![Action::Volume(0.1)];
         queue(&mut waiting, Action::Volume(0.2));
@@ -375,7 +545,13 @@ mod tests {
         status.hear(News::Paired(Vec::new()));
         assert_eq!(status.busy, None);
         // A new output may come without saying its volume.
-        status.hear(News::Sound(Devices::default(), None));
+        status.hear(News::Sound {
+            revision: status.revision,
+            devices: Devices::default(),
+            volume: None,
+            microphone: None,
+            mic_failed: false,
+        });
         assert_eq!(status.volume, Some((0.5, false)));
     }
 
@@ -403,6 +579,73 @@ mod tests {
         assert_eq!(status.bluetooth, Some(true));
         assert!(status.dark && status.quiet);
         assert_eq!(status.profile.as_deref(), Some("performance"));
+    }
+
+    #[test]
+    fn restoring_sound_sets_the_level_first_and_never_unmutes_on_error() {
+        let restore = Action::RestoreVolume(0.25);
+        let mut calls = Vec::new();
+        assert!(!set_speaker(&restore, |a| {
+            calls.push(a.clone());
+            false
+        }));
+        assert_eq!(calls.as_slice(), std::slice::from_ref(&restore));
+        calls.clear();
+        assert!(set_speaker(&restore, |a| {
+            calls.push(a.clone());
+            true
+        }));
+        assert_eq!(calls, [restore.clone(), Action::Mute(false)]);
+        let mut pending = vec![Action::Volume(0.7), Action::Mute(true)];
+        queue(&mut pending, restore.clone());
+        queue(&mut pending, Action::Volume(0.4));
+        queue(&mut pending, Action::Output(8));
+        queue(&mut pending, Action::Volume(0.3));
+        assert_eq!(
+            pending,
+            [
+                Action::Volume(0.7),
+                Action::Mute(true),
+                restore,
+                Action::Volume(0.4),
+                Action::Output(8),
+                Action::Volume(0.3)
+            ]
+        );
+    }
+
+    #[test]
+    fn old_replies_cannot_confirm_mute_on_another_input_or_reverse_a_drag() {
+        let mut status = Status {
+            microphone: Some((0.6, false)),
+            ..Status::default()
+        };
+        let news = |revision| News::Sound {
+            revision,
+            devices: Devices::default(),
+            volume: Some((0.1, false)),
+            microphone: Some((0.6, true)),
+            mic_failed: false,
+        };
+        let before = status.revision;
+        status.take(&Action::Mic(48, true));
+        assert!(status.mic_pending);
+        assert_eq!(status.microphone, Some((0.6, false)));
+        status.hear(news(before));
+        assert!(status.mic_pending);
+        let confirmed = status.revision;
+        status.take(&Action::Volume(0.8));
+        status.hear(news(confirmed));
+        assert!(!status.mic_pending);
+        assert_eq!(status.volume, Some((0.8, false)));
+        assert_eq!(status.microphone, Some((0.6, true)));
+        status.take(&Action::Input(52));
+        status.hear(news(confirmed));
+        assert_eq!(status.microphone, None);
+        assert_eq!(
+            command(&Action::Mic(52, false), None).unwrap().join(" "),
+            "wpctl set-mute 52 0"
+        );
     }
 
     #[test]
@@ -437,5 +680,6 @@ mod tests {
         assert_eq!(command(&Action::Power(Power::LogOut), None), None);
         // The light is asked of logind over the bus, not of a program.
         assert_eq!(run(Action::Brightness("panel".into(), 3)), None);
+        assert_eq!(run(Action::KeyboardLight("kbd_backlight".into(), 0)), None);
     }
 }

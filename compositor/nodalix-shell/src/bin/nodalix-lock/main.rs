@@ -282,7 +282,9 @@ impl SessionLockHandler for Locker {
         tracing::info!("the screen is locked");
         // Whoever started the lock may be waiting to hear it, as before sleeping.
         let mut said = std::io::stdout();
-        let _ = writeln!(said, "locked").and_then(|()| said.flush());
+        let _ = said
+            .write_all(nodalix_shell::locking::READY)
+            .and_then(|()| said.flush());
     }
 
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {

@@ -147,8 +147,14 @@ impl State {
                     key.raw_latin_sym_or_raw_current_sym()
                         .and_then(|sym| binds::action(state.modifier, mods, sym))
                 });
+                let action = action.filter(|a| {
+                    !matches!(a, Action::SendToScreen(_)) || state.space.outputs().nth(1).is_some()
+                });
                 // While the switcher is up, the keys are its own.
-                let action = if state.switcher_open() && !sym.is_modifier_key() {
+                let action = if state.switcher_open()
+                    && !sym.is_modifier_key()
+                    && !matches!(action, Some(Action::Lock | Action::Console(_)))
+                {
                     key.raw_latin_sym_or_raw_current_sym()
                         .and_then(|sym| switcher::Press::of(sym, mods.shift))
                         .map(Action::InSwitcher)
@@ -187,7 +193,8 @@ impl State {
     }
 
     pub fn run(&mut self, action: Action) {
-        if self.lock.locked && !lock::works_locked(action) {
+        // Preserve the console, lock and media keys throughout setup.
+        if (self.lock.locked || self.setup_active()) && !lock::works_locked(action) {
             return;
         }
         if self.overview_open() {
@@ -200,6 +207,7 @@ impl State {
                 | Action::Lock
                 | Action::Quit => {}
                 // The window marked, not the one that was being written to.
+                Action::SendToScreen(dir) => return self.overview_press(Press::SendToScreen(dir)),
                 Action::Close => return self.overview_press(Press::CloseWindow),
                 Action::PreviousWorkspace => return self.overview_press(Press::PreviousWorkspace),
                 Action::NextWorkspace => return self.overview_press(Press::NextWorkspace),
@@ -235,7 +243,10 @@ impl State {
                 }
             }
             (Action::Quit, _) => self.loop_signal.stop(),
-            (Action::Lock, _) => self.start_lock(),
+            (Action::Lock, _) => {
+                self.close_switcher();
+                self.start_lock();
+            }
             (Action::Capture(shot), window) => self.capture_screen(shot, window),
             (Action::SwitchWindows { forward, held }, _) => self.switch_windows(forward, held),
             (Action::InSwitcher(press), _) => self.switcher_press(press),
@@ -250,6 +261,7 @@ impl State {
             (Action::MoveToNextWorkspace, Some(window)) => {
                 self.move_to_workspace(&window, self.workspaces.active() + 1);
             }
+            (Action::SendToScreen(dir), Some(window)) => self.send_window_to_screen(&window, dir),
             (Action::Minimize, Some(window)) => self.minimize(&window),
             (Action::Close, Some(window)) => self.close(&window),
             (Action::Maximize, Some(window)) => self.snap(&window, Snap::Maximized),
@@ -283,6 +295,9 @@ impl State {
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         if self.lock.locked {
             return self.lock_under(at);
+        }
+        if self.switcher_open() {
+            return None;
         }
         let output = self.space.output_under(at).next()?;
         let origin = self.space.output_geometry(output)?.loc;
@@ -572,6 +587,13 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if self.switcher_open() {
+            self.switcher_scroll(
+                event.amount_v120(Axis::Vertical),
+                event.amount(Axis::Vertical),
+            );
+            return;
+        }
         if self.overview_open() {
             // The wheel walks the workspaces.
             let steps = event.amount_v120(Axis::Vertical).unwrap_or(0.0);

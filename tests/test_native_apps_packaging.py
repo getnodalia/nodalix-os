@@ -1,6 +1,7 @@
 import re
 import unittest
 from pathlib import Path
+from tools.versioning import to_pkgver
 
 ROOT = Path(__file__).resolve().parents[1]
 PKGBUILD = (ROOT / "packaging/nodalix-native-apps/PKGBUILD").read_text(encoding="utf-8")
@@ -43,7 +44,8 @@ class NativeAppsPackagingTests(unittest.TestCase):
     def test_version_follows_the_workspace(self):
         workspace = (ROOT / "apps/Cargo.toml").read_text(encoding="utf-8")
         wanted = re.search(r'^version = "(.+)"$', workspace, re.M).group(1)
-        self.assertEqual(re.search(r"^pkgver=(.+)$", PKGBUILD, re.M).group(1), wanted)
+        self.assertEqual(wanted, (ROOT / "VERSION").read_text().strip())
+        self.assertEqual(re.search(r"^pkgver=(.+)$", PKGBUILD, re.M).group(1), to_pkgver(wanted))
 
     def test_each_app_replaces_the_gnome_package_and_keeps_its_name_working(self):
         cases = {

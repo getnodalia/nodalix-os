@@ -40,8 +40,11 @@ type Choose = fn(u32) -> Action;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
     Mute,
+    Microphone(u32),
     Volume,
     Light,
+    KeyboardToggle,
+    KeyboardLight,
     Wifi,
     Bluetooth,
     Sharing,
@@ -76,10 +79,13 @@ pub struct View {
     stopping: bool,
     /// Which of them has had its first press.
     armed: Option<Power>,
+    microphone: nodalix_shell::level::Meter,
     /// The list that is open.
     open: Option<List>,
     /// The network whose password is being written.
     writing: Option<(String, Entry)>,
+    /// Bring the password field into view once, without fighting later scrolls.
+    reveal_password: bool,
     /// The network that last would not have us, so as to ask again only once.
     refused: Option<String>,
     /// Where each thing was on the last frame.
@@ -87,6 +93,10 @@ pub struct View {
 }
 
 impl View {
+    pub fn sound_open(&self) -> bool {
+        self.open == Some(List::Sound)
+    }
+
     fn spot(&mut self, ui: &Ui, spot: Spot, area: Rect, sense: Sense) -> Response {
         self.spots.push((spot, area));
         ui.interact(area, ui.scope_id().with(format!("{spot:?}")), sense)
@@ -96,6 +106,15 @@ impl View {
     /// A round button of the top row.
     fn round(&mut self, ui: &Ui, palette: &Palette, spot: Spot, area: Rect, on: bool) -> bool {
         let response = self.spot(ui, spot, area, Sense::click());
+        let response = if spot == Spot::KeyboardToggle {
+            response.on_hover_text(if on {
+                "Apagar luz del teclado"
+            } else {
+                "Encender luz del teclado"
+            })
+        } else {
+            response
+        };
         let emphasis = theme::emphasis(ui.ctx(), response.id, on || response.hovered());
         let fill =
             color(palette.control_bg).lerp_to_gamma(color(palette.control_bg_hover), emphasis);
@@ -238,6 +257,7 @@ impl View {
         if let Some(name) = status.failed.clone().filter(asks) {
             let mut entry = Entry::default();
             entry.refused();
+            self.reveal_password = true;
             self.writing = Some((name, entry));
         }
     }
@@ -325,7 +345,7 @@ impl View {
 
     fn sounds(
         &mut self,
-        ui: &Ui,
+        ui: &mut Ui,
         palette: &Palette,
         top: &mut f32,
         left: f32,
@@ -362,8 +382,97 @@ impl View {
                 *top += LINE;
             }
         }
+        if let Some(input) = status.sound.inputs.iter().find(|input| input.current)
+            && let Some((level, muted)) = status.microphone
+        {
+            let area = Rect::from_min_size(pos2(left, *top), vec2(width, ROW));
+            if let Some(selected) = self.microphone_row(
+                ui,
+                palette,
+                area,
+                input.id,
+                (level, muted),
+                status.mic_pending,
+            ) {
+                action = Some(selected);
+            }
+            *top += ROW + GAP;
+        }
+        if status.mic_failed {
+            note(
+                ui,
+                palette,
+                pos2(left + 10.0, *top),
+                "No se pudo confirmar el cambio",
+            );
+            *top += 22.0;
+        }
         *top += GAP;
         action
+    }
+
+    fn microphone_row(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        area: Rect,
+        id: u32,
+        (level, muted): (f32, bool),
+        pending: bool,
+    ) -> Option<Action> {
+        let icon = Rect::from_min_size(area.min, vec2(ROW, ROW));
+        let left = icon.right() + GAP;
+        if pending {
+            note(
+                ui,
+                palette,
+                pos2(left, area.top() + 7.0),
+                "Comprobando micrófono…",
+            );
+            return None;
+        }
+        let response = self.spot(ui, Spot::Microphone(id), area, Sense::click());
+        let verb = if muted { "Activar" } else { "Silenciar" };
+        let help = format!("{verb} micrófono");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &help));
+        let active = response.hovered() || response.has_focus();
+        let fill = if active {
+            palette.control_bg_hover
+        } else {
+            palette.control_bg
+        };
+        let wide = area.width() >= 282.0;
+        let button = if wide {
+            Rect::from_center_size(area.right_center() - vec2(38.0, 0.0), vec2(76.0, 30.0))
+        } else {
+            icon
+        };
+        ui.painter().rect_filled(button, 15.0, color(fill));
+        if wide {
+            ui.painter().text(
+                button.center(),
+                Align2::CENTER_CENTER,
+                verb,
+                FontId::proportional(13.0),
+                color(palette.text_primary),
+            );
+        }
+        signs::microphone(signs::percent(level), muted).paint(ui, icon, palette.text_primary);
+        let right = if wide {
+            button.left() - 12.0
+        } else {
+            area.right()
+        };
+        let meter = Rect::from_min_max(
+            pos2(left, area.top() + 4.0),
+            pos2(right.max(left), area.bottom() - 4.0),
+        );
+        self.microphone
+            .show(ui, meter, palette, "Micrófono", level, muted);
+        response
+            .on_hover_text(help)
+            .clicked()
+            .then_some(Action::Mic(id, !muted))
     }
 
     fn networks(
@@ -417,6 +526,7 @@ impl View {
                 match network.lock {
                     wifi::Lock::More => action = Some(Action::Settings),
                     wifi::Lock::Password if failed || !network.known => {
+                        self.reveal_password = true;
                         self.writing = Some((network.name.clone(), Entry::default()));
                         ui.ctx().request_repaint();
                     }
@@ -426,12 +536,11 @@ impl View {
             if let Some((name, entry)) = &self.writing
                 && *name == network.name
             {
-                field(
-                    ui,
-                    palette,
-                    Rect::from_min_size(pos2(left, *top), vec2(width, LINE)),
-                    entry,
-                );
+                let input = Rect::from_min_size(pos2(left, *top), vec2(width, LINE));
+                field(ui, palette, input, entry);
+                if std::mem::take(&mut self.reveal_password) {
+                    ui.scroll_to_rect(area.union(input), None);
+                }
                 *top += LINE + GAP;
             }
         }
@@ -515,8 +624,9 @@ impl View {
         if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             return Outcome::Close;
         }
-        let left = whole.right() - WIDTH - MARGIN + PAD;
-        let width = WIDTH - 2.0 * PAD;
+        let card_width = WIDTH.min((whole.width() - 2.0 * MARGIN).max(2.0 * PAD));
+        let left = whole.right() - card_width - MARGIN + PAD;
+        let width = card_width - 2.0 * PAD;
         let mut top = whole.top() + MARGIN + PAD;
         // Drawn once its height is known.
         let background = ui.painter().add(egui::Shape::Noop);
@@ -557,7 +667,8 @@ impl View {
         }
         signs::SETTINGS.paint(ui, settings, palette.text_primary);
         let power = circle(ROW);
-        if self.round(ui, palette, Spot::Power, power, self.stopping) {
+        let power_pressed = self.round(ui, palette, Spot::Power, power, self.stopping);
+        if power_pressed {
             self.stopping = !self.stopping;
             self.armed = None;
             ui.ctx().request_repaint();
@@ -565,6 +676,73 @@ impl View {
         signs::POWER.paint(ui, power, palette.text_primary);
         top += ROW + GAP;
 
+        // Keep the title, Settings and power button stationary. Only the body
+        // scrolls. Its clip is shared by painting, hit testing and the scrollbar.
+        let bottom = (whole.bottom() - MARGIN - PAD).max(top);
+        let room = Rect::from_min_max(pos2(left - GAP, top), pos2(left + width + GAP, bottom));
+        let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(room));
+        panel.set_clip_rect(ui.clip_rect().intersect(room));
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("quick-controls")
+            .min_scrolled_height(0.0)
+            .content_margin(0)
+            .animated(false)
+            .auto_shrink([false, true]);
+        if power_pressed && self.stopping {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        let shown = scroll.show(&mut panel, |ui| {
+            let action = self.controls(ui, palette, status, left, width);
+            let page = (room.height() - LINE).max(LINE);
+            let distance = ui.input_mut(|input| {
+                for (key, delta) in [
+                    (Key::PageDown, -page),
+                    (Key::PageUp, page),
+                    (Key::End, -ui.min_rect().height()),
+                    (Key::Home, ui.min_rect().height()),
+                ] {
+                    if input.consume_key(Modifiers::NONE, key) {
+                        return delta;
+                    }
+                }
+                0.0
+            });
+            if distance != 0.0 {
+                ui.scroll_with_delta(vec2(0.0, distance));
+            }
+            action
+        });
+        if let Outcome::Act(action) = shown.inner {
+            outcome = act(action);
+        }
+        top = (top + shown.content_size.y.min(room.height()) + PAD).min(whole.bottom() - MARGIN);
+
+        let card = Rect::from_min_max(
+            pos2(left - PAD, whole.top() + MARGIN),
+            pos2(left + width + PAD, top),
+        );
+        self.card = Some((card, whole));
+        ui.painter()
+            .set(background, theme::card(ui.ctx(), card, palette));
+        let past = |at: egui::Pos2| !card.contains(at);
+        if outside.clicked() && outside.interact_pointer_pos().is_some_and(past) {
+            return Outcome::Close;
+        }
+        outcome
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        status: &Status,
+        left: f32,
+        width: f32,
+    ) -> Outcome {
+        let start = ui.max_rect().top();
+        let mut top = start;
+        let mut outcome = Outcome::Stay;
+        let act = Outcome::Act;
         if self.stopping {
             let ways = [
                 (Power::Lock, "Bloquear"),
@@ -632,7 +810,11 @@ impl View {
                 // Programs are told in hundredths, and only of a change.
                 && (level * 100.0).round() != (shown * 100.0).round()
             {
-                outcome = act(Action::Volume(level));
+                outcome = act(if muted {
+                    Action::RestoreVolume(level)
+                } else {
+                    Action::Volume(level)
+                });
             }
             let arrow = circle_at(left + width - ROW, top);
             let open = self.open == Some(List::Sound);
@@ -643,7 +825,7 @@ impl View {
             }
             chevron(ui, arrow.center(), open, palette.text_primary);
             top += ROW + GAP;
-            if self.open == Some(List::Sound)
+            if self.sound_open()
                 && let Some(action) = self.sounds(ui, palette, &mut top, left, width, status)
             {
                 outcome = act(action);
@@ -654,9 +836,30 @@ impl View {
             signs::BRIGHTNESS.paint(ui, mark, palette.text_primary);
             let level = *light as f32 / *most as f32;
             if let Some(level) = self.slider(ui, Spot::Light, bar, level) {
-                let value = (level.max(DARKEST) * *most as f32).round() as u32;
+                let value = ((level.max(DARKEST) * *most as f32).round() as u32)
+                    .max(1)
+                    .min(*most);
                 if value != *light {
                     outcome = act(Action::Brightness(device.clone(), value));
+                }
+            }
+            top += ROW + GAP;
+        }
+
+        if let Some((device, light, most)) = &status.keyboard
+            && *most > 0
+        {
+            let (button, bar) = row(top);
+            if self.round(ui, palette, Spot::KeyboardToggle, button, *light != 0) {
+                let next = if *light == 0 { *most } else { 0 };
+                outcome = act(Action::KeyboardLight(device.clone(), next));
+            }
+            signs::keyboard(ui, button, palette.text_primary);
+            let level = *light as f32 / *most as f32;
+            if let Some(level) = self.slider(ui, Spot::KeyboardLight, bar, level) {
+                let value = ((level * *most as f32).round() as u32).min(*most);
+                if value != *light {
+                    outcome = act(Action::KeyboardLight(device.clone(), value));
                 }
             }
             top += ROW + GAP;
@@ -827,19 +1030,7 @@ impl View {
         if let Some(action) = listed {
             outcome = act(action);
         }
-        top += PAD - GAP;
-
-        let card = Rect::from_min_max(
-            pos2(left - PAD, whole.top() + MARGIN),
-            pos2(left + width + PAD, top),
-        );
-        self.card = Some((card, whole));
-        ui.painter()
-            .set(background, theme::card(ui.ctx(), card, palette));
-        let past = |at: egui::Pos2| !card.contains(at);
-        if outside.clicked() && outside.interact_pointer_pos().is_some_and(past) {
-            return Outcome::Close;
-        }
+        ui.set_min_height((top - start - GAP).max(0.0));
         outcome
     }
 }
@@ -903,6 +1094,7 @@ mod tests {
         ctx: egui::Context,
         view: View,
         status: Status,
+        size: egui::Vec2,
     }
 
     impl Screen {
@@ -921,6 +1113,7 @@ mod tests {
             let mut screen = Self {
                 ctx: egui::Context::default(),
                 view: View::default(),
+                size: vec2(1280.0, 720.0),
                 status,
             };
             screen.frame(Vec::new());
@@ -930,7 +1123,7 @@ mod tests {
         fn frame(&mut self, events: Vec<Event>) -> Outcome {
             let palette = Mode::Light.palette_with(Accent::Nodalix);
             let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
                 ..RawInput::default()
             };
@@ -1026,6 +1219,35 @@ mod tests {
             screen.click_at(start),
             Outcome::Act(Action::Brightness("panel".into(), 50))
         );
+    }
+
+    #[test]
+    fn only_the_keyboard_slider_can_go_dark_even_on_a_three_step_panel() {
+        let mut screen = Screen::new();
+        assert!(
+            !screen
+                .view
+                .spots
+                .iter()
+                .any(|(s, _)| *s == Spot::KeyboardLight)
+        );
+        screen.status.brightness = Some(("panel".into(), 2, 3));
+        screen.status.keyboard = Some(("kbd_backlight".into(), 2, 3));
+        screen.frame(Vec::new());
+        let display = screen.at(Spot::Light);
+        let keyboard = screen.at(Spot::KeyboardLight);
+        assert!(keyboard.top() > display.bottom());
+        assert_eq!(
+            screen.click_at(display.left_center()),
+            Outcome::Act(Action::Brightness("panel".into(), 1))
+        );
+        let keyboard_action =
+            |value| Outcome::Act(Action::KeyboardLight("kbd_backlight".into(), value));
+        assert_eq!(screen.click_at(keyboard.left_center()), keyboard_action(0));
+        assert_eq!(screen.click_at(keyboard.right_center()), keyboard_action(3));
+        assert_eq!(screen.click(Spot::KeyboardToggle), keyboard_action(0));
+        screen.status.keyboard = Some(("kbd_backlight".into(), 0, 3));
+        assert_eq!(screen.click(Spot::KeyboardToggle), keyboard_action(3));
     }
 
     #[test]
@@ -1262,6 +1484,111 @@ mod tests {
         // A second press on the arrow folds the list away.
         assert_eq!(screen.click(Spot::Sound), Outcome::Stay);
         assert!(!screen.view.spots.iter().any(|(s, _)| *s == Spot::Row(0)));
+    }
+
+    #[test]
+    fn a_drag_from_mute_requests_sound_at_the_new_level() {
+        let mut screen = Screen::new();
+        screen.status.volume = Some((0.9, true));
+        screen.frame(Vec::new());
+        let Outcome::Act(Action::RestoreVolume(level)) = screen.click(Spot::Volume) else {
+            panic!("missing unmute");
+        };
+        assert!((level - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn only_a_confirmed_current_microphone_can_be_switched() {
+        let mut screen = Screen::new();
+        screen.click(Spot::Sound);
+        assert!(screen.view.sound_open());
+        screen.status.sound.inputs.push(Device {
+            id: 48,
+            name: "USB".into(),
+            current: true,
+        });
+        let mic = Spot::Microphone(48);
+        screen.frame(Vec::new());
+        assert!(!screen.view.spots.iter().any(|(s, _)| *s == mic));
+        screen.status.microphone = Some((0.75, false));
+        screen.frame(Vec::new());
+        assert_eq!(screen.click(mic), Outcome::Act(Action::Mic(48, true)));
+        screen.status.mic_pending = true;
+        screen.frame(Vec::new());
+        assert!(!screen.view.spots.iter().any(|(s, _)| *s == mic));
+        screen.status.mic_pending = false;
+        screen.status.microphone = Some((0.75, true));
+        screen.frame(Vec::new());
+        assert_eq!(screen.click(mic), Outcome::Act(Action::Mic(48, false)));
+        screen.status.sound.inputs.clear();
+        screen.frame(Vec::new());
+        assert!(!screen.view.spots.iter().any(|(s, _)| *s == mic));
+        screen.click(Spot::Sound);
+        assert!(!screen.view.sound_open());
+    }
+
+    #[test]
+    fn a_small_screen_keeps_settings_fixed_and_the_last_network_reachable() {
+        let mut screen = with_networks();
+        assert!(screen.view.card.unwrap().0.bottom() < 600.0);
+        screen.status.keyboard = Some(("kbd_backlight".into(), 1, 3));
+        screen.status.sharing = Some(false);
+        screen.size = vec2(320.0, 340.0);
+        screen.frame(Vec::new());
+        let header = screen.at(Spot::Power);
+        let (card, whole) = screen.view.card.unwrap();
+        assert!(whole.contains_rect(card));
+        assert!(screen.at(Spot::Elsewhere).top() > card.bottom());
+        screen.frame(vec![key(Key::PageDown)]);
+        screen.frame(Vec::new());
+        assert_eq!(screen.at(Spot::Power), header);
+        assert!(
+            screen.at(Spot::Volume).top() < header.top(),
+            "{:?}",
+            screen.view.spots
+        );
+        screen.frame(vec![key(Key::End)]);
+        screen.frame(Vec::new());
+        assert!(card.contains_rect(screen.at(Spot::Elsewhere)));
+        assert_eq!(
+            screen.click(Spot::Elsewhere),
+            Outcome::Act(Action::Settings)
+        );
+        assert_eq!(screen.click(Spot::Power), Outcome::Stay);
+        assert!(screen.at(Spot::Item(Power::Lock)).top() > header.bottom());
+        assert_eq!(
+            screen.click(Spot::Item(Power::Lock)),
+            Outcome::Act(Action::Power(Power::Lock))
+        );
+    }
+
+    #[test]
+    fn a_rejected_network_password_scrolls_back_into_view() {
+        let mut screen = with_networks();
+        screen.size = vec2(480.0, 300.0);
+        screen.status.failed = Some("Vecino".into());
+        screen.frame(Vec::new());
+        screen.frame(Vec::new());
+        let row = screen.at(Spot::Row(1));
+        assert!(row.top() > screen.at(Spot::Settings).bottom());
+        assert!(
+            row.bottom() + LINE <= screen.view.card.unwrap().0.bottom(),
+            "{row:?} {:?}",
+            screen.view.card
+        );
+        screen.frame(vec![key(Key::Home)]);
+        screen.frame(Vec::new());
+        assert!(screen.at(Spot::Volume).top() > screen.at(Spot::Settings).bottom());
+        screen.size = vec2(1280.0, 720.0);
+        screen.frame(Vec::new());
+        assert!(
+            screen
+                .view
+                .card
+                .unwrap()
+                .0
+                .contains_rect(screen.at(Spot::Elsewhere))
+        );
     }
 
     #[test]

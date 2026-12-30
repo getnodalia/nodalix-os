@@ -3,7 +3,7 @@
 Apps written for Nodalix OS in Rust with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design), so that every core app
 looks and behaves the same. All of them are built with
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui), the framework of the Nodalia suite.
+[NodUI](https://github.com/getnodalia/nodui), the framework of the Nodalia suite.
 
 | App | Directory | Replaces |
 | --- | --- | --- |

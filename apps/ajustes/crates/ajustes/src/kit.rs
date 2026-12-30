@@ -11,7 +11,7 @@ use nodalix_nui::widgets;
 use crate::i18n::tr;
 
 /// The widest a page gets.
-const COLUMN: f32 = 720.0;
+pub(crate) const COLUMN: f32 = 720.0;
 /// The inside margin of a row.
 const SIDE: f32 = 14.0;
 
@@ -281,7 +281,13 @@ pub fn group(
         }
         ui::Frame::NONE
             .fill(look.color(look.palette.surface_panel))
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(CornerRadius::same(16))
+            .shadow(ui::epaint::Shadow {
+                offset: [0, 2],
+                blur: 10,
+                spread: 0,
+                color: ui.visuals().popup_shadow.color.gamma_multiply(0.40),
+            })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;

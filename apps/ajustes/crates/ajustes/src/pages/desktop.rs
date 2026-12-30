@@ -27,6 +27,7 @@ const CLICKS: &[(&str, gs::Val)] = &[
 ];
 
 pub struct Desktop {
+    native: bool,
     dock: Option<Gs>,
     tiling: Option<Gs>,
     shell: Option<Gs>,
@@ -36,7 +37,20 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn new() -> Self {
+        // The native session must not fall through to extension settings, even
+        // during an upgrade where its own schema is not yet available.
+        if super::native_displays::active() {
+            return Self {
+                native: true,
+                dock: gs::open("os.nodalix.dock"),
+                tiling: None,
+                shell: None,
+                effects: None,
+                panel: None,
+            };
+        }
         Self {
+            native: false,
             dock: gs::open_in(DOCK_SCHEMAS, DOCK_SCHEMA),
             tiling: gs::open("com.nodalix.shell.extensions.autotiling"),
             shell: gs::open("os.nodalix.shell"),
@@ -49,6 +63,52 @@ impl Desktop {
 impl Page for Desktop {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let look = cx.look;
+        if self.native {
+            let Some(native) = &self.dock else {
+                gs::nothing(ui, look, &[]);
+                return;
+            };
+            gs::group(
+                ui,
+                look,
+                tr("Dock"),
+                vec![
+                    native.slider(
+                        "max-icon-size",
+                        tr("Icon size"),
+                        tr("Icons shrink to fit narrow screens"),
+                        (28.0, 64.0, 4.0),
+                    ),
+                    native.choice(
+                        "click-action",
+                        tr("Clicking the icon of an open app"),
+                        CLICKS,
+                    ),
+                    native
+                        .switch(
+                            "magnify",
+                            tr("Magnify icons on hover"),
+                            tr("Respects the reduced motion setting"),
+                        )
+                        .map(|row| row.icon("search")),
+                    native
+                        .switch(
+                            "show-labels",
+                            tr("Show app names"),
+                            tr("When the pointer rests on an icon"),
+                        )
+                        .map(|row| row.icon("tag")),
+                    native
+                        .switch(
+                            "show-indicators",
+                            tr("Mark open apps"),
+                            tr("Show a small indicator below each running app"),
+                        )
+                        .map(|row| row.icon("circle")),
+                ],
+            );
+            return;
+        }
         let effects = self.effects.as_ref().is_some_and(|g| {
             let power = g
                 .switch(

@@ -28,6 +28,22 @@ pub fn light_step(now: u32, most: u32, up: bool) -> u32 {
     }
 }
 
+/// Small keyboard controllers often expose just 1 or 3 steps. Larger ones
+/// take about ten presses from off to full, with no minimum screen floor.
+pub fn keyboard_step(word: &str, now: u32, most: u32) -> Option<u32> {
+    if most == 0 {
+        return None;
+    }
+    let now = now.min(most);
+    let step = most.div_ceil(10);
+    match word {
+        "keyboard-up" => Some(now.saturating_add(step).min(most)),
+        "keyboard-down" => Some(now.saturating_sub(step)),
+        "keyboard-toggle" => Some(if now == 0 { most } else { 0 }),
+        _ => None,
+    }
+}
+
 /// What a player is asked over MPRIS for a playback word.
 pub fn playback(word: &str) -> Option<&'static str> {
     match word {
@@ -78,6 +94,21 @@ mod tests {
         assert_eq!(light_step(3, 7, true), 4);
         assert_eq!(light_step(3, 7, false), 2);
         assert_eq!(light_step(1, 7, false), 1);
+    }
+
+    #[test]
+    fn keyboard_steps_reach_off_and_full_without_wrapping() {
+        for most in [1, 3, 10, 255, u32::MAX] {
+            assert_eq!(keyboard_step("keyboard-toggle", 0, most), Some(most));
+            assert_eq!(keyboard_step("keyboard-toggle", 1, most), Some(0));
+            assert_eq!(keyboard_step("keyboard-down", 0, most), Some(0));
+            assert_eq!(keyboard_step("keyboard-up", most, most), Some(most));
+        }
+        assert_eq!(keyboard_step("keyboard-up", 1, 3), Some(2));
+        assert_eq!(keyboard_step("keyboard-down", 1, 3), Some(0));
+        assert_eq!(keyboard_step("keyboard-up", 0, 255), Some(26));
+        assert_eq!(keyboard_step("keyboard-up", 0, 0), None);
+        assert_eq!(keyboard_step("light-up", 0, 3), None);
     }
 
     #[test]

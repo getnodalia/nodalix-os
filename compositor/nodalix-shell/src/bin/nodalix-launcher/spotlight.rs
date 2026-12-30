@@ -3,8 +3,9 @@
 //! The dock's application grid shares the catalogue, calculator and icon cache.
 
 use crate::grid::{self, Draw, Grid, Outcome};
+use crate::search::{Editor, Filters, Scope};
 use egui::{
-    Align2, FontId, Key, Modifiers, Rect, Sense, Stroke, TextEdit, Ui, pos2,
+    Align2, FontId, Key, Modifiers, Rect, Sense, Stroke, Ui, pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
@@ -14,7 +15,7 @@ use nodalix_shell::{
     signs, theme,
 };
 use std::{
-    collections::VecDeque,
+    collections::{BinaryHeap, VecDeque},
     env, fs,
     io::Write,
     path::{Path, PathBuf},
@@ -23,9 +24,36 @@ use std::{
     time::Duration,
 };
 
+const MAX_FILES: usize = 80;
+const FILTER_HEIGHT: f32 = 36.0;
+
 struct File {
     path: PathBuf,
     key: String,
+}
+
+/// Keep the best few indices while scanning, with a deterministic path
+/// tie-breaker for equal names in different directories.
+fn best_files(files: &[File], text: &str, limit: usize) -> Vec<Hit> {
+    let query = apps::Query::new(text);
+    let mut best = BinaryHeap::with_capacity(limit.min(files.len()));
+    for (i, file) in files.iter().enumerate() {
+        let Some(rank) = query.rank(&file.key) else {
+            continue;
+        };
+        let item = (rank, &file.key, &file.path, i);
+        if best.len() < limit {
+            best.push(item);
+        } else if let Some(mut worst) = best.peek_mut()
+            && item < *worst
+        {
+            *worst = item;
+        }
+    }
+    best.into_sorted_vec()
+        .into_iter()
+        .map(|(_, _, _, i)| Hit::File(i))
+        .collect()
 }
 
 fn index(home: &Path) -> Vec<File> {
@@ -158,7 +186,7 @@ fn poll<T: Default>(slot: &mut Option<Receiver<T>>, ui: &Ui) -> Option<T> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Hit {
     App(usize),
     File(usize),
@@ -183,11 +211,15 @@ impl Hit {
 pub struct Spotlight {
     pub card: Option<(Rect, Rect)>,
     share: bool,
+    editor: Option<Editor>,
+    filters: Option<Filters>,
+    scope: Scope,
     files: Option<Vec<File>>,
     scanning: Option<Receiver<Vec<File>>>,
     waiting: Option<Receiver<String>>,
     response: Option<String>,
     selected: usize,
+    first: usize,
     navigated: bool,
     wheel: f32,
     hits: Vec<Hit>,
@@ -207,49 +239,43 @@ impl Spotlight {
     }
     fn matches(&self, grid: &Grid, list: &[Entry]) -> Vec<Hit> {
         let q = grid.query.trim();
-        if !self.share && q.starts_with('?') {
-            return if q[1..].trim().is_empty() {
+        if self.share || self.scope == Scope::Files {
+            return self
+                .files
+                .as_ref()
+                .map(|files| best_files(files, q, MAX_FILES))
+                .unwrap_or_default();
+        }
+        if self.scope == Scope::Apps {
+            return apps::matching(list, q).into_iter().map(Hit::App).collect();
+        }
+        if let Some(question) = q.strip_prefix('?') {
+            return if question.trim().is_empty() {
                 vec![]
             } else {
                 vec![Hit::Ask]
             };
         }
         let mut hits = Vec::new();
-        if !self.share {
-            if let Some(value) = grid::answer(q, grid.comma) {
-                hits.push(Hit::Sum(value));
-            }
-            hits.extend(
-                apps::matching(list, q)
-                    .into_iter()
-                    .take(if q.is_empty() { 5 } else { 3 })
-                    .map(Hit::App),
-            );
-            if q.is_empty() {
-                return hits;
-            }
+        if let Some(value) = grid::answer(q, grid.comma) {
+            hits.push(Hit::Sum(value));
+        }
+        hits.extend(
+            apps::matching(list, q)
+                .into_iter()
+                .take(if q.is_empty() { 5 } else { 3 })
+                .map(Hit::App),
+        );
+        if q.is_empty() {
+            return hits;
         }
         if let Some(files) = &self.files {
-            let key = apps::plain(q);
-            let mut selected: Vec<_> = files
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.key.contains(&key))
-                .collect();
-            selected.sort_unstable_by_key(|(_, f)| (!f.key.starts_with(&key), &f.key, &f.path));
-            hits.extend(
-                selected
-                    .into_iter()
-                    .take(if self.share { 80 } else { 3 })
-                    .map(|(i, _)| Hit::File(i)),
-            );
+            hits.extend(best_files(files, q, 3));
         }
-        if !self.share {
-            if grid.web {
-                hits.push(Hit::Web);
-            }
-            hits.push(Hit::Ask);
+        if grid.web {
+            hits.push(Hit::Web);
         }
+        hits.push(Hit::Ask);
         hits
     }
 
@@ -299,28 +325,59 @@ impl Spotlight {
             pressed(Key::ArrowDown),
             pressed(Key::Enter),
         );
+        let results = self.waiting.is_none() && self.response.is_none();
+        let page_up = results && pressed(Key::PageUp);
+        let page_down = results && pressed(Key::PageDown);
         let width = (whole.width() - 24.0).clamp(100.0, 606.0);
         let x = whole.center().x - width * 0.5;
         let y = whole.top()
             + ((whole.height() - 486.0) * 0.46).clamp(8.0, whole.height().max(40.0) * 0.23);
         let background = ui.painter().add(egui::Shape::Noop);
-        let hint = if self.share {
-            "Enviar con LocalSend"
-        } else {
-            "Buscar o preguntar a Lumbre"
+        let previous_scope = self.scope;
+        let mut top = y + 65.0;
+        if !self.share {
+            let area = Rect::from_min_size(
+                pos2(x + 14.0, top - 7.0),
+                vec2((width - 28.0).min(342.0), 30.0),
+            );
+            self.scope = self
+                .filters
+                .get_or_insert_with(|| Filters::new(p))
+                .show(ui, area, p);
+            top += FILTER_HEIGHT;
+        }
+        let switched = self.scope != previous_scope;
+        let hint = match (self.share, self.scope) {
+            (true, _) => "Enviar con LocalSend",
+            (_, Scope::All) => "Buscar o preguntar a Lumbre",
+            (_, Scope::Apps) => "Buscar aplicaciones",
+            (_, Scope::Files) => "Buscar archivos",
         };
+        let clear = Rect::from_center_size(pos2(x + width - 32.0, y + 32.0), vec2(30., 30.));
+        if !grid.query.is_empty() {
+            let button = ui.interact(clear, ui.scope_id().with("clear-query"), Sense::click());
+            if button.hovered() {
+                ui.painter()
+                    .circle_filled(clear.center(), 12., color(p.control_bg_hover));
+            }
+            for d in [vec2(4.5, 4.5), vec2(-4.5, 4.5)] {
+                ui.painter().line_segment(
+                    [clear.center() - d, clear.center() + d],
+                    Stroke::new(1.7, color(p.text_secondary)),
+                );
+            }
+            if button.on_hover_text("Borrar búsqueda").clicked() {
+                grid.query.clear();
+            }
+        }
         let search = Rect::from_min_size(
-            pos2(x + 52.0, y + 19.0),
-            vec2((width - 78.0).max(1.0), 36.0),
+            pos2(x + 52.0, y + 14.0),
+            vec2((width - 104.0).max(1.0), 36.0),
         );
-        let field = TextEdit::singleline(&mut grid.query)
-            .font(FontId::proportional(20.0))
-            .hint_text(hint)
-            .char_limit(1024)
-            .frame(egui::Frame::NONE)
-            .desired_width(search.width());
-        let response = ui.put(search, field);
-        response.request_focus();
+        let editor = self
+            .editor
+            .get_or_insert_with(|| Editor::new(&grid.query, hint, 20.0));
+        editor.show(ui, search, p, &mut grid.query, hint);
         let lens = pos2(x + 28.0, y + 31.0);
         let stroke = Stroke::new(1.9, color(p.text_secondary));
         ui.painter().circle_stroke(lens, 7.5, stroke);
@@ -328,6 +385,8 @@ impl Spotlight {
             .line_segment([lens + vec2(5.5, 5.5), lens + vec2(11.0, 11.0)], stroke);
 
         if web
+            && !switched
+            && self.scope == Scope::All
             && grid.web
             && !self.share
             && !grid.query.trim().is_empty()
@@ -335,10 +394,11 @@ impl Spotlight {
         {
             return Outcome::Search(grid.query.trim().to_owned());
         }
-        let changed = self.previous.as_ref() != Some(&grid.query);
+        let changed = switched || self.previous.as_ref() != Some(&grid.query);
         if changed {
             self.previous = Some(grid.query.clone());
             self.selected = 0;
+            self.first = 0;
             self.navigated = false;
             self.wheel = 0.0;
             self.waiting = None;
@@ -347,7 +407,10 @@ impl Spotlight {
         if self.files.is_none()
             && self.scanning.is_none()
             && (self.share
-                || (!grid.query.trim().is_empty() && !grid.query.trim().starts_with('?')))
+                || self.scope == Scope::Files
+                || (self.scope == Scope::All
+                    && !grid.query.trim().is_empty()
+                    && !grid.query.trim().starts_with('?')))
         {
             self.scanning = Some(work(|| {
                 absolute("HOME")
@@ -356,27 +419,31 @@ impl Spotlight {
             }));
         }
         let found = poll(&mut self.scanning, ui);
-        if changed || found.is_some() {
-            if found.is_some() {
-                self.files = found;
-            }
-            let previous = self.hits.get(self.selected).cloned();
+        let arrived = found.is_some() && self.scope != Scope::Apps;
+        if found.is_some() {
+            self.files = found;
+        }
+        let selection = if arrived {
+            self.hits.get(self.selected).cloned()
+        } else {
+            None
+        };
+        if changed || arrived {
             self.hits = self.matches(grid, list);
             if !changed
                 && self.navigated
-                && let Some(previous) = previous
+                && let Some(previous) = selection.as_ref()
             {
                 self.selected = self
                     .hits
                     .iter()
-                    .position(|hit| hit == &previous)
+                    .position(|hit| hit == previous)
                     .unwrap_or(0);
             }
         }
         if let Some(text) = poll(&mut self.waiting, ui) {
             self.response = Some(text);
         }
-        let mut top = y + 65.0;
         ui.painter().hline(
             x + 18.0..=x + width - 18.0,
             top,
@@ -392,10 +459,14 @@ impl Spotlight {
                 .as_deref()
                 .unwrap_or(if self.waiting.is_some() {
                     "Consultando a Lumbre…"
+                } else if self.scope == Scope::Apps {
+                    "No hay aplicaciones que coincidan."
                 } else if self.scanning.is_some() {
                     "Buscando archivos…"
-                } else if self.share {
+                } else if self.share || self.scope == Scope::Files {
                     "No hay archivos que coincidan."
+                } else if grid.query.trim().is_empty() {
+                    "Escribe para buscar aplicaciones o archivos."
                 } else {
                     "Escribe tu pregunta después de ?"
                 });
@@ -432,31 +503,62 @@ impl Spotlight {
             if down {
                 self.selected = (self.selected + 1) % n;
             }
+            let before_page = self.selected;
+            if page_up {
+                self.selected = self.selected.saturating_sub(rows);
+            }
+            if page_down {
+                self.selected = self.selected.saturating_add(rows).min(n - 1);
+            }
+            if self.selected != before_page {
+                self.navigated = true;
+                // Keep the cursor on the same row when a full page is available.
+                let offset = before_page.saturating_sub(self.first).min(rows - 1);
+                self.first = self.selected.saturating_sub(offset);
+            }
             self.wheel += ui.input(|i| i.smooth_scroll_delta.y);
             let steps = (self.wheel / 32.0).trunc() as isize;
             self.wheel -= steps as f32 * 32.0;
             self.selected = self.selected.saturating_add_signed(-steps).min(n - 1);
             self.navigated |= up || down || steps != 0;
-            let start = self.selected.saturating_sub(rows - 1);
+            // Returning to a preceding row must not move the whole list under the pointer.
+            self.first = self
+                .first
+                .min(n.saturating_sub(rows))
+                .clamp(self.selected.saturating_sub(rows - 1), self.selected);
+            let start = self.first;
             let mut chosen = None;
+            // A late file scan can move Web or Ask under a held pointer. Only
+            // finish a click on the same query, result and on-screen slot.
+            let results_id = ui.scope_id().with(("results", self.scope, &grid.query));
             for (i, hit) in self.hits.iter().enumerate().skip(start).take(rows) {
                 let row = Rect::from_min_size(pos2(x + 9.0, top), vec2(width - 18.0, 44.0));
-                let button = ui.interact(row, ui.scope_id().with(("hit", i)), Sense::click());
+                let button = ui.interact(row, results_id.with((i - start, hit)), Sense::click());
                 if button.hovered() && ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO) {
                     self.selected = i;
                 }
-                if button.clicked() {
+                if button.clicked()
+                    && button
+                        .interact_pointer_pos()
+                        .is_none_or(|at| row.contains(at))
+                {
                     chosen = Some(hit.clone());
                 }
-                let amount = theme::emphasis(ui.ctx(), button.id, self.selected == i);
+                // Keep animation state bounded by the visible rows while typing.
+                let highlight = ui.scope_id().with(("highlight", i - start));
+                let amount = theme::emphasis(ui.ctx(), highlight, self.selected == i);
                 ui.painter()
                     .rect_filled(row, 11.0, color(p.accent_subtle).gamma_multiply(amount));
                 let point = row.left_center() + vec2(23.0, 0.0);
                 let mut glyph = Some(signs::DOCUMENT);
+                let mut kind = hit.kind(self.share);
                 let mut sub = None;
                 let title = match hit {
                     Hit::App(k) => {
                         let item = &list[*k];
+                        if self.scope == Scope::Apps {
+                            kind = item.folder;
+                        }
                         if let Some(icon) = grid.icon(ui, *k, item, draw) {
                             egui::Image::new(icon)
                                 .paint_at(ui, Rect::from_center_size(point, vec2(28.0, 28.0)));
@@ -466,6 +568,11 @@ impl Spotlight {
                     }
                     Hit::File(k) => {
                         let path = &self.files.as_ref().unwrap()[*k].path;
+                        let (description, symbol) = signs::file_kind(path);
+                        glyph = Some(symbol);
+                        if !self.share {
+                            kind = description;
+                        }
                         sub = path.parent().map(|dir| {
                             let home = absolute("HOME");
                             let short = home
@@ -510,10 +617,26 @@ impl Spotlight {
                         p.accent_default,
                     );
                 }
+                // Give narrow screens the whole file name line. Its directory
+                // already distinguishes a document from an application.
+                let right = if width < 380.0 && !self.share && matches!(hit, Hit::File(_)) {
+                    row.right() - 14.0
+                } else {
+                    ui.painter()
+                        .text(
+                            row.right_center() - vec2(14.0, 0.0),
+                            Align2::RIGHT_CENTER,
+                            kind,
+                            FontId::proportional(12.0),
+                            color(p.text_secondary),
+                        )
+                        .left()
+                        - 12.0
+                };
                 let label = |text, size, ink, dy| {
                     let mut job =
                         LayoutJob::simple_singleline(text, FontId::proportional(size), color(ink));
-                    job.wrap = TextWrapping::truncate_at_width((row.width() - 150.0).max(1.0));
+                    job.wrap = TextWrapping::truncate_at_width((right - point.x - 24.0).max(1.0));
                     let line = ui.painter().layout_job(job);
                     ui.painter().galley(
                         point + vec2(24.0, dy - line.size().y * 0.5),
@@ -530,16 +653,14 @@ impl Spotlight {
                 if let Some(parent) = sub {
                     label(parent, 11.0, p.text_secondary, 9.0);
                 }
-                ui.painter().text(
-                    row.right_center() - vec2(14.0, 0.0),
-                    Align2::RIGHT_CENTER,
-                    hit.kind(self.share),
-                    FontId::proportional(12.0),
-                    color(p.text_secondary),
-                );
                 top += 46.0;
             }
-            if enter && let Some(hit) = self.hits.get(self.selected) {
+            // An answer to Enter must belong to the result the user saw.
+            if enter
+                && !switched
+                && let Some(hit) = self.hits.get(self.selected)
+                && (!arrived || selection.as_ref() == Some(hit))
+            {
                 // A failed file lookup must never silently become a network request.
                 let explicit = self.navigated || grid.query.trim().starts_with('?');
                 if explicit || !matches!(hit, Hit::Web | Hit::Ask) {
@@ -551,17 +672,42 @@ impl Spotlight {
                 ui.ctx().request_repaint();
             }
         }
+        let position = (self.response.is_none() && self.waiting.is_none() && n > rows)
+            .then(|| format!("{} / {n}", self.selected + 1));
+        let compact = width < if position.is_some() { 450.0 } else { 390.0 };
         let footer = if !self.share
             && self.response.is_none()
             && grid.web
             && !self.navigated
             && self.hits.first() == Some(&Hit::Web)
         {
-            "Ctrl + Intro para buscar en la web   ·   ? para preguntar a Lumbre"
+            if compact {
+                "Ctrl + Intro para buscar en la web"
+            } else {
+                "Ctrl + Intro para buscar en la web   ·   ? para preguntar a Lumbre"
+            }
         } else if self.share {
-            "LocalSend   ·   Elige el dispositivo en el siguiente paso"
+            if n == MAX_FILES {
+                "LocalSend   ·   Hasta 80 resultados"
+            } else if compact {
+                "LocalSend"
+            } else {
+                "LocalSend   ·   Elige el dispositivo en el siguiente paso"
+            }
+        } else if self.scope != Scope::All {
+            if compact {
+                "Ctrl + 1 para volver a Todo"
+            } else if self.scope == Scope::Files && n == MAX_FILES {
+                "Hasta 80 archivos   ·   Escribe para acotar la búsqueda"
+            } else if n == 0 {
+                "Ctrl + 1 para volver a Todo"
+            } else {
+                "Intro para abrir   ·   Ctrl + 1 para volver a Todo"
+            }
         } else if self.response.is_some() {
             "Intro para copiar   ·   Esc para cerrar"
+        } else if compact {
+            "? para preguntar a Lumbre"
         } else {
             "Aplicaciones y archivos   ·   ? para preguntar a Lumbre"
         };
@@ -570,13 +716,23 @@ impl Spotlight {
         self.card = Some((card, whole));
         ui.painter().set(background, theme::card(ui.ctx(), card, p));
         let painter = ui.painter().with_clip_rect(card.shrink(8.0));
-        painter.text(
-            pos2(x + 22.0, top + 14.0),
-            Align2::LEFT_CENTER,
-            footer,
-            FontId::proportional(12.0),
-            color(p.text_secondary),
-        );
+        let ink = color(p.text_secondary);
+        let font = FontId::proportional(12.0);
+        let mut available = width - 44.0;
+        if let Some(position) = position {
+            let rect = painter.text(
+                pos2(card.right() - 22.0, top + 14.0),
+                Align2::RIGHT_CENTER,
+                position,
+                font.clone(),
+                ink,
+            );
+            available -= rect.width() + 14.0;
+        }
+        let mut job = LayoutJob::simple_singleline(footer.into(), font, ink);
+        job.wrap = TextWrapping::truncate_at_width(available.max(1.0));
+        let line = painter.layout_job(job);
+        painter.galley(pos2(x + 22.0, top + 14.0 - line.size().y * 0.5), line, ink);
         if outside.clicked()
             && outside
                 .interact_pointer_pos()
@@ -593,6 +749,57 @@ mod tests {
     use super::*;
     use egui::{Event, RawInput};
     use nodalia_theme::{Accent, Mode};
+
+    fn file(name: &str) -> File {
+        let path = PathBuf::from(name);
+        let key = apps::plain(path.file_name().unwrap().to_str().unwrap());
+        File { path, key }
+    }
+
+    #[test]
+    fn file_search_prioritizes_phrases_and_breaks_ties_by_path() {
+        let files = [
+            file("/z/Ángulo ataque.pdf"),
+            file("/a/Ángulo ataque.pdf"),
+            file("/b/ataque tabla de ángulos.ods"),
+            file("/b/mi angulo ataque.txt"),
+            file("/c/ataque.pdf"),
+        ];
+        assert_eq!(
+            best_files(&files, "angulo ataque", 3),
+            [Hit::File(1), Hit::File(0), Hit::File(3)]
+        );
+        assert_eq!(
+            best_files(&files, "angulo ataque", 80).last(),
+            Some(&Hit::File(2))
+        );
+        assert!(best_files(&files, "", 0).is_empty());
+    }
+
+    #[test]
+    fn bounded_results_match_a_complete_sort_at_the_file_budget() {
+        let files: Vec<_> = (0..12_000)
+            .rev()
+            .map(|n| file(&format!("/grupo-{n}/datos {}.ods", n % 137)))
+            .collect();
+        for text in ["", "datos", "8 datos", "inexistente"] {
+            let query = apps::Query::new(text);
+            let mut found: Vec<_> = files
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| Some((query.rank(&f.key)?, &f.key, &f.path, i)))
+                .collect();
+            found.sort_unstable();
+            for limit in [3, 80] {
+                let expected: Vec<_> = found
+                    .iter()
+                    .take(limit)
+                    .map(|item| Hit::File(item.3))
+                    .collect();
+                assert_eq!(best_files(&files, text, limit), expected);
+            }
+        }
+    }
 
     #[test]
     fn browse_files_without_following_symlinks_or_private_folders() {
@@ -650,6 +857,168 @@ mod tests {
         assert_eq!(view.matches(&grid, &[])[0], Hit::Sum("11".into()));
     }
     #[test]
+    fn paging_keeps_the_highlight_visible_and_reversing_keeps_the_viewport_still() {
+        let ctx = egui::Context::default();
+        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let mut view = Spotlight::new(true);
+        view.files = Some(
+            (0..40)
+                .map(|i| file(&format!("/d/archivo-{i:02}")))
+                .collect(),
+        );
+        let mut grid = Grid::new(true, true);
+        let mut frame = |view: &mut Spotlight, key: Option<Key>| {
+            let mut action = Outcome::Stay;
+            let events = key
+                .into_iter()
+                .map(|key| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect();
+            let input = RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                action = view.show(ui, &palette, &mut grid, &[], &mut |_, _| None);
+            });
+            output.textures_delta.clear();
+            action
+        };
+        frame(&mut view, None);
+        frame(&mut view, Some(Key::PageDown));
+        let next = view.selected;
+        assert!(next > 1);
+        assert_eq!(view.first, next);
+        let top = view.first;
+        frame(&mut view, Some(Key::ArrowDown));
+        assert_eq!((view.selected, view.first), (next + 1, top));
+        frame(&mut view, Some(Key::ArrowUp));
+        assert_eq!((view.selected, view.first), (next, top));
+        frame(&mut view, Some(Key::ArrowUp));
+        assert_eq!((view.selected, view.first), (next - 1, top - 1));
+        frame(&mut view, Some(Key::PageUp));
+        assert_eq!((view.selected, view.first), (0, 0));
+        for _ in 0..10 {
+            frame(&mut view, Some(Key::PageDown));
+        }
+        assert_eq!(
+            frame(&mut view, Some(Key::Enter)),
+            Outcome::Send(PathBuf::from("/d/archivo-39"))
+        );
+    }
+
+    #[test]
+    fn paging_a_short_screen_shows_the_position_without_covering_the_hint() {
+        let ctx = egui::Context::default();
+        let palette = Mode::Light.palette_with(Accent::Nodalix);
+        let mut view = Spotlight::new(true);
+        view.files = Some(
+            (0..110)
+                .map(|i| file(&format!("/d/archivo-{i:03}")))
+                .collect(),
+        );
+        let mut grid = Grid::new(true, true);
+        for (width, height) in [(320., 240.), (450., 310.), (800., 480.)] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height))),
+                events: vec![Event::Key {
+                    key: Key::PageDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                view.show(ui, &palette, &mut grid, &[], &mut |_, _| None);
+            });
+            output.textures_delta.clear();
+            let (card, screen) = view.card.unwrap();
+            assert!(screen.contains_rect(card));
+            let counter = format!("{} / 80", view.selected + 1);
+            let mut hint_right = None;
+            let mut count_left = None;
+            for shape in output.shapes {
+                if let egui::Shape::Text(text) = shape.shape {
+                    if text.galley.text() == counter {
+                        count_left = Some(text.pos.x);
+                    } else if text.galley.text().starts_with("LocalSend") {
+                        hint_right = Some(text.pos.x + text.galley.size().x);
+                    }
+                }
+            }
+            assert!(hint_right.unwrap() < count_left.unwrap());
+        }
+    }
+
+    #[test]
+    fn late_files_and_edits_do_not_redirect_a_held_click() {
+        for (arrive, edit, expected) in [
+            (1, false, Outcome::Open(PathBuf::from("/d/Ángulo.pdf"))),
+            (2, false, Outcome::Stay),
+            (3, false, Outcome::Stay),
+            (4, false, Outcome::Stay),
+            (5, false, Outcome::Search("angulo".into())),
+            (5, true, Outcome::Stay),
+        ] {
+            let ctx = egui::Context::default();
+            let palette = Mode::Light.palette_with(Accent::Nodalix);
+            let mut grid = Grid::new(true, true);
+            grid.query = "angulo".into();
+            let (send, receive) = mpsc::channel();
+            let mut view = Spotlight {
+                scanning: Some(receive),
+                ..Default::default()
+            };
+            for frame in 0..=5 {
+                if frame == arrive {
+                    send.send(vec![file("/d/Ángulo.pdf")]).unwrap();
+                }
+                if edit && frame == 3 {
+                    grid.query = "perfil".into();
+                }
+                let mut events = Vec::new();
+                if let Some((card, _)) = view.card {
+                    let pos = card.min + vec2(92., 92. + FILTER_HEIGHT);
+                    if frame == 1 {
+                        events.push(Event::PointerMoved(pos));
+                    } else if frame == 2 || frame == 4 {
+                        events.push(Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: frame == 2,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                }
+                let mut action = Outcome::Stay;
+                let input = RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    action = view.show(ui, &palette, &mut grid, &[], &mut |_, _| None);
+                });
+                output.textures_delta.clear();
+                assert!(view.waiting.is_none());
+                if frame == 4 {
+                    assert_eq!(action, expected, "arrival {arrive}, edit {edit}");
+                } else {
+                    assert_eq!(action, Outcome::Stay);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn typing_enter_escape_and_privacy_with_a_real_text_field() {
         let ctx = egui::Context::default();
         let palette = Mode::Dark.palette_with(Accent::Nodalix);
@@ -700,3 +1069,6 @@ mod tests {
         assert_eq!(frame(key(Key::Escape, Modifiers::NONE)), Outcome::Close);
     }
 }
+
+#[cfg(test)]
+mod filters;

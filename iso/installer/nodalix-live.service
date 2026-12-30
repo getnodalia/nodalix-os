@@ -1,0 +1,27 @@
+[Unit]
+Description=Nodalix Live Wayland desktop
+After=systemd-user-sessions.service systemd-logind.service dbus.service systemd-udev-trigger.service
+Wants=systemd-logind.service
+Conflicts=getty@tty1.service display-manager.service
+After=getty@tty1.service
+ConditionPathIsDirectory=/run/archiso/bootmnt
+
+[Service]
+User=nodalix
+PAMName=login
+WorkingDirectory=/home/nodalix
+Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_VTNR=1 XDG_CURRENT_DESKTOP=Nodalix XDG_SESSION_DESKTOP=nodalix-native
+Environment=LIBSEAT_BACKEND=logind
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/lib/nodalix/shell/nodalix-compositor --session --spawn /usr/local/bin/nodalix-live-setup
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=graphical.target

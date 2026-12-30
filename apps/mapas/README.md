@@ -1,7 +1,7 @@
 # Maps
 
 Maps for Nodalix OS (`os.nodalix.Maps`, "Mapas"), in Rust on
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui) with the
+[NodUI](https://github.com/getnodalia/nodui) with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design). The map is drawn by the
 app itself (`map.rs`): it is dragged, zoomed around the pointer and flies to places.
 

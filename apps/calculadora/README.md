@@ -1,7 +1,7 @@
 # Calculator
 
 The calculator of Nodalix OS (`os.nodalix.Calculator`, "Calculadora"), in Rust on
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui) with the
+[NodUI](https://github.com/getnodalia/nodui) with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design). The directory is named
 `calculadora/` after the Spanish name, like `ajustes/` and `archivador/`.
 

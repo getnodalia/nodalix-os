@@ -1,7 +1,7 @@
 # Notes
 
 Notes for Nodalix OS (`os.nodalix.Notes`, "Notas"), in Rust on
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui) with the
+[NodUI](https://github.com/getnodalia/nodui) with the
 [Nodalia Design Language](https://github.com/getnodalia/nodalia-design).
 
 **A note is a Markdown file** in a folder (`Documents/Notas` or `Notes` by default, changeable), so

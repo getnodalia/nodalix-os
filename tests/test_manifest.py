@@ -41,6 +41,14 @@ class ManifestTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def test_manifest_rejects_mislabeled_release_channels(self) -> None:
+        (self.root / "nodalix-release-0.2.0-1-any.pkg.tar.zst").write_bytes(b"package")
+        for version, channel in [("0.2.0", "beta"), ("0.2.0-beta.1", "stable")]:
+            (self.root / "VERSION").write_text(version)
+            (self.root / "components.json").write_text(json.dumps(dict(self.definition, channel=channel)))
+            with self.assertRaisesRegex(MODULE.ManifestError, "channel"):
+                MODULE.generate(self.root / "VERSION", self.root / "components.json", self.root)
+
     def test_generates_checksum_and_size_from_real_asset(self) -> None:
         asset = self.root / "nodalix-release-0.2.0-1-any.pkg.tar.zst"
         asset.write_bytes(b"package")

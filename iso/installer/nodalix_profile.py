@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import runpy
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -13,6 +16,8 @@ from archinstall.default_profiles.profile import (
     Profile,
     ProfileType,
 )
+
+GSETTINGS = "/usr/bin/gsettings"
 
 PAYLOAD = Path(
     "/usr/share/nodalix-installer"
@@ -71,16 +76,8 @@ def verified_packages(
         )
     )
 
-    if manifest["version"] != version:
-        raise ValueError(
-            f"ISO version {version} does not match "
-            f"manifest version {manifest['version']}"
-        )
-
-    if manifest["channel"] != "stable":
-        raise ValueError(
-            "The installable ISO must contain a stable manifest"
-        )
+    policy = runpy.run_path(str(Path(__file__).with_name("release_policy.py")))
+    policy["verify_release"](manifest, version)
 
     packages: list[Path] = []
 
@@ -127,7 +124,60 @@ def verified_packages(
     return packages
 
 
+def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
+    records = json.loads((payload / "native-session.json").read_text(encoding="utf-8"))
+    allowed = {
+        "usr/lib/systemd/user/nodalix-share.service", "etc/pam.d/nodalix-lock",
+        "usr/share/xdg-desktop-portal/portals/nodalix-capture.portal",
+        "usr/share/xdg-desktop-portal/nodalix-portals.conf",
+        "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.capture.service",
+        "etc/xdg/xdg-desktop-portal-wlr/Nodalix",
+        "usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml",
+        "usr/share/glib-2.0/schemas/30-nodalix-native.gschema.override",
+        "usr/share/wayland-sessions/nodalix-native.desktop",
+    }
+    allowed.update("usr/lib/nodalix/shell/nodalix-" + part for part in (
+        "compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
+        "capture", "clock", "notifications", "idle", "osd"))
+    if not isinstance(records, dict) or set(records) != allowed:
+        raise ValueError("Invalid native session manifest")
+    files = []
+    for name, digest in records.items():
+        source = root / name
+        if source.is_symlink() or not source.is_file() or sha256(source) != digest:
+            raise ValueError(f"Native session checksum failed: {name}")
+        if name.startswith("usr/lib/nodalix/shell/") and stat.S_IMODE(source.stat().st_mode) != 0o755:
+            raise ValueError(f"Invalid native executable permissions: {name}")
+        files.append((name, source))
+    return files
+
+
 class NodalixProfile(Profile):
+    provisioned = False
+
+    def verify_payload(self):
+        verified_packages()
+        native_files()
+
+    def verify_installed_session(self, target: Path):
+        """Check the final disk against the live manifest, including executable modes."""
+        native_files(PAYLOAD, target)
+        share = target / "usr/share"
+        compiled = share / "glib-2.0/schemas/gschemas.compiled"
+        if compiled.is_symlink() or not compiled.is_file():
+            raise ValueError("incomplete")
+        # A successful glib-compile-schemas can still omit a schema. Restrict
+        # lookup to the target, with no inherited live schema or user settings.
+        keys = subprocess.check_output(
+            [GSETTINGS, "list-keys", "os.nodalix.dock"],
+            env={"XDG_DATA_DIRS": str(share), "XDG_DATA_HOME": str(share),
+                 "GSETTINGS_BACKEND": "memory", "LC_ALL": "C"},
+            text=True, timeout=10,
+        )
+        expected = {"click-action", "magnify", "max-icon-size", "show-indicators", "show-labels"}
+        if not expected.issubset(keys.splitlines()):
+            raise ValueError("incomplete")
+
     def __init__(self):
         super().__init__(
             "Nodalix",
@@ -138,19 +188,28 @@ class NodalixProfile(Profile):
 
     @property
     def packages(self):
-        return (
+        packages = (
             PAYLOAD
             / "packages.txt"
         ).read_text(
             encoding="utf-8"
         ).split()
+        # GDM pulls in gnome-shell. The GNOME portal pulls in Nautilus.
+        # Let nodalix-gnome request these dependencies during pacman -U,
+        # when both Nodalix providers participate in the same transaction.
+        deferred = {"gdm", "gnome-session", "xdg-desktop-portal-gnome"}
+        runtime = ["seatd", "xdg-desktop-portal-wlr", "libinput", "libxkbcommon",
+                   "gsettings-desktop-schemas", "wayland", "libglvnd"]
+        return sorted(set(runtime) | {
+            p for p in packages if p not in deferred
+            and not p.startswith(("nodalix-", "gnome-rounded-blur"))
+        })
 
     @property
     def services(self):
         return [
             "NetworkManager",
             "bluetooth",
-            "gdm",
             "power-profiles-daemon",
         ]
 
@@ -210,6 +269,11 @@ class NodalixProfile(Profile):
             check=True,
         )
 
+        subprocess.run([
+            "arch-chroot", str(target), "pacman", "-Q", "gdm", "gnome-session",
+            "xdg-desktop-portal-gnome", "nodalix-gnome-shell", "nodalix-archivador",
+        ], check=True)
+
         shutil.copytree(
             PAYLOAD / "overlay",
             target,
@@ -217,10 +281,17 @@ class NodalixProfile(Profile):
         )
 
         subprocess.run(["arch-chroot", str(target), "nodalix-gnome-migrate", "--system"], check=True)
+        for name, source in native_files():
+            path = target / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, path)
+        subprocess.run(["arch-chroot", str(target), "glib-compile-schemas",
+                        "/usr/share/glib-2.0/schemas"], check=True)
 
         install_session.enable_service(
             self.services
             + [
+                "gdm",
                 "nodalix-update-check.timer",
             ]
         )
@@ -250,6 +321,14 @@ class NodalixProfile(Profile):
         users,
     ):
         for user in users:
+            if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user.username):
+                raise ValueError("Invalid account")
+            accounts = install_session.target / "var/lib/AccountsService/users"
+            accounts.mkdir(parents=True, exist_ok=True, mode=0o700)
+            selection = accounts / user.username
+            selection.write_text("[User]\nSession=nodalix-native\nXSession=nodalix-native\n"
+                                 "SessionType=wayland\n", encoding="utf-8")
+            selection.chmod(0o600)
             home = (
                 install_session.target
                 / "home"
@@ -308,3 +387,5 @@ class NodalixProfile(Profile):
                 ],
                 check=True,
             )
+        self.provisioned = bool(users) and (install_session.target / "etc/nodalix-release").is_file()
+        self.install_session = install_session

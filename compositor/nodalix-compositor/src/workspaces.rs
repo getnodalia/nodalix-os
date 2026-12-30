@@ -80,6 +80,11 @@ impl<T> Workspaces<T> {
         self.list.iter().flatten()
     }
 
+    /// Rehome off-screen windows without changing workspace or stacking order.
+    pub fn parked_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.list.iter_mut().flatten()
+    }
+
     /// The workspace that holds the first parked item `wanted` picks.
     pub fn index_of(&self, wanted: impl Fn(&T) -> bool) -> Option<usize> {
         self.list
@@ -172,12 +177,18 @@ impl State {
         for output in self.space.outputs().cloned().collect::<Vec<_>>() {
             self.fit_snapped(&output);
         }
+        for window in self.space.elements() {
+            self.refresh_window_scale(window);
+        }
         self.focus_topmost();
         self.sync_overview_workspace();
         self.queue_redraw();
     }
 
     pub fn switch_workspace(&mut self, to: usize) {
+        if self.setup_active() {
+            return;
+        }
         if to != self.workspaces.active() && to < self.workspaces.count() {
             self.animations
                 .slide(to > self.workspaces.active(), self.workspaces.key());
@@ -187,6 +198,9 @@ impl State {
 
     /// Takes a window on screen to another workspace, and goes with it.
     pub fn move_to_workspace(&mut self, window: &Window, to: usize) {
+        if self.setup_active() {
+            return;
+        }
         if to == self.workspaces.active() || to >= self.workspaces.count() {
             return;
         }
@@ -201,6 +215,9 @@ impl State {
 
     /// Sends a window on screen to another workspace, staying on this one.
     pub fn send_to_workspace(&mut self, window: &Window, to: usize) {
+        if self.setup_active() {
+            return;
+        }
         if to == self.workspaces.active() || to >= self.workspaces.count() {
             return;
         }
@@ -236,6 +253,23 @@ mod tests {
         assert_eq!(spaces.count(), 1);
         spaces.tidy(true);
         assert_eq!((spaces.active(), spaces.count()), (0, 2));
+    }
+
+    #[test]
+    fn rehoming_parked_windows_preserves_keys_and_order() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        let first = spaces.key();
+        assert!(spaces.switch(1, vec![1, 2]).is_empty());
+        spaces.tidy(true);
+        let second = spaces.key();
+        assert!(spaces.switch(2, vec![3]).is_empty());
+        for item in spaces.parked_mut() {
+            *item += 10;
+        }
+        assert_eq!(spaces.by_key(first), &[11, 12]);
+        assert_eq!(spaces.by_key(second), &[13]);
+        assert_eq!(spaces.active(), 2);
     }
 
     #[test]

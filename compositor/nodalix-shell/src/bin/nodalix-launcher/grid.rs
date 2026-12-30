@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 
 use egui::{
-    Align2, Color32, FontId, Key, Modifiers, Rect, ScrollArea, Sense, Stroke, TextEdit,
-    TextureHandle, TextureOptions, Ui, UiBuilder, pos2, text::LayoutJob, vec2,
+    Align2, Color32, FontId, Key, Modifiers, Rect, ScrollArea, Sense, Stroke, TextureHandle,
+    TextureOptions, Ui, UiBuilder, pos2, text::LayoutJob, vec2,
 };
 use nodalia_theme::{Palette, for_egui::color};
 
+use crate::search::Editor;
 use calculadora_core::{Angle, evaluate, format_number};
 use nodalix_shell::apps::{self, Entry};
 
@@ -101,6 +102,7 @@ fn organize(list: &[Entry]) -> Vec<Folder> {
 #[derive(Default)]
 pub struct Grid {
     pub query: String,
+    editor: Option<Editor>,
     /// Numbers are written with a comma, as in Spanish.
     pub comma: bool,
     /// Searching the web is offered.
@@ -254,13 +256,17 @@ impl Grid {
         draw: &mut Draw<'_>,
         ink: Color32,
     ) {
-        let side = area.width() * 0.395;
-        for place in 0..self.folders[index].entries.len().min(4) {
+        let count = self.folders[index].entries.len().min(4);
+        let side = area.width() * if count == 1 { 0.68 } else { 0.39 };
+        for place in 0..count {
             let position = self.folders[index].entries[place];
             let column = place % 2;
             let row = place / 2;
             let stride = area.width() * 0.44;
-            let offset = vec2(column as f32 - 0.5, row as f32 - 0.5) * stride;
+            let center = count == 1 || (count == 3 && place == 2);
+            let x = if center { 0.0 } else { column as f32 - 0.5 };
+            let y = if count < 3 { 0.0 } else { row as f32 - 0.5 };
+            let offset = vec2(x, y) * stride;
             let tile = Rect::from_center_size(area.center() + offset, vec2(side, side));
             let entry = &list[position];
             if let Some(texture) = self.icon(ui, position, entry, draw) {
@@ -362,23 +368,19 @@ impl Grid {
         );
         ui.painter()
             .rect_filled(search, 20.0, color(palette.control_bg));
-        let start = search.min + vec2(40.0, 11.0);
-        let input = Rect::from_min_max(start, search.max - vec2(16.0, 10.0));
-        let field = TextEdit::singleline(&mut self.query)
-            .frame(egui::Frame::NONE)
-            .font(FontId::proportional(14.0))
-            .hint_text("Buscar aplicaciones")
-            .desired_width(input.width());
-        let response = ui.put(input, field);
-        response.request_focus();
+        let input = Rect::from_min_max(search.min + vec2(40.0, 4.0), search.max - vec2(16.0, 4.0));
+        let editor = self
+            .editor
+            .get_or_insert_with(|| Editor::new(&self.query, "Buscar aplicaciones", 14.0));
+        let edited = editor.show(ui, input, palette, &mut self.query, "Buscar aplicaciones");
+        if edited {
+            self.selected = 0;
+        }
         let lens = pos2(search.left() + 21.0, search.center().y - 1.0);
         let stroke = Stroke::new(1.6, color(palette.text_secondary));
         ui.painter().circle_stroke(lens, 5.25, stroke);
         ui.painter()
             .line_segment([lens + vec2(3.75, 3.75), lens + vec2(7.5, 7.5)], stroke);
-        if response.changed() {
-            self.selected = 0;
-        }
 
         if self.folders.is_empty() && !list.is_empty() {
             self.folders = organize(list);
@@ -469,7 +471,7 @@ impl Grid {
                         (place / columns) as f32 * CELL.y,
                     );
                     let cell = Rect::from_min_size(grid.min + corner, CELL).shrink(4.0);
-                    if place == self.selected && (step != 0 || response.changed()) {
+                    if place == self.selected && (step != 0 || edited) {
                         ui.scroll_to_rect(cell, None);
                     }
                     if !ui.is_rect_visible(cell) {
@@ -506,11 +508,28 @@ impl Grid {
                         vec2(side, side),
                     );
                     let label = if folders {
-                        let ink = color(palette.surface_raised).gamma_multiply(0.78);
-                        ui.painter().rect_filled(picture, 16.0, ink);
+                        // Keep the tab and the icon preview on the same transform as the tile.
+                        let tab = Rect::from_min_size(
+                            picture.min + vec2(5.0, -2.0),
+                            vec2(side * 0.47, 14.0),
+                        );
+                        ui.painter().rect_filled(
+                            tab,
+                            7.0,
+                            color(palette.accent_default).gamma_multiply(0.55 + 0.28 * lit),
+                        );
+                        let face = Rect::from_min_max(picture.min + vec2(0.0, 3.0), picture.max);
+                        ui.painter().add(nodalix_shell::theme::material(
+                            ui.ctx(),
+                            face,
+                            15,
+                            palette.surface_raised,
+                            nodalix_shell::theme::Finish::Folder,
+                            1.0,
+                        ));
                         self.preview(
                             ui,
-                            picture,
+                            face.shrink(2.0),
                             position,
                             list,
                             draw,

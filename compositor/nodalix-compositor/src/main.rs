@@ -24,6 +24,7 @@ mod overview;
 mod pace;
 mod power;
 mod render;
+mod screens;
 mod state;
 mod switcher;
 mod tiling;
@@ -147,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.retile();
         state.refresh_dock();
         state.refresh_lock();
+        state.refresh_switcher();
         state.refresh_idle();
         state.refresh_workspaces();
         state.refresh_toplevels();

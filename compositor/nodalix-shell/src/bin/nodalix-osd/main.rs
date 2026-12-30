@@ -53,7 +53,8 @@ impl Keys {
 }
 
 struct Osd {
-    shown: Option<Shown>,
+    shown: Shown,
+    meter: nodalix_shell::level::Meter,
     last: Instant,
     read: Option<Channel<Option<Shown>>>,
 }
@@ -101,6 +102,20 @@ fn turn(word: &str) -> Option<Shown> {
     match word {
         "light-up" => light(true),
         "light-down" => light(false),
+        "keyboard-up" | "keyboard-down" | "keyboard-toggle" => {
+            let (device, now, most) = devices::keyboard_backlight(Path::new(devices::LEDS))?;
+            let next = model::keyboard_step(word, now, most)?;
+            if next != now
+                && let Err(error) = devices::set_keyboard_light(&device, next)
+            {
+                tracing::warn!(%error, "could not change the keyboard light");
+                return None;
+            }
+            Some(Shown {
+                sign: Sign::Keyboard,
+                level: next as f32 / most as f32,
+            })
+        }
         _ => sound(word),
     }
 }
@@ -161,9 +176,7 @@ impl App for Osd {
     const LASTS: bool = true;
 
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
-        if let Some(shown) = self.shown {
-            view::draw(ui, palette, shown);
-        }
+        view::draw(ui, palette, self.shown, &mut self.meter);
         self.last.elapsed() < STAYS
     }
 
@@ -188,7 +201,7 @@ impl App for Osd {
             if let Event::Msg(shown) = event {
                 // Nothing to show: this machine has no such thing.
                 if let Some(shown) = shown {
-                    host.app.shown = Some(shown);
+                    host.app.shown = shown;
                     host.app.last = Instant::now();
                 }
                 host.redraw();
@@ -243,7 +256,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let app = Osd {
-        shown: Some(first),
+        shown: first,
+        meter: Default::default(),
         last: Instant::now(),
         read: Some(read),
     };

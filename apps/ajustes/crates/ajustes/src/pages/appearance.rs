@@ -364,17 +364,18 @@ fn style_cards(ui: &mut Ui, look: &Look, interface: &gio::Settings) {
 /// One drawing of the system's own applications: its theme and the files of its samples.
 struct IconStyle {
     theme: Theme,
-    samples: Vec<String>,
+    samples: [Option<String>; SAMPLES.len()],
 }
 
-/// The applications that show what a style looks like.
-const SAMPLES: [&str; 6] = [
-    "os.nodalix.Notes",
-    "os.nodalix.Calendar",
-    "os.nodalix.Weather",
-    "dev.danielmiguelt.Brujula",
-    "os.nodalix.Settings",
-    "os.nodalix.Store",
+/// Each slot keeps its position even if a theme omits an app. Draw the
+/// corresponding NodUI glyph while the native icon is loading or unavailable.
+const SAMPLES: [(&str, &str); 6] = [
+    ("os.nodalix.Notes", "note"),
+    ("os.nodalix.Calendar", "calendar"),
+    ("os.nodalix.Weather", "sun"),
+    ("dev.danielmiguelt.Brujula", "globe"),
+    ("os.nodalix.Settings", "settings"),
+    ("os.nodalix.Store", "package"),
 ];
 
 /// The styles there are to choose from; none when there is only the one.
@@ -387,10 +388,8 @@ fn icon_styles(themes: &[Theme]) -> Vec<IconStyle> {
         .into_iter()
         .map(|theme| {
             let lookup = Lookup::new(&theme.id, roots());
-            let samples = SAMPLES
-                .iter()
-                .filter_map(|name| lookup.find(name, 64)?.to_str().map(str::to_owned))
-                .collect();
+            let samples =
+                SAMPLES.map(|(name, _)| lookup.find(name, 64)?.to_str().map(str::to_owned));
             IconStyle { theme, samples }
         })
         .collect()
@@ -433,7 +432,19 @@ fn icon_cards(
                 for (at, file) in style.samples.iter().enumerate() {
                     let place = vec2((at % 3) as f32, (at / 3) as f32) * STEP;
                     let place = Rect::from_min_size(first + place, ui::Vec2::splat(ICON));
-                    icons.paint(ui, place, file);
+                    if !file
+                        .as_deref()
+                        .is_some_and(|path| icons.paint(ui, place, path))
+                    {
+                        let ink = if chosen {
+                            look.color(look.palette.accent_default)
+                        } else {
+                            look.quiet()
+                        };
+                        ui.painter()
+                            .rect_filled(place, 12, look.color(look.palette.surface_panel));
+                        widgets::icon(ui, place.shrink(8.), SAMPLES[at].1, ink);
+                    }
                 }
                 card_frame(
                     ui,
@@ -649,6 +660,25 @@ impl Page for Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_style_in_multiple_search_paths_does_not_create_a_picker() {
+        let theme = themes::classify(
+            "Nodalix-Icons",
+            "[Icon Theme]\nDirectories=apps",
+            false,
+            &[],
+        )
+        .unwrap();
+        assert!(icon_styles(&[theme.clone(), theme]).is_empty());
+    }
+
+    #[test]
+    fn each_preview_slot_has_a_vector_icon_before_the_image_arrives() {
+        for (app, icon) in SAMPLES {
+            assert!(nodalix_nui::ndl::icons::get(icon).is_some(), "{app}");
+        }
+    }
 
     #[test]
     fn finds_the_index_of_a_value_and_falls_back_to_the_first() {

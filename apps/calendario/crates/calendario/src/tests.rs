@@ -75,6 +75,10 @@ fn sample() -> Snapshot {
 }
 
 fn window_with(snapshot: Snapshot) -> (Window, Sent) {
+    build_window(Some(snapshot))
+}
+
+fn build_window(snapshot: Option<Snapshot>) -> (Window, Sent) {
     let sent = Sent::default();
     let jobs = sent.clone();
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -89,7 +93,9 @@ fn window_with(snapshot: Snapshot) -> (Window, Sent) {
         TimeZone::utc(),
         Settings::at(settings),
     );
-    calendar.handle(Event::Loaded(Box::new(snapshot)));
+    if let Some(snapshot) = snapshot {
+        calendar.handle(Event::Loaded(Box::new(snapshot)));
+    }
     let state = State {
         calendar,
         shell: None,
@@ -111,6 +117,112 @@ fn window_with(snapshot: Snapshot) -> (Window, Sent) {
 
 fn window() -> (Window, Sent) {
     window_with(sample())
+}
+
+#[test]
+fn clock_requests_visit_a_day_without_importing_files_or_changing_the_preference() {
+    let (mut window, sent) = window();
+    let state = window.state_mut();
+    let shell = state.shell.as_mut().unwrap();
+    let before = sent.borrow().len();
+    let requested = Date::new(2028, 2, 29).unwrap();
+    // The second launch is sent through org.freedesktop.Application.Open.
+    use gio::prelude::FileExt;
+    let uri = gio::File::for_commandline_arg("nodalix-calendar:day/20280229").uri();
+    let forwarded = nodalix_nui::desktop::absolute(&uri);
+    assert_eq!(forwarded, "nodalix-calendar:day/20280229");
+    state.calendar.open(&[forwarded], shell);
+    assert_eq!(state.calendar.date, requested);
+    assert_eq!(state.calendar.mode, Mode::Day);
+    for bad in [
+        "20270229",
+        "20280229T100000",
+        "--help",
+        " 2028022",
+        "20281301",
+    ] {
+        state
+            .calendar
+            .open(&[format!("nodalix-calendar:day/{bad}")], shell);
+        assert_eq!(state.calendar.date, requested);
+        assert!(crate::app::day_argument(bad).is_none());
+    }
+    assert_eq!(sent.borrow().len(), before);
+    settle(&mut window);
+    assert_eq!(window.state().calendar.date, requested);
+}
+
+fn clock(window: &mut Window, target: &str) {
+    use gio::prelude::FileExt;
+    let uri = gio::File::for_commandline_arg(format!("nodalix-calendar:{target}")).uri();
+    let state = window.state_mut();
+    let shell = state.shell.as_mut().unwrap();
+    state
+        .calendar
+        .open(&[nodalix_nui::desktop::absolute(&uri)], shell);
+    settle(window);
+}
+
+#[test]
+fn the_clock_waits_for_calendars_and_leaves_an_existing_draft_alone() {
+    let (mut window, sent) = build_window(None);
+    clock(&mut window, "new/20280229");
+    assert_eq!(
+        window.state().calendar.date,
+        Date::new(2028, 2, 29).unwrap()
+    );
+    assert!(!shows(&window, tr("Title")));
+    window
+        .state_mut()
+        .calendar
+        .handle(Event::Loaded(Box::new(sample())));
+    settle(&mut window);
+    assert!(shows(&window, tr("Title")));
+    type_text(&mut window, "Flight review");
+    clock(&mut window, "new/20280301");
+    clock(&mut window, "day/20280401");
+    assert_eq!(
+        window.state().calendar.date,
+        Date::new(2028, 2, 29).unwrap()
+    );
+    assert!(sent.borrow().is_empty());
+    press(&mut window, ui::Modifiers::NONE, ui::Key::Enter);
+    assert!(matches!(
+        &sent.borrow()[..],
+        [Job::Create { component, .. }] if component.contains("SUMMARY:Flight review")
+            && component.contains("20280229T090000")
+    ));
+}
+
+#[test]
+fn the_clock_never_imports_a_bad_request_and_cancel_writes_nothing() {
+    let (mut window, sent) = window();
+    let before = window.state().calendar.date;
+    for target in ["new/20270229", "new/20270102.ics", "other/20270201"] {
+        clock(&mut window, target);
+        assert_eq!(window.state().calendar.date, before);
+    }
+    clock(&mut window, "new/20270103");
+    assert_eq!(window.state().calendar.date, Date::new(2027, 1, 3).unwrap());
+    type_text(&mut window, "Discard me");
+    click(&mut window, tr("Cancel"));
+    assert!(!shows(&window, tr("Title")));
+    assert!(sent.borrow().is_empty());
+}
+
+#[test]
+fn a_newer_visit_supersedes_a_pending_draft() {
+    let (mut window, sent) = build_window(None);
+    clock(&mut window, "new/20270103");
+    clock(&mut window, "day/20270105");
+    window
+        .state_mut()
+        .calendar
+        .handle(Event::Loaded(Box::new(sample())));
+    settle(&mut window);
+    assert_eq!(window.state().calendar.date, Date::new(2027, 1, 5).unwrap());
+    assert!(!shows(&window, tr("Title")));
+    assert!(sent.borrow().is_empty());
 }
 
 fn settle(harness: &mut Window) {

@@ -42,6 +42,69 @@ pub const POWER: Symbol = symbol("actions/system-shutdown", "Apag.");
 pub const MORE: Symbol = symbol("ui/pan-end", "›");
 pub const EXPANDED: Symbol = symbol("ui/pan-down", "⌄");
 
+/// A short description and a packaged symbol for search results. The
+/// extension is for display only. Opening a document still goes through XDG.
+pub fn file_kind(path: &std::path::Path) -> (&'static str, Symbol) {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    match ext.to_ascii_lowercase().as_str() {
+        "pdf" => ("PDF", symbol("mimetypes/x-office-document", "PDF")),
+        "doc" | "docx" | "odt" | "rtf" => {
+            ("Documento", symbol("mimetypes/x-office-document", "Doc"))
+        }
+        "csv" | "ods" | "xls" | "xlsx" => (
+            "Hoja de cálculo",
+            symbol("mimetypes/x-office-spreadsheet", "Tab"),
+        ),
+        "odp" | "ppt" | "pptx" => (
+            "Presentación",
+            symbol("mimetypes/x-office-presentation", "Pres"),
+        ),
+        "step" | "stp" | "stl" | "obj" | "3mf" | "glb" | "gltf" => {
+            ("Modelo 3D", symbol("mimetypes/x-office-drawing", "3D"))
+        }
+        "dwg" | "dxf" | "svg" => ("Dibujo", symbol("mimetypes/x-office-drawing", "Vec")),
+        "avif" | "gif" | "jpg" | "jpeg" | "png" | "tiff" | "webp" | "heic" => {
+            ("Imagen", symbol("mimetypes/image-x-generic", "Img"))
+        }
+        "aac" | "flac" | "m4a" | "mp3" | "ogg" | "wav" => {
+            ("Audio", symbol("mimetypes/audio-x-generic", "Aud"))
+        }
+        "mp4" | "mkv" | "mov" | "webm" | "avi" => {
+            ("Vídeo", symbol("mimetypes/video-x-generic", "Vídeo"))
+        }
+        "7z" | "gz" | "rar" | "tar" | "xz" | "zip" | "zst" => {
+            ("Comprimido", symbol("mimetypes/package-x-generic", "Zip"))
+        }
+        _ => ("Archivo", DOCUMENT),
+    }
+}
+
+/// A small keyboard with a space bar and three light rays, at logical size.
+pub fn keyboard(ui: &Ui, area: Rect, ink: Rgba) {
+    let painter = ui.painter();
+    let ink = color(ink);
+    let at = |x, y| area.center() + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.5, ink);
+    painter.rect_stroke(
+        Rect::from_min_max(at(-11.0, -4.5), at(11.0, 9.0)),
+        3.0,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    for x in [-7.0, -3.5, 0.0, 3.5, 7.0] {
+        for y in [-0.5, 2.5] {
+            painter.circle_filled(at(x, y), 0.9, ink);
+        }
+    }
+    painter.line_segment([at(-4.5, 5.5), at(4.5, 5.5)], stroke);
+    for i in [-1.0, 0.0, 1.0] {
+        painter.line_segment([at(4.0 * i, -7.0), at(5.5 * i, -10.0)], stroke);
+    }
+}
+
 pub fn profile(name: &str) -> Symbol {
     match name {
         "power-saver" => symbol("status/power-profile-power-saver", "Eco"),
@@ -223,6 +286,32 @@ mod tests {
             "status/battery-level-100-charged"
         );
         assert_eq!(battery_symbol(120, false).0, "status/battery-level-100");
+    }
+
+    #[test]
+    fn search_icons_use_only_the_last_extension_and_the_packaged_symbols() {
+        let root = std::env::var_os("NODALIX_TEST_ICON_DATA");
+        for (file, label) in [
+            ("Ángulo.PdF", "PDF"),
+            ("Notas.odt", "Documento"),
+            ("Velocidades.XLSX", "Hoja de cálculo"),
+            ("Vista.odp", "Presentación"),
+            ("Ala.stp", "Modelo 3D"),
+            ("Perfil.svg", "Dibujo"),
+            ("Luz.JPEG", "Imagen"),
+            ("Pista.flac", "Audio"),
+            ("Clip.webm", "Vídeo"),
+            ("Copia.tar.gz", "Comprimido"),
+            ("Datos.pdf.desconocido", "Archivo"),
+            ("sin extensión", "Archivo"),
+        ] {
+            let (kind, glyph) = file_kind(std::path::Path::new(file));
+            assert_eq!(kind, label);
+            if let Some(root) = &root {
+                let icon = std::path::Path::new(root).join(glyph.path());
+                assert!(icons::render(&icon, SIDE).is_some(), "{}", icon.display());
+            }
+        }
     }
 
     #[test]

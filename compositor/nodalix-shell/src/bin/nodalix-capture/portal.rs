@@ -16,7 +16,7 @@ use zbus::{
 
 use crate::save;
 
-const NAME: &str = "org.freedesktop.impl.portal.desktop.nodalix";
+const NAME: &str = "org.freedesktop.impl.portal.desktop.nodalix.capture";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 
 /// What the portal answers: done, or given up by the person.

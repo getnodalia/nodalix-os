@@ -1,7 +1,7 @@
 # Calendar
 
 The calendar of Nodalix OS (`os.nodalix.Calendar`, "Calendario"), in Rust with
-[Nodalia UI](https://github.com/getnodalia/nodalia-ui).
+[NodUI](https://github.com/getnodalia/nodui).
 
 It keeps no data of its own. Calendars and events live in **Evolution Data Server**, the same store
 the shell's date menu reads and Nodalix's iCloud bridge fills, so what you see in one you see in
@@ -21,6 +21,22 @@ the others.
 
 Not done yet: adding accounts (use Settings), invitations and guests, dragging an event's edge to
 change how long it lasts, the icon of its own.
+
+## From the clock
+
+`nodalix-calendar --day YYYYMMDD` opens the day even with a window already running.
+Use `nodalix-calendar --new-event YYYYMMDD` to open an unsaved draft for that day.
+The desktop forwards one URI (`nodalix-calendar:day/YYYYMMDD` or
+`nodalix-calendar:new/YYYYMMDD`) to an existing window. Calendar waits for its
+sources on startup. A second request leaves an open editor or typed quick entry
+alone. Only saving the form writes an event. Neither action persists the view.
+
+The reader uses one-shot calendar connections without live views. It still fetches the
+full contents of each visible source, one at a time, to check privacy across a series.
+It retains at most 32 display slots per day, marking an incomplete page.
+
+On Linux the clock integration test needs Xvfb, dbus-run-session, gdbus, timeout and
+Evolution Data Server. It starts its own display, session bus and temporary home.
 
 ## Layout
 

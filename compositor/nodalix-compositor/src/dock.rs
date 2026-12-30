@@ -206,7 +206,7 @@ impl State {
             .map(|pointer| pointer.current_location() - screen.loc.to_f64());
         let here = Rectangle::from_size(screen.size);
         // The application view takes the whole screen; the overview keeps the dock at hand.
-        let viewed = self.launcher_on(output);
+        let viewed = self.launcher_on(output) || self.setup_active();
         let overview = self.overview_open();
 
         let dock = self.docks.entry(output.clone()).or_default();

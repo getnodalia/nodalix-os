@@ -12,6 +12,8 @@ pub mod devices;
 pub mod gl;
 pub mod host;
 pub mod icons;
+pub mod level;
+pub mod locking;
 pub mod secret;
 pub mod share;
 pub mod shot;

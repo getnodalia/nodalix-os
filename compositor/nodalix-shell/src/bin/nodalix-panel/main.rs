@@ -6,12 +6,12 @@ mod bar;
 mod clock;
 mod workspaces;
 
-use std::{sync::mpsc::Sender, time::Duration};
+use std::time::Duration;
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
     host::{self, App, Surface},
-    status::{self, Status},
+    status::{self, Source, Status},
     toolkit::{
         reexports::{
             calloop::{
@@ -37,7 +37,7 @@ struct Panel {
     /// When the clock's menu was last opened: what has come since is news.
     seen: i64,
     /// Tells the reader of the status to look again.
-    look: Option<Sender<()>>,
+    look: Option<status::Follow>,
     /// Kept so that they are stopped with the bar.
     watching: Vec<Watch>,
     windows: Windows,
@@ -129,34 +129,41 @@ impl App for Panel {
         }
         self.look = Some(status::follow(move |status| sender.send(status).is_ok()));
         // What says at once that something has changed, ahead of the next look.
-        type Watched<'a> = (&'a str, &'a [&'a str], fn(&str) -> bool);
+        type Watched<'a> = (Source, &'a str, &'a [&'a str], fn(&str) -> bool);
         let watched: [Watched; 2] = [
             // Its words are read, so they are asked for untranslated.
             (
+                Source::Sound,
                 "env",
                 &["LC_ALL=C", "pactl", "subscribe"],
                 status::about_sound,
             ),
             (
+                Source::Quiet,
                 "gsettings",
                 &["monitor", "org.gnome.desktop.notifications", "show-banners"],
                 |_| true,
             ),
         ];
-        for (program, arguments, keep) in watched {
+        for (source, program, arguments, keep) in watched {
             let Some((watching, changes)) = watch::matching(program, arguments, keep) else {
                 continue;
             };
-            let added = handle.insert_source(changes, |event, (), host: &mut Host| {
-                if let Event::Msg(()) = event
-                    && let Some(look) = &host.app.look
-                {
-                    // It is gone only if its thread is, and then nothing is to be done.
-                    let _ = look.send(());
+            let added = handle.insert_source(changes, move |event, (), host: &mut Host| {
+                if let Some(look) = &host.app.look {
+                    match event {
+                        Event::Msg(()) => look.changed(source),
+                        Event::Closed => look.monitoring(source, false),
+                    }
                 }
             });
             match added {
-                Ok(_) => self.watching.push(watching),
+                Ok(_) => {
+                    self.watching.push(watching);
+                    if let Some(look) = &self.look {
+                        look.monitoring(source, true);
+                    }
+                }
                 Err(error) => tracing::warn!(program, %error, "changes are not heard of"),
             }
         }
