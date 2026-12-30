@@ -64,6 +64,16 @@ pub fn toggled(pins: &[String], id: &str) -> Vec<String> {
     after
 }
 
+/// The pins after `id` is put before the pin `before`, or last.
+pub fn moved(pins: &[String], id: &str, before: Option<&str>) -> Vec<String> {
+    let mut after: Vec<String> = pins.iter().filter(|pin| *pin != id).cloned().collect();
+    let at = before
+        .and_then(|before| after.iter().position(|pin| pin == before))
+        .unwrap_or(after.len());
+    after.insert(at, id.to_owned());
+    after
+}
+
 /// The list as `gsettings` reads it.
 pub fn written(pins: &[String]) -> String {
     let files: Vec<String> = pins
@@ -169,6 +179,16 @@ mod tests {
             active,
             used,
         }
+    }
+
+    #[test]
+    fn a_pin_can_be_put_before_another_or_last() {
+        let pins: Vec<String> = ["a", "gone", "b"].map(String::from).into();
+        let after = |id, before| moved(&pins, id, before).join(" ");
+        assert_eq!(after("a", None), "gone b a");
+        assert_eq!(after("b", Some("a")), "b a gone");
+        assert_eq!(after("new", Some("b")), "a gone new b");
+        assert_eq!(after("new", Some("nothing")), "a gone b new");
     }
 
     #[test]

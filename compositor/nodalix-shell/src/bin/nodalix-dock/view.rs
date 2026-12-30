@@ -23,6 +23,8 @@ const ICON: f32 = 44.0;
 const PAD: f32 = 6.0;
 /// The room the line between pinned and other applications takes.
 const BREAK: f32 = 13.0;
+/// How long an icon takes to slide to another place, in seconds.
+const SLIDE: f32 = 0.12;
 
 /// What the person asked for, on the item at a position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,11 @@ pub enum Click {
     Pin(usize),
     /// The application view.
     Apps,
+    /// Keep the item at `index` among the pinned, before the one at `before` or last.
+    Move {
+        index: usize,
+        before: Option<usize>,
+    },
 }
 
 /// Draws the icon of an item to the given side, in pixels.
@@ -43,6 +50,10 @@ pub type Draw<'a> = dyn FnMut(&Item, u32) -> Option<Vec<u8>> + 'a;
 pub struct View {
     /// The application whose menu is open.
     menu: Option<String>,
+    /// The application being carried along the dock.
+    carried: Option<String>,
+    /// Until when the icons are still sliding to their places after one was dropped.
+    settling: f64,
     icons: HashMap<String, Option<TextureHandle>>,
 }
 
@@ -60,6 +71,31 @@ pub fn cell(items: &[Item], index: usize) -> Rect {
     };
     let left = SIDE + PAD + index as f32 * CELL + past;
     Rect::from_min_size(pos2(left, LABEL_ROOM), vec2(CELL, HEIGHT))
+}
+
+/// Where an icon carried to `x` would be kept: before which item, and how many pinned ones
+/// are then to its left. Nothing if it has not been brought among the pinned.
+fn landing(items: &[Item], carried: usize, x: f32) -> Option<(Option<usize>, usize)> {
+    let pinned: Vec<usize> = (0..items.len())
+        .filter(|&index| items[index].pinned && index != carried)
+        .collect();
+    let place = ((x - SIDE - PAD) / CELL).floor().max(0.0) as usize;
+    // An open one has to be brought past the line to be kept.
+    if !items[carried].pinned && place > pinned.len() {
+        return None;
+    }
+    let place = place.min(pinned.len());
+    Some((pinned.get(place).copied(), place))
+}
+
+/// The order the icons are shown in while one is carried to `x`.
+fn order(items: &[Item], carried: usize, x: f32) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    if let Some((_, place)) = landing(items, carried, x) {
+        order.remove(carried);
+        order.insert(place.min(order.len()), carried);
+    }
+    order
 }
 
 pub fn pill(items: &[Item]) -> Rect {
@@ -108,11 +144,40 @@ impl View {
         let mut hovered = None;
         // A press that lands on nothing that keeps the menu open puts it away.
         let mut away = ui.input(|input| input.pointer.any_click());
-        for index in 0..=items.len() {
-            let area = cell(items, index);
+        let pointer = ui.input(|input| input.pointer.latest_pos());
+        let carried = self
+            .carried
+            .as_ref()
+            .and_then(|id| items.iter().position(|item| item.id == *id))
+            .zip(pointer);
+        // While one is carried the others make room where it would go.
+        let mut shown: Vec<usize> = match carried {
+            Some((index, at)) => order(items, index, at.x),
+            None => (0..items.len()).collect(),
+        };
+        shown.push(items.len());
+        // The carried one is drawn last, over the rest.
+        let mut places: Vec<(usize, usize)> = shown.into_iter().enumerate().collect();
+        places.sort_by_key(|&(_, index)| carried.is_some_and(|(carried, _)| carried == index));
+        for (place, index) in places {
             let item = items.get(index);
             let id = item.map_or("", |item| item.id.as_str());
-            let response = ui.interact(area, ui.scope_id().with(("item", id)), Sense::click());
+            let key = ui.scope_id().with(("item", id));
+            let mut area = cell(items, place);
+            let held = carried.filter(|&(carried, _)| carried == index);
+            let left = match held {
+                // Among the icons, short of the application view's button.
+                Some((_, at)) => {
+                    (at.x - CELL / 2.0).clamp(pill.left(), cell(items, items.len() - 1).left())
+                }
+                None => area.left(),
+            };
+            // They slide to their places; with nothing carried they are simply there.
+            let slides = carried.is_some() || ui.input(|input| input.time) < self.settling;
+            let time = if slides && held.is_none() { SLIDE } else { 0.0 };
+            let left = ui.ctx().animate_value_with_time(key, left, time);
+            area = area.translate(vec2(left - area.left(), 0.0));
+            let response = ui.interact(area, key, Sense::click_and_drag());
             let lit = ui
                 .ctx()
                 .animate_bool_with_time(response.id, response.hovered(), 0.12);
@@ -138,6 +203,17 @@ impl View {
                 continue;
             };
             self.icon(ui, palette, item, picture, draw);
+            if response.drag_started_by(PointerButton::Primary) && item.entry.is_some() {
+                self.carried = Some(item.id.clone());
+                self.menu = None;
+            }
+            if response.drag_stopped() && self.carried.as_ref() == Some(&item.id) {
+                self.carried = None;
+                self.settling = ui.input(|input| input.time) + f64::from(SLIDE);
+                if let Some(at) = response.interact_pointer_pos().or(pointer) {
+                    clicked = dropped(items, index, at.x).or(clicked);
+                }
+            }
             if !item.windows.is_empty() {
                 let (ink, width) = if item.active {
                     (palette.accent_default, 14.0)
@@ -162,6 +238,11 @@ impl View {
             }
         }
 
+        // Its program may have closed while it was carried.
+        if carried.is_none() && !ui.input(|input| input.pointer.any_down()) {
+            self.carried = None;
+        }
+
         let menu = self
             .menu
             .as_ref()
@@ -178,7 +259,7 @@ impl View {
                 clicked = Some(Click::Pin(index));
                 away = true;
             }
-        } else if let Some((index, area)) = hovered {
+        } else if let Some((index, area)) = hovered.filter(|_| carried.is_none()) {
             let name = items
                 .get(index)
                 .map_or("Aplicaciones", |item| item.name.as_str());
@@ -223,6 +304,14 @@ impl View {
             color(palette.accent_text),
         );
     }
+}
+
+/// What letting go of the item at `index` at `x` changes.
+fn dropped(items: &[Item], index: usize, x: f32) -> Option<Click> {
+    let (before, place) = landing(items, index, x)?;
+    // Back where it was.
+    let now = items[..index].iter().filter(|item| item.pinned).count();
+    (!items[index].pinned || place != now).then_some(Click::Move { index, before })
 }
 
 /// The application view's button: nine dots.
@@ -376,6 +465,123 @@ mod tests {
         screen.click(icon, PointerButton::Secondary);
         screen.click(cell(&screen.items, 0).center(), PointerButton::Primary);
         assert!(!screen.view.menu_open());
+    }
+
+    impl Screen {
+        /// Press on `from`, carry to `to` and let go.
+        fn drag(&mut self, from: Pos2, to: Pos2) -> Option<Click> {
+            let button = |at, pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(from)]);
+            self.frame(vec![button(from, true)]);
+            self.frame(vec![Event::PointerMoved(to)]);
+            self.frame(vec![Event::PointerMoved(to)]);
+            self.frame(vec![button(to, false)])
+        }
+    }
+
+    #[test]
+    fn carrying_an_icon_says_where_it_goes() {
+        let mut screen = Screen::new();
+        screen.items = vec![item("a", true), item("b", true), item("c", false)];
+        screen.frame(Vec::new());
+        let [a, b, c] = [0, 1, 2].map(|i| cell(&screen.items, i).center());
+        let past = |at: Pos2| pos2(at.x + CELL * 0.4, at.y);
+        let short_of = |at: Pos2| pos2(at.x - CELL * 0.4, at.y);
+        assert_eq!(
+            screen.drag(a, past(b)),
+            Some(Click::Move {
+                index: 0,
+                before: None
+            })
+        );
+        assert_eq!(
+            screen.drag(b, short_of(a)),
+            Some(Click::Move {
+                index: 1,
+                before: Some(0)
+            })
+        );
+        // One that was only open is kept where it is put among the pinned.
+        assert_eq!(
+            screen.drag(c, short_of(b)),
+            Some(Click::Move {
+                index: 2,
+                before: Some(1)
+            })
+        );
+        // Carried about among the open ones, or put back where it was, nothing changes.
+        assert_eq!(screen.drag(c, past(c)), None);
+        assert_eq!(screen.drag(a, short_of(a)), None);
+        assert_eq!(
+            screen.click(a, PointerButton::Primary),
+            Some(Click::Item(0))
+        );
+    }
+
+    impl Screen {
+        /// Where the tiles of the icons are painted in one frame, from the left.
+        fn tiles(&mut self) -> Vec<f32> {
+            let palette = Mode::Light.palette_with(Accent::Nodalix);
+            let mut frame = self.ctx.run_ui(RawInput::default(), |ui| {
+                self.view.show(ui, &palette, &self.items, &mut |_, _| None);
+            });
+            frame.textures_delta.clear();
+            let mut tiles: Vec<f32> = frame
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if shape.rect.size() == vec2(ICON, ICON) => {
+                        Some(shape.rect.center().x)
+                    }
+                    _ => None,
+                })
+                .collect();
+            tiles.sort_by(f32::total_cmp);
+            tiles
+        }
+    }
+
+    #[test]
+    fn a_dropped_icon_slides_to_its_place() {
+        let mut screen = Screen::new();
+        screen.items = vec![item("a", true), item("b", true), item("c", true)];
+        screen.frame(Vec::new());
+        let [first, second, third] = [0, 1, 2].map(|i| cell(&screen.items, i).center());
+        // Let go a little past the middle place.
+        screen.drag(first, pos2(second.x + CELL * 0.3, second.y));
+        // As the dock does once told: the pins change and the items with them.
+        screen.items.swap(0, 1);
+        assert!(screen.tiles()[1] > second.x + 1.0);
+        for _ in 0..30 {
+            screen.tiles();
+        }
+        assert_eq!(screen.tiles(), [first.x, second.x, third.x]);
+    }
+
+    #[test]
+    fn a_carried_icon_stops_short_of_the_application_view() {
+        let mut screen = Screen::new();
+        screen.items = vec![item("a", true), item("b", true)];
+        screen.frame(Vec::new());
+        let [first, second] = [0, 1].map(|i| cell(&screen.items, i).center());
+        screen.frame(vec![Event::PointerMoved(first)]);
+        screen.frame(vec![Event::PointerButton {
+            pos: first,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        let far = pos2(second.x + 3.0 * CELL, second.y);
+        screen.frame(vec![Event::PointerMoved(far)]);
+        for _ in 0..30 {
+            screen.tiles();
+        }
+        assert_eq!(screen.tiles()[1], second.x);
     }
 
     #[test]

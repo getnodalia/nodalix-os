@@ -138,6 +138,15 @@ impl App for Dock {
                 }
             }
             Some(Click::Apps) => nodalix_shell::open_view("nodalix-launcher"),
+            Some(Click::Move { index, before }) => {
+                if let Some(item) = items.get(index) {
+                    let before = before.and_then(|index| items.get(index));
+                    let before = before.map(|item| item.id.as_str());
+                    self.pins = model::moved(&self.pins, &item.id, before);
+                    pins::write(&self.pins);
+                    ui.ctx().request_repaint();
+                }
+            }
             None => {}
         }
         // The area that answers grows with the menu, which takes another frame to be told.
