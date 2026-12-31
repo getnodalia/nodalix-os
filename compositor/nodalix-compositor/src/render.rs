@@ -29,15 +29,8 @@ use smithay::{
 };
 
 use crate::{
-    State, anim,
-    anim::{Animations, Look},
-    cursor::Cursors,
-    dock,
-    geometry::Backdrop,
-    launcher,
-    overview::Area,
-    wallpaper,
-    windows::memory,
+    State, anim, anim::Look, cursor::Cursors, dock, geometry::Backdrop, launcher, overview::Area,
+    wallpaper, windows::memory,
 };
 
 /// The colour behind everything, until there is a wallpaper.
@@ -284,9 +277,9 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         let area = self.space.output_geometry(output).unwrap_or_default();
         let at = self.space.element_location(window).unwrap_or_default() - area.loc;
-        let look = self.animations.window(memory(window, |m| m.appeared));
+        let look = self.animations.frame.window(memory(window, |m| m.appeared));
         let now = Rectangle::new(at + area.loc, window.geometry().size);
-        let drawn = self.drawn(window, now);
+        let drawn = self.drawn(window, now, self.animations.frame.at);
         let surfaces = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
             (at - window.geometry().loc).to_physical_precise_round(scale),
@@ -300,7 +293,9 @@ impl State {
                 x: f64::from(drawn.size.w) / f64::from(now.size.w),
                 y: f64::from(drawn.size.h) / f64::from(now.size.h),
             };
-            let moved: Point<i32, _> = (drawn.loc - now.loc).to_physical_precise_round(scale);
+            let mut moved: Point<i32, _> = (drawn.loc - now.loc).to_physical_precise_round(scale);
+            // A window can be snapping while its workspace is arriving.
+            moved.x += (look.shift * f64::from(area.size.w) * scale).round() as i32;
             return surfaces
                 .into_iter()
                 .map(|surface| {
@@ -365,11 +360,11 @@ impl State {
                 .and_then(|appeared| appeared.borrow().0);
             let card = launcher::CARDS.contains(&name) || name == "polkit";
             let opacity = if card || name == "osd" {
-                let (opacity, offset) = anim::sheet(since, Instant::now(), name == "osd");
+                let (opacity, offset) = anim::sheet(since, self.animations.frame.at, name == "osd");
                 place.loc.y += offset;
                 opacity
             } else {
-                Animations::view(since).opacity
+                self.animations.frame.view_opacity(since)
             };
             let surfaces = surface.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
@@ -396,10 +391,7 @@ impl State {
                     elements.extend(band.ok().map(Frame::Picture));
                 };
                 if let Some(current) = &self.wallpaper {
-                    let old = self.previous_wallpaper.as_ref().and_then(|(old, since)| {
-                        let t = anim::progress(*since, Instant::now(), motion::PANEL)?;
-                        Some((old, t as f32))
-                    });
+                    let old = self.fading_wallpaper();
                     draw(current, old.map_or(1.0, |(_, t)| t));
                     if let Some((old, _)) = old {
                         draw(old, 1.0);
@@ -454,7 +446,7 @@ impl State {
         let Some(preview) = &self.preview else {
             return Vec::new();
         };
-        let now = Instant::now();
+        let now = self.animations.frame.at;
         let shown = preview
             .since
             .and_then(|since| anim::progress(since, now, motion::STATE))
@@ -464,16 +456,24 @@ impl State {
         vec![self.solid(output, paint::PREVIEW, area, accent, shown * 0.26)]
     }
 
-    /// Start the clock only after a view has a buffer to show.
-    pub fn view_shown(&mut self, output: &Output) {
+    /// Sample once before drawing any monitor. This is also the time of
+    /// any captures made while presenting these frames.
+    pub fn prepare_scene(&mut self) {
+        let wallpaper = self.previous_wallpaper.as_ref().map(|(_, since)| *since);
+        self.animations.sample(Instant::now(), wallpaper);
         self.drop_ghosts();
-        if self.lock.locked
-            || self.previous_wallpaper.as_ref().is_some_and(|(_, since)| {
-                anim::progress(*since, Instant::now(), motion::PANEL).is_none()
-            })
-        {
+        if self.lock.locked || self.animations.frame.wallpaper.is_none() {
             self.previous_wallpaper = None;
         }
+    }
+
+    fn fading_wallpaper(&self) -> Option<(&wallpaper::Wallpaper, f32)> {
+        let (old, _) = self.previous_wallpaper.as_ref()?;
+        Some((old, self.animations.frame.wallpaper?))
+    }
+
+    /// Start the clock only after a view has a buffer to show.
+    pub fn view_shown(&mut self, output: &Output) {
         let map = layer_map_for_output(output);
         for layer in map.layers().filter(|l| {
             matches!(
@@ -558,7 +558,7 @@ impl State {
             overview
         } else if let Some(window) = self.fullscreen_on(output)
             && memory(&window, |m| m.morph).is_none()
-            && self.animations.departing().is_none()
+            && self.animations.frame.departing.is_none()
         {
             // Only overlays remain above a settled fullscreen window.
             return self.window_elements(renderer, &window, output);
@@ -582,7 +582,7 @@ impl State {
                 }
             }
             // Reuse parked surfaces for the outgoing half, without another screen texture.
-            if let Some((key, look)) = self.animations.departing() {
+            if let Some((key, look)) = self.animations.frame.departing {
                 for (window, at) in self.workspaces.by_key(key).iter().rev() {
                     let real = Rectangle::new(*at, window.geometry().size);
                     if !area.overlaps(real) {
@@ -617,10 +617,7 @@ impl State {
         soft: bool,
         alpha: f32,
     ) -> impl Iterator<Item = Frame> + use<> {
-        let old = self.previous_wallpaper.as_ref().and_then(|(old, since)| {
-            let done = anim::progress(*since, Instant::now(), motion::PANEL)?;
-            Some((old, done as f32))
-        });
+        let old = self.fading_wallpaper();
         let (front, back) = coverage(alpha, old.map_or(1.0, |(_, done)| done));
         let current = self.wallpaper_element(renderer, output, region, soft, front);
         let previous = old.and_then(|(old, _)| {
@@ -754,7 +751,7 @@ impl State {
             .layers()
             .find(|layer| layer.namespace() == launcher::NAMESPACE)?;
         let since = view.user_data().get::<RefCell<Appeared>>()?.borrow().0;
-        Some(Animations::view(since).opacity)
+        Some(self.animations.frame.view_opacity(since))
     }
 
     /// Tells the programs on a screen they may draw their next picture.

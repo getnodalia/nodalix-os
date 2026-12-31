@@ -76,8 +76,10 @@ pub struct View {
     painted: Option<Layout>,
     first: usize,
     texture_side: u32,
+    wave: crate::wave::Wave,
     /// The application whose menu is open.
     menu: Option<Menu>,
+    panel: Option<crate::menu::Panel>,
     pub trash_full: bool,
     system: HashMap<&'static str, Option<TextureHandle>>,
     page: usize,
@@ -294,6 +296,7 @@ impl View {
         let layout = self.layout(items);
         self.painted = Some(layout);
         if layout.popup.is_none() {
+            self.panel = None;
             self.menu = None;
         }
         self.first = layout.first;
@@ -338,10 +341,23 @@ impl View {
         }
         let mut clicked = None;
         let mut hovered = None;
-        let moves = self.preferences.magnify && ui.ctx().global_style().animation_time > 0.0;
-        let pointer = ui
-            .input(|input| input.pointer.hover_pos())
-            .filter(|pos| moves && pill.contains(*pos) && self.menu.is_none());
+        let duration = if self.preferences.magnify {
+            ui.ctx().global_style().animation_time
+        } else {
+            0.0
+        };
+        let (now, pointer) = ui.input(|input| (input.time, input.pointer.hover_pos()));
+        let focus = pointer
+            .filter(|pos| pill.contains(*pos) && self.menu.is_none())
+            .map(|pos| pos.x);
+        if self.wave.follow(
+            now,
+            focus,
+            self.preferences.magnification.strength(),
+            duration,
+        ) {
+            ui.ctx().request_repaint();
+        }
         // A press that lands on nothing that keeps the menu open puts it away.
         let mut away = ui.input(|input| {
             input.pointer.any_click()
@@ -420,17 +436,14 @@ impl View {
                 hovered = Some((index, area));
             }
             // Neighbours follow a little, but the event regions never move.
-            let picture = if moves {
-                let near =
-                    pointer.is_some_and(|p| (p.x - area.center().x).abs() < layout.step * 1.45);
-                let shoulder =
-                    nodalix_shell::theme::emphasis(ui.ctx(), response.id.with("near"), near);
+            let picture = if duration > 0.0 {
+                let lift = self.wave.at(area.center().x, layout.step);
                 let press = nodalix_shell::theme::emphasis(
                     ui.ctx(),
                     response.id.with("press"),
                     response.is_pointer_button_down_on(),
                 );
-                lifted(area, lit.max(0.32 * shoulder), press)
+                lifted(area, lift, press)
             } else {
                 lifted(area, 0.0, 0.0)
             };
@@ -527,10 +540,15 @@ impl View {
             }) {
                 away = false;
             }
-            let action = match target {
-                Some(item) => popup.show(ui, palette, item, windows, &mut self.page),
-                None => popup.show_trash(ui, palette, self.trash_full),
-            };
+            let (action, page) = popup.show(
+                ui,
+                palette,
+                target,
+                windows,
+                self.trash_full,
+                &mut self.panel,
+            );
+            self.page = page;
             if let Some(action) = action {
                 clicked = Some(action);
                 away = true;
@@ -550,6 +568,7 @@ impl View {
             label(ui, palette, area.center().x, name);
         }
         if away {
+            self.panel = None;
             self.menu = None;
         }
         clicked
@@ -633,7 +652,7 @@ fn label(ui: &Ui, palette: &Palette, middle: f32, text: &str) -> Rect {
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
     let chip = Rect::from_center_size(
-        pos2(middle, LABEL_ROOM / 2.0),
+        pos2(middle, LABEL_ROOM / 2.0 - 3.0),
         galley.size() + vec2(20.0, 10.0),
     );
     // Near an end it is pushed back inside the surface.
@@ -928,6 +947,82 @@ mod tests {
         screen.items.remove(0);
         assert_eq!(screen.frame(vec![]), None);
         assert!(!screen.view.menu_open());
+    }
+
+    #[test]
+    fn retained_menu_tracks_only_visible_titles_and_sleeps_when_unchanged() {
+        let mut screen = Screen::new();
+        screen.running(7);
+        screen.click(screen.layout().cell(0).center(), PointerButton::Secondary);
+        screen.frame(vec![]);
+        let host = screen.view.panel.as_ref().unwrap().host();
+        let tree = host.core().dump();
+        assert!(tree.contains("Proyecto 1") && tree.contains("Proyecto 5"));
+        assert!(!tree.contains("Proyecto 6"));
+        let nodes = host.core().len();
+        screen.windows[0].title = "Código · render.rs".into();
+        screen.windows[0].active = false;
+        screen.windows[1].active = true;
+        screen.frame(vec![]);
+        let host = screen.view.panel.as_ref().unwrap().host();
+        assert_eq!(host.core().len(), nodes);
+        assert!(host.core().dump().contains("Código · render.rs"));
+        assert_eq!(host.work().built, 0);
+        screen.frame(vec![]);
+        let work = screen.view.panel.as_ref().unwrap().host().work();
+        assert_eq!((work.built, work.laid_out, work.painted), (0, 0, 0));
+        screen.frame(vec![Event::PointerGone]);
+        assert!(screen.view.panel.is_none());
+    }
+
+    #[test]
+    fn the_active_dot_is_visible_and_centred_on_its_window() {
+        let mut screen = Screen::new();
+        screen.running(3);
+        screen.click(screen.layout().cell(0).center(), PointerButton::Secondary);
+        for active in [0, 2, 1] {
+            for (i, win) in screen.windows.iter_mut().enumerate() {
+                win.active = i == active;
+            }
+            screen.frame(vec![]);
+            let mut marks = Vec::new();
+            let host = screen.view.panel.as_ref().unwrap().host();
+            host.core().replay_all(|node| {
+                for command in node.commands {
+                    if let nodui_core::scene::Command::Rect {
+                        rect, radius, fill, ..
+                    } = command
+                        && *radius == 3.0
+                        && fill.a > 0
+                    {
+                        assert_eq!((rect.width(), rect.height()), (6., 6.));
+                        marks.push(node.origin.y + rect.min.y + 3.);
+                    }
+                }
+            });
+            assert_eq!(marks, vec![active as f32 * 32. + 16.]);
+        }
+    }
+
+    #[test]
+    fn a_partial_snapshot_disarms_the_held_menu_row() {
+        let mut screen = Screen::new();
+        screen.running(2);
+        screen.click(screen.layout().cell(0).center(), PointerButton::Secondary);
+        let pos = screen.layout().popup.unwrap().row(0).center();
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        screen.frame(vec![Event::PointerMoved(pos)]);
+        screen.frame(vec![press(true)]);
+        let window = screen.windows.remove(0);
+        screen.frame(vec![]);
+        assert!(screen.view.panel.is_none());
+        screen.windows.insert(0, window);
+        assert_eq!(screen.frame(vec![press(false)]), None);
     }
 
     #[test]

@@ -410,7 +410,12 @@ impl State {
             return Vec::new();
         };
         let opacity = if open.animated {
-            let past = open.since.elapsed().saturating_sub(WAIT);
+            let past = self
+                .animations
+                .frame
+                .at
+                .saturating_duration_since(open.since)
+                .saturating_sub(WAIT);
             (past.as_secs_f64() / FADE).min(1.0)
         } else {
             1.0

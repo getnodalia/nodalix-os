@@ -17,6 +17,9 @@ const SLIDE_FROM: f64 = 0.12;
 
 /// The height of a CSS `cubic-bezier` curve at `x`, both from 0 to 1.
 fn bezier([x1, y1, x2, y2]: [f32; 4], x: f64) -> f64 {
+    if x == 0.0 || x == 1.0 {
+        return x;
+    }
     let at = |a: f32, b: f32, t: f64| {
         let (a, b, left) = (f64::from(a), f64::from(b), 1.0 - t);
         3.0 * left * left * t * a + 3.0 * left * t * t * b + t * t * t
@@ -148,9 +151,87 @@ struct Slide {
     since: Instant,
     /// 1 when it comes from the right, -1 from the left.
     from: f64,
+    start: f64,
+}
+
+impl Slide {
+    fn new(old: Option<Self>, since: Instant, previous: u64, next: u64, forward: bool) -> Self {
+        let from = if forward { 1.0 } else { -1.0 };
+        // Reversing before arrival swaps the two roles. Match both position
+        // and opacity, even after several reversals or workspace renumbering.
+        let start = old
+            .filter(|s| s.previous == next && s.from == -from)
+            .and_then(|s| s.amount(since))
+            .map_or(0.0, |done| 1.0 - done);
+        Self {
+            previous,
+            since,
+            from,
+            start,
+        }
+    }
+
+    fn amount(self, now: Instant) -> Option<f64> {
+        progress(self.since, now, motion::PANEL).map(|done| self.start + (1.0 - self.start) * done)
+    }
+}
+
+/// A single sample for every output in this draw, including capture and
+/// translucent strips. Input handlers still read the live clock.
+#[derive(Clone, Copy)]
+pub struct FrameMotion {
+    pub at: Instant,
+    pub departing: Option<(u64, Look)>,
+    arriving: Look,
+    pub wallpaper: Option<f32>,
+}
+
+impl FrameMotion {
+    fn sample(at: Instant, slide: Option<Slide>, wallpaper: Option<Instant>) -> Self {
+        let mut frame = Self {
+            at,
+            departing: None,
+            arriving: Look::STILL,
+            wallpaper: wallpaper
+                .and_then(|since| progress(since, at, motion::PANEL))
+                .map(|t| t as f32),
+        };
+        if let Some(slide) = slide
+            && let Some(done) = slide.amount(at)
+        {
+            let distance = slide.from * SLIDE_FROM;
+            frame.arriving.shift = distance * (1.0 - done);
+            frame.arriving.opacity = done as f32;
+            frame.departing = Some((
+                slide.previous,
+                Look {
+                    shift: -distance * done,
+                    opacity: (1.0 - done) as f32,
+                    ..Look::STILL
+                },
+            ));
+        }
+        frame
+    }
+
+    pub fn window(self, since: Option<Instant>) -> Look {
+        let mut look = since
+            .and_then(|since| progress(since, self.at, motion::ENTER))
+            .map_or(Look::STILL, Look::appearing);
+        look.opacity *= self.arriving.opacity;
+        look.shift = self.arriving.shift;
+        look
+    }
+
+    pub fn view_opacity(self, since: Option<Instant>) -> f32 {
+        since
+            .and_then(|since| progress(since, self.at, motion::STATE))
+            .unwrap_or(1.0) as f32
+    }
 }
 
 pub struct Animations {
+    pub frame: FrameMotion,
     enabled: bool,
     slide: Option<Slide>,
     /// Until when something is still moving.
@@ -179,6 +260,7 @@ impl Animations {
     fn enabled(enabled: bool) -> Self {
         Animations {
             enabled,
+            frame: FrameMotion::sample(Instant::now(), None, None),
             slide: None,
             until: None,
         }
@@ -199,24 +281,19 @@ impl Animations {
         Some(now)
     }
 
-    pub fn slide(&mut self, forward: bool, previous: u64) {
-        self.slide = self.begin(motion::PANEL).map(|since| Slide {
-            previous,
-            since,
-            from: if forward { 1.0 } else { -1.0 },
-        });
+    pub fn slide(&mut self, forward: bool, previous: u64, next: u64) {
+        self.slide = self
+            .begin(motion::PANEL)
+            .map(|since| Slide::new(self.slide, since, previous, next, forward));
     }
 
-    /// The outgoing workspace moves in the same direction as the arriving one.
-    pub fn departing(&self) -> Option<(u64, Look)> {
-        let slide = self.slide?;
-        let done = progress(slide.since, Instant::now(), motion::PANEL)?;
-        let look = Look {
-            shift: -slide.from * SLIDE_FROM * done,
-            opacity: 1.0 - done as f32,
-            scale: 1.0,
-        };
-        Some((slide.previous, look))
+    pub fn sliding(&self) -> bool {
+        self.slide
+            .is_some_and(|s| s.amount(Instant::now()).is_some())
+    }
+
+    pub fn sample(&mut self, at: Instant, wallpaper: Option<Instant>) {
+        self.frame = FrameMotion::sample(at, self.slide, wallpaper);
     }
 
     /// Whether another frame is due.
@@ -228,31 +305,6 @@ impl Animations {
             return true;
         }
         moving
-    }
-
-    /// How a window that appeared at `since` is drawn now.
-    pub fn window(&self, since: Option<Instant>) -> Look {
-        let now = Instant::now();
-        let mut look = since
-            .and_then(|since| progress(since, now, motion::ENTER))
-            .map_or(Look::STILL, Look::appearing);
-        if let Some(slide) = self.slide
-            && let Some(done) = progress(slide.since, now, motion::PANEL)
-        {
-            look.opacity *= done as f32;
-            look.shift = slide.from * SLIDE_FROM * (1.0 - done);
-        }
-        look
-    }
-
-    /// How the application view that appeared at `since` is drawn now.
-    pub fn view(since: Option<Instant>) -> Look {
-        since
-            .and_then(|since| progress(since, Instant::now(), motion::STATE))
-            .map_or(Look::STILL, |done| Look {
-                opacity: done as f32,
-                ..Look::STILL
-            })
     }
 }
 
@@ -336,12 +388,68 @@ mod tests {
     }
 
     #[test]
+    fn one_sample_keeps_layers_and_both_workspaces_in_step() {
+        let start = Instant::now();
+        let length = Duration::from_millis(motion::PANEL.duration_ms.into());
+        let slide = Slide::new(None, start, 8, 24, true);
+        for hz in [60, 90, 120, 144, 240] {
+            let mut last = 0.0;
+            for step in 0..=hz {
+                let elapsed = Duration::from_secs_f64(f64::from(step) / f64::from(hz));
+                let frame = FrameMotion::sample(start + elapsed, Some(slide), Some(start));
+                let incoming = frame.window(None);
+                assert!(incoming.opacity >= last);
+                last = incoming.opacity;
+                if elapsed >= length {
+                    assert_eq!(incoming, Look::STILL);
+                    assert!(frame.departing.is_none() && frame.wallpaper.is_none());
+                    break;
+                }
+                let (key, outgoing) = frame.departing.unwrap();
+                assert_eq!(key, 8);
+                assert_eq!(frame.wallpaper, Some(incoming.opacity));
+                assert!((incoming.opacity + outgoing.opacity - 1.0).abs() < 1e-6);
+                assert!((incoming.shift - outgoing.shift - SLIDE_FROM).abs() < 1e-12);
+                assert_eq!(frame.window(Some(start)).shift, incoming.shift);
+            }
+            assert_eq!(last, 1.0);
+        }
+    }
+
+    #[test]
+    fn reversing_twice_keeps_each_workspace_where_it_was() {
+        let start = Instant::now();
+        let gap = Duration::from_millis(u64::from(motion::PANEL.duration_ms) / 5);
+        let mut slide = Slide::new(None, start, 41, 90, true);
+        for (now, previous, next, forward) in [
+            (start + gap, 90, 41, false),
+            (start + gap * 2, 41, 90, true),
+        ] {
+            let before = FrameMotion::sample(now, Some(slide), None);
+            slide = Slide::new(Some(slide), now, previous, next, forward);
+            let after = FrameMotion::sample(now, Some(slide), None);
+            for (a, b) in [
+                (before.arriving, after.departing.unwrap().1),
+                (before.departing.unwrap().1, after.arriving),
+            ] {
+                assert!((a.shift - b.shift).abs() < 1e-12);
+                assert_eq!(a.opacity, b.opacity);
+            }
+        }
+        let other = Slide::new(Some(slide), start + gap * 3, 90, 12, false);
+        assert_eq!(other.start, 0.0);
+        let late = Slide::new(Some(slide), start + gap * 10, 90, 41, false);
+        assert_eq!(late.start, 0.0);
+    }
+
+    #[test]
     fn nothing_moves_when_animations_are_off() {
         let mut still = Animations::enabled(false);
         assert_eq!(still.begin(motion::ENTER), None);
-        still.slide(true, 0);
-        assert!(still.departing().is_none());
+        still.slide(true, 0, 1);
+        still.sample(Instant::now(), None);
+        assert!(still.frame.departing.is_none());
         assert!(!still.moving());
-        assert_eq!(still.window(None), Look::STILL);
+        assert_eq!(still.frame.window(None), Look::STILL);
     }
 }

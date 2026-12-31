@@ -19,6 +19,15 @@
       <default>true</default>
       <summary>Magnify icons under the pointer when animations are enabled</summary>
     </key>
+    <key name="magnification" type="s">
+      <choices>
+        <choice value="subtle"/>
+        <choice value="standard"/>
+        <choice value="strong"/>
+      </choices>
+      <default>'standard'</default>
+      <summary>Strength of the dock magnification wave</summary>
+    </key>
     <key name="show-labels" type="b">
       <default>true</default>
       <summary>Show application names above the dock on hover</summary>

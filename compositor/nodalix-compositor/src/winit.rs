@@ -101,6 +101,7 @@ impl State {
             .get_pointer()
             .map(|p| p.current_location())
             .unwrap_or_default();
+        self.prepare_scene();
         self.view_shown(output);
         // Taken out while drawing, which also needs the rest of the engine.
         let Some(Backend::Nested(mut backend)) = self.backend.take() else {
