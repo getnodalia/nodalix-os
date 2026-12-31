@@ -232,3 +232,94 @@ fn a_scope_switch_cannot_turn_enter_into_a_web_search_or_question() {
     );
     assert!(s.view.waiting.is_none());
 }
+
+#[test]
+fn reveal_preserves_the_path_and_is_never_an_open_or_a_send() {
+    let reveal = || key(Key::Enter, Modifiers::SHIFT);
+    let mut s = Screen::default();
+    s.view.files = Some(vec![file("Ala 01.pdf"), file("Ángulo final.pdf")]);
+    assert_eq!(s.frame(vec![ctrl(Key::Num3), reveal()]), Outcome::Stay);
+    s.frame(vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    let path = PathBuf::from("/datos/Ángulo final.pdf");
+    assert_eq!(s.frame(vec![reveal()]), Outcome::Reveal(path.clone()));
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Open(path)
+    );
+    assert_eq!(
+        s.frame(vec![Event::Text("ala".into()), reveal()]),
+        Outcome::Stay
+    );
+    s.view.open_failed();
+    assert_eq!(s.frame(vec![]), Outcome::Stay);
+    assert!(s.view.unavailable);
+    assert_eq!(s.frame(vec![Event::Text("x".into())]), Outcome::Stay);
+    assert!(!s.view.unavailable);
+    let mut picker = Screen {
+        view: Spotlight::new(true),
+        ..Screen::default()
+    };
+    picker.view.files = Some(vec![file("Perfil.svg")]);
+    picker.frame(vec![]);
+    assert_eq!(picker.frame(vec![reveal()]), Outcome::Stay);
+    assert_eq!(
+        picker.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Send(PathBuf::from("/datos/Perfil.svg"))
+    );
+}
+
+#[test]
+fn secondary_click_reveals_only_the_file_pressed() {
+    for edit in [false, true] {
+        let mut s = Screen::default();
+        s.view.files = Some(vec![file("Ala 01.pdf"), file("Perfil.pdf")]);
+        s.frame(vec![ctrl(Key::Num3)]);
+        let pos = s.view.card.unwrap().0.min + vec2(92., 128.);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        s.frame(vec![Event::PointerMoved(pos)]);
+        assert_eq!(s.frame(vec![button(true)]), Outcome::Stay);
+        if edit {
+            s.frame(vec![Event::Text("perfil".into())]);
+        }
+        let expected = if edit {
+            Outcome::Stay
+        } else {
+            Outcome::Reveal(PathBuf::from("/datos/Ala 01.pdf"))
+        };
+        assert_eq!(s.frame(vec![button(false)]), expected);
+    }
+}
+
+#[test]
+fn file_search_and_send_respect_hidden_names_and_unreadable_lists() {
+    let root = env::temp_dir().join(format!("nodalix-find-hidden-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for dir in ["Público", "Privado", "Con enlace", "Mal formado", "Grande"] {
+        let dir = root.join(dir);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("Prueba.txt"), b"").unwrap();
+    }
+    fs::write(root.join(".hidden"), "  Privado\r\n\n").unwrap();
+    fs::write(root.join("Público/secreto.pdf"), b"").unwrap();
+    fs::write(root.join("Público/.hidden"), "secreto.pdf\n").unwrap();
+    std::os::unix::fs::symlink(root.join(".hidden"), root.join("Con enlace/.hidden")).unwrap();
+    fs::write(root.join("Mal formado/.hidden"), [0xff]).unwrap();
+    fs::File::create(root.join("Grande/.hidden"))
+        .unwrap()
+        .set_len(1024 * 1024 + 1)
+        .unwrap();
+    let files = index(&root);
+    let mut limit = 3;
+    assert!(hidden_names(&root, &mut limit).is_none());
+    assert_eq!(limit, 3);
+    assert!(hidden_names(&root.join("Mal formado"), &mut limit).is_none());
+    assert_eq!(limit, 2);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, root.join("Público/Prueba.txt"));
+}

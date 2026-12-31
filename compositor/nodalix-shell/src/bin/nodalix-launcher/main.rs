@@ -80,9 +80,22 @@ impl App for Launcher {
             None => self.grid.show(ui, palette, &self.list, &mut draw),
         };
         match action {
-            Outcome::Open(file) => {
-                if file.is_absolute() && file.is_file() {
-                    let _ = std::process::Command::new("xdg-open").arg(file).spawn();
+            Outcome::Open(ref file) | Outcome::Reveal(ref file) => {
+                let mut command = if matches!(action, Outcome::Reveal(_)) {
+                    let mut cmd = std::process::Command::new("nodalix-archivador");
+                    cmd.arg("--select");
+                    cmd
+                } else {
+                    std::process::Command::new("xdg-open")
+                };
+                if !file.is_absolute()
+                    || !file.symlink_metadata().is_ok_and(|m| m.is_file())
+                    || command.arg(file).spawn().is_err()
+                {
+                    if let Some(view) = &mut self.spotlight {
+                        view.open_failed();
+                    }
+                    return true;
                 }
                 false
             }

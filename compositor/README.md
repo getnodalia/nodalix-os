@@ -177,6 +177,9 @@ file waits for a new press. LocalSend always stays in its own file picker.
 On demand, a worker inspects at most 12,000 entries under
 home, descending four directory levels and skipping hidden entries, build
 trees and symlinks. It keeps names in memory only for this invocation.
+Both file views respect the names in each directory’s `.hidden` file. A
+malformed, linked or oversized exclusion list hides that subtree. In Spotlight,
+right-click a file or press Shift+Return to reveal it in Archivador.
 Selecting a document opens it with xdg-open. Return on a calculation copies
 the result. Choose the web action or press Ctrl+Return to search the web
 when enabled. Prefix a question with `?` and press Return, or select Lumbre,
@@ -315,6 +318,9 @@ the application view. The themed application grid and home trash stay fixed
 on every page. Click the bin to open Archivador or right-click to request its
 normal empty-trash confirmation after the listing loads. The shell never deletes
 files. The `show-trash` switch in Settings hides the bin on all displays.
+When hidden, the dock stops checking the trash directory. Showing it refreshes
+the status immediately. While visible, it checks every two seconds and redraws
+only when the empty or full state changes.
 
 A click starts an application or brings it forward, and
 cycles through its windows when it is already in front. Middle-click opens

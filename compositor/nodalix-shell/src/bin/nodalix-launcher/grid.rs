@@ -28,6 +28,7 @@ pub enum Outcome {
     /// Look on the web for what was typed.
     Search(String),
     Open(std::path::PathBuf),
+    Reveal(std::path::PathBuf),
     Send(std::path::PathBuf),
 }
 

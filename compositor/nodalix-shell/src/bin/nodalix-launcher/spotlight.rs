@@ -15,9 +15,9 @@ use nodalix_shell::{
     signs, theme,
 };
 use std::{
-    collections::{BinaryHeap, VecDeque},
+    collections::{BinaryHeap, HashSet, VecDeque},
     env, fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -56,6 +56,31 @@ fn best_files(files: &[File], text: &str, limit: usize) -> Vec<Hit> {
         .collect()
 }
 
+/// Read each folder's exclusion list once, on the index worker. If a list
+/// exists but cannot be trusted, do not expose anything in that folder.
+fn hidden_names(dir: &Path, remaining: &mut u64) -> Option<String> {
+    let path = dir.join(".hidden");
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(String::new()),
+        other => other.ok()?,
+    };
+    let limit = (*remaining).min(1024 * 1024);
+    if !meta.is_file() || meta.len() > limit {
+        return None;
+    }
+    let mut list = Vec::new();
+    let result = fs::File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut list);
+    // Charge partial reads and malformed files to the same per-scan budget.
+    *remaining = remaining.saturating_sub(list.len() as u64);
+    if result.ok()? as u64 > limit {
+        return None;
+    }
+    String::from_utf8(list).ok()
+}
+
 fn index(home: &Path) -> Vec<File> {
     let mut found = Vec::new();
     if !home.is_absolute() || home.parent().is_none() {
@@ -63,7 +88,12 @@ fn index(home: &Path) -> Vec<File> {
     }
     let mut todo = VecDeque::from([(home.to_path_buf(), 0)]);
     let mut budget = 12000;
+    let mut hidden_budget = 4 * 1024 * 1024;
     while let Some((dir, level)) = todo.pop_front() {
+        let Some(list) = hidden_names(&dir, &mut hidden_budget) else {
+            continue;
+        };
+        let hidden: HashSet<_> = list.lines().map(str::trim).collect();
         let Ok(items) = fs::read_dir(dir) else {
             continue;
         };
@@ -75,6 +105,7 @@ fn index(home: &Path) -> Vec<File> {
             let name = item.file_name();
             let name = name.to_string_lossy();
             if name.starts_with('.')
+                || hidden.contains(name.as_ref())
                 || matches!(name.as_ref(), "node_modules" | "target" | "__pycache__")
             {
                 continue;
@@ -218,6 +249,7 @@ pub struct Spotlight {
     scanning: Option<Receiver<Vec<File>>>,
     waiting: Option<Receiver<String>>,
     response: Option<String>,
+    unavailable: bool,
     selected: usize,
     first: usize,
     navigated: bool,
@@ -236,6 +268,9 @@ impl Spotlight {
     pub fn send_failed(&mut self) {
         self.response =
             Some("No se pudo abrir el archivo. Comprueba que LocalSend esté activo.".into());
+    }
+    pub fn open_failed(&mut self) {
+        self.unavailable = true;
     }
     fn matches(&self, grid: &Grid, list: &[Entry]) -> Vec<Hit> {
         let q = grid.query.trim();
@@ -319,6 +354,7 @@ impl Spotlight {
         if pressed(Key::Escape) {
             return Outcome::Close;
         }
+        let reveal = ui.input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::Enter));
         let web = ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::Enter));
         let (up, down, enter) = (
             pressed(Key::ArrowUp),
@@ -396,6 +432,7 @@ impl Spotlight {
         }
         let changed = switched || self.previous.as_ref() != Some(&grid.query);
         if changed {
+            self.unavailable = false;
             self.previous = Some(grid.query.clone());
             self.selected = 0;
             self.first = 0;
@@ -497,6 +534,7 @@ impl Spotlight {
                 return Outcome::Copy(answer.clone());
             }
         } else {
+            let original = self.selected;
             if up {
                 self.selected = (self.selected + n - 1) % n;
             }
@@ -536,6 +574,15 @@ impl Spotlight {
                 let button = ui.interact(row, results_id.with((i - start, hit)), Sense::click());
                 if button.hovered() && ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO) {
                     self.selected = i;
+                }
+                if !self.share
+                    && let Hit::File(k) = hit
+                    && button.secondary_clicked()
+                    && button
+                        .interact_pointer_pos()
+                        .is_some_and(|at| row.contains(at))
+                {
+                    action = Outcome::Reveal(self.files.as_ref().unwrap()[*k].path.clone());
                 }
                 if button.clicked()
                     && button
@@ -655,7 +702,19 @@ impl Spotlight {
                 }
                 top += 46.0;
             }
+            if self.selected != original {
+                self.unavailable = false;
+            }
             // An answer to Enter must belong to the result the user saw.
+            if reveal
+                && !self.share
+                && !changed
+                && !arrived
+                && self.selected == original
+                && let Some(Hit::File(i)) = self.hits.get(self.selected)
+            {
+                action = Outcome::Reveal(self.files.as_ref().unwrap()[*i].path.clone());
+            }
             if enter
                 && !switched
                 && let Some(hit) = self.hits.get(self.selected)
@@ -667,7 +726,9 @@ impl Spotlight {
                     chosen = Some(hit.clone());
                 }
             }
-            if let Some(hit) = chosen {
+            if matches!(action, Outcome::Reveal(_)) {
+                ui.ctx().request_repaint();
+            } else if let Some(hit) = chosen {
                 action = self.choose(grid, &hit);
                 ui.ctx().request_repaint();
             }
@@ -675,7 +736,9 @@ impl Spotlight {
         let position = (self.response.is_none() && self.waiting.is_none() && n > rows)
             .then(|| format!("{} / {n}", self.selected + 1));
         let compact = width < if position.is_some() { 450.0 } else { 390.0 };
-        let footer = if !self.share
+        let footer = if self.unavailable {
+            "No se pudo abrir el archivo"
+        } else if !self.share
             && self.response.is_none()
             && grid.web
             && !self.navigated
@@ -693,6 +756,15 @@ impl Spotlight {
                 "LocalSend"
             } else {
                 "LocalSend   ·   Elige el dispositivo en el siguiente paso"
+            }
+        } else if self.response.is_none()
+            && self.waiting.is_none()
+            && matches!(self.hits.get(self.selected), Some(Hit::File(_)))
+        {
+            if compact {
+                "Mayús + Intro para ver en carpeta"
+            } else {
+                "Intro para abrir   ·   Mayús + Intro para mostrar en Archivador"
             }
         } else if self.scope != Scope::All {
             if compact {
