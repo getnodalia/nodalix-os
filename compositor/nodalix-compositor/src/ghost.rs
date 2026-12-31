@@ -35,7 +35,7 @@ use crate::{
 
 mod trajectory;
 pub use trajectory::{Morph, Pose};
-use trajectory::{fold_target, picture_bounds};
+use trajectory::{fold_target, snapshot_scale};
 
 /// How long a window that was asked to change size is waited for before it moves anyway.
 const PATIENCE: Duration = Duration::from_millis(200);
@@ -122,19 +122,14 @@ impl State {
         if geometry.size.is_empty() {
             return;
         }
-        let (id, appeared) = memory(window, |m| (m.id, m.appeared));
+        let id = memory(window, |m| m.id);
         if self.ghosts.iter().any(|ghost| ghost.id == id) {
             return;
         }
         let at = Area::new(place, geometry.size);
-        let time = self.animations.frame.at;
-        let mut from = self.drawn(window, at, time);
-        let entrance = Look::entrance(appeared, time);
-        if from.rect == at {
-            from = from.scaled(entrance);
-            from.rect.loc.y += entrance.lift().round() as i32;
-        } else {
-            from.opacity *= entrance.opacity;
+        let from = self.visible_pose(window, at);
+        if from.opacity <= 0.0 {
+            return;
         }
         let target = self
             .space
@@ -144,6 +139,7 @@ impl State {
         let Some(backend) = self.backend.as_mut() else {
             return;
         };
+        let scale = snapshot_scale(scale, geometry, from.rect, target);
         let Some(picture) = picture(backend.renderer(), window, scale) else {
             return;
         };
@@ -216,7 +212,7 @@ impl State {
         self.ghosts
             .iter()
             .filter_map(|ghost| {
-                let drawn = picture_bounds(ghost.geometry, ghost.bbox, ghost.shown.rect);
+                let drawn = ghost.shown.bounds(ghost.geometry, ghost.bbox);
                 if !screen.overlaps(drawn) || ghost.shown.opacity <= 0.0 {
                     return None;
                 }
@@ -244,11 +240,16 @@ impl State {
             return;
         }
         let now = Rectangle::new(place, window.geometry().size);
-        if now.size.is_empty() || (now == to && memory(window, |m| m.morph.is_none())) {
+        if now.size.is_empty()
+            || (now == to && memory(window, |m| m.morph.is_none_or(|m| m.since.is_some())))
+        {
             return;
         }
-        // Picked up from wherever it is being drawn.
-        let from = self.drawn(window, now, Instant::now());
+        // A second request can arrive between vblanks. Start at the last
+        // presented frame. Apply the entrance separately throughout the move.
+        let from = memory(window, |m| {
+            Morph::at(&mut m.morph, now, self.animations.frame.at)
+        });
         // One that only moves has nothing to wait for.
         let since = (now.size == to.size)
             .then(|| self.animations.begin(motion::PANEL))
@@ -295,20 +296,20 @@ impl State {
         self.queue_redraw();
     }
 
-    /// Where a window that is at `now` is drawn on this frame.
-    pub fn drawn(&self, window: &Window, now: Rectangle<i32, Logical>, at: Instant) -> Pose {
-        let Some(morph) = memory(window, |m| m.morph) else {
-            return Pose::open(now);
-        };
-        let Some(since) = morph.since else {
-            return morph.from;
-        };
-        match anim::progress(since, at, motion::PANEL) {
-            Some(done) => morph.sample(now, done),
-            None => {
-                memory(window, |m| m.morph = None);
-                Pose::open(now)
+    /// One transform for live surfaces, closing snapshots and the overview.
+    /// The workspace's horizontal shift is applied separately for each output.
+    pub fn visible_pose(&self, window: &Window, now: Area) -> Pose {
+        let at = self.animations.frame.at;
+        memory(window, |m| {
+            let pose = Morph::at(&mut m.morph, now, at);
+            if m.appeared.is_none() {
+                return pose;
             }
-        }
+            let look = Look::entrance(m.appeared, at);
+            if look == Look::STILL {
+                m.appeared = None;
+            }
+            pose.entering(look)
+        })
     }
 }
