@@ -2,6 +2,7 @@
 import importlib.util
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -140,6 +141,9 @@ class BaselineDownloadTests(unittest.TestCase):
         with mock.patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
             spec.loader.exec_module(module)
         self.fetch = module.fetch
+        self.fetch_package = module.fetch_package
+        self.component = {'asset': 'example.pkg.tar.zst',
+                          'sha256': hashlib.sha256(b'baseline').hexdigest()}
 
     @contextmanager
     def serve(self, statuses):
@@ -176,6 +180,59 @@ class BaselineDownloadTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.fetch(url)
             self.assertEqual(calls.count, 1)
+
+    def test_gateway_errors_recover_without_publishing_error_bodies(self):
+        with tempfile.TemporaryDirectory() as temp, self.serve([502, 502, 200]) as (url, calls):
+            folder = Path(temp)
+            path = folder / self.component['asset']
+            self.fetch_package(folder, self.component, url)
+            self.assertEqual(calls.count, 3)
+            self.assertEqual(list(folder.iterdir()), [path])
+            self.assertEqual(path.read_bytes(), b'baseline')
+            self.fetch_package(folder, self.component, url)
+            self.assertEqual(calls.count, 3)
+            path.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                self.fetch_package(folder, self.component, url)
+            self.assertEqual(calls.count, 3)
+
+    def test_bad_checksum_or_failed_download_cannot_leave_a_baseline(self):
+        with tempfile.TemporaryDirectory() as temp, self.serve([404, 200]) as (url, calls):
+            folder = Path(temp)
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.fetch_package(folder, self.component, url)
+            self.assertEqual(calls.count, 1)
+            self.assertEqual(list(folder.iterdir()), [])
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                self.fetch_package(folder, dict(self.component, sha256='0'*64), url)
+            self.assertEqual(calls.count, 2)
+            self.assertEqual(list(folder.iterdir()), [])
+
+    def test_interrupted_transfer_stays_private_and_is_cleaned_up(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            def interrupt(command, **kwargs):
+                stage = Path(command[command.index('--output') + 1])
+                stage.write_bytes(b'partial package')
+                self.assertEqual(stage.parent.parent, folder)
+                self.assertEqual(list(folder.glob('*.pkg.tar.zst')), [])
+                self.assertNotIn('--retry-delay', command)
+                self.assertIn('--retry-max-time', command)
+                raise subprocess.CalledProcessError(18, command)
+            with mock.patch.object(subprocess, 'run', side_effect=interrupt):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.fetch_package(folder, self.component, 'https://example.invalid/test')
+            self.assertEqual(list(folder.iterdir()), [])
+
+    def test_invalid_filenames_and_links_never_trigger_a_transfer(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(subprocess, 'run') as run:
+            folder = Path(temp)
+            (folder/'linked').symlink_to(folder/'missing')
+            (folder/'directory').mkdir()
+            for name in ('', '.', '..', '/outside', '../outside', 'a\\b', 'linked', 'directory'):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    self.fetch_package(folder, dict(self.component, asset=name), 'https://example.invalid')
+            run.assert_not_called()
 
 
 class TilingRestoreTests(unittest.TestCase):
