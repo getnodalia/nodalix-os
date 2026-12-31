@@ -47,7 +47,9 @@ pub struct Memory {
     pub id: u64,
     /// The mosaic has placed it.
     pub tiled: bool,
-    /// Kept out of the mosaic by hand.
+    /// Stable desktop identity while minimised, even if other desktops disappear.
+    pub minimized_on: Option<u64>,
+    /// Kept out of the mosaic by choice or the overflow policy.
     pub loose: bool,
     /// It is being drawn on its way to a new size or place.
     pub morph: Option<Morph>,
@@ -200,6 +202,7 @@ impl State {
             toplevel.send_pending_configure();
         }
         self.space.unmap_elem(window);
+        memory(window, |m| m.minimized_on = Some(self.workspaces.key()));
         self.minimized.push((window.clone(), at));
         if focused {
             self.focus_topmost();
@@ -217,6 +220,7 @@ impl State {
             && let Some(slot) = self.minimized.iter().position(|(w, _)| w == window)
         {
             let (_, mut at) = self.minimized.remove(slot);
+            memory(window, |m| m.minimized_on = None);
             let size = window.geometry().size;
             let bounds = Rectangle::new(at, size);
             if !self.space.outputs().any(|output| {

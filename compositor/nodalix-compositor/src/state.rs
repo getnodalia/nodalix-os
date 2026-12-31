@@ -154,6 +154,7 @@ pub struct State {
     pub frost: crate::frost::Frost,
     pub wallpaper_source: wallpaper::Source,
     pub mosaic: Mosaic,
+    pub multitasking: crate::multitasking::Controller,
     pub workspace_indicator: crate::workspaces::Indicator,
     /// A window being dragged by the pointer.
     pub carried: Option<Window>,
@@ -306,7 +307,8 @@ impl State {
             previous_wallpaper: None,
             frost: crate::frost::Frost::default(),
             wallpaper_source: wallpaper::Source::default(),
-            mosaic: Mosaic::new(),
+            mosaic: Mosaic::default(),
+            multitasking: crate::multitasking::Controller::default(),
             workspace_indicator: Default::default(),
             carried: None,
             edge_drag: Default::default(),

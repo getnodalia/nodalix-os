@@ -13,7 +13,7 @@ use smithay::{
     utils::{IsAlive, Logical, Point, Rectangle},
 };
 
-use crate::{State, binds::Modifier, render::Frame};
+use crate::{State, binds::Modifier, render::Frame, windows::memory};
 
 mod layout;
 use layout::{Layout, Wheel, after_removal};
@@ -108,6 +108,16 @@ fn order<T: Eq + std::hash::Hash + Clone>(recent: &[T], there: &[T]) -> Vec<T> {
         .filter(|item| available.remove(*item))
         .cloned()
         .collect()
+}
+
+/// Restrict just the switcher. A minimised window whose desktop has gone
+/// remains reachable through the dock and the global switcher.
+fn local_windows<'a, T: 'a>(
+    active: u64,
+    shown: impl Iterator<Item = &'a T>,
+    minimized: impl Iterator<Item = (&'a T, Option<u64>)>,
+) -> impl Iterator<Item = &'a T> {
+    shown.chain(minimized.filter_map(move |(w, key)| (key == Some(active)).then_some(w)))
 }
 
 /// The next or the previous of `count`, going round.
@@ -215,7 +225,20 @@ impl State {
             self.queue_redraw();
             return;
         }
-        let there = self.all_windows();
+        let there = if self.multitasking.prefs.current_workspace_only {
+            local_windows(
+                self.workspaces.key(),
+                self.space.elements().rev(),
+                self.minimized
+                    .iter()
+                    .map(|(w, _)| (w, memory(w, |m| m.minimized_on))),
+            )
+            .filter(|window| window.alive())
+            .cloned()
+            .collect()
+        } else {
+            self.all_windows()
+        };
         let windows = order(&self.switcher.recent, &there);
         let output = self
             .focused_window()
@@ -501,6 +524,19 @@ mod tests {
     fn the_choice_is_of_what_is_there_in_the_order_it_was_used() {
         assert_eq!(order(&[3, 9, 1], &[1, 2, 3]), [3, 1, 2]);
         assert_eq!(order::<i32>(&[], &[2, 1]), [2, 1]);
+    }
+
+    #[test]
+    fn local_switcher_includes_only_its_own_minimized_windows_and_preserves_recency() {
+        let minimized = [(&3, Some(21)), (&4, Some(7)), (&5, None)];
+        let there: Vec<_> = local_windows(21, [1, 2].iter(), minimized.into_iter())
+            .copied()
+            .collect();
+        assert_eq!(order(&[4, 8, 3, 5, 1], &there), [3, 1, 2]);
+        assert_eq!(
+            local_windows(55, [].iter(), minimized.into_iter()).count(),
+            0
+        );
     }
 
     #[test]

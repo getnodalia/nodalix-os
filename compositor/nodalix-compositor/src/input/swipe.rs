@@ -23,6 +23,7 @@ pub struct Swipe(Option<Gesture>);
 struct Gesture {
     device: String,
     overview: bool,
+    reverse: bool,
     origin: u64,
     before: Option<u64>,
     after: Option<u64>,
@@ -45,11 +46,18 @@ impl Swipe {
 }
 
 impl Gesture {
-    fn new<T>(device: String, now: u64, overview: bool, spaces: &Workspaces<T>) -> Self {
+    fn new<T>(
+        device: String,
+        now: u64,
+        overview: bool,
+        reverse: bool,
+        spaces: &Workspaces<T>,
+    ) -> Self {
         let at = spaces.active();
         Self {
             device,
             overview,
+            reverse,
             origin: spaces.key(),
             before: at.checked_sub(1).and_then(|i| spaces.key_at(i)),
             after: spaces.key_at(at + 1),
@@ -60,7 +68,10 @@ impl Gesture {
         }
     }
 
-    fn update(&mut self, now: u64, delta: [f64; 2]) -> bool {
+    fn update(&mut self, now: u64, mut delta: [f64; 2]) -> bool {
+        if self.reverse {
+            delta[X] = -delta[X];
+        }
         let us = now.saturating_sub(self.last);
         self.last = now;
         for (i, d) in delta.into_iter().enumerate() {
@@ -195,12 +206,13 @@ impl State {
 
     pub(super) fn swipe_begin(&mut self, device: String, now: u64, fingers: u32) {
         self.interrupt_swipe();
-        if fingers == 3 && self.swipe_allowed() {
+        if fingers == 3 && self.multitasking.prefs.workspace_gestures && self.swipe_allowed() {
             self.tap = None;
             self.swipe.0 = Some(Gesture::new(
                 device,
                 now,
                 self.overview_open(),
+                self.multitasking.prefs.reverse_swipe,
                 &self.workspaces,
             ));
         }
@@ -272,7 +284,21 @@ mod tests {
     }
 
     fn begin(overview: bool) -> Gesture {
-        Gesture::new("pad".into(), 0, overview, &middle())
+        Gesture::new("pad".into(), 0, overview, false, &middle())
+    }
+
+    #[test]
+    fn reversing_only_mirrors_horizontal_navigation_including_flicks() {
+        for [x, y] in [[105., 1.], [-80., 2.], [1., -90.], [0., 95.]] {
+            let mut natural = begin(y > 0.);
+            let mut flipped = Gesture::new("pad".into(), 0, y > 0., true, &middle());
+            assert!(natural.update(10_000, [-x, y]));
+            assert!(flipped.update(10_000, [x, y]));
+            assert!(natural.target().is_some());
+            assert_eq!(natural.target(), flipped.target());
+            assert_eq!(natural.speed, flipped.speed);
+            assert_eq!(natural.preview(), flipped.preview());
+        }
     }
 
     #[test]
@@ -322,12 +348,12 @@ mod tests {
                 }),
             ),
         ] {
-            let mut g = Gesture::new("pad".into(), 0, false, &spaces);
+            let mut g = Gesture::new("pad".into(), 0, false, false, &spaces);
             g.update(300_000, [dx, 0.]);
             assert_eq!(g.release(350_000, false), expected);
         }
         spaces.switch(2, vec![1]);
-        let mut g = Gesture::new("pad".into(), 0, false, &spaces);
+        let mut g = Gesture::new("pad".into(), 0, false, false, &spaces);
         g.update(60_000, [-500., 0.]);
         assert_eq!(g.preview(), None);
         assert_eq!(g.release(80_000, false), None);

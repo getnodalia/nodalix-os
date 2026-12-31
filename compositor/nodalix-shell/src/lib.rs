@@ -67,3 +67,14 @@ pub fn launch(exec: &[String]) {
         Err(error) => tracing::warn!(program, %error, "could not start"),
     }
 }
+
+/// The compositor sets this marker only in the session that owns the displays.
+pub fn native_session() -> bool {
+    std::env::var_os("NODALIX_SESSION").is_some()
+        && std::env::var("XDG_CURRENT_DESKTOP").as_deref() == Ok("Nodalix")
+}
+
+/// Shared by Spotlight and Quick Settings. No part of a query becomes an argument.
+pub fn multitasking_command() -> [String; 3] {
+    ["nodalix-settings", "--page", "multitasking"].map(String::from)
+}

@@ -208,8 +208,8 @@ dbus-run-session -- ./target/release/nodalix-compositor --spawn ./target/release
 ```
 
 It needs Rust 1.95 or newer and the development files of Wayland, xkbcommon,
-EGL, GBM, libinput, libseat, udev and PAM (on Arch and CachyOS: `wayland`,
-`libxkbcommon`, `mesa`, `libinput`, `seatd`, `systemd-libs` `pam` and `dconf`).
+EGL, GBM, libinput, libseat, udev, GLib/GIO and PAM (on Arch and CachyOS: `wayland`,
+`libxkbcommon`, `mesa`, `libinput`, `seatd`, `systemd-libs`, `glib2`, `pam` and `dconf`).
 
 ## On the real screens
 
@@ -532,7 +532,7 @@ The session installs the files from `data/portal/`. `nodalix-capture.portal` goe
 
 ## Switching windows
 
-Alt+Tab (and Super+Tab) shows every window of every workspace small and named,
+By default Alt+Tab (and Super+Tab) shows the windows of every workspace,
 the last used first. A quick tap goes straight to the previous one. The
 card fits its output, with up to six columns and four rows. When more windows
 are open, only the selected page draws previews. A counter shows the position
@@ -605,8 +605,22 @@ Choose **Mosaico automático** in Quick Settings or press Super+T. The
 compositor shares its confirmed state with each open panel through the
 shell-only Wayland protocol in `data/nodalix-mosaic-v1.xml`. It sends updates
 only on changes or in reply to a request. Another compositor without the
-protocol will not show the control. The switch applies to this session.
-At startup `NODALIX_TILING=1` or `0` overrides the previous desktop preference.
+protocol will not show the control.
+
+The arrow on the tile opens **Ajustes → Multitarea**. In the native
+launcher, type `mosaico`, `gestos` or `multitarea` under **Todo** to get
+the same local shortcut when Settings is installed. The native session
+shares `os.nodalix.multitasking` with Settings. Quick Settings and Super+T
+save the same choice across logins. A legacy opt-in is imported only if
+there is no saved native choice. At startup `NODALIX_TILING=1` or `0` can
+override the saved choice without changing it. Nested trials keep toggles
+local. With an older installation missing this schema, the compositor uses
+the previous preference and session-only toggles.
+
+You can limit Alt+Tab and Super+Tab to the current desktop. Minimised
+windows are then included only on the desktop where you minimised them.
+The dock still offers all windows. Three-finger gestures can be disabled
+or reversed horizontally without changing how the overview opens.
 
 Each monitor on each desktop has its own layout of up to eight windows.
 The planner keeps user splits where possible, then tries different rows,
@@ -616,6 +630,8 @@ can lower these allowances to 480 × 288 for large windows. Neither pass can
 override an application's declared minimum. Only first maps can open another
 desktop. If the new window cannot share this screen it opens on the empty
 desktop with a short notice. Super+0 returns to the previous desktop.
+Turn off **Usar otro escritorio si falta espacio** to let the new window
+float on the current desktop without disturbing its neighbours.
 
 Wayland does not expose a client's internal tabs. Terminal, Archivador and
 Editor use a common NodUI strip that compresses inactive titles and scrolls
@@ -647,7 +663,9 @@ the switch is immediate on release.
 
 Drag a title bar or use Super + left drag. A quick release at a side keeps
 the normal snap or mosaic drop. Hold against the middle of an **outside**
-left or right edge for 420 ms. A small map shows the destination, the other
+left or right edge for 420 ms by default. In Multitasking you can choose
+260, 420 or 650 ms, or disable this transfer while keeping ordinary snapping.
+A small map shows the destination, the other
 windows and the proposed slot. Release when it says **Suelta para mover**.
 Moving away disarms the transfer. Escape cancels the offer and returns
 the window to its starting position on release. The corners and seams

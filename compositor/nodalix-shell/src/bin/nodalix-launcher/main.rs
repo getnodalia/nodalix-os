@@ -80,6 +80,10 @@ impl App for Launcher {
             None => self.grid.show(ui, palette, &self.list, &mut draw),
         };
         match action {
+            Outcome::Multitasking => {
+                nodalix_shell::launch(&nodalix_shell::multitasking_command());
+                false
+            }
             Outcome::Open(ref file) | Outcome::Reveal(ref file) => {
                 let mut command = if matches!(action, Outcome::Reveal(_)) {
                     let mut cmd = std::process::Command::new("nodalix-archivador");
