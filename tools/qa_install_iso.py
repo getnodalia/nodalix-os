@@ -195,10 +195,14 @@ class VM:
         self.qmp('send-key', keys=[dict(type='qcode', data=k) for k in keys], **{'hold-time': 60})
         time.sleep(.14)
 
-    def type_text(self, text):
+    def type_text(self, text, *, interval=.25):
         for char in text:
             if char == ' ':
                 keys = ['spc']
+            elif char == '-':
+                # The number row and slash keys depend on the layout selected
+                # by the greeter. Keypad subtract is a hyphen in both ES and US.
+                keys = ['kp_subtract']
             elif char.isascii() and char.isalnum():
                 keys = ['shift', char.lower()] if char.isupper() else [char]
             else:
@@ -209,7 +213,7 @@ class VM:
                 dict(type='key', data=dict(down=pressed, key=dict(type='qcode', data=key)))
                 for pressed, codes in [(True, keys), (False, reversed(keys))]
                 for key in codes])
-            time.sleep(.25)
+            time.sleep(interval)
 
     def click(self, x, y):
         self.send_click(x, y)
@@ -380,11 +384,12 @@ def native_session(rows):
     # Do not concatenate the command echo with unrelated words in the tab,
     # panel or another line. The process and its session argument must appear
     # together on a line in the terminal output.
+    path = 'usrlibnodalixshellnodalixcompositor'
     body = terminal_body(rows)
     for word, x, y in body:
-        if word.endswith('nodalixcompositorsession'):
+        if word == path + 'session':
             return True
-        if word.endswith('nodalixcompositor') and any(
+        if word == path and any(
                 argument == 'session' and at_x > x and abs(at_y - y) <= 8
                 for argument, at_x, at_y in body):
             return True
@@ -427,35 +432,20 @@ def terminal_words(frame, predicate):
 def probe_terminal(vm):
     prompt = vm.wait('interactive terminal prompt', terminal_prompt, 120,
                      reader=lambda frame: terminal_words(frame, terminal_prompt))
-    vm.click(*terminal_prompt(prompt))
-    vm.type_text('whoami')
-    vm.key('ret')
-    # On a slow guest, don't start the next command until the first has
-    # actually executed and its result is visible in the terminal itself.
-    vm.wait('installed user', terminal_account, 45,
-            reader=lambda frame: terminal_words(frame, terminal_account))
-    vm.type_text('lsblk')
-    vm.key('ret')
-    vm.wait('installed user and virtio root', installed_user_and_disk, 45,
-            reader=lambda frame: terminal_words(frame, installed_user_and_disk))
-    # The system keyboard is Spanish. Physical slash types a hyphen there.
-    # GDM can keep the US map on the first login. Try both layouts.
-    for minus in ('slash', 'minus'):
-        vm.type_text('ps ')
-        vm.key(minus)
-        vm.type_text('C nodalix')
-        vm.key(minus)
-        vm.type_text('compositor ')
-        vm.key(minus)
-        vm.type_text('o args')
+    # Focus inside the same row, away from the prompt and the output.
+    vm.click(950, terminal_prompt(prompt)[1])
+    # TCG can be several seconds behind on a busy runner. Use short commands
+    # and wait for each result before entering anything else. pgrep -a shows
+    # the complete command line even when Linux truncates the process name.
+    for command, label, check in (
+        ('whoami', 'installed user', terminal_account),
+        ('lsblk', 'installed user and virtio root', installed_user_and_disk),
+        ('pgrep -a compos', 'native compositor session', native_session),
+    ):
+        vm.type_text(command, interval=.6)
         vm.key('ret')
-        try:
-            vm.wait('native compositor session', native_session, 20,
-                    reader=lambda frame: terminal_words(frame, native_session))
-        except TimeoutError:
-            continue
-        return
-    raise RuntimeError('Native compositor not confirmed on first boot')
+        vm.wait(label, check, 90,
+                reader=lambda frame, check=check: terminal_words(frame, check))
 
 
 def first_boot(vm, password):
