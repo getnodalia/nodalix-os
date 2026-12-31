@@ -11,7 +11,7 @@ mod trash;
 mod view;
 mod wave;
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
@@ -55,7 +55,7 @@ struct Dock {
     /// Kept so that it is stopped with the dock.
     watching: Option<Watch>,
     settings_watch: Option<Watch>,
-    trash_full: bool,
+    trash: trash::Monitor,
     preferences: preferences::Preferences,
 }
 
@@ -71,7 +71,7 @@ impl Dock {
             themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
             pins: pins::read(),
-            trash_full: false,
+            trash: trash::Monitor::default(),
             windows: Windows::bind(globals, queue),
             views: HashMap::new(),
             screen: 0,
@@ -148,7 +148,7 @@ impl App for Dock {
         };
         let view = self.views.entry(self.screen).or_default();
         view.preferences = self.preferences;
-        view.trash_full = self.trash_full;
+        view.trash_full = self.trash.full();
         let was_open = view.menu_open();
         let clicked = view.show(ui, palette, &items, &windows, &mut draw);
         let open = view.menu_open();
@@ -198,7 +198,7 @@ impl App for Dock {
             Some(Click::Trash) => {
                 nodalix_shell::launch(&["nodalix-archivador".into(), "trash:///".into()])
             }
-            Some(Click::AskEmpty) if self.trash_full => nodalix_shell::launch(&[
+            Some(Click::AskEmpty) if self.trash.full() => nodalix_shell::launch(&[
                 "nodalix-archivador".into(),
                 "--confirm-empty-trash".into(),
             ]),
@@ -242,26 +242,18 @@ impl App for Dock {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
-        // A single off-thread probe for all outputs. Works before the first
-        // deletion and after a file manager replaces the Trash directory.
+        // All outputs share one worker. Only changes wake the graphical loop.
         let (sender, changes) = channel::channel();
         match handle.insert_source(changes, |event, (), host: &mut Host| {
-            if let Event::Msg(full) = event
-                && host.app.trash_full != full
+            if let Event::Msg(update) = event
+                && host.app.trash.apply(update)
             {
-                host.app.trash_full = full;
-                if host.app.preferences.trash {
-                    host.redraw();
-                }
+                host.redraw();
             }
         }) {
-            Ok(_) => {
-                std::thread::spawn(move || {
-                    while sender.send(trash::full()).is_ok() {
-                        std::thread::sleep(Duration::from_secs(2));
-                    }
-                });
-            }
+            Ok(_) => self.trash.start(self.preferences.trash, move |update| {
+                sender.send(update).is_ok()
+            }),
             Err(error) => tracing::warn!(%error, "trash is not watched"),
         }
         if let Some((watch, channel)) = nodalix_shell::watch::mapped(
@@ -273,6 +265,9 @@ impl App for Dock {
                 if let Event::Msg(change) = event {
                     let before = host.app.preferences;
                     host.app.preferences.apply(change);
+                    if host.app.preferences.trash != before.trash {
+                        host.app.trash.set_visible(host.app.preferences.trash);
+                    }
                     if host.app.preferences != before {
                         host.redraw();
                     }
