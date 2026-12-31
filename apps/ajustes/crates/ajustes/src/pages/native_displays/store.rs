@@ -78,9 +78,9 @@ fn connected(root: &Path, card: Option<&str>) -> io::Result<Modes> {
         let Some((device, port)) = name.to_str().and_then(|n| n.split_once('-')) else {
             continue;
         };
-        if !device
+        if device
             .strip_prefix("card")
-            .is_some_and(|n| n.parse::<u32>().is_ok())
+            .is_none_or(|n| n.parse::<u32>().is_err())
             || card.is_some_and(|wanted| wanted != device)
             || fs::read_to_string(path.join("status"))
                 .unwrap_or_default()

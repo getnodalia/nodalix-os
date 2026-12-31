@@ -11,7 +11,7 @@ use guide::{Limits, Picker};
 use plan::Group;
 pub(crate) use transfer::Landing;
 
-use std::{collections::HashMap, process::Command};
+use std::collections::HashMap;
 
 use nodalia_theme::motion;
 use smithay::{
@@ -39,23 +39,35 @@ pub struct Mosaic {
     listeners: protocol::Listeners,
     /// One tree for each workspace on each screen.
     groups: HashMap<(u64, String), Group>,
+    /// Reuse storage between dispatches without holding on to any clients.
+    screens: Vec<Screen<Output, Window>>,
 }
 
-impl Mosaic {
-    /// On if the desktop has Nodalix's automatic tiling on, or `NODALIX_TILING` says so.
-    pub fn new() -> Self {
-        let on = match std::env::var("NODALIX_TILING") {
-            Ok(value) => value == "1",
-            Err(_) => Command::new("dconf")
-                .args(["read", "/com/nodalix/shell/extensions/autotiling/enabled"])
-                .output()
-                .is_ok_and(|answer| answer.stdout.starts_with(b"true")),
-        };
-        Mosaic {
-            on,
-            groups: HashMap::new(),
-            picker: Picker::default(),
-            listeners: protocol::Listeners::default(),
+#[derive(Debug)]
+struct Screen<O, W> {
+    output: O,
+    key: (u64, String),
+    windows: Vec<W>,
+}
+
+/// Classify every client before moving any of them. A multi-monitor setup
+/// needs one geometry query per window, and a single screen needs none.
+fn distribute<'a, O: Eq, W: Clone + 'a>(
+    screens: &mut [Screen<O, W>],
+    windows: impl Iterator<Item = &'a W>,
+    owner: impl Fn(&W) -> Option<O>,
+) {
+    match screens {
+        [] => (),
+        [only] => only.windows.extend(windows.cloned()),
+        many => {
+            for window in windows {
+                if let Some(output) = owner(window)
+                    && let Some(screen) = many.iter_mut().find(|s| s.output == output)
+                {
+                    screen.windows.push(window.clone());
+                }
+            }
         }
     }
 }
@@ -149,6 +161,12 @@ impl State {
             self.mosaic.groups.insert(key, prepared);
             return;
         }
+        if !self.multitasking.prefs.overflow_workspace {
+            // Keep the existing layout intact. The usual floating shortcut can
+            // still put this window back in the mosaic when there is room.
+            memory(window, |m| m.loose = true);
+            return;
+        }
         // A burst of first commits may precede the event loop's normal tidy.
         // Leave occupied desktops intact, including those on other outputs.
         self.tidy_workspaces();
@@ -165,15 +183,29 @@ impl State {
         if !self.mosaic.on || self.carried.is_some() || self.lock.locked || self.setup_active() {
             return;
         }
-        let outputs: Vec<_> = self.space.outputs().cloned().collect();
+        let mut screens = std::mem::take(&mut self.mosaic.screens);
+        let desktop = self.workspaces.key();
+        if !screens.iter().map(|s| &s.output).eq(self.space.outputs()) {
+            screens.clear();
+            screens.extend(self.space.outputs().map(|o| Screen {
+                output: o.clone(),
+                key: (desktop, o.name()),
+                windows: Vec::new(),
+            }));
+        }
         self.mosaic.groups.retain(|(key, name), _| {
             self.workspaces.index_for_key(*key).is_some()
-                && outputs.iter().any(|o| o.name() == *name)
+                && screens.iter().any(|s| s.key.1 == *name)
         });
+        distribute(&mut screens, self.space.elements(), |w| self.output_of(w));
+        let used = self.focused_window().map(|window| id(&window));
         let mut moved = false;
-        for output in outputs {
-            moved |= self.retile_screen(&output);
+        for screen in &mut screens {
+            screen.key.0 = desktop;
+            moved |= self.retile_screen(screen, used);
+            screen.windows.clear();
         }
+        self.mosaic.screens = screens;
         if moved {
             // Moving a window brings it up; the floating ones go back over the mosaic.
             let loose: Vec<Window> = self
@@ -188,17 +220,14 @@ impl State {
         }
     }
 
-    fn retile_screen(&mut self, output: &Output) -> bool {
-        let area = inside(self.usable_area(output));
-        let on_screen: Vec<Window> = self
-            .space
-            .elements()
-            .filter(|window| self.output_of(window).as_ref() == Some(output))
-            .cloned()
-            .collect();
-        let used = self.focused_window().map(|window| id(&window));
-        let key = (self.workspaces.key(), output.name());
-        let mut group = self.mosaic.groups.remove(&key).unwrap_or_default();
+    fn retile_screen(&mut self, screen: &Screen<Output, Window>, used: Option<tiling::Id>) -> bool {
+        let area = inside(self.usable_area(&screen.output));
+        let on_screen = &screen.windows;
+        let (key, mut group) = self
+            .mosaic
+            .groups
+            .remove_entry(&screen.key)
+            .unwrap_or_else(|| (screen.key.clone(), Group::default()));
         let updated = group.fit(
             area,
             on_screen.iter().filter_map(|w| Self::candidate(w, area)),
@@ -206,17 +235,17 @@ impl State {
         );
         let mut moved = false;
         for window in on_screen {
-            let own = id(&window);
+            let own = id(window);
             if let Some((_, place)) = group.places.iter().find(|(placed, _)| *placed == own) {
                 let to = rectangle(*place);
                 if updated
-                    || !memory(&window, |m| m.tiled)
-                    || self.space.element_location(&window) != Some(to.loc)
+                    || !memory(window, |m| m.tiled)
+                    || self.space.element_location(window) != Some(to.loc)
                 {
-                    moved |= self.put_in_mosaic(&window, to);
+                    moved |= self.put_in_mosaic(window, to);
                 }
             } else {
-                moved |= self.untile(&window);
+                moved |= self.untile(window);
             }
         }
         self.mosaic.groups.insert(key, group);
@@ -283,10 +312,19 @@ impl State {
     }
 
     fn set_mosaic(&mut self, enabled: bool) {
+        self.multitasking.save(enabled);
+        self.apply_mosaic(enabled);
+    }
+
+    pub(crate) fn apply_mosaic(&mut self, enabled: bool) {
+        if enabled == self.mosaic.on {
+            return;
+        }
         self.mosaic.on = enabled;
         self.mosaic.listeners.changed(enabled);
         self.mosaic.groups.clear();
         if !enabled {
+            self.mosaic.screens.clear();
             // Parked and minimised clients have no position in Space. Update
             // their stored position before restore consumes the saved rectangle.
             for (window, at) in self.workspaces.parked_mut().chain(&mut self.minimized) {
@@ -539,5 +577,35 @@ impl State {
                 .tree
                 .resize(id(window), pulled, frame, area, GAP, &sizes);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn one_owner_lookup_per_client_across_screens_and_none_on_one_display() {
+        let mut screens = [0, 1, 2].map(|output| Screen {
+            output,
+            key: (0, output.to_string()),
+            windows: Vec::new(),
+        });
+        let windows = [4, 3, 5, 6, 8, 1];
+        let calls = Cell::new(0);
+        distribute(&mut screens, windows.iter(), |w| {
+            calls.set(calls.get() + 1);
+            Some(w % 3)
+        });
+        assert_eq!(calls.get(), windows.len());
+        assert_eq!(screens[0].windows, [3, 6]);
+        assert_eq!(screens[1].windows, [4, 1]);
+        assert_eq!(screens[2].windows, [5, 8]);
+        screens[0].windows.clear();
+        distribute(&mut screens[..1], windows.iter(), |_| {
+            panic!("unexpected lookup")
+        });
+        assert_eq!(screens[0].windows, windows);
     }
 }

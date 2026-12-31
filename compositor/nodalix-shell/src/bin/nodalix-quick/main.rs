@@ -121,7 +121,7 @@ fn carry_out(action: &Action) {
             }
         }
         // These live on after this view has gone.
-        Action::Settings | Action::Power(_) => nodalix_shell::launch(&words),
+        Action::Settings | Action::Multitasking | Action::Power(_) => nodalix_shell::launch(&words),
         _ => {
             let Some((program, arguments)) = words.split_first() else {
                 return;
@@ -408,6 +408,7 @@ impl App for Quick {
                 let leaves = matches!(
                     action,
                     Action::Settings
+                        | Action::Multitasking
                         | Action::Send
                         | Action::Power(Power::Lock | Power::Suspend | Power::LogOut)
                 );

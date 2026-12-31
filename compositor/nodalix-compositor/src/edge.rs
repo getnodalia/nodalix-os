@@ -26,11 +26,9 @@ use crate::{
 };
 use intent::Route;
 
-const HOLD: Duration = Duration::from_millis(420);
-
 /// A short brush with an edge should show only the normal snap. The
 /// timer, not the last rendered frame, decides which action is available.
-fn cue(since: Instant, at: Instant, animated: bool, ready: bool) -> (f64, f64) {
+fn cue(since: Instant, at: Instant, hold: Duration, animated: bool, ready: bool) -> (f64, f64) {
     if ready {
         return (1., 1.);
     }
@@ -39,7 +37,7 @@ fn cue(since: Instant, at: Instant, animated: bool, ready: bool) -> (f64, f64) {
     }
     let delay = Duration::from_millis(70);
     let elapsed = at.saturating_duration_since(since);
-    let progress = (elapsed.as_secs_f64() / HOLD.as_secs_f64()).min(0.99);
+    let progress = (elapsed.as_secs_f64() / hold.as_secs_f64()).min(0.99);
     let reveal = if elapsed <= delay {
         0.
     } else {
@@ -64,6 +62,7 @@ struct Hover {
     route: Route,
     landing: Landing,
     since: Instant,
+    hold: Duration,
     timer: Option<RegistrationToken>,
 }
 
@@ -214,6 +213,9 @@ impl State {
         if self.edge_drag.cancelled {
             return true;
         }
+        if !self.multitasking.prefs.edge_transfer {
+            return false;
+        }
         let previous = self
             .edge_drag
             .hover
@@ -245,9 +247,10 @@ impl State {
             return false;
         };
         let since = Instant::now();
+        let hold = self.multitasking.prefs.edge_delay;
         let timer = self
             .loop_handle
-            .insert_source(Timer::from_duration(HOLD), |_, _, state| {
+            .insert_source(Timer::from_duration(hold), |_, _, state| {
                 state.arm_edge();
                 TimeoutAction::Drop
             });
@@ -259,6 +262,7 @@ impl State {
             route,
             landing,
             since,
+            hold,
             timer: Some(timer),
         });
         false
@@ -305,7 +309,13 @@ impl State {
         }
         let at = self.animations.frame.at;
         let ready = hover.timer.is_none();
-        let (progress, reveal) = cue(hover.since, at, self.animations.is_enabled(), ready);
+        let (progress, reveal) = cue(
+            hover.since,
+            at,
+            hover.hold,
+            self.animations.is_enabled(),
+            ready,
+        );
         Some(Preview {
             right: hover.route.right,
             number: self
@@ -437,27 +447,41 @@ impl State {
 mod tests {
     use super::*;
 
+    const HOLD: Duration = crate::multitasking::DEFAULT_HOLD;
+
+    #[test]
+    fn preview_tracks_the_chosen_hold_but_waits_for_the_timer() {
+        let start = Instant::now();
+        for ms in [260, 420, 650] {
+            let hold = Duration::from_millis(ms);
+            assert_eq!(cue(start, start + hold / 2, hold, true, false).0, 0.5);
+            assert!(cue(start, start + hold, hold, true, false).0 < 1.);
+            assert_eq!(cue(start, start + hold, hold, true, true), (1., 1.));
+        }
+    }
+
     #[test]
     fn short_brushes_do_not_flash_a_second_picker_or_commit_early() {
         let start = Instant::now();
         for ms in [0, 20, 70] {
-            let (amount, opacity) = cue(start, start + Duration::from_millis(ms), true, false);
+            let (amount, opacity) =
+                cue(start, start + Duration::from_millis(ms), HOLD, true, false);
             assert!(amount < 1.);
             assert_eq!(opacity, 0.);
         }
-        let halfway = cue(start, start + HOLD / 2, true, false);
+        let halfway = cue(start, start + HOLD / 2, HOLD, true, false);
         assert_eq!(halfway.0, 0.5);
         assert!(halfway.1 > 0.);
-        let delayed = cue(start, start + HOLD * 2, true, false);
+        let delayed = cue(start, start + HOLD * 2, HOLD, true, false);
         assert!(delayed.0 < 1.);
-        assert_eq!(cue(start, start + HOLD, true, true), (1., 1.));
+        assert_eq!(cue(start, start + HOLD, HOLD, true, true), (1., 1.));
     }
 
     #[test]
     fn reduced_motion_keeps_the_same_hold_without_playback() {
         let start = Instant::now();
-        assert_eq!(cue(start, start, false, false), (0., 1.));
-        assert_eq!(cue(start, start + HOLD, false, false), (0., 1.));
-        assert_eq!(cue(start, start + HOLD, false, true), (1., 1.));
+        assert_eq!(cue(start, start, HOLD, false, false), (0., 1.));
+        assert_eq!(cue(start, start + HOLD, HOLD, false, false), (0., 1.));
+        assert_eq!(cue(start, start + HOLD, HOLD, false, true), (1., 1.));
     }
 }

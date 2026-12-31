@@ -220,6 +220,7 @@ fn poll<T: Default>(slot: &mut Option<Receiver<T>>, ui: &Ui) -> Option<T> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Hit {
     App(usize),
+    Multitasking,
     File(usize),
     Sum(String),
     Web,
@@ -229,6 +230,7 @@ impl Hit {
     fn kind(&self, share: bool) -> &'static str {
         match self {
             Self::App(_) => "Aplicación",
+            Self::Multitasking => "Ajustes",
             Self::File(_) if share => "Enviar",
             Self::File(_) => "Archivo",
             Self::Sum(_) => "Copiar",
@@ -238,10 +240,33 @@ impl Hit {
     }
 }
 
+/// Match a setting locally, with no file scan, service call or network lookup.
+fn multitasking_query(text: &str) -> bool {
+    const TERMS: &[&str] = &[
+        "multitarea",
+        "mosaico automatico",
+        "gestos",
+        "gestos con tres dedos",
+        "escritorios",
+        "mover ventanas",
+        "alt+tab",
+        "alt tab",
+        "super+t",
+        "multitasking",
+        "tiling",
+        "automatic tiling",
+        "gestures",
+        "workspaces",
+    ];
+    let query = apps::plain(text);
+    query.len() >= 3 && TERMS.iter().any(|term| term.starts_with(&query))
+}
+
 #[derive(Default)]
 pub struct Spotlight {
     pub card: Option<(Rect, Rect)>,
     share: bool,
+    native: bool,
     editor: Option<Editor>,
     filters: Option<Filters>,
     scope: Scope,
@@ -262,6 +287,7 @@ impl Spotlight {
     pub fn new(share: bool) -> Self {
         Self {
             share,
+            native: nodalix_shell::native_session(),
             ..Self::default()
         }
     }
@@ -304,6 +330,12 @@ impl Spotlight {
         if q.is_empty() {
             return hits;
         }
+        if self.native
+            && multitasking_query(q)
+            && list.iter().any(|app| app.exec == ["nodalix-settings"])
+        {
+            hits.push(Hit::Multitasking);
+        }
         if let Some(files) = &self.files {
             hits.extend(best_files(files, q, 3));
         }
@@ -318,6 +350,7 @@ impl Spotlight {
         let text = grid.query.trim();
         match hit {
             Hit::App(i) => Outcome::Launch(*i),
+            Hit::Multitasking => Outcome::Multitasking,
             Hit::File(i) => {
                 let file = self.files.as_ref().unwrap()[*i].path.clone();
                 if self.share {
@@ -613,6 +646,11 @@ impl Spotlight {
                         }
                         item.name.clone()
                     }
+                    Hit::Multitasking => {
+                        glyph = Some(signs::SETTINGS);
+                        sub = Some("Mosaico, escritorios y gestos".to_owned());
+                        "Multitarea".to_owned()
+                    }
                     Hit::File(k) => {
                         let path = &self.files.as_ref().unwrap()[*k].path;
                         let (description, symbol) = signs::file_kind(path);
@@ -901,6 +939,50 @@ mod tests {
         assert_eq!(view.matches(&grid, &[]), [Hit::File(0)]);
         assert_eq!(view.choose(&grid, &Hit::File(0)), Outcome::Send(file));
     }
+    #[test]
+    fn native_multitasking_is_an_explicit_local_destination_only_in_all_results() {
+        let list = [apps::parse(
+            "[Desktop Entry]\nType=Application\nName=Ajustes\nExec=nodalix-settings",
+            "es",
+        )
+        .unwrap()];
+        let mut view = Spotlight {
+            native: true,
+            ..Default::default()
+        };
+        let mut grid = Grid::new(true, true);
+        for term in [
+            "Mosaico automático",
+            "multitarea",
+            "gestos",
+            "Alt+Tab",
+            "tiling",
+        ] {
+            grid.query = term.into();
+            assert_eq!(view.matches(&grid, &list).first(), Some(&Hit::Multitasking));
+            assert_eq!(
+                view.choose(&grid, &Hit::Multitasking),
+                Outcome::Multitasking
+            );
+        }
+        for term in ["", "mo", "mosaico.pdf", "? gestos", "mosaico; otro"] {
+            grid.query = term.into();
+            assert!(!view.matches(&grid, &list).contains(&Hit::Multitasking));
+        }
+        grid.query = "gestos".into();
+        assert!(!view.matches(&grid, &[]).contains(&Hit::Multitasking));
+        for scope in [Scope::Apps, Scope::Files] {
+            view.scope = scope;
+            assert!(!view.matches(&grid, &list).contains(&Hit::Multitasking));
+        }
+        view.scope = Scope::All;
+        view.share = true;
+        assert!(!view.matches(&grid, &list).contains(&Hit::Multitasking));
+        view.share = false;
+        view.native = false;
+        assert!(!view.matches(&grid, &list).contains(&Hit::Multitasking));
+    }
+
     #[test]
     fn reads_only_a_final_answer_and_handles_a_missing_backend() {
         assert_eq!(reply(r#"data: {"event":"routed","text":"private"}"#), None);

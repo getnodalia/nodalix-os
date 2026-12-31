@@ -167,7 +167,8 @@ impl Screen {
         let Some(picture) = &self.picture else {
             return;
         };
-        if on == !self.off {
+        let off = !on;
+        if self.off == off {
             return;
         }
         if on {
@@ -179,7 +180,7 @@ impl Screen {
             tracing::warn!(%error, "could not turn a screen off");
             return;
         }
-        self.off = !on;
+        self.off = off;
     }
 }
 

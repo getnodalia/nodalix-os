@@ -21,6 +21,7 @@ mod launcher;
 mod lock;
 mod media;
 mod mosaic;
+mod multitasking;
 mod overview;
 mod pace;
 mod power;
@@ -140,6 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let size = state.largest_screen();
+    multitasking::init(&mut state, !nested);
     wallpaper::init(&mut state, &event_loop.handle(), size);
 
     tracing::info!(socket = %state.socket_name.to_string_lossy(), "window engine ready");
@@ -150,6 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.refresh_multitasking();
         state.retile();
         state.refresh_dock();
         state.refresh_lock();

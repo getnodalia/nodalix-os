@@ -30,6 +30,7 @@ pub enum Outcome {
     Open(std::path::PathBuf),
     Reveal(std::path::PathBuf),
     Send(std::path::PathBuf),
+    Multitasking,
 }
 
 /// Draws an application's icon to the given side, in pixels.
