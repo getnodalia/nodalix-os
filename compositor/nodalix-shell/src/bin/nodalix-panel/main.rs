@@ -102,6 +102,7 @@ impl App for Panel {
         match clicked {
             Some(Click::Apps) => nodalix_shell::open_view("nodalix-launcher"),
             Some(Click::Quick) => nodalix_shell::open_view("nodalix-quick"),
+            Some(Click::Mixer) => nodalix_shell::open_view_with("nodalix-quick", &["--sound"]),
             Some(Click::ToggleQuiet) => {
                 let enable = self.status.quiet;
                 std::thread::spawn(move || {
