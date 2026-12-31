@@ -4,6 +4,7 @@
 use smithay::input::keyboard::{Keysym, ModifiersState};
 
 use crate::{
+    geometry::Snap,
     overview::{Direction, Press},
     switcher,
 };
@@ -24,10 +25,17 @@ pub enum Action {
     Restore,
     SnapLeft,
     SnapRight,
+    Third {
+        left: bool,
+    },
     Corner {
         upper: bool,
     },
     Fullscreen,
+    Neighbour {
+        direction: Direction,
+        swap: bool,
+    },
     /// Automatic tiling on or off.
     Mosaic,
     /// The window in use out of the mosaic, or back in.
@@ -41,6 +49,11 @@ pub enum Action {
     InSwitcher(switcher::Press),
     PreviousWorkspace,
     NextWorkspace,
+    /// Direct destinations use the zero-based order shown by the workspace strip.
+    GoToWorkspace(usize),
+    SendToWorkspace(usize),
+    /// The one just left, even if its number has changed.
+    LastWorkspace,
     MoveToPreviousWorkspace,
     MoveToNextWorkspace,
     SendToScreen(Direction),
@@ -50,6 +63,29 @@ pub enum Action {
     Media(&'static str),
     /// A picture of the screen.
     Capture(Shot),
+}
+
+/// Derive the next stop from this window's placement. A direction change,
+/// a different layout or a floating window starts at the requested edge.
+/// Try each candidate at most once and leave the client untouched if only
+/// its current placement fits the available space.
+pub fn third(
+    current: Option<Snap>,
+    left: bool,
+    mut fits: impl FnMut(Snap) -> bool,
+) -> Option<Snap> {
+    let (edge, wide) = if left {
+        (Snap::LeftThird, Snap::LeftWide)
+    } else {
+        (Snap::RightThird, Snap::RightWide)
+    };
+    let mut cycle = [edge, wide, Snap::MiddleThird];
+    if let Some(position) = cycle.iter().position(|&snap| Some(snap) == current) {
+        cycle.rotate_left(position + 1);
+    }
+    cycle
+        .into_iter()
+        .find(|&snap| Some(snap) != current && fits(snap))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +170,31 @@ pub fn console(keysym: Keysym) -> Option<Action> {
     (number < 12).then(|| Action::Console(1 + i32::try_from(number).unwrap_or_default()))
 }
 
+/// A distinct chord while the mosaic is active. Keep the existing Super
+/// and Super+Ctrl arrows for manual snap and moving between displays.
+pub fn neighbour(modifier: Modifier, mods: &ModifiersState, sym: Keysym) -> Option<Action> {
+    if modifier != Modifier::Super
+        || !mods.logo
+        || !mods.alt
+        || mods.ctrl
+        || mods.iso_level3_shift
+        || mods.iso_level5_shift
+    {
+        return None;
+    }
+    let direction = match sym {
+        Keysym::Left => Direction::Left,
+        Keysym::Right => Direction::Right,
+        Keysym::Up => Direction::Up,
+        Keysym::Down => Direction::Down,
+        _ => return None,
+    };
+    Some(Action::Neighbour {
+        direction,
+        swap: mods.shift,
+    })
+}
+
 /// The action of a key press, if it is a shortcut. `keysym` is the key without Shift
 /// applied.
 pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Option<Action> {
@@ -149,6 +210,26 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
     }
     if let Some(shot) = shot(modifier, mods, keysym) {
         return Some(Action::Capture(shot));
+    }
+    // Keep Alt+digits for applications in nested sessions, and Shift+3/4 for screenshots.
+    if modifier == Modifier::Super
+        && mods.logo
+        && !mods.shift
+        && !mods.alt
+        && !mods.iso_level3_shift
+        && !mods.iso_level5_shift
+    {
+        if keysym == Keysym::_0 && !mods.ctrl {
+            return Some(Action::LastWorkspace);
+        }
+        if (Keysym::_1..=Keysym::_9).contains(&keysym) {
+            let index = (keysym.raw() - Keysym::_1.raw()) as usize;
+            return Some(if mods.ctrl {
+                Action::SendToWorkspace(index)
+            } else {
+                Action::GoToWorkspace(index)
+            });
+        }
     }
     if mods.ctrl && mods.logo && !mods.shift && !mods.alt && modifier == Modifier::Super {
         return match keysym {
@@ -166,6 +247,13 @@ pub fn action(modifier: Modifier, mods: &ModifiersState, keysym: Keysym) -> Opti
         return match keysym {
             Keysym::e | Keysym::E => Some(Action::Quit),
             Keysym::space => Some(Action::Loose),
+            Keysym::Left | Keysym::Right
+                if mods.logo != mods.alt && !mods.iso_level3_shift && !mods.iso_level5_shift =>
+            {
+                Some(Action::Third {
+                    left: keysym == Keysym::Left,
+                })
+            }
             Keysym::Up | Keysym::Down => Some(Action::Corner {
                 upper: keysym == Keysym::Up,
             }),
@@ -327,6 +415,92 @@ mod tests {
     }
 
     #[test]
+    fn thirds_cycle_per_window_and_changing_direction_restarts_at_the_edge() {
+        let next = |current, left| third(current, left, |_| true).unwrap();
+        for (left, edge, wide) in [
+            (true, Snap::LeftThird, Snap::LeftWide),
+            (false, Snap::RightThird, Snap::RightWide),
+        ] {
+            for start in [
+                None,
+                Some(Snap::Maximized),
+                Some(Snap::Left),
+                Some(Snap::BottomRight),
+            ] {
+                assert_eq!(next(start, left), edge);
+            }
+            assert_eq!(next(Some(edge), left), wide);
+            assert_eq!(next(Some(wide), left), Snap::MiddleThird);
+            assert_eq!(next(Some(Snap::MiddleThird), left), edge);
+            let opposite = next(None, !left);
+            assert_eq!(next(Some(edge), !left), opposite);
+            assert_eq!(next(Some(wide), !left), opposite);
+        }
+    }
+
+    #[test]
+    fn thirds_skip_impossible_sizes_and_stop_when_nothing_else_fits() {
+        let mut tried = Vec::new();
+        let result = third(None, true, |snap| {
+            tried.push(snap);
+            snap == Snap::LeftWide
+        });
+        assert_eq!(tried, [Snap::LeftThird, Snap::LeftWide]);
+        assert_eq!(result, Some(Snap::LeftWide));
+        assert_eq!(
+            third(Some(Snap::RightWide), false, |s| s == Snap::RightThird),
+            Some(Snap::RightThird)
+        );
+        assert_eq!(
+            third(Some(Snap::RightWide), false, |s| s == Snap::RightWide),
+            None
+        );
+        tried.clear();
+        assert_eq!(
+            third(None, false, |snap| {
+                tried.push(snap);
+                false
+            }),
+            None
+        );
+        assert_eq!(
+            tried,
+            [Snap::RightThird, Snap::RightWide, Snap::MiddleThird]
+        );
+    }
+
+    #[test]
+    fn thirds_only_take_the_exact_shifted_modifier_and_horizontal_arrows() {
+        for (modifier, logo, alt) in [(Modifier::Super, true, false), (Modifier::Alt, false, true)]
+        {
+            for (key, left, plain) in [
+                (Keysym::Left, true, Action::SnapLeft),
+                (Keysym::Right, false, Action::SnapRight),
+            ] {
+                let held = mods(logo, alt, true);
+                assert_eq!(action(modifier, &held, key), Some(Action::Third { left }));
+                assert_eq!(action(modifier, &mods(logo, alt, false), key), Some(plain));
+                for other in [
+                    mods(false, false, true),
+                    mods(alt, logo, true),
+                    mods(true, true, true),
+                    ModifiersState { ctrl: true, ..held },
+                    ModifiersState {
+                        iso_level3_shift: true,
+                        ..held
+                    },
+                    ModifiersState {
+                        iso_level5_shift: true,
+                        ..held
+                    },
+                ] {
+                    assert_eq!(action(modifier, &other, key), None);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn corners_are_explicit_and_do_not_steal_plain_arrows() {
         for (modifier, logo, alt) in [(Modifier::Super, true, false), (Modifier::Alt, false, true)]
         {
@@ -381,6 +555,83 @@ mod tests {
     }
 
     #[test]
+    fn native_digits_visit_or_send_and_zero_goes_back() {
+        let visit = mods(true, false, false);
+        let send = ModifiersState {
+            ctrl: true,
+            ..visit
+        };
+        for (index, key) in [
+            Keysym::_1,
+            Keysym::_2,
+            Keysym::_3,
+            Keysym::_4,
+            Keysym::_5,
+            Keysym::_6,
+            Keysym::_7,
+            Keysym::_8,
+            Keysym::_9,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                action(Modifier::Super, &visit, key),
+                Some(Action::GoToWorkspace(index))
+            );
+            assert_eq!(
+                action(Modifier::Super, &send, key),
+                Some(Action::SendToWorkspace(index))
+            );
+        }
+        assert_eq!(
+            action(Modifier::Super, &visit, Keysym::_0),
+            Some(Action::LastWorkspace)
+        );
+        assert_eq!(action(Modifier::Super, &send, Keysym::_0), None);
+    }
+
+    #[test]
+    fn workspace_digits_leave_other_modifiers_and_nested_sessions_alone() {
+        for ctrl in [false, true] {
+            let held = ModifiersState {
+                ctrl,
+                ..mods(true, false, false)
+            };
+            for key in [Keysym::_0, Keysym::_1, Keysym::_9] {
+                for other in [
+                    ModifiersState {
+                        logo: false,
+                        ..held
+                    },
+                    ModifiersState { alt: true, ..held },
+                    ModifiersState {
+                        shift: true,
+                        ..held
+                    },
+                    ModifiersState {
+                        iso_level3_shift: true,
+                        ..held
+                    },
+                    ModifiersState {
+                        iso_level5_shift: true,
+                        ..held
+                    },
+                ] {
+                    assert_eq!(action(Modifier::Super, &other, key), None);
+                }
+                assert_eq!(action(Modifier::Alt, &held, key), None);
+                let nested = ModifiersState {
+                    alt: true,
+                    logo: false,
+                    ..held
+                };
+                assert_eq!(action(Modifier::Alt, &nested, key), None);
+            }
+        }
+    }
+
+    #[test]
     fn typing_is_left_alone() {
         assert_eq!(
             action(Modifier::Super, &mods(false, false, false), Keysym::q),
@@ -428,5 +679,46 @@ mod tests {
             Some(Action::Console(12))
         );
         assert_eq!(console(Keysym::F1), None);
+    }
+
+    #[test]
+    fn mosaic_navigation_leaves_plain_arrows_altgr_and_screen_shortcuts_alone() {
+        for (sym, direction) in [
+            (Keysym::Left, Direction::Left),
+            (Keysym::Right, Direction::Right),
+            (Keysym::Up, Direction::Up),
+            (Keysym::Down, Direction::Down),
+        ] {
+            for shift in [false, true] {
+                let held = mods(true, true, shift);
+                assert_eq!(
+                    neighbour(Modifier::Super, &held, sym),
+                    Some(Action::Neighbour {
+                        direction,
+                        swap: shift
+                    })
+                );
+                assert_eq!(neighbour(Modifier::Alt, &held, sym), None);
+                assert_eq!(
+                    neighbour(Modifier::Super, &mods(true, false, shift), sym),
+                    None
+                );
+                assert_eq!(
+                    neighbour(
+                        Modifier::Super,
+                        &ModifiersState {
+                            iso_level3_shift: true,
+                            ..held
+                        },
+                        sym
+                    ),
+                    None
+                );
+                assert_eq!(
+                    neighbour(Modifier::Super, &ModifiersState { ctrl: true, ..held }, sym),
+                    None
+                );
+            }
+        }
     }
 }

@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Windows that share the screen: the automatic mosaic, and dropping a dragged window at an
-//! edge to take half or a quarter of it.
+//! edge or a layout in the top strip.
 
-use std::{collections::HashMap, process::Command, time::Instant};
+mod guide;
+mod plan;
+pub(crate) mod protocol;
+pub use guide::Preview;
+use guide::{Limits, Picker};
+use plan::Group;
+
+use std::{collections::HashMap, process::Command};
 
 use nodalia_theme::motion;
 use smithay::{
@@ -21,13 +28,15 @@ use crate::{
 };
 
 /// The most windows the mosaic shares one screen between; more of them float.
-const MOST: usize = 4;
+const MOST: usize = tiling::MAX_TILES;
 
 #[derive(Debug, Default)]
 pub struct Mosaic {
     pub on: bool,
+    pub picker: Picker,
+    listeners: protocol::Listeners,
     /// One tree for each workspace on each screen.
-    groups: HashMap<(u64, String), Tree>,
+    groups: HashMap<(u64, String), Group>,
 }
 
 impl Mosaic {
@@ -43,16 +52,10 @@ impl Mosaic {
         Mosaic {
             on,
             groups: HashMap::new(),
+            picker: Picker::default(),
+            listeners: protocol::Listeners::default(),
         }
     }
-}
-
-/// Where a window being dragged would go when let go.
-#[derive(Debug)]
-pub struct Preview {
-    pub window: Window,
-    pub hint: crate::anim::Hint,
-    pub since: Option<Instant>,
 }
 
 fn id(window: &Window) -> tiling::Id {
@@ -68,45 +71,60 @@ fn inside(usable: Area) -> Area {
     }
 }
 
-/// The size a program says its window cannot go below, and whether it cannot change at all.
-fn limits(window: &Window) -> ((i32, i32), bool) {
+/// Per-axis bounds. Wayland uses zero for an unconstrained dimension.
+fn limits(window: &Window) -> Limits {
     let Some(toplevel) = window.toplevel() else {
-        return ((0, 0), true);
+        return Limits::default();
     };
     compositor::with_states(toplevel.wl_surface(), |states| {
         let mut cached = states.cached_state.get::<SurfaceCachedState>();
         let (least, most) = (cached.current().min_size, cached.current().max_size);
-        let fixed = least.w > 0 && least.h > 0 && least == most;
-        ((least.w, least.h), fixed)
+        Limits {
+            min: (least.w, least.h),
+            max: (most.w, most.h),
+        }
     })
 }
 
 impl State {
-    /// Whether the mosaic may give this window a place.
-    fn tileable(window: &Window) -> bool {
-        let Some(toplevel) = window.toplevel() else {
-            return false;
-        };
-        // Dialogs and windows of one size stay where they are.
-        toplevel.parent().is_none()
-            && !limits(window).1
-            && memory(window, |m| !m.fullscreen && m.snap.is_none() && !m.loose)
+    /// Avoid interpreting a size assigned by the mosaic as a new preferred
+    /// size. Otherwise repeated reflows could shrink controls indefinitely.
+    fn candidate(window: &Window, area: Area) -> Option<(tiling::Id, (i32, i32))> {
+        if window.toplevel()?.parent().is_some() {
+            return None;
+        }
+        let (id, original) = memory(window, |m| {
+            (!m.installer && !m.fullscreen && m.snap.is_none() && !m.loose).then(|| {
+                let initial = m
+                    .floating
+                    .filter(|_| m.tiled)
+                    .map_or_else(|| window.geometry().size, |r| r.size);
+                (m.id, (initial.w, initial.h))
+            })
+        })?;
+        Some((id, plan::minimum(limits(window), original, area)?))
     }
 
-    fn sizes<'a>(windows: impl Iterator<Item = &'a Window>) -> Sizes {
-        windows
-            .map(|window| (id(window), limits(window).0))
+    fn sizes(&self, area: Area) -> Sizes {
+        self.space
+            .elements()
+            .filter_map(|w| Self::candidate(w, area))
             .collect()
     }
 
     /// Gives every window of the workspace its place in the mosaic.
     pub fn retile(&mut self) {
         // A window being carried keeps its place until it is let go.
-        if !self.mosaic.on || self.carried.is_some() {
+        if !self.mosaic.on || self.carried.is_some() || self.lock.locked || self.setup_active() {
             return;
         }
+        let outputs: Vec<_> = self.space.outputs().cloned().collect();
+        self.mosaic.groups.retain(|(key, name), _| {
+            self.workspaces.index_for_key(*key).is_some()
+                && outputs.iter().any(|o| o.name() == *name)
+        });
         let mut moved = false;
-        for output in self.space.outputs().cloned().collect::<Vec<_>>() {
+        for output in outputs {
             moved |= self.retile_screen(&output);
         }
         if moved {
@@ -131,44 +149,30 @@ impl State {
             .filter(|window| self.output_of(window).as_ref() == Some(output))
             .cloned()
             .collect();
-        let mut windows: Vec<Window> = on_screen
-            .iter()
-            .filter(|window| Self::tileable(window))
-            .cloned()
-            .collect();
-        windows.sort_by_key(id);
-        let sizes = Self::sizes(windows.iter());
         let used = self.focused_window().map(|window| id(&window));
         let key = (self.workspaces.key(), output.name());
-        let mut tree = self.mosaic.groups.remove(&key).unwrap_or_default();
-        for gone in tree.ids() {
-            if !windows.iter().any(|window| id(window) == gone) {
-                tree.remove(gone);
-            }
-        }
-        // A screen that shrank has to let some go.
-        while tree.ids().len() > 1 && !tree.fits(area, GAP, &sizes) {
-            if let Some(&last) = tree.ids().last() {
-                tree.remove(last);
-            }
-        }
-        for window in &windows {
-            let own = id(window);
-            if tree.ids().len() < MOST && !tree.ids().contains(&own) {
-                tree.add(own, area, GAP, &sizes, used);
-            }
-        }
-        let places = tree.lay(area, GAP, &sizes);
-        self.mosaic.groups.insert(key, tree);
-
+        let mut group = self.mosaic.groups.remove(&key).unwrap_or_default();
+        let updated = group.update(
+            area,
+            on_screen.iter().filter_map(|w| Self::candidate(w, area)),
+            used,
+        );
         let mut moved = false;
         for window in on_screen {
             let own = id(&window);
-            match places.iter().find(|(placed, _)| *placed == own) {
-                Some((_, place)) => moved |= self.put_in_mosaic(&window, rectangle(*place)),
-                None => self.untile(&window),
+            if let Some((_, place)) = group.places.iter().find(|(placed, _)| *placed == own) {
+                let to = rectangle(*place);
+                if updated
+                    || !memory(&window, |m| m.tiled)
+                    || self.space.element_location(&window) != Some(to.loc)
+                {
+                    moved |= self.put_in_mosaic(&window, to);
+                }
+            } else {
+                moved |= self.untile(&window);
             }
         }
+        self.mosaic.groups.insert(key, group);
         moved
     }
 
@@ -213,37 +217,95 @@ impl State {
         true
     }
 
-    /// Lets a window out of the mosaic where it is.
-    fn untile(&mut self, window: &Window) {
-        if !memory(window, |m| std::mem::take(&mut m.tiled)) || memory(window, |m| m.fullscreen) {
-            return;
-        }
-        let Some(toplevel) = window.toplevel() else {
-            return;
-        };
-        if memory(window, |m| m.snap.is_some()) {
-            return;
-        }
-        toplevel.with_pending_state(|state| {
-            for edge in TILED {
-                state.states.unset(edge);
-            }
+    /// Leaving the layout should return a window to its floating rectangle,
+    /// including when a previously viable split no longer fits.
+    fn untile(&mut self, window: &Window) -> bool {
+        let restore = memory(window, |m| {
+            std::mem::take(&mut m.tiled) && !m.fullscreen && m.snap.is_none()
         });
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure();
+        if restore {
+            self.restore(window);
         }
+        restore
     }
 
     pub fn toggle_mosaic(&mut self) {
-        self.mosaic.on = !self.mosaic.on;
+        if self.carried.is_none() {
+            self.set_mosaic(!self.mosaic.on);
+        }
+    }
+
+    fn set_mosaic(&mut self, enabled: bool) {
+        self.mosaic.on = enabled;
+        self.mosaic.listeners.changed(enabled);
         self.mosaic.groups.clear();
-        if !self.mosaic.on {
+        if !enabled {
+            // Parked and minimised clients have no position in Space. Update
+            // their stored position before restore consumes the saved rectangle.
+            for (window, at) in self.workspaces.parked_mut().chain(&mut self.minimized) {
+                if let Some(saved) = memory(window, |m| {
+                    m.floating
+                        .filter(|_| m.tiled && !m.fullscreen && m.snap.is_none())
+                }) {
+                    *at = saved.loc;
+                }
+            }
+            let order: Vec<_> = self.space.elements().cloned().collect();
             for window in self.open_windows().cloned().collect::<Vec<_>>() {
                 self.untile(&window);
+            }
+            for window in order {
+                self.space.raise_element(&window, false);
             }
         }
         tracing::info!(on = self.mosaic.on, "automatic tiling");
         self.queue_redraw();
+    }
+
+    /// Reuse the same directional rule as monitor navigation. No wrapping
+    /// into a different output or selecting a tile across a diagonal.
+    pub fn mosaic_neighbour(
+        &mut self,
+        window: &Window,
+        direction: crate::overview::Direction,
+        swap: bool,
+    ) {
+        if self.carried.is_some() || !self.in_mosaic(window) {
+            return;
+        }
+        let Some(output) = self.output_of(window) else {
+            return;
+        };
+        let key = (self.workspaces.key(), output.name());
+        let Some(group) = self.mosaic.groups.get_mut(&key) else {
+            return;
+        };
+        let Some(from) = group.places.iter().position(|(own, _)| *own == id(window)) else {
+            return;
+        };
+        let places: Vec<_> = group
+            .places
+            .iter()
+            .map(|(_, p)| rectangle(*p).to_f64())
+            .collect();
+        let Some(next) = crate::overview::adjacent_screen(&places, from, direction) else {
+            return;
+        };
+        let target = group.places[next].0;
+        if swap {
+            if group.swap(id(window), target) {
+                self.queue_redraw();
+            }
+        } else {
+            let other = self
+                .space
+                .elements()
+                .find(|other| id(other) == target)
+                .cloned();
+            if let Some(other) = other {
+                self.focus(Some(&other));
+            }
+        }
     }
 
     /// Takes one window out of the mosaic, back to its own size, or puts it in again.
@@ -254,7 +316,6 @@ impl State {
         });
         if loose && self.mosaic.on && memory(window, |m| m.tiled) {
             self.untile(window);
-            self.restore(window);
             self.space.raise_element(window, true);
         }
         self.queue_redraw();
@@ -267,9 +328,14 @@ impl State {
         let area = inside(usable);
         let own = id(window);
         let key = (self.workspaces.key(), output.name());
-        let mut tree = self.mosaic.groups.get(&key).cloned().unwrap_or_default();
-        let mut sizes = Self::sizes(self.space.elements());
-        sizes.insert(own, limits(window).0);
+        let mut tree = self
+            .mosaic
+            .groups
+            .get(&key)
+            .map(|g| g.tree.clone())
+            .unwrap_or_default();
+        Self::candidate(window, area)?;
+        let sizes = self.sizes(area);
         let places = tree.lay(area, GAP, &sizes);
         // The bar and the gap around count as the edge next to them.
         let point = (
@@ -288,7 +354,7 @@ impl State {
             None if tree.ids().is_empty() => tree.insert(own, None, Side::Right),
             None => return None,
         }
-        if !tree.fits(area, GAP, &sizes) {
+        if tree.ids().len() > MOST || !tree.fits(area, GAP, &sizes) {
             return None;
         }
         let place = tree
@@ -299,10 +365,22 @@ impl State {
         Some((output, tree, place))
     }
 
-    /// The half, quarter or whole of the screen that a floating window dragged to `at` would
-    /// take.
-    fn edge_at(&self, at: Point<f64, Logical>) -> Option<(Output, Snap)> {
-        let output = self.space.output_under(at).next()?.clone();
+    pub fn snap_fits(&self, window: &Window, snap: Snap, output: &Output) -> bool {
+        window.toplevel().is_some()
+            && limits(window).fits(geometry::snapped(self.usable_area(output), snap))
+    }
+
+    /// The release samples the same picker as motion, including client size
+    /// changes and the actual output under the pointer.
+    fn manual_target(
+        &mut self,
+        window: &Window,
+        at: Point<f64, Logical>,
+    ) -> Option<(Output, Snap)> {
+        let Some(output) = self.space.output_under(at).next().cloned() else {
+            self.mosaic.picker.guide = None;
+            return None;
+        };
         let screen = self.space.output_geometry(&output)?;
         let screen = Area {
             x: screen.loc.x,
@@ -310,12 +388,31 @@ impl State {
             width: screen.size.w,
             height: screen.size.h,
         };
-        let snap = geometry::edge(
+        let usable = self.usable_area(&output);
+        let snap = self.mosaic.picker.target(
             screen,
-            self.usable_area(&output),
-            (at.x as i32, at.y as i32),
+            usable,
+            (at.x.floor() as i32, at.y.floor() as i32),
+            || limits(window),
+            || self.animations.begin(motion::ENTER),
         )?;
         Some((output, snap))
+    }
+
+    /// Let Esc dismiss the guide without cancelling the move or sending that
+    /// keystroke to the client. A release on the edge must not snap afterwards.
+    pub fn dismiss_snap(&mut self) -> bool {
+        let Some(window) = self.carried.as_ref() else {
+            return false;
+        };
+        if self.in_mosaic(window) || (self.mosaic.picker.guide.is_none() && self.preview.is_none())
+        {
+            return false;
+        }
+        self.mosaic.picker.cancel();
+        self.preview = None;
+        self.queue_redraw();
+        true
     }
 
     fn in_mosaic(&self, window: &Window) -> bool {
@@ -325,32 +422,18 @@ impl State {
     /// Shows where the carried window would go if let go now.
     pub fn preview_drop(&mut self, window: &Window, at: Point<f64, Logical>) {
         let area = if self.in_mosaic(window) {
+            self.mosaic.picker.guide = None;
             self.dropped(window, at).map(|(_, _, place)| place)
         } else {
-            self.edge_at(at)
+            self.manual_target(window, at)
                 .map(|(output, snap)| geometry::snapped(self.usable_area(&output), snap))
         };
-        match area {
-            Some(area) => {
-                let target = rectangle(area);
-                let current = self
-                    .preview
-                    .as_ref()
-                    .filter(|shown| &shown.window == window);
-                if current.is_none_or(|shown| shown.hint.target != target) {
-                    let start = self.animations.begin(motion::STATE);
-                    let (hint, since) = match current {
-                        Some(shown) => (shown.hint.redirect(target, start), shown.since),
-                        None => (crate::anim::Hint::new(target), start),
-                    };
-                    self.preview = Some(Preview {
-                        window: window.clone(),
-                        hint,
-                        since,
-                    });
-                }
-            }
-            None => self.preview = None,
+        if area.is_none() && self.mosaic.picker.guide.is_none() {
+            self.preview = None;
+        } else {
+            Preview::follow(&mut self.preview, area.map(rectangle), || {
+                self.animations.begin(motion::STATE)
+            });
         }
         self.queue_redraw();
     }
@@ -371,7 +454,8 @@ impl State {
             let own = id(window);
             for ((key, _), group) in &mut self.mosaic.groups {
                 if *key == workspace {
-                    group.remove(own);
+                    group.tree.remove(own);
+                    group.area = None;
                 }
             }
             // It may come from another screen.
@@ -384,8 +468,10 @@ impl State {
                 self.space
                     .map_element(window.clone(), middle - size.to_point().downscale(2), true);
             }
-            self.mosaic.groups.insert((workspace, output.name()), tree);
-        } else if let Some((output, snap)) = self.edge_at(at) {
+            self.mosaic
+                .groups
+                .insert((workspace, output.name()), Group::from_tree(tree));
+        } else if let Some((output, snap)) = self.manual_target(window, at) {
             self.snap_on(window, snap, &output);
             // Restoring it goes back to where it was picked up.
             memory(window, |m| m.floating = Some(from));
@@ -398,10 +484,13 @@ impl State {
             return;
         };
         let area = inside(self.usable_area(&output));
-        let sizes = Self::sizes(self.space.elements());
+        let sizes = self.sizes(area);
         let key = (self.workspaces.key(), output.name());
-        if let Some(tree) = self.mosaic.groups.get_mut(&key) {
-            tree.resize(id(window), pulled, frame, area, GAP, &sizes);
+        if let Some(group) = self.mosaic.groups.get_mut(&key) {
+            group.area = None;
+            group
+                .tree
+                .resize(id(window), pulled, frame, area, GAP, &sizes);
         }
     }
 }

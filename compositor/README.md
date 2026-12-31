@@ -587,11 +587,47 @@ its current position. Releasing places the window on the previewed output,
 even while most of the window still crosses the boundary. New windows prefer
 the display under the pointer.
 
-Automatic tiling is Nodalix's mosaic: up to four windows share the screen, the
-rest float. Super+T turns it on and off, and it starts on if the desktop already
-had it on (`NODALIX_TILING=1` or `0` decides by hand). Drag a window to move it
-in the mosaic, resize one and its neighbours follow, and Super+Shift+Space takes
-the window in use out of it. Dialogs and windows of a fixed size stay floating.
+Keep holding at the top and move down into the layout strip to place a
+floating window in a half, third, two thirds or a quarter. The outline shows
+the exact destination. Dimmed zones do not fit the client's size limits.
+Release between zones to leave the window floating, or press Escape to turn off
+snapping for the rest of the drag. The strip wraps on narrow displays.
+Releasing directly on the top edge still maximises a resizable window that fits.
+
+Super+Shift+Left or Right cycles from the outer third to the wider two
+thirds and then to the centre, skipping unavailable sizes. Super+Down returns
+to the original floating size. In the overview the same shifted arrows keep
+moving the selected window between displays.
+
+### Automatic mosaic
+
+Choose **Mosaico automático** in Quick Settings or press Super+T. The
+compositor shares its confirmed state with each open panel through the
+shell-only Wayland protocol in `data/nodalix-mosaic-v1.xml`. It sends updates
+only on changes or in reply to a request. Another compositor without the
+protocol will not show the control. The switch applies to this session.
+At startup `NODALIX_TILING=1` or `0` overrides the previous desktop preference.
+
+Each monitor on each desktop keeps its own layout for up to four windows.
+The planner honours application minimum sizes and reserves space for controls
+based on the original floating size. Wayland does not expose a client's tabs.
+For example, the extra width allowance is two thirds of the original width,
+bounded to 320–640 logical pixels, before applying larger client minimums.
+If a split no longer works, the planner tries another split direction and
+grouping. A window that cannot fit stays floating. Dialogs and fixed-size
+utilities stay out, as do windows whose maximum size would prevent them
+filling the available area. Turning the mode off restores floating rectangles,
+including those of minimised and parked windows.
+
+Drag a tile to exchange or split, and resize its edge to move the shared
+divider. Super+Shift+Space takes the focused window out or brings it back.
+In a native session, Super+Alt+Arrow focuses an adjacent tile. Add Shift
+to exchange their places, subject to the same size limits.
+
+Super+1 through Super+9 switches directly to an existing desktop, including
+the empty last one. Add Ctrl to send just the focused window and stay on
+the current desktop. Super+0 switches back to the last desktop if it still
+exists. These number keys remain available to apps in a nested window.
 
 ## Animations
 
@@ -621,6 +657,7 @@ shows that case.
 | Alt+W, or Super alone on the real screens | Open or close the overview |
 | Alt+Return | Open a terminal (`NODALIX_TERMINAL` chooses which) |
 | Alt+Left, Alt+Right | Tile to half of the screen |
+| Alt+Shift+Left, Alt+Shift+Right | Cycle outer third, two thirds and centre |
 | Alt+T | Automatic tiling on or off |
 | Alt+Shift+Space | The window in use out of the mosaic, or back in |
 | Alt+Up, Alt+Down | Maximise, restore |

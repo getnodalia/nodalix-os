@@ -20,6 +20,8 @@ pub struct Workspaces<T> {
     keys: Vec<u64>,
     named: u64,
     active: usize,
+    /// Stable key, never a slot that another workspace can inherit.
+    previous: Option<u64>,
 }
 
 impl<T> Default for Workspaces<T> {
@@ -29,6 +31,7 @@ impl<T> Default for Workspaces<T> {
             keys: vec![0],
             named: 0,
             active: 0,
+            previous: None,
         }
     }
 }
@@ -38,6 +41,10 @@ impl<T> Workspaces<T> {
         self.active
     }
 
+    pub fn previous(&self) -> Option<usize> {
+        self.previous.and_then(|key| self.index_for_key(key))
+    }
+
     /// The name of the one on screen.
     pub fn key(&self) -> u64 {
         self.keys[self.active]
@@ -45,10 +52,11 @@ impl<T> Workspaces<T> {
 
     /// Workspace indices may change while a slide is in flight.
     pub fn by_key(&self, key: u64) -> &[T] {
-        self.keys
-            .iter()
-            .position(|&id| id == key)
-            .map_or(&[], |index| self.get(index))
+        self.index_for_key(key).map_or(&[], |index| self.get(index))
+    }
+
+    pub fn index_for_key(&self, key: u64) -> Option<usize> {
+        self.keys.iter().position(|&id| id == key)
     }
 
     fn add(&mut self) {
@@ -104,6 +112,7 @@ impl<T> Workspaces<T> {
         if to == self.active || to >= self.list.len() {
             return shown;
         }
+        self.previous = Some(self.key());
         self.list[self.active] = shown;
         self.active = to;
         std::mem::take(&mut self.list[to])
@@ -160,14 +169,18 @@ impl State {
         shown
     }
 
-    /// Shows another workspace, taking `carried` there on top if there is one.
-    fn show_workspace(&mut self, to: usize, carried: Option<Parked>) {
-        // A drag in progress would put its window back on the workspace it left.
+    /// A drag in progress would put its window back on the workspace it left.
+    fn release_workspace_grab(&mut self) {
         if let Some(pointer) = self.seat.get_pointer()
             && pointer.is_grabbed()
         {
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
         }
+    }
+
+    /// Shows another workspace, taking `carried` there on top if there is one.
+    fn show_workspace(&mut self, to: usize, carried: Option<Parked>) {
+        self.release_workspace_grab();
         let shown = self.take_shown();
         let next = self.workspaces.switch(to, shown);
         for (window, at) in next.into_iter().chain(carried) {
@@ -230,6 +243,7 @@ impl State {
         let Some(at) = self.space.element_location(window) else {
             return;
         };
+        self.release_workspace_grab();
         window.set_activated(false);
         if let Some(toplevel) = window.toplevel() {
             toplevel.send_pending_configure();
@@ -350,5 +364,65 @@ mod tests {
         let mut spaces = Workspaces::default();
         assert_eq!(spaces.switch(5, vec![1]), [1]);
         assert_eq!(spaces.active(), 0);
+    }
+
+    #[test]
+    fn going_back_toggles_with_the_empty_workspace_and_ignores_no_ops() {
+        let mut spaces = Workspaces::default();
+        assert_eq!(spaces.previous(), None);
+        spaces.tidy(true);
+        assert!(spaces.switch(1, vec![1]).is_empty());
+        spaces.tidy(false);
+        assert_eq!(spaces.previous(), Some(0));
+        spaces.switch(1, vec![]);
+        spaces.switch(8, vec![]);
+        assert_eq!(spaces.count(), 2);
+        assert_eq!(spaces.switch(spaces.previous().unwrap(), vec![]), [1]);
+        spaces.tidy(true);
+        assert_eq!(spaces.previous(), Some(1));
+        assert!(
+            spaces
+                .switch(spaces.previous().unwrap(), vec![1])
+                .is_empty()
+        );
+        assert_eq!(spaces.active(), 1);
+    }
+
+    #[test]
+    fn previous_tracks_the_same_workspace_after_renumbering_and_expires_on_removal() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1]);
+        spaces.tidy(true);
+        spaces.switch(2, vec![2]);
+        spaces.tidy(true);
+        assert_eq!(spaces.previous(), Some(1));
+        spaces.retain(|&item| item != 1);
+        spaces.tidy(true);
+        assert_eq!(spaces.previous(), Some(0));
+        assert_eq!(spaces.get(spaces.previous().unwrap()), [2]);
+        // The vacant slot now belongs to another workspace.
+        spaces.retain(|&item| item != 2);
+        spaces.tidy(true);
+        assert_eq!(spaces.active(), 0);
+        assert_eq!(spaces.previous(), None);
+    }
+
+    #[test]
+    fn sending_to_a_number_never_switches_or_changes_history() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1]);
+        spaces.tidy(true);
+        let key = spaces.key();
+        spaces.put(8, 8);
+        spaces.put(1, 1);
+        assert_eq!(spaces.parked().copied().collect::<Vec<_>>(), [1]);
+        spaces.put(2, 2);
+        spaces.tidy(true);
+        assert_eq!(spaces.count(), 4);
+        assert_eq!(spaces.key(), key);
+        assert_eq!(spaces.previous(), Some(0));
+        assert_eq!(spaces.get(2), [2]);
     }
 }

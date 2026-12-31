@@ -59,8 +59,10 @@ pub mod paint {
     pub const SCRIM: usize = 4;
     /// Stands in for the blurred wallpaper where there is none.
     pub const COVER: usize = 5;
+    /// Four edges around the landing area of a dragged window.
+    pub const OUTLINE: usize = 6;
     /// The first of as many as there are workspaces.
-    pub const SPACES: usize = 6;
+    pub const SPACES: usize = OUTLINE + 4;
 }
 
 fn coverage(alpha: f32, done: f32) -> (f32, f32) {
@@ -448,19 +450,58 @@ impl State {
         elements
     }
 
-    /// Where the carried window would go, shown with a translucent fill.
-    fn preview_elements(&self, output: &Output) -> Vec<Frame> {
+    /// Draw the picker above the moving client. The outline stays visible
+    /// even if the client entirely covers the proposed landing area.
+    fn preview_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
         let Some(preview) = &self.preview else {
             return Vec::new();
         };
         let now = self.animations.frame.at;
-        let shown = preview
+        let progress = preview
             .since
             .and_then(|since| anim::progress(since, now, motion::STATE))
             .unwrap_or(1.0);
         let accent = Mode::Dark.palette_with(Accent::Nodalix).accent_default;
         let area = preview.hint.at(now).to_f64();
-        vec![self.solid(output, paint::PREVIEW, area, accent, shown * 0.26)]
+        let shown = preview.opacity_at(progress);
+        let picker = self.mosaic.picker.guide.as_ref();
+        let mut frames = Vec::new();
+        if let Some(guide) = picker.filter(|g| g.usable == self.usable_area(output)) {
+            guide.paint(now, accent, |area, radius, color, alpha, name| {
+                let area = crate::windows::rectangle(area).to_f64();
+                frames.extend(match name {
+                    Some(text) => self.name_picture(renderer, output, text, area, color, alpha),
+                    None => {
+                        self.card_picture(renderer, output, area, f64::from(radius), color, alpha)
+                    }
+                });
+            });
+        }
+        if shown > 0.0
+            && self
+                .space
+                .output_geometry(output)
+                .is_some_and(|s| s.overlaps(preview.hint.target))
+        {
+            let (x, y) = (area.loc.x, area.loc.y);
+            let (w, h) = (area.size.w, area.size.h);
+            // Solid strips keep the cache independent of window size. A full
+            // screen bitmap for every intermediate size would be expensive.
+            if w > 4.0 && h > 4.0 {
+                let lines = [
+                    (x, y, w, 2.0),
+                    (x, y + h - 2.0, w, 2.0),
+                    (x, y + 2.0, 2.0, h - 4.0),
+                    (x + w - 2.0, y + 2.0, 2.0, h - 4.0),
+                ];
+                for (i, (x, y, w, h)) in lines.into_iter().enumerate() {
+                    let line = Area::new((x, y).into(), (w, h).into());
+                    frames.push(self.solid(output, paint::OUTLINE + i, line, accent, shown * 0.88));
+                }
+            }
+            frames.push(self.solid(output, paint::PREVIEW, area, accent, shown * 0.14));
+        }
+        frames
     }
 
     /// Sample once before drawing any monitor. This is also the time of
@@ -570,7 +611,7 @@ impl State {
             // Only overlays remain above a settled fullscreen window.
             return self.window_elements(renderer, &window, output);
         } else {
-            let mut windows = Vec::new();
+            let mut windows = self.preview_elements(renderer, output);
             if let Some(shown) = self.launcher_opacity(output) {
                 windows.extend(self.blurred(renderer, output, shown));
             }
@@ -583,9 +624,6 @@ impl State {
                     .is_some_and(|bbox| bbox.overlaps(area))
                 {
                     windows.extend(self.window_elements(renderer, window, output));
-                    if self.carried.as_ref() == Some(window) {
-                        windows.extend(self.preview_elements(output));
-                    }
                 }
             }
             // Reuse parked surfaces for the outgoing half, without another screen texture.

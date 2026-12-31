@@ -217,6 +217,7 @@ impl State {
         let capture = capture::Capture::new(&dh);
         toplevels::announce_global(&dh);
         workspace_protocol::announce_global(&dh);
+        crate::mosaic::protocol::announce(&dh);
         power::announce_global(&dh);
 
         let mut seat_state = SeatState::new();

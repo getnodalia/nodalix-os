@@ -1496,6 +1496,8 @@ dependencies = [
  "smithay-drm-extras",
  "tracing",
  "tracing-subscriber",
+ "wayland-backend",
+ "wayland-scanner",
  "xcursor",
 ]
 
@@ -1525,6 +1527,7 @@ dependencies = [
  "wayland-backend",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "zbus",
  "zeroize",
 ]
