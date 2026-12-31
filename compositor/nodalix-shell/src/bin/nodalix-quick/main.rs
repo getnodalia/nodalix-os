@@ -51,7 +51,11 @@ struct Quick {
 
 /// What a program says, if it is there and ends well.
 fn answer(program: &str, arguments: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(arguments).output().ok()?;
+    let output = Command::new("timeout")
+        .args(["-k", "1", "3", program])
+        .args(arguments)
+        .output()
+        .ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
     output.status.success().then_some(text)
 }
@@ -67,34 +71,42 @@ fn network() -> (bool, Option<(String, bool)>) {
         .unwrap_or_default()
 }
 
-/// Asks the machine how it stands. Each answer may take a moment.
-fn read() -> Status {
-    let (has_wifi, network) = network();
-    Status {
-        sharing: nodalix_shell::share::active(),
-        volume: volume(),
-        brightness: system::backlight(Path::new("/sys/class/backlight")),
-        keyboard: devices::keyboard_backlight(Path::new(devices::LEDS)),
-        wifi: has_wifi
+/// No slow service can hold the rest of the panel hostage. Each initial
+/// response owns only its controls and is discarded when the card closes.
+fn probe(told: &Sender<News>) {
+    let ask = |read: fn() -> News| {
+        let reply = told.clone();
+        thread::spawn(move || {
+            let _ = reply.send(read());
+        });
+    };
+    ask(|| News::Speaker(Revision::default(), volume()));
+    ask(|| News::Sharing(nodalix_shell::share::active(), false));
+    ask(|| {
+        let (has_wifi, active) = network();
+        let radio = has_wifi
             .then(|| answer("nmcli", &["radio", "wifi"]))
             .flatten()
-            .map(|text| text.trim() == "enabled"),
-        network,
-        bluetooth: answer("bluetoothctl", &["--timeout", "2", "show"])
-            .filter(|text| text.contains("Powered:"))
-            .map(|text| text.contains("Powered: yes")),
-        battery: system::battery(Path::new(battery::SUPPLIES)),
-        profile: answer("powerprofilesctl", &["get"]).map(|text| text.trim().to_owned()),
-        dark: theme::mode() == Mode::Dark,
-        quiet: answer(
-            "gsettings",
-            &["get", "org.gnome.desktop.notifications", "show-banners"],
+            .map(|text| text.trim() == "enabled");
+        News::Network(radio, active)
+    });
+    ask(|| {
+        News::Bluetooth(
+            answer("bluetoothctl", &["--timeout", "2", "show"])
+                .filter(|text| text.contains("Powered:"))
+                .map(|text| text.contains("Powered: yes")),
         )
-        .is_some_and(|text| text.trim() == "false"),
-        session: std::env::var_os("NODALIX_SESSION").is_some()
-            && std::env::var_os("XDG_SESSION_ID").is_some(),
-        ..Status::default()
-    }
+    });
+    ask(|| News::Profile(answer("powerprofilesctl", &["get"]).map(|text| text.trim().to_owned())));
+    ask(|| {
+        News::Quiet(
+            answer(
+                "gsettings",
+                &["get", "org.gnome.desktop.notifications", "show-banners"],
+            )
+            .is_some_and(|text| text.trim() == "false"),
+        )
+    });
 }
 
 fn carry_out(action: &Action) {
@@ -427,9 +439,9 @@ impl App for Quick {
         };
         let added = handle.insert_source(read, |event, (), host: &mut Host| {
             if let Event::Msg(news) = event {
-                // Start the optional mixer only after the initial machine
-                // snapshot, which would otherwise overwrite its first reply.
-                let sound = matches!(news, News::Status(_)) && host.app.view.sound_open();
+                let sound = matches!(news, News::Speaker(..))
+                    && host.app.status.volume.is_none()
+                    && host.app.view.sound_open();
                 host.app.status.hear(news);
                 if sound && host.app.status.volume.is_some() {
                     host.app.follow_input();
@@ -462,15 +474,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let (told, news) = channel();
-    let first = told.clone();
-    thread::spawn(move || {
-        // Nobody is left to tell if the view has already closed.
-        let _ = first.send(News::Status(Box::new(read())));
-    });
+    probe(&told);
     let (doer, working) = doer(told);
     let app = Quick {
         // What is quick to know is there from the first frame.
         status: Status {
+            keyboard: devices::keyboard_backlight(Path::new(devices::LEDS)),
+            session: std::env::var_os("NODALIX_SESSION").is_some()
+                && std::env::var_os("XDG_SESSION_ID").is_some(),
+            dark: theme::mode() == Mode::Dark,
             battery: system::battery(Path::new(battery::SUPPLIES)),
             brightness: system::backlight(Path::new("/sys/class/backlight")),
             ..Status::default()

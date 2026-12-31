@@ -1,5 +1,5 @@
 pkgname=nodalix-store
-pkgver=0.8.0beta.2
+pkgver=0.8.0beta.3
 pkgrel=2
 # Built from this repository (apps/tienda). The catalogues it carries for a system without them
 # come from nxpm/share, so both go in the source archive that tools/build-packages.sh makes.

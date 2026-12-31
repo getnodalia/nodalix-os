@@ -9,13 +9,28 @@ use nodalia_theme::{
     for_egui::{self, Appearance},
 };
 
+/// Keep smooth edges while fitting thin Arco stems to the physical pixel grid.
+/// Do not change global DPI or the sizes requested by applications.
+fn shell_font(bytes: Vec<u8>) -> FontData {
+    use egui::epaint::text::{HintingTarget, SmoothHinting};
+    let mut font = FontData::from_owned(bytes);
+    font.tweak.hinting = Some(true);
+    font.tweak.hinting_target = HintingTarget::Smooth(SmoothHinting {
+        light: false,
+        symmetric_rendering: false,
+        preserve_linear_metrics: false,
+    });
+    font.tweak.subpixel_binning = Some(false);
+    font
+}
+
 /// Sets the Nodalia look and the system font on a new context.
 pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palette {
     if let Some(font) = font {
         let mut fonts = FontDefinitions::default();
         fonts
             .font_data
-            .insert("sans".into(), Arc::new(FontData::from_owned(font)));
+            .insert("sans".into(), Arc::new(shell_font(font)));
         fonts
             .families
             .entry(FontFamily::Proportional)
@@ -293,6 +308,16 @@ pub fn font() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arco_uses_horizontal_grid_fitting_without_monochrome_edges() {
+        let font = shell_font(Vec::new());
+        assert_eq!(font.tweak.hinting, Some(true));
+        let egui::epaint::text::HintingTarget::Smooth(smooth) = font.tweak.hinting_target else {
+            panic!("expected antialiasing")
+        };
+        assert!(!smooth.preserve_linear_metrics && !smooth.light);
+    }
 
     #[test]
     fn every_surface_has_a_gradual_tint_in_both_modes() {

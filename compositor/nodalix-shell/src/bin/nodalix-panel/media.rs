@@ -78,7 +78,7 @@ fn player(owner: String, name: String, mut props: Fields) -> Option<Source> {
             .unwrap_or(false)
     };
     let control = yes("CanControl");
-    if !playing && !(control && yes("CanPlay")) {
+    if !(playing || control && yes("CanPlay")) {
         return None;
     }
     Some(Source {

@@ -18,6 +18,7 @@ class BetaReleaseTests(unittest.TestCase):
         for tag, stable, installable in [('0.7.0', 'true', 'true'),
                                          ('0.8.0-beta.1', 'false', 'true'),
                                          ('0.8.0-beta.2', 'false', 'false'),
+                                         ('0.8.0-beta.3', 'false', 'false'),
                                          ('0.8.0-rc.1', 'false', 'false')]:
             with self.subTest(tag=tag), tempfile.TemporaryDirectory() as work:
                 output = Path(work)/'output'

@@ -82,6 +82,10 @@ impl State {
     }
 }
 
+pub fn app_id(window: &Window) -> String {
+    details(window).app_id
+}
+
 fn details(window: &Window) -> Details {
     let Some(toplevel) = window.toplevel() else {
         return Details::default();

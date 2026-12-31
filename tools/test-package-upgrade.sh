@@ -105,7 +105,11 @@ if [[ -d "$cursor_payload/cursors" ]]; then
         echo "Nodalix cursor is not installed as a real directory" >&2
         exit 1
     fi
-    diff -qr --no-dereference "$cursor_payload" "$cursor_link"
+    # Assert both the complete packaged tree and the generated public alias.
+    expected_theme="$ROOT/expected-theme"
+    cp -a "$cursor_payload" "$expected_theme"
+    ln -sT default "$expected_theme/cursors_scalable/wayland-cursor"
+    diff -qr --no-dereference "$expected_theme" "$cursor_link"
 fi
 
 if [[ "$SCENARIO" == "legacy-cursor" ]]; then

@@ -10,7 +10,7 @@ dconf, D-Bus y los portales.
 
 Desde la versión 0.8.0-beta.2, el actualizador instala el paquete obligatorio
 `nodalix-session`. Para probarlo desde 0.7.0 sigue la
-[guía de actualización](release-notes/v0.8.0-beta.2.md). En GDM elige
+[guía de actualización](release-notes/v0.8.0-beta.3.md). En GDM elige
 **Nodalix (Wayland en pruebas)**. La entrada **Nodalix** abre la sesión de
 compatibilidad. El cambio de escritorio se hace por cuenta y no altera los
 datos de inicio de sesión de otros usuarios.

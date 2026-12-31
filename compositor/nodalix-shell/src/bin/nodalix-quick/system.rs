@@ -47,6 +47,7 @@ pub struct Status {
     pub profile: Option<String>,
     pub dark: bool,
     pub quiet: bool,
+    pub quiet_changed: bool,
     /// Leaving only makes sense when the engine is the session.
     pub session: bool,
     /// Where the sound can go and come from.
@@ -70,8 +71,10 @@ pub struct Status {
 /// What is found out while the card is open.
 #[derive(Debug)]
 pub enum News {
-    /// How the whole machine stands.
-    Status(Box<Status>),
+    Network(Option<bool>, Option<(String, bool)>),
+    Bluetooth(Option<bool>),
+    Profile(Option<String>),
+    Quiet(bool),
     KeyboardFailed {
         device: String,
         value: u32,
@@ -153,7 +156,17 @@ impl Status {
                 self.share_error = failed;
                 self.share_pending = false;
             }
-            News::Status(status) => *self = *status,
+            News::Network(wifi, active) => {
+                self.wifi = wifi;
+                self.network = active;
+            }
+            News::Bluetooth(on) => self.bluetooth = on,
+            News::Profile(profile) => self.profile = profile,
+            News::Quiet(on) => {
+                if !self.quiet_changed {
+                    self.quiet = on;
+                }
+            }
             News::KeyboardFailed {
                 device,
                 value,
@@ -270,7 +283,10 @@ impl Status {
             Action::Send => {}
             Action::Bluetooth(on) => self.bluetooth = Some(*on),
             Action::Dark(on) => self.dark = *on,
-            Action::Quiet(on) => self.quiet = *on,
+            Action::Quiet(on) => {
+                self.quiet_changed = true;
+                self.quiet = *on;
+            }
             Action::Profile(name) => self.profile = Some(name.clone()),
             Action::Output(id) => {
                 self.revision.devices += 1;
@@ -458,6 +474,20 @@ pub fn set_speaker(action: &Action, mut run: impl FnMut(&Action) -> bool) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_radio_does_not_hold_or_reset_the_speaker() {
+        let mut status = Status::default();
+        status.hear(News::Speaker(Revision::default(), Some((0.3, false))));
+        assert_eq!(status.volume, Some((0.3, false)));
+        assert_eq!(status.bluetooth, None);
+        status.take(&Action::Volume(0.7));
+        status.take(&Action::Quiet(true));
+        status.hear(News::Bluetooth(Some(true)));
+        status.hear(News::Quiet(false));
+        assert_eq!(status.volume, Some((0.7, false)));
+        assert!(status.quiet && status.bluetooth == Some(true));
+    }
 
     #[test]
     fn each_keyboard_only_keeps_its_latest_request() {

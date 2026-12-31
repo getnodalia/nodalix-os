@@ -9,7 +9,7 @@ use smithay::{
     },
     desktop::{WindowSurfaceType, layer_map_for_output},
     input::{
-        keyboard::{FilterResult, Keysym},
+        keyboard::{FilterResult, KeyboardTarget, Keysym, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent, RelativeMotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -47,6 +47,35 @@ const TERMINALS: [&str; 7] = [
     "kitty",
     "weston-terminal",
 ];
+
+fn clipboard_key(mods: &ModifiersState, sym: Keysym) -> bool {
+    mods.logo
+        && !mods.ctrl
+        && !mods.alt
+        && !mods.shift
+        && !mods.iso_level3_shift
+        && !mods.iso_level5_shift
+        && matches!(sym, Keysym::c | Keysym::v)
+}
+
+fn clipboard_modifiers(mut mods: ModifiersState, app_id: &str) -> ModifiersState {
+    // Core XKB modifier slots: Shift = 0, Control = 2. Only advertise
+    // this chord to the focused client. Keep physical XKB state, locks
+    // and the selected keyboard layout untouched.
+    let id = app_id.to_ascii_lowercase();
+    mods.logo = false;
+    mods.ctrl = true;
+    mods.shift = id.contains("terminal")
+        || id.ends_with("console")
+        || id.ends_with("konsole")
+        || TERMINALS
+            .iter()
+            .chain(["wezterm", "ghostty", "tilix", "xterm"].iter())
+            .any(|name| id.ends_with(name));
+    mods.serialized.depressed = (1 << 2) | u32::from(mods.shift);
+    mods.serialized.latched = 0;
+    mods
+}
 
 fn installed(program: &str) -> bool {
     std::env::var_os("PATH")
@@ -109,6 +138,13 @@ impl State {
         let pressed = event.state() == KeyState::Pressed;
         let serial = SERIAL_COUNTER.next_serial();
         let mut tapped = false;
+        let mut clipboard = false;
+        let direct = !keyboard.is_grabbed()
+            && self.modifier == Modifier::Super
+            && !self.lock.locked
+            && !self.overview_open()
+            && !self.switcher_open()
+            && !self.setup_active();
         let action = keyboard.input(
             self,
             code,
@@ -137,6 +173,15 @@ impl State {
                     } else {
                         FilterResult::Forward
                     };
+                }
+                if direct
+                    && key
+                        .raw_latin_sym_or_raw_current_sym()
+                        .is_some_and(|sym| clipboard_key(mods, sym))
+                {
+                    clipboard = true;
+                    state.swallowed.insert(code);
+                    return FilterResult::Intercept(None);
                 }
                 // Ctrl+Alt+F1 and friends arrive as their own keys.
                 if let Some(word) = binds::media(sym) {
@@ -179,6 +224,29 @@ impl State {
                 }))
             },
         );
+        if clipboard {
+            if let Some(focus) = keyboard.current_focus() {
+                let app = self
+                    .focused_window()
+                    .map(|w| crate::toplevels::app_id(&w))
+                    .unwrap_or_default();
+                let original = keyboard.modifier_state();
+                let seat = self.seat.clone();
+                focus.modifiers(&seat, self, clipboard_modifiers(original, &app), serial);
+                for phase in [KeyState::Pressed, KeyState::Released] {
+                    keyboard.input_forward(
+                        self,
+                        code,
+                        phase,
+                        SERIAL_COUNTER.next_serial(),
+                        event.time(),
+                        false,
+                    );
+                }
+                focus.modifiers(&seat, self, original, SERIAL_COUNTER.next_serial());
+            }
+            return;
+        }
         // Letting go of the key that brought the switcher up chooses.
         if let Some(mods) = self.seat.get_keyboard().map(|k| k.modifier_state()) {
             self.switcher_held(&mods);
@@ -621,5 +689,31 @@ impl State {
         }
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_plain_super_copy_and_paste_are_translated() {
+        let mut mods = ModifiersState {
+            logo: true,
+            ..Default::default()
+        };
+        assert!(clipboard_key(&mods, Keysym::c) && clipboard_key(&mods, Keysym::v));
+        assert!(!clipboard_key(&mods, Keysym::x));
+        assert_eq!(clipboard_modifiers(mods, "editor").serialized.depressed, 4);
+        for id in [
+            "os.nodalix.Terminal",
+            "org.gnome.Console",
+            "kitty",
+            "com.mitchellh.ghostty",
+        ] {
+            assert_eq!(clipboard_modifiers(mods, id).serialized.depressed, 5);
+        }
+        mods.shift = true;
+        assert!(!clipboard_key(&mods, Keysym::c));
+        assert!(!clipboard_key(&ModifiersState::default(), Keysym::v));
     }
 }
