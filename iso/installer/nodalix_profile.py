@@ -129,6 +129,8 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
     allowed = {
         "usr/lib/systemd/user/nodalix-share.service", "etc/pam.d/nodalix-lock",
         "usr/share/xdg-desktop-portal/portals/nodalix-capture.portal",
+        "usr/share/xdg-desktop-portal/portals/nodalix-appearance.portal",
+        "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.appearance.service",
         "usr/share/xdg-desktop-portal/nodalix-portals.conf",
         "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.capture.service",
         "etc/xdg/xdg-desktop-portal-wlr/Nodalix",

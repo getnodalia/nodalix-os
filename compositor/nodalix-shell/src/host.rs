@@ -487,13 +487,28 @@ impl<A: App> Host<A> {
     }
 }
 
-/// One subscription per client covers mode, motion and icon themes.
+/// One subscription per client covers mode, motion, accents and icon themes.
 fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> {
     let arguments = ["monitor", "org.gnome.desktop.interface"];
-    let (watching, changes) = watch::matching("gsettings", &arguments, theme::appearance_key)?;
+    let (watching, changes) = watch::mapped("gsettings", &arguments, |line| {
+        if !theme::appearance_key(line) {
+            return None;
+        }
+        let (key, _) = line.split_once(':')?;
+        Some((
+            key.trim() == "icon-theme",
+            nodalix_accent::Tone::monitor_line(line),
+        ))
+    })?;
     let added = handle.insert_source(changes, |event, (), host: &mut Host<A>| {
-        if let channel::Event::Msg(()) = event {
-            host.app.icons_changed();
+        if let channel::Event::Msg((icons, tone)) = event {
+            let changed = tone.is_some_and(|new| new != theme::accent());
+            if let Some(new) = tone {
+                theme::set_accent(new);
+            }
+            if icons || changed {
+                host.app.icons_changed();
+            }
             let mode = theme::mode();
             for view in &host.views {
                 crate::signs::invalidate(&view.ui);
@@ -545,6 +560,7 @@ fn serve<A: App>(
         .flatten();
     let font = theme::font();
     // Read here for a part that has no screen yet; each surface takes it again.
+    theme::load_accent();
     let palette = theme::install(&egui::Context::default(), theme::mode(), None);
     let mut host = Host {
         app,

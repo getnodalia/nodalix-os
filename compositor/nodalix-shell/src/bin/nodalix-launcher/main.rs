@@ -64,10 +64,8 @@ impl App for Launcher {
 
     fn icons_changed(&mut self) {
         let themes = icons::themes(theme::icon_theme(), &self.data_dirs);
-        if self.themes != themes {
-            self.themes = themes;
-            self.grid.refresh_icons();
-        }
+        self.themes = themes;
+        self.grid.refresh_icons();
     }
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let (data_dirs, themes) = (&self.data_dirs, &self.themes);

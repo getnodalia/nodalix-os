@@ -5,9 +5,32 @@ use std::{process::Command, sync::Arc};
 
 use egui::{FontData, FontDefinitions, FontFamily};
 use nodalia_theme::{
-    Accent, Density, Mode, Palette,
+    Density, Mode, Palette,
     for_egui::{self, Appearance},
 };
+
+use nodalix_accent::Tone;
+
+// One preference per shell process. No subprocess, file or portal read
+// during painting or decoding a new icon.
+static ACCENT: std::sync::RwLock<Tone> = std::sync::RwLock::new(Tone::NODALIX);
+
+pub fn accent() -> Tone {
+    *ACCENT.read().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn set_accent(tone: Tone) {
+    *ACCENT.write().unwrap_or_else(|e| e.into_inner()) = tone;
+}
+
+pub fn load_accent() {
+    set_accent(
+        setting("accent-color")
+            .as_deref()
+            .and_then(Tone::from_key)
+            .unwrap_or_default(),
+    );
+}
 
 /// Sets the Nodalia look and the system font on a new context.
 pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palette {
@@ -23,16 +46,17 @@ pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palett
             .insert(0, "sans".into());
         ctx.set_fonts(fonts);
     }
+    let token = accent().token();
     for_egui::apply(
         ctx,
         &Appearance {
             mode,
-            accent: Accent::Nodalix,
+            accent: token,
             density: Density::REGULAR,
             reduced_motion: !animations(),
         },
     );
-    mode.palette_with(Accent::Nodalix)
+    mode.palette_with(token)
 }
 
 /// Keep panel colours and surface opacity in sync for the whole session.
@@ -249,7 +273,7 @@ pub fn mode() -> Mode {
 pub fn appearance_key(line: &str) -> bool {
     matches!(
         line.split_once(':').map(|(key, _)| key.trim()),
-        Some("color-scheme" | "enable-animations" | "icon-theme")
+        Some("color-scheme" | "enable-animations" | "icon-theme" | "accent-color")
     )
 }
 
@@ -293,6 +317,7 @@ pub fn font() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nodalia_theme::Accent;
 
     #[test]
     fn every_surface_has_a_gradual_tint_in_both_modes() {
@@ -346,6 +371,7 @@ mod tests {
     #[test]
     fn only_appearance_changes_refresh_the_shell() {
         for line in [
+            "accent-color: 'purple'",
             "icon-theme: 'Nodalix-Icons-Flat'",
             "color-scheme: 'prefer-dark'",
             "enable-animations: false",

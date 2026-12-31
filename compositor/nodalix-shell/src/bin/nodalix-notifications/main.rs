@@ -126,10 +126,8 @@ impl App for Notifications {
 
     fn icons_changed(&mut self) {
         let themes = icons::themes(theme::icon_theme(), &self.data_dirs);
-        if self.themes != themes {
-            self.themes = themes;
-            self.view.refresh_icons();
-        }
+        self.themes = themes;
+        self.view.refresh_icons();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {

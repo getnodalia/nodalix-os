@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nodalia_theme::{Accent, Mode, Rgba, motion};
+use nodalia_theme::{Mode, Rgba, motion};
 
 use smithay::{
     backend::renderer::{
@@ -161,7 +161,7 @@ impl State {
     ) -> Vec<Frame> {
         let scale = output.current_scale().fractional_scale();
         let pixels = |length: f64| (length * scale).round() as i32;
-        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let palette = Mode::Dark.palette_with(self.accent);
         let Some((_, size)) = self.pictures.name(
             text,
             pixels(NAME_HEIGHT),
@@ -458,7 +458,7 @@ impl State {
             .since
             .and_then(|since| anim::progress(since, now, motion::STATE))
             .unwrap_or(1.0);
-        let accent = Mode::Dark.palette_with(Accent::Nodalix).accent_default;
+        let accent = Mode::Dark.palette_with(self.accent).accent_default;
         let area = preview.hint.at(now).to_f64();
         vec![self.solid(output, paint::PREVIEW, area, accent, shown * 0.26)]
     }

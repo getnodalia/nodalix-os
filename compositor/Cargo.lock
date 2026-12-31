@@ -1486,12 +1486,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nodalix-accent"
+version = "0.8.0-beta.2"
+dependencies = [
+ "nodalia-theme",
+]
+
+[[package]]
 name = "nodalix-compositor"
 version = "0.8.0-beta.2"
 dependencies = [
  "ab_glyph",
  "image",
  "nodalia-theme",
+ "nodalix-accent",
  "smithay",
  "smithay-drm-extras",
  "tracing",
@@ -1513,6 +1521,7 @@ dependencies = [
  "nodalia-theme",
  "nodalia-ui-core",
  "nodalia-ui-egui",
+ "nodalix-accent",
  "nonstick",
  "png",
  "raw-window-handle",

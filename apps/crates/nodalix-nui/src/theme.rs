@@ -10,7 +10,7 @@ use eframe::egui::{
     Color32, Context, FontFamily, FontId,
 };
 use nodalia_theme::for_egui::{self, color, Appearance};
-use nodalia_theme::{Accent, Density, Mode, Palette, Rgba};
+use nodalia_theme::{Density, Mode, Palette, Rgba};
 
 use crate::system::System;
 
@@ -41,7 +41,7 @@ impl Look {
         ));
         let mut look = Self {
             mode: Mode::Light,
-            palette: Mode::Light.palette_with(Accent::Nodalix),
+            palette: Mode::Light.palette_with(system.accent.token()),
             system,
         };
         look.follow(ctx, system);
@@ -58,10 +58,10 @@ impl Look {
             (false, true) => Mode::LightHc,
             (true, true) => Mode::DarkHc,
         };
-        self.palette = self.mode.palette_with(Accent::Nodalix);
+        self.palette = self.mode.palette_with(system.accent.token());
         let appearance = Appearance {
             mode: self.mode,
-            accent: Accent::Nodalix,
+            accent: system.accent.token(),
             density: Density::REGULAR,
             reduced_motion: system.reduced_motion,
         };
@@ -343,6 +343,28 @@ pub fn focus_ring(look: &Look) -> egui::Stroke {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_window_can_change_accent_without_losing_its_own_mode() {
+        let ctx = Context::default();
+        let mut desktop = System::default();
+        let mut look = Look::install(&ctx, desktop);
+        look.force_dark(&ctx, Some(true));
+        for (_, name, _) in nodalix_accent::ACCENTS {
+            desktop.accent = nodalix_accent::Tone::from_key(name).unwrap();
+            look.follow(&ctx, desktop);
+            assert_eq!(look.mode, Mode::Dark);
+            assert_eq!(
+                look.palette.accent_default,
+                Mode::Dark
+                    .palette_with(desktop.accent.token())
+                    .accent_default
+            );
+        }
+        look.force_dark(&ctx, None);
+        assert_eq!(look.mode, Mode::Light);
+        assert_eq!(look.system.accent, desktop.accent);
+    }
 
     #[test]
     fn a_web_font_match_falls_back_to_the_embedded_face() {

@@ -2,6 +2,7 @@
 //! Nodalix's window engine. It runs on the real screens or, so it can be tried without
 //! leaving the session, as a window inside another desktop.
 
+mod accent;
 mod anim;
 mod binds;
 mod capture;
@@ -109,6 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tty::init(&mut event_loop, &mut state)?;
     }
 
+    let _accent = accent::follow(&mut state);
     x11::init(&mut state, &event_loop.handle());
     // A login manager sets DesktopNames. Only a native graphical login owns
     // activation for its session. Nested windows and TTY trials leave it alone.

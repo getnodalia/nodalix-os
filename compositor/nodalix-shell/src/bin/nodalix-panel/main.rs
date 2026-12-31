@@ -2,6 +2,7 @@
 //! Nodalix's top bar. A program of its own on the layer-shell protocol, so that if it fails the
 //! session and its windows stay.
 
+mod appearance;
 mod bar;
 mod clock;
 mod desktop;
@@ -261,6 +262,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    if std::env::args().nth(1).as_deref() == Some("--settings-portal") {
+        return appearance::serve();
+    }
     if std::env::args().nth(1).as_deref() == Some("--widgets") {
         return desktop::run();
     }

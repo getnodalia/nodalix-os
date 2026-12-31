@@ -226,6 +226,33 @@ pub fn tell_running(app_id: &str, arguments: &[String]) -> bool {
     running
 }
 
+/// The native key is authoritative when available. A settings portal
+/// may not export accents, or may round a named colour to a different RGB.
+fn native_accent(current: &Rc<Cell<System>>, changes: &Sender) -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(NAMESPACES[1], true)?;
+    if !schema.has_key("accent-color") {
+        return None;
+    }
+    let settings = gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None);
+    let value = current.clone();
+    let changes = changes.clone();
+    settings.connect_changed(Some("accent-color"), move |settings, key| {
+        let mut next = value.get();
+        if next.take(NAMESPACES[1], key, &settings.value(key)) {
+            value.set(next);
+            changes.send(Event::Appearance(next));
+        }
+    });
+    let mut system = current.get();
+    system.take(
+        NAMESPACES[1],
+        "accent-color",
+        &settings.value("accent-color"),
+    );
+    current.set(system);
+    Some(settings)
+}
+
 fn read_system(bus: &gio::DBusConnection) -> System {
     let mut system = System::default();
     let answer = bus.call_sync(
@@ -287,7 +314,9 @@ impl Desktop {
                         let Ok(bus) =
                             gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
                         else {
-                            let _ = started.send(Some(System::default()));
+                            let current = Rc::new(Cell::new(System::default()));
+                            let _native = native_accent(&current, &send);
+                            let _ = started.send(Some(current.get()));
                             main.run();
                             return;
                         };
@@ -301,8 +330,10 @@ impl Desktop {
                             }
                             Err(error) => eprintln!("{app_id}: {error}"),
                         }
-                        let system = read_system(&bus);
-                        let current = Cell::new(system);
+                        let current = Rc::new(Cell::new(read_system(&bus)));
+                        let native = native_accent(&current, &send);
+                        let local = native.is_some();
+                        let system = current.get();
                         let changes = send.clone();
                         let _subscription = bus.subscribe_to_signal(
                             Some(PORTAL),
@@ -319,6 +350,9 @@ impl Desktop {
                                 ) else {
                                     return;
                                 };
+                                if local && key == "accent-color" {
+                                    return;
+                                }
                                 let mut system = current.get();
                                 if system.take(&namespace, &key, &p.child_value(2)) {
                                     current.set(system);

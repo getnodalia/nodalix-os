@@ -183,7 +183,7 @@ class SetupTests(unittest.TestCase):
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
             BUILDER['stage_native_session'](profile, stage)
-            self.assertEqual(len(native_files(payload, root)), 21)
+            self.assertEqual(len(native_files(payload, root)), 23)
             dock_schema = root/'usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml'
             self.assertTrue(dock_schema.is_file())
             with tempfile.TemporaryDirectory() as output:
@@ -199,6 +199,15 @@ class SetupTests(unittest.TestCase):
                     dest.write((chooser/name).read_bytes())
             portal = share/'xdg-desktop-portal'
             prefs = (portal/'nodalix-portals.conf').read_text().splitlines()
+            self.assertIn("org.freedesktop.impl.portal.Settings=nodalix-appearance;gtk", prefs)
+            appearance = (portal / "portals/nodalix-appearance.portal").read_text().splitlines()
+            name = "org.freedesktop.impl.portal.desktop.nodalix.appearance"
+            self.assertIn("DBusName=" + name, appearance)
+            self.assertIn("Interfaces=org.freedesktop.impl.portal.Settings", appearance)
+            self.assertIn("UseIn=Nodalix", appearance)
+            activation = (share / "dbus-1/services" / (name + ".service")).read_text().splitlines()
+            self.assertIn("Name=" + name, activation)
+            self.assertIn("Exec=/usr/lib/nodalix/shell/nodalix-panel --settings-portal", activation)
             for backend, interface, executable in [
                     ('nodalix', 'FileChooser', '/usr/bin/nodalix-archivador'),
                     ('nodalix-capture', 'Screenshot', '/usr/lib/nodalix/shell/nodalix-capture')]:
@@ -209,7 +218,7 @@ class SetupTests(unittest.TestCase):
                 service = (share/'dbus-1/services'/f'{bus}.service').read_text().splitlines()
                 self.assertIn('Name='+bus, service)
                 self.assertIn(f'Exec={executable} --portal', service)
-            self.assertEqual(len(native_files(payload, root)), 21)
+            self.assertEqual(len(native_files(payload, root)), 23)
             (root/'usr/lib/nodalix/shell/nodalix-panel').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 native_files(payload, root)

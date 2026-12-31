@@ -51,7 +51,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         BUILD["unpack_session"](self.profile, self.stage)
         BUILD["stage_native_session"](self.profile, self.stage)
         actual = json.loads((self.payload / "native-session.json").read_text())
-        self.assertEqual(len(actual), 21)
+        self.assertEqual(len(actual), 23)
         for name, digest in actual.items():
             self.assertEqual(digest, hashlib.sha256((root / name).read_bytes()).hexdigest())
         entry = root / "usr/share/wayland-sessions/nodalix-native.desktop"

@@ -24,6 +24,7 @@ pub mod worker;
 pub use desktop::{Desktop, Reply};
 pub use eframe::egui as ui;
 pub use nodalia_theme as ndl;
+pub use nodalix_accent as accent;
 
 /// What an app says about its window.
 pub struct Spec {

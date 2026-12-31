@@ -142,6 +142,7 @@ pub struct State {
     pub backend: Option<Backend>,
     /// The display of X11 programs, when they can be served.
     pub x11: Option<X11>,
+    pub accent: nodalia_theme::Accent,
     pub animations: Animations,
     pub overview: Overview,
     /// The Super key, while nothing else has been pressed with it.
@@ -300,6 +301,7 @@ impl State {
             wallpaper: None,
             previous_wallpaper: None,
             frost: crate::frost::Frost::default(),
+            accent: nodalix_accent::Tone::default().token(),
             wallpaper_source: wallpaper::Source::default(),
             mosaic: Mosaic::new(),
             carried: None,

@@ -315,14 +315,20 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         clock,
         color(palette.text_primary),
     );
+    // The wallpaper determines the ink independently of the desktop mode.
+    // Choose the matching accent ramp even when the backdrop is cached.
+    let mark_mode = if palette.text_primary.r > 128 {
+        Mode::Dark
+    } else {
+        Mode::Light
+    };
+    let mark = mark_mode
+        .palette_with(nodalix_shell::theme::accent().token())
+        .accent_default;
     // Something has come that has not been looked at.
     let has_bell = whole.right() - date.right() >= 92.;
     if unread && !has_bell {
-        painter.circle_filled(
-            pos2(clock_right + 7.0, whole.center().y),
-            3.0,
-            color(palette.accent_default),
-        );
+        painter.circle_filled(pos2(clock_right + 7.0, whole.center().y), 3.0, color(mark));
     }
 
     let search_width = if whole.width() < 320.0 {
@@ -399,7 +405,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         if unread {
             let at = bell.right_top() + vec2(-7., 6.);
             painter.circle_filled(at, 3.5, color(palette.surface_panel));
-            painter.circle_filled(at, 2.4, color(palette.accent_default));
+            painter.circle_filled(at, 2.4, color(mark));
         }
         if hit.secondary_clicked() {
             clicked = Some(Click::ToggleQuiet);
