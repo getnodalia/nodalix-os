@@ -157,6 +157,7 @@ pub struct State {
     pub workspace_indicator: crate::workspaces::Indicator,
     /// A window being dragged by the pointer.
     pub carried: Option<Window>,
+    pub edge_drag: crate::edge::EdgeDrag,
     /// Where it would go if let go.
     pub preview: Option<Preview>,
     /// For each screen, how far its dock is out of the way.
@@ -308,6 +309,7 @@ impl State {
             mosaic: Mosaic::new(),
             workspace_indicator: Default::default(),
             carried: None,
+            edge_drag: Default::default(),
             preview: None,
             docks: HashMap::new(),
             paint: RefCell::default(),

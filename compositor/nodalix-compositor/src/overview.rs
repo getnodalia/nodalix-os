@@ -598,7 +598,10 @@ impl State {
         let corner: Point<i32, _> = (from.loc - origin).to_physical_precise_round(scale);
         let moved: Point<i32, _> = (to.loc - from.loc).to_physical_precise_round(scale);
         let inside = window.geometry().loc.to_physical_precise_round(scale);
-        let factor = to.size.w / from.size.w.max(1.0);
+        let factor = smithay::utils::Scale {
+            x: to.size.w / from.size.w.max(1.),
+            y: to.size.h / from.size.h.max(1.),
+        };
         window
             .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,

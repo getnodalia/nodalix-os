@@ -445,6 +445,8 @@ pub fn init(
     )?;
     handle.insert_source(session_events, move |event, &mut (), state| match event {
         SessionEvent::PauseSession => {
+            state.dismiss_edge();
+            state.interrupt_swipe();
             state.cancel_screen_trial();
             libinput.suspend();
             if let Some(Backend::Session(session)) = &mut state.backend {
@@ -988,7 +990,7 @@ impl State {
         };
         if session.active {
             // Asked before drawing, so that the frame where a movement ends is drawn too.
-            if self.animations.moving() {
+            if self.animations.moving() || self.edge_animating() {
                 session.queue_redraw();
             }
             self.prepare_scene();

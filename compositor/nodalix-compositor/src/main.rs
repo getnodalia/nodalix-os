@@ -8,6 +8,7 @@ mod capture;
 mod cursor;
 mod dock;
 mod draw;
+mod edge;
 mod frost;
 mod geometry;
 mod ghost;
