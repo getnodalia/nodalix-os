@@ -3,6 +3,7 @@
 
 use smithay::{
     backend::{
+        input::InputEvent,
         renderer::{ImportDma, damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent},
     },
@@ -13,7 +14,7 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::{State, binds::Modifier, render::BACKGROUND, state::Backend};
+use crate::{State, binds::Modifier, cursor::Cursors, render::BACKGROUND, state::Backend};
 
 pub fn init(
     event_loop: &mut EventLoop<'static, State>,
@@ -56,6 +57,8 @@ pub fn init(
     state.modifier = Modifier::Alt;
     state.backend = Some(Backend::Nested(Box::new(backend)));
     let mut damage = OutputDamageTracker::from_output(&output);
+    let mut cursors = Cursors::new();
+    let mut pointer_here = false;
 
     event_loop
         .handle()
@@ -77,14 +80,26 @@ pub fn init(
                 state.wallpaper_source.resize(state.largest_screen());
                 state.queue_redraw();
             }
-            WinitEvent::Input(event) => state.handle_input(event),
+            WinitEvent::Input(event) => {
+                if matches!(event, InputEvent::PointerMotionAbsolute { .. }) {
+                    pointer_here = true;
+                }
+                state.handle_input(event);
+            }
             WinitEvent::Redraw => {
-                if let Err(error) = state.draw(&output, &mut damage) {
+                if let Err(error) =
+                    state.draw(&output, &mut damage, pointer_here.then_some(&mut cursors))
+                {
                     tracing::warn!(%error, "could not draw");
                 }
             }
             WinitEvent::CloseRequested => state.loop_signal.stop(),
-            WinitEvent::Focus(_) => {}
+            WinitEvent::Focus(focused) => {
+                if !focused && pointer_here {
+                    pointer_here = false;
+                    state.queue_redraw();
+                }
+            }
         })?;
     Ok(())
 }
@@ -94,13 +109,8 @@ impl State {
         &mut self,
         output: &Output,
         damage: &mut OutputDamageTracker,
+        cursors: Option<&mut Cursors>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let scale = output.current_scale().fractional_scale();
-        let pointer = self
-            .seat
-            .get_pointer()
-            .map(|p| p.current_location())
-            .unwrap_or_default();
         self.prepare_scene();
         self.view_shown(output);
         // Taken out while drawing, which also needs the rest of the engine.
@@ -108,22 +118,19 @@ impl State {
             return Ok(());
         };
 
-        // The desktop outside draws the pointer, unless a program brings its own.
+        // Use the physical backend's themed pointer once the mouse has
+        // entered. Until then avoid an extra cursor stuck at the origin.
         let host: &dyn HostWindow = backend.window();
-        match &self.cursor {
-            CursorImageStatus::Hidden | CursorImageStatus::Surface(_) => {
-                host.set_cursor_visible(false)
-            }
-            CursorImageStatus::Named(icon) => {
-                host.set_cursor_visible(true);
-                host.set_cursor((*icon).into());
-            }
-        }
+        host.set_cursor_visible(
+            cursors.is_none() && !matches!(self.cursor, CursorImageStatus::Hidden),
+        );
 
         let age = backend.buffer_age().unwrap_or(0);
         let region = (|| {
             let (renderer, mut framebuffer) = backend.bind()?;
-            let mut elements = self.program_cursor(renderer, pointer, scale);
+            let mut elements = cursors
+                .map(|cursors| self.pointer_elements(renderer, cursors, output))
+                .unwrap_or_default();
             elements.extend(self.screen_elements(renderer, output));
             let result =
                 damage.render_output(renderer, &mut framebuffer, age, &elements, BACKGROUND)?;

@@ -44,7 +44,7 @@ pub struct Wallpaper {
     pub sharp: Picture,
     pub soft: Picture,
     pub panel: MemoryRenderBuffer,
-    pub strip: [u8; 64],
+    strip: [u8; 160],
 }
 
 /// Decoded pixels on their way to the main thread.
@@ -52,7 +52,7 @@ struct Loaded {
     sharp: RgbaImage,
     soft: RgbaImage,
     panel: RgbaImage,
-    strip: [u8; 64],
+    strip: [u8; 160],
 }
 
 /// The loader, and the program that says when the desktop's picture changes.
@@ -236,6 +236,31 @@ fn panel_strip(image: &RgbaImage, screen: (u32, u32)) -> [u8; 64] {
     strip
 }
 
+/// Panel protocol v2. Keep the 64 contrast bounds, followed by one RGB
+/// average per column. Only sample the already blurred wallpaper, never
+/// application pixels. Compute this once on the worker, including on resize.
+fn panel_samples(soft: &RgbaImage, panel: &RgbaImage, screen: (u32, u32)) -> [u8; 160] {
+    let mut samples = [0; 160];
+    samples[..64].copy_from_slice(&panel_strip(soft, screen));
+    let width = panel.width().max(1);
+    for (column, rgb) in samples[64..].as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let start = column as u32 * width / 32;
+        let end = ((column as u32 + 1) * width).div_ceil(32);
+        let mut sum = [0u32; 3];
+        for x in start..end {
+            for y in 0..8 {
+                let pixel = panel.get_pixel(x, y);
+                for (value, channel) in sum.iter_mut().zip(pixel.0) {
+                    *value += u32::from(channel);
+                }
+            }
+        }
+        let count = (end - start) * 8;
+        *rgb = sum.map(|n| ((n + count / 2) / count) as u8);
+    }
+    samples
+}
+
 /// One premultiplied strip, computed on the wallpaper worker. Separate one-pixel
 /// render elements can round to empty source regions on the low-resolution blur.
 fn panel_backdrop(soft: &RgbaImage, screen: (u32, u32)) -> RgbaImage {
@@ -295,8 +320,8 @@ fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
     let (w, h) = sharp.dimensions();
     let small = imageops::thumbnail(&sharp, (w / SHRINK).max(1), (h / SHRINK).max(1));
     let soft = imageops::blur(&small, blur_radius((w, h), screen));
-    let strip = panel_strip(&soft, screen);
     let panel = panel_backdrop(&soft, screen);
+    let strip = panel_samples(&soft, &panel, screen);
     Some(Loaded {
         sharp,
         soft,
@@ -423,7 +448,7 @@ impl Source {
         let (writer, reader) = UnixDatagram::pair()?;
         writer.set_nonblocking(true)?;
         cmd.stdin(OwnedFd::from(reader));
-        cmd.env("NODALIX_PANEL_STRIP", "1");
+        cmd.env("NODALIX_PANEL_STRIP", "2");
         self.panel.replace(Some(writer));
         self.publish(image);
         Ok(())
@@ -431,7 +456,16 @@ impl Source {
 
     fn publish(&self, current: Option<&Wallpaper>) {
         if let Some(writer) = self.panel.borrow().as_ref() {
-            let samples = current.map_or([0; 64], |picture| picture.strip);
+            let samples = current.map_or_else(
+                || {
+                    // Match render::BACKGROUND when the wallpaper is disabled.
+                    let mut solid = [0; 160];
+                    let [r, g, b, _] = crate::render::BACKGROUND.map(|v| (v * 255.0).round() as u8);
+                    solid[64..].as_chunks_mut::<3>().0.fill([r, g, b]);
+                    solid
+                },
+                |picture| picture.strip,
+            );
             if let Err(error) = writer.send(&samples) {
                 tracing::debug!(%error, "panel unavailable");
             }
@@ -473,6 +507,31 @@ mod tests {
         let pink = RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 255, 255]));
         let values = panel_strip(&pink, (960, 540));
         assert!(values[0] < 80 && values[1] > 130);
+    }
+
+    #[test]
+    fn panel_samples_retain_contrast_bounds_and_average_only_the_visible_edge() {
+        for w in [1, 7, 32, 63, 512] {
+            let image = RgbaImage::from_pixel(w, 84, image::Rgba([90, 110, 150, 255]));
+            let size = (w, 84);
+            let band = panel_backdrop(&image, size);
+            let packet = panel_samples(&image, &band, size);
+            assert_eq!(packet[..64], panel_strip(&image, size));
+            assert!(
+                packet[64..]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .all(|&c| c == [90, 110, 150])
+            );
+        }
+        let image = RgbaImage::from_fn(64, 40, |x, y| {
+            image::Rgba([x as u8 * 2, if y < 8 { 50 } else { 190 }, 77, 255])
+        });
+        let band = panel_backdrop(&image, (64, 40));
+        let packet = panel_samples(&image, &band, (64, 40));
+        assert_eq!(&packet[64..67], &[1, 50, 77]);
+        assert_eq!(&packet[157..], &[125, 50, 77]);
     }
 
     #[test]

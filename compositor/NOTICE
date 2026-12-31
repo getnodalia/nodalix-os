@@ -2,6 +2,15 @@ Nodalix compositor
 Copyright (C) 2026 Nodalia
 Licensed under the GNU General Public License, version 3 or later.
 
+Nodalix pointer
+---------------
+nodalix-compositor/assets/nodalix-arrow.png is original Nodalia artwork
+from getnodalia/nodalix-icon-theme (GPL-3.0-only), revision
+5f024ac7c64c5dc79124159b4b099cdc08755272, as used by nodalix-cursor-theme.
+Regenerate from the icon repository with
+    rsvg-convert -w 120 -h 120 cursors/nodalix/src/svg/default.svg -o nodalix-arrow.png
+The 24-unit design uses a hotspot at (4, 2).
+
 Third-party code
 ----------------
 The window engine is built on Smithay (https://github.com/Smithay/smithay), used
