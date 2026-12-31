@@ -1271,14 +1271,27 @@ LEGACY_DESKTOP_PACKAGES = {
 }
 
 
-def retire_legacy_desktop() -> None:
+def retire_legacy_desktop(*, root: Path = Path("/")) -> None:
     """Remove the requested former desktop with dependency checking intact."""
     query = subprocess.run(["pacman", "-Qq"], capture_output=True, text=True, check=True)
-    packages = sorted(name for name in query.stdout.splitlines()
-                      if name in LEGACY_DESKTOP_PACKAGES)
+    retired = LEGACY_DESKTOP_PACKAGES
+    # A previous release may have supplied greetd for the retired desktop.
+    # Preserve the authentication broker only after a deliberate switch to
+    # Nodalix Login. Never treat the old greetd.service as an opt-in.
+    manager = root / "etc/systemd/system/display-manager.service"
+    selected = (manager.is_symlink()
+                and manager.readlink() == Path("/usr/lib/systemd/system/nodalix-login.service"))
+    # During the one-boot trial GDM is still selected for next boot.
+    keep_broker = selected or (root / "run/nodalix-login").is_dir()
+    if keep_broker:
+        retired = retired - {"greetd"}
+    packages = sorted(name for name in query.stdout.splitlines() if name in retired)
     if not packages:
         return
-    result = subprocess.run(["pacman", "-Rns", "--noconfirm", *packages],
+    # Recursive removal could still prune greetd if a previous greeter
+    # originally pulled it in as an automatic dependency.
+    removal = "-Rn" if keep_broker else "-Rns"
+    result = subprocess.run(["pacman", removal, "--noconfirm", *packages],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
     atomic_text(STATE_DIR / "last-legacy-removal.log", result.stdout or "")
     if result.returncode:

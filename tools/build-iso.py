@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION_PARTS = (
-    "compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
+    "compositor", "panel", "dock", "launcher", "quick", "lock", "login", "polkit",
     "capture", "clock", "notifications", "idle", "osd",
 )
 

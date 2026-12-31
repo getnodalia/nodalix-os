@@ -13,7 +13,8 @@ depends=('wayland' 'libxkbcommon' 'mesa' 'libglvnd' 'libinput' 'seatd' 'systemd-
          'nodalix-colloid-icons>=0.5.1-14' 'nodalix-wallpapers>=0.8.0-2'
          'nodalix-terminal' 'nodalix-archivador' 'nodalix-ajustes')
 makedepends=('git' 'rust' 'pkgconf')
-optdepends=('localsend: file sharing' 'lumbre: local assistant in Spotlight'
+optdepends=('greetd: Nodalix Login authentication' 'sway: isolated Nodalix Login seat'
+            'python: Nodalix Login seat checks' 'localsend: file sharing' 'lumbre: local assistant in Spotlight'
             'xwayland-satellite: X11 applications' 'wireplumber: audio controls'
             'networkmanager: network controls' 'bluez: Bluetooth controls')
 conflicts=('nodalix-session-preview')

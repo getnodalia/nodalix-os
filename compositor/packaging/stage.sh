@@ -8,7 +8,7 @@ root=${2:?empty staging directory required}
     echo 'Choose an empty staging directory.' >&2
     exit 1
 }
-parts=(compositor capture clock dock idle launcher lock notifications osd panel polkit quick)
+parts=(compositor capture clock dock idle launcher lock login notifications osd panel polkit quick)
 for part in "${parts[@]}"; do
     [[ -f $bin/nodalix-$part && -x $bin/nodalix-$part ]] || {
         echo "Incomplete Nodalix session: missing nodalix-$part" >&2
@@ -20,6 +20,13 @@ for part in "${parts[@]}"; do
 done
 
 data=$here/data
+# Ship the isolated greeter without enabling it or touching the GDM alias.
+for name in greetd.toml sway.conf manager.py; do
+    install -Dm644 "$data/login/$name" "$root/usr/lib/nodalix/login/$name"
+done
+for unit in nodalix-login.service nodalix-login-trial.target; do
+    install -Dm644 "$data/login/$unit" "$root/usr/lib/systemd/system/$unit"
+done
 install -Dm644 "$data/nodalix-share.service" "$root/usr/lib/systemd/user/nodalix-share.service"
 share=$root/usr/share
 install -Dm644 "$data/nodalix-lock.pam" "$root/etc/pam.d/nodalix-lock"

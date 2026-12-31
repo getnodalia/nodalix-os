@@ -1,0 +1,5 @@
+[Unit]
+Description=One-boot Nodalix Login trial
+Requires=multi-user.target
+Wants=nodalix-login.service
+After=multi-user.target nodalix-login.service

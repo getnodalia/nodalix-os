@@ -51,7 +51,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         BUILD["unpack_session"](self.profile, self.stage)
         BUILD["stage_native_session"](self.profile, self.stage)
         actual = json.loads((self.payload / "native-session.json").read_text())
-        self.assertEqual(len(actual), 21)
+        self.assertEqual(len(actual), 27)
         for name, digest in actual.items():
             self.assertEqual(digest, hashlib.sha256((root / name).read_bytes()).hexdigest())
         entry = root / "usr/share/wayland-sessions/nodalix-native.desktop"
@@ -84,7 +84,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         with patch("subprocess.run") as check, patch("subprocess.check_output", return_value="") as ldd:
             verify(self.work)
             check.assert_called_once_with(["pacman", "-Qk", "nodalix-session"], check=True)
-            self.assertEqual(ldd.call_count, 12)
+            self.assertEqual(ldd.call_count, 13)
             ldd.return_value = "libmissing.so => not found"
             with self.assertRaisesRegex(RuntimeError, "Unresolved"):
                 verify(self.work)
