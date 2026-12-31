@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use super::broker::Broker;
 use super::*;
 use serde_json::{Value, json};
 use std::io::{self, Cursor, Read, Write};
@@ -266,4 +267,166 @@ fn feedback_loop_from_daemon_never_starts_a_desktop() {
     let messages = seat.requests();
     assert_eq!(messages.len(), 33);
     assert!(messages.iter().all(|m| m["type"] != "start_session"));
+}
+
+#[test]
+fn reconnect_requires_an_explicit_action_and_a_fresh_account() {
+    let (tx, rx) = mpsc::channel();
+    let mut login = Login::new(Some(tx), None);
+    login.username = "demo".into();
+    login.desktop = Desktop::Recovery;
+    login.receive(Reply::Prompt {
+        text: "PIN".into(),
+        hidden: true,
+    });
+    login.typed(None, "1234");
+    login.receive(Reply::Unavailable);
+    assert!(matches!(login.page, Page::Offline));
+    assert!(login.username.is_empty());
+    assert_eq!(login.secret.length(), 0);
+    login.typed(None, "discard");
+    assert!(rx.try_recv().is_err());
+    login.typed(Some(Key::Enter), "");
+    login.typed(Some(Key::Enter), "");
+    assert!(matches!(rx.try_recv(), Ok(Action::Connect)));
+    login.receive(Reply::Reset(false));
+    login.typed(Some(Key::Enter), "");
+    assert!(matches!(login.page, Page::Account));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(login.desktop, Desktop::Recovery);
+}
+
+#[test]
+fn service_loss_and_fresh_login_over_unix_streams() {
+    use std::os::unix::net::UnixStream;
+    fn read_request(peer: &mut UnixStream) -> Value {
+        let mut size = [0; 4];
+        peer.read_exact(&mut size).unwrap();
+        let size = u32::from_ne_bytes(size) as usize;
+        assert!(size <= 4096);
+        let mut payload = vec![0; size];
+        peer.read_exact(&mut payload).unwrap();
+        serde_json::from_slice(&payload).unwrap()
+    }
+    let (first, mut old) = UnixStream::pair().unwrap();
+    let (second, mut new) = UnixStream::pair().unwrap();
+    let timeout = Duration::from_secs(5);
+    for stream in [&first, &second, &old, &new] {
+        stream.set_read_timeout(Some(timeout)).unwrap();
+    }
+    let (tx, rx) = mpsc::channel();
+    let (out, replies) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut sockets = [first, second].into_iter();
+        broker::serve(
+            rx,
+            || Ok(sockets.next().unwrap()),
+            |reply| out.send(reply).is_ok(),
+        );
+    });
+    let next = || replies.recv_timeout(timeout).unwrap();
+    tx.send(Action::Connect).unwrap();
+    assert_eq!(next(), Reply::Reset(false));
+    tx.send(begin(Desktop::Native)).unwrap();
+    assert_eq!(read_request(&mut old)["type"], "create_session");
+    old.write_all(Seat::with(&[prompt("secret")]).replies.get_ref())
+        .unwrap();
+    assert!(matches!(next(), Reply::Prompt { hidden: true, .. }));
+    tx.send(Action::Answer(Zeroizing::new("one-use".into())))
+        .unwrap();
+    assert_eq!(read_request(&mut old)["type"], "post_auth_message_response");
+    drop(old);
+    assert_eq!(next(), Reply::Unavailable);
+    tx.send(begin(Desktop::Native)).unwrap();
+    assert_eq!(next(), Reply::Unavailable);
+    tx.send(Action::Connect).unwrap();
+    assert_eq!(next(), Reply::Reset(false));
+    tx.send(Action::Begin("fresh".into(), Desktop::Recovery))
+        .unwrap();
+    assert_eq!(
+        read_request(&mut new),
+        json!({"type":"create_session","username":"fresh"})
+    );
+    new.write_all(Seat::with(&[ok(), ok()]).replies.get_ref())
+        .unwrap();
+    let start = read_request(&mut new);
+    assert_eq!(start["type"], "start_session");
+    assert_eq!(
+        start["cmd"],
+        json!(["/usr/lib/nodalix/nodalix-gnome-session"])
+    );
+    assert_eq!(next(), Reply::Started);
+    worker.join().unwrap();
+    assert!(replies.try_recv().is_err());
+}
+
+#[test]
+fn losing_a_display_wipes_only_its_own_answer() {
+    let (tx, rx) = mpsc::channel();
+    let mut login = Login::new(Some(tx), None);
+    login.receive(Reply::Prompt {
+        text: "PIN".into(),
+        hidden: true,
+    });
+    login.turn_to(2);
+    login.typed(None, "pin");
+    login.forget(1);
+    assert_eq!(login.secret.length(), 3);
+    login.turn_to(3);
+    login.typed(Some(Key::Enter), "");
+    assert!(rx.try_recv().is_err());
+    assert_eq!(login.secret.length(), 0);
+    login.typed(None, "new");
+    login.forget(3);
+    assert_eq!(login.secret.length(), 0);
+    assert!(matches!(login.page, Page::Challenge { .. }));
+}
+
+#[test]
+fn secondary_screen_never_displays_account_or_pam_conversation() {
+    let (tx, _rx) = mpsc::channel();
+    let mut login = Login::new(Some(tx), None);
+    let ctx = egui::Context::default();
+    let palette = nodalix_shell::theme::install(&ctx, nodalia_theme::Mode::Dark, None);
+    login.username = "demo-user".into();
+    login.receive(Reply::Prompt {
+        text: "Example challenge".into(),
+        hidden: false,
+    });
+    login.turn_to(1);
+    login.typed(None, "sample-response");
+    let mut draw = |screen, focused| {
+        login.turn_to(screen);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280., 720.),
+            )),
+            focused,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            login.ui(ui, &palette, None);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = s.shape {
+                    Some(t.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let active = draw(1, true);
+    for expected in ["demo-user", "Example challenge", "sample-response"] {
+        assert!(active.contains(expected), "{active}");
+    }
+    assert_eq!(draw(2, false), "Nodalix");
+    assert_eq!(draw(1, false), "Nodalix");
+    assert!(!draw(2, true).contains("sample-response"));
 }

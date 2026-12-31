@@ -3,11 +3,11 @@
 mod broker;
 mod view;
 
-use broker::{Action, Broker, Desktop, Reply};
+use broker::{Action, Desktop, Reply};
 use egui::Key;
 use nodalia_theme::Palette;
 use nodalix_shell::{
-    host::{self, App, Surface},
+    host::{self, App, Screen, Surface},
     secret::Entry,
     toolkit::{
         reexports::{
@@ -34,11 +34,14 @@ enum Page {
     Waiting,
     Challenge { prompt: String, hidden: bool },
     Preview,
+    Offline,
     Failed,
     Finished,
 }
 
 struct Login {
+    screen: Screen,
+    answer_screen: Option<Screen>,
     desktop: Desktop,
     page: Page,
     username: String,
@@ -53,6 +56,8 @@ struct Login {
 impl Login {
     fn new(worker: Option<mpsc::Sender<Action>>, messages: Option<Channel<Reply>>) -> Self {
         Self {
+            screen: 0,
+            answer_screen: None,
             desktop: Desktop::Native,
             page: Page::Account,
             username: if worker.is_some() {
@@ -69,20 +74,27 @@ impl Login {
         }
     }
     fn clear_answer(&mut self) {
+        self.answer_screen = None;
         self.secret = Entry::default();
         self.visible.clear();
     }
+    fn disconnect(&mut self, retry: bool) {
+        self.clear_answer();
+        self.username.clear();
+        self.refused = false;
+        self.page = if retry { Page::Offline } else { Page::Failed };
+    }
     fn send(&mut self, action: Action) {
         self.clear_answer();
-        self.page = if self
+        if self
             .worker
             .as_ref()
             .is_some_and(|worker| worker.send(action).is_ok())
         {
-            Page::Waiting
+            self.page = Page::Waiting;
         } else {
-            Page::Failed
-        };
+            self.disconnect(false);
+        }
     }
     fn receive(&mut self, reply: Reply) {
         self.clear_answer();
@@ -98,11 +110,12 @@ impl Login {
                 hidden,
             },
             Reply::Started => Page::Finished,
-            Reply::Unavailable => Page::Failed,
+            Reply::Unavailable => return self.disconnect(true),
         };
     }
     fn submit(&mut self) {
         match self.page {
+            Page::Offline => self.send(Action::Connect),
             Page::Account if self.worker.is_none() => self.page = Page::Preview,
             Page::Preview => self.page = Page::Account,
             Page::Account if broker::account(&self.username) => {
@@ -144,8 +157,29 @@ impl Login {
 }
 
 impl App for Login {
+    fn turn_to(&mut self, screen: Screen) {
+        self.screen = screen;
+    }
+    fn forget(&mut self, screen: Screen) {
+        if self.answer_screen == Some(screen) {
+            self.clear_answer();
+        }
+    }
     fn typed(&mut self, key: Option<Key>, text: &str) -> bool {
         self.expire();
+        if matches!(self.page, Page::Challenge { .. }) {
+            if self
+                .answer_screen
+                .is_some_and(|screen| screen != self.screen)
+            {
+                self.clear_answer();
+                // Do not submit a blank answer on a focus transfer.
+                if key == Some(Key::Enter) {
+                    return true;
+                }
+            }
+            self.answer_screen = Some(self.screen);
+        }
         self.last = Instant::now();
         match key {
             Some(Key::Escape) => self.cancel(),
@@ -194,7 +228,18 @@ impl App for Login {
     }
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         self.expire();
-        view::paint(self, ui, palette);
+        if ui.input(|input| input.focused) {
+            if self
+                .answer_screen
+                .is_some_and(|screen| screen != self.screen)
+            {
+                self.clear_answer();
+            }
+            view::paint(self, ui, palette);
+        } else {
+            self.forget(self.screen);
+            view::standby(ui, palette);
+        }
         !matches!(self.page, Page::Finished)
     }
     fn watch(&mut self, handle: &LoopHandle<'static, host::Host<Self>>) {
@@ -206,7 +251,7 @@ impl App for Login {
                 match event {
                     Event::Msg(reply) => host.app.receive(reply),
                     Event::Closed if !matches!(host.app.page, Page::Finished) => {
-                        host.app.receive(Reply::Unavailable)
+                        host.app.disconnect(false)
                     }
                     _ => {}
                 }
@@ -214,7 +259,7 @@ impl App for Login {
             })
             .is_err()
         {
-            self.receive(Reply::Unavailable);
+            self.disconnect(false);
         }
     }
 }
@@ -224,19 +269,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let login = match (args.next().as_deref(), args.next()) {
         (Some("--preview"), None) => Login::new(None, None),
         (Some("--greetd"), None) => {
-            let mut broker = Broker::new(broker::connect()?);
+            broker::check_identity()?;
             let (tx, rx) = mpsc::channel();
             let (reply, messages) = channel::channel();
             thread::spawn(move || {
-                for action in rx {
-                    let result = broker.handle(action).unwrap_or(Reply::Unavailable);
-                    let end = matches!(result, Reply::Started | Reply::Unavailable);
-                    if reply.send(result).is_err() || end {
-                        break;
-                    }
-                }
+                broker::serve(rx, broker::connect, |result| reply.send(result).is_ok());
             });
-            Login::new(Some(tx), Some(messages))
+            let mut login = Login::new(Some(tx), Some(messages));
+            login.send(Action::Connect);
+            login
         }
         _ => {
             return Err(

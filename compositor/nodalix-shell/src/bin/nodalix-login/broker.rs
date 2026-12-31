@@ -56,6 +56,7 @@ impl Desktop {
 }
 
 pub enum Action {
+    Connect,
     Begin(String, Desktop),
     Answer(Zeroizing<String>),
     Cancel,
@@ -127,13 +128,18 @@ fn dedicated(passwd: &str, uid: u32) -> bool {
         })
 }
 
-pub fn connect() -> io::Result<UnixStream> {
+pub fn check_identity() -> io::Result<()> {
     let uid = rustix::process::geteuid();
     if uid != rustix::process::getuid()
         || !dedicated(&std::fs::read_to_string("/etc/passwd")?, uid.as_raw())
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    Ok(())
+}
+
+pub fn connect() -> io::Result<UnixStream> {
+    check_identity()?;
     let path = PathBuf::from(std::env::var_os("GREETD_SOCK").ok_or_else(invalid)?);
     if !path.is_absolute() {
         return Err(invalid());
@@ -222,6 +228,34 @@ impl<T: Read + Write> Broker<T> {
             }
         }
         Err(invalid())
+    }
+}
+
+/// Only an explicit Connect may open a fresh transport. A failed exchange
+/// disposes of the entire conversation, including any pending desktop.
+pub fn serve<T: Read + Write>(
+    actions: std::sync::mpsc::Receiver<Action>,
+    mut open: impl FnMut() -> io::Result<T>,
+    mut respond: impl FnMut(Reply) -> bool,
+) {
+    let mut broker: Option<Broker<T>> = None;
+    for action in actions {
+        let result = match (&mut broker, action) {
+            (None, Action::Connect) => open().map(|stream| {
+                broker = Some(Broker::new(stream));
+                Reply::Reset(false)
+            }),
+            (Some(current), action) => current.handle(action),
+            (None, _) => Err(invalid()),
+        };
+        let reply = result.unwrap_or_else(|_| {
+            broker = None;
+            Reply::Unavailable
+        });
+        let started = reply == Reply::Started;
+        if !respond(reply) || started {
+            break;
+        }
     }
 }
 

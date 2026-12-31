@@ -69,6 +69,13 @@ fn line(ui: &Ui, rect: Rect, text: &str, size: f32, ink: Color32) {
         .galley(rect.center() - galley.size() * 0.5, galley, ink);
 }
 
+/// No account name, PAM messages or answer length on secondary monitors.
+pub fn standby(ui: &Ui, p: &Palette) {
+    let area = ui.max_rect();
+    backdrop(ui, area, p);
+    wordmark(ui, area.center(), color(p.text_primary));
+}
+
 pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
     let area = ui.max_rect();
     backdrop(ui, area, p);
@@ -91,6 +98,7 @@ pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
         Page::Account if preview => "Vista previa · Cuenta ficticia",
         Page::Account => "Nombre de usuario",
         Page::Challenge { prompt, .. } => prompt,
+        Page::Offline => "Sin conexión con el servicio de acceso",
         Page::Failed => "Acceso no disponible",
         Page::Preview => "Simulación completada",
         Page::Waiting => "Comprobando…",
@@ -110,6 +118,7 @@ pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
             line(ui, field, "Escribe tu usuario", 15., sub)
         }
         Page::Account => line(ui, field, &login.username, 17., ink),
+        Page::Offline => line(ui, field, "Vuelve a conectar para iniciar sesión", 15., sub),
         Page::Failed => line(ui, field, "Revisa el servicio de acceso", 15., sub),
         _ => line(ui, field, login.desktop.label(), 15., ink),
     }
@@ -145,10 +154,17 @@ pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
         );
     }
     let action = row(start + 150., 42.);
-    if account || matches!(login.page, Page::Challenge { .. } | Page::Preview) {
+    if account
+        || matches!(
+            login.page,
+            Page::Challenge { .. } | Page::Preview | Page::Offline
+        )
+    {
         let enabled = !account || preview || super::broker::account(&login.username);
         let button = ui.interact(action, ui.scope_id().with("submit"), Sense::click());
-        let caption = if account && preview {
+        let caption = if matches!(login.page, Page::Offline) {
+            "Reconectar"
+        } else if account && preview {
             "Simular acceso"
         } else if preview {
             "Volver"
