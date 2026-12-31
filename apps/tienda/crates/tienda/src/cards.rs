@@ -38,6 +38,8 @@ pub enum Act {
     /// There, and with nothing to open: a program for the terminal.
     Installed,
     Update,
+    /// Nothing has been published to install yet.
+    Soon,
     Waiting,
     Working(f32),
 }
@@ -95,6 +97,8 @@ impl Cards<'_> {
             Act::Installed
         } else if app.installed {
             Act::Open
+        } else if app.unpublished {
+            Act::Soon
         } else {
             Act::Install
         }
@@ -107,6 +111,7 @@ impl Cards<'_> {
             Act::Open => tr("Open"),
             Act::Installed => tr("Already installed"),
             Act::Update => tr("Update"),
+            Act::Soon => tr("Coming soon"),
             Act::Waiting => tr("Waiting"),
             Act::Working(_) => tr("Working…"),
             Act::Nothing => "",
@@ -143,7 +148,7 @@ impl Cards<'_> {
                     &format!("{said} {}", app.name),
                 );
             }
-            Act::Waiting | Act::Installed => {
+            Act::Waiting | Act::Installed | Act::Soon => {
                 let label = Self::label(app, act);
                 let text = cut(
                     ui,

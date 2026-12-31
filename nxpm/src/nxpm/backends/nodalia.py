@@ -180,6 +180,16 @@ class NodaliaBackend:
             )
         ]
 
+    def check_catalog(self) -> None:
+        """Ask for the release of every application not installed yet, so that the
+        catalogue can tell which of them have nothing to download."""
+
+        missing = [entry for slug, entry in self._entries().items() if self._record(slug) is None]
+        if not missing:
+            return
+        with ThreadPoolExecutor(max_workers=min(len(missing), 8)) as pool:
+            list(pool.map(lambda entry: self._fetch_latest(entry, quiet=True), missing))
+
     def list_installed(self) -> list[Package]:
         return [package for package in self.list_catalog() if package.installed]
 
@@ -363,11 +373,14 @@ class NodaliaBackend:
             return cached[1]
         try:
             latest = _latest_release(entry, self._opener or _opener())
-        except NxpmError:
-            if quiet:
-                # Offline or rate limited: keep what is known, ask again later.
-                return cached[1] if cached is not None else None
-            raise
+        except NxpmError as exc:
+            # "not-found" is an answer: nothing is published.
+            if exc.code != "not-found":
+                if quiet:
+                    # Offline or rate limited: keep what is known, ask again later.
+                    return cached[1] if cached is not None else None
+                raise
+            latest = None
         self._latest_cache[entry["id"]] = (self._clock(), latest)
         return latest
 
@@ -390,6 +403,7 @@ class NodaliaBackend:
             size=int(latest["size"]) if latest else 0,
             risk="low",
             preferred=True,
+            unpublished=not installed and self._latest_cache.get(entry["id"], (0, ()))[1] is None,
         )
 
 

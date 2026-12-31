@@ -23,6 +23,7 @@ pub struct Row {
     pub appstream_id: String,
     pub icon_name: String,
     pub size: u64,
+    pub unpublished: bool,
 }
 
 /// What a catalogue of our own says about an app beyond what NXPM lists.
@@ -129,6 +130,7 @@ pub fn from_row(row: &Row, extra: Option<&Extra>) -> App {
         group: extra.group,
         alias: None,
         popular: false,
+        unpublished: row.unpublished,
         info: None,
     }
 }

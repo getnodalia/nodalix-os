@@ -1,5 +1,6 @@
 import hashlib
 import json
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -382,3 +383,54 @@ def test_existing_appimage_can_be_removed_but_not_updated_when_native_exists(hom
         run(backend, "nodalia:brujula", "update")
     run(backend, "nodalia:brujula", "remove")
     assert backend.list_installed() == []
+
+
+class NoRelease:
+    """A GitHub where none of the repositories has published anything."""
+
+    def __init__(self):
+        self.calls = []
+
+    def open(self, request, timeout=30):
+        self.calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
+
+
+class Unreachable:
+    def open(self, *_args, **_kwargs):
+        raise OSError("no network")
+
+
+def listed(backend):
+    backend.check_catalog()
+    return {package.id: package for package in backend.list_catalog()}
+
+
+def test_an_app_without_a_published_release_says_so(home, catalog):
+    packages = listed(NodaliaBackend(catalog, NoRelease()))
+    assert packages and all(package.unpublished for package in packages.values())
+
+
+def test_a_release_without_the_appimage_counts_as_unpublished(home, catalog):
+    class SourceOnly(Opener):
+        def open(self, request, timeout=30):
+            return Body(json.dumps({"tag_name": "v1.0.0", "assets": []}).encode())
+
+    assert listed(NodaliaBackend(catalog, SourceOnly()))["nodalia:brujula"].unpublished
+
+
+def test_offline_nobody_is_called_unpublished(home, catalog):
+    packages = listed(NodaliaBackend(catalog, Unreachable()))
+    assert packages and not any(package.unpublished for package in packages.values())
+
+
+def test_a_published_or_installed_app_is_not_unpublished(home, catalog):
+    backend = NodaliaBackend(catalog, Opener())
+    assert not listed(backend)["nodalia:brujula"].unpublished
+    run(backend, "nodalia:brujula", "install")
+    assert not listed(NodaliaBackend(catalog, NoRelease()))["nodalia:brujula"].unpublished
+
+
+def test_the_engine_checks_the_catalogue(home, catalog):
+    engine = Engine(load_config(Path("/does/not/exist")), {"nodalia": NodaliaBackend(catalog, NoRelease())})
+    assert all(package.unpublished for package in engine.check_catalog("nodalia"))
