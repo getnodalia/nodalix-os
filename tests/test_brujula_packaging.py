@@ -27,6 +27,19 @@ class BrujulaPackagingTests(unittest.TestCase):
         browser = next(row for row in rows if row["id"] == "brujula")
         self.assertEqual(browser["version"], version.group(1))
 
+    def test_older_updaters_can_keep_a_newer_browser_without_syncing_it(self):
+        import json
+
+        release_pkg = (ROOT / "packaging/nodalix-release/PKGBUILD").read_text(encoding="utf-8")
+        depends = re.search(r"^depends=\(([^)]*)\)", release_pkg, re.M).group(1)
+        self.assertNotIn('"nodalix-brujula"', depends)
+        self.assertIn('optdepends=("nodalix-brujula:', release_pkg)
+        rows = json.loads((ROOT / "release/components.json").read_text(encoding="utf-8"))["components"]
+        browser = next(row for row in rows if row["package"] == "nodalix-brujula")
+        self.assertIs(browser["required"], True)
+        install_packages = (ROOT / "iso/installer/packages.txt").read_text(encoding="utf-8").splitlines()
+        self.assertIn("nodalix-brujula", install_packages)
+
     def test_it_replaces_the_unpinned_upstream_package(self):
         self.assertIn("conflicts=('brujula')", PKGBUILD)
         self.assertIn("replaces=('brujula')", PKGBUILD)
