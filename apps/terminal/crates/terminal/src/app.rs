@@ -228,6 +228,8 @@ pub struct Terminal {
     sheet: Option<Sheet>,
     dialogs: Dialogs<Ask>,
     menu: Option<Menu>,
+    /// Ordered keyboard input waiting for the shortcut that changes its destination.
+    deferred: Vec<Event>,
     ids: u64,
     /// The window is going: nothing more is asked or started.
     closing: bool,
@@ -317,6 +319,7 @@ impl Terminal {
             sheet: None,
             dialogs: Dialogs::default(),
             menu: None,
+            deferred: Vec::new(),
             ids: 0,
             closing: false,
             ctx,
@@ -671,14 +674,21 @@ impl Terminal {
         self.find = None;
     }
 
-    /// Takes the shortcut just pressed, if any, before a terminal or a field sees its keys.
-    fn shortcut(&self, ui: &Ui) -> Option<Command> {
-        if self.sheet.is_some() || self.dialogs.is_open() {
-            return None;
-        }
+    /// A slow frame can contain typing on both sides of a tab or focus change.
+    /// Let the current pane or field see the prefix before running the shortcut,
+    /// and give its successor the suffix once it has taken focus.
+    fn shortcut(&mut self, ui: &Ui) -> Option<Command> {
+        let enabled = self.sheet.is_none() && !self.dialogs.is_open();
         let finding = self.find.is_some();
-        ui.input_mut(|i| {
-            let (at, command) = i.events.iter().enumerate().find_map(|(at, event)| {
+        let command = ui.input_mut(|i| {
+            if !self.deferred.is_empty() {
+                self.deferred.append(&mut i.events);
+                i.events = std::mem::take(&mut self.deferred);
+            }
+            if !enabled {
+                return None;
+            }
+            let (at, key, command) = i.events.iter().enumerate().find_map(|(at, event)| {
                 let Event::Key {
                     key,
                     pressed: true,
@@ -694,13 +704,38 @@ impl Terminal {
                         let wanted = finding || !(text.ends_with("F3") && is_step(*command));
                         wanted && exactly(text, *key, *modifiers)
                     })
-                    .map(|(_, command)| (at, *command))
+                    .map(|(_, command)| (at, *key, *command))
             })?;
-            i.events.remove(at);
-            // Alt and a digit may also come as typed text.
-            i.events.retain(|e| !matches!(e, Event::Text(_)));
-            Some(command)
-        })
+            let typing = |event: &Event| matches!(
+                event,
+                Event::Key { pressed: true, .. } | Event::Text(_) | Event::Ime(_)
+                    | Event::Paste(_) | Event::Copy | Event::Cut
+            );
+            let before = i.events[..at].iter().any(typing);
+            if !before {
+                i.events.remove(at);
+                // NodUI can deliver Alt+digit as Key followed by the same digit.
+                if matches!(command, Command::Tab(_))
+                    && matches!(i.events.get(at), Some(Event::Text(text)) if text == key.symbol_or_name())
+                {
+                    i.events.remove(at);
+                }
+            }
+            if i.events[at..].iter().any(typing) {
+                for event in i.events.split_off(at) {
+                    if typing(&event) || matches!(event, Event::Key { .. }) {
+                        self.deferred.push(event);
+                    } else {
+                        i.events.push(event);
+                    }
+                }
+            }
+            (!before).then_some(command)
+        });
+        if !self.deferred.is_empty() {
+            ui.ctx().request_repaint();
+        }
+        command
     }
 
     /// The copy and paste keys for the fields: the window leaves them as plain keys, for the
@@ -776,10 +811,10 @@ impl Screen for Terminal {
         if self.tabs.is_empty() && !self.closing {
             self.add_tab(None, None, None, shell);
         }
-        self.field_clipboard(ui);
         if let Some(command) = self.shortcut(ui) {
             self.run(command, shell);
         }
+        self.field_clipboard(ui);
         // Enter must not end a program: a question about that is answered with its buttons.
         if self.dialogs.is_open() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
             self.dialogs.dismiss();

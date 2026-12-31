@@ -137,6 +137,16 @@ fn type_text(harness: &mut Window, text: &str) {
     event(harness, ui::Event::Text(text.to_string()));
 }
 
+fn key_down(key: ui::Key, modifiers: ui::Modifiers) -> ui::Event {
+    ui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
 /// Types a command and Enter.
 fn enter(harness: &mut Window, command: &str) {
     type_text(harness, command);
@@ -214,6 +224,64 @@ fn tabs_are_opened_chosen_and_closed_from_the_keyboard() {
     // A shell that ends takes its tab, and the last tab the window.
     enter(&mut harness, "exit");
     until(&mut harness, |h| h.state().app.tabs.is_empty());
+}
+
+#[test]
+fn a_shortcut_in_a_batch_keeps_each_command_in_its_own_tab() {
+    let mut harness = window("batched-tabs");
+    key(&mut harness, ctrl_shift(), ui::Key::T);
+    until(&mut harness, |h| {
+        screen(h).contains('$') || screen(h).contains('#')
+    });
+    harness.input_mut().events.extend([
+        ui::Event::Text("echo old-$((8+2))".into()),
+        key_down(ui::Key::Enter, NONE),
+        key_down(ui::Key::Num1, ui::Modifiers::ALT),
+        ui::Event::Text("1".into()),
+        ui::Event::Text("echo new-$((8+3))".into()),
+        key_down(ui::Key::Enter, NONE),
+    ]);
+    until(&mut harness, |h| {
+        h.state().app.active == 0 && screen(h).contains("\nnew-11")
+    });
+    assert!(!screen(&harness).contains("old-"));
+    key(&mut harness, ui::Modifiers::ALT, ui::Key::Num2);
+    until(&mut harness, |h| screen(h).contains("\nold-10"));
+    assert!(!screen(&harness).contains("new-"));
+}
+
+#[test]
+fn a_batched_tab_shortcut_without_a_digit_echo_leaves_unrelated_text_alone() {
+    let mut harness = window("batched-no-echo");
+    harness.input_mut().events.extend([
+        key_down(ui::Key::Num1, ui::Modifiers::ALT),
+        ui::Event::Text("echo kept-$((4+3))".into()),
+        key_down(ui::Key::Enter, NONE),
+    ]);
+    until(&mut harness, |h| screen(h).contains("\nkept-7"));
+}
+
+#[test]
+fn text_batched_with_find_and_zoom_stays_in_the_search_field() {
+    let mut harness = window("batched-find");
+    harness.input_mut().events.extend([
+        key_down(ui::Key::F, ctrl_shift()),
+        ui::Event::Text("needle".into()),
+        key_down(ui::Key::Plus, CTRL),
+        ui::Event::Text("-after".into()),
+    ]);
+    until(&mut harness, |h| {
+        h.state()
+            .app
+            .find
+            .as_ref()
+            .is_some_and(|f| f.query == "needle-after")
+    });
+    assert!(harness.state().app.zoom > 1.0);
+    key(&mut harness, NONE, ui::Key::Escape);
+    enter(&mut harness, "echo clean-$((2+3))");
+    until(&mut harness, |h| screen(h).contains("\nclean-5"));
+    assert!(!screen(&harness).contains("needle"));
 }
 
 #[test]
