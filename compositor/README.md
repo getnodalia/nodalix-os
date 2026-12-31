@@ -168,19 +168,27 @@ desktop entries and the same icon cache and calculator. The engine looks
 for the launcher beside its own program. Set `NODALIX_LAUNCHER` to override it.
 
 Use the arrows, Page Up, Page Down, Return and Escape in Spotlight.
-It matches applications and local file names. You can enter words in any
+It matches applications, open windows and local file names. You can enter words in any
 order. Prefixes and contiguous phrases come first. The search field in
 Spotlight, the app grid and the LocalSend picker uses NodUI. Ctrl+A selects
 the text, Ctrl+Z undoes an edit and Ctrl+Y redoes it.
 
-In Spotlight, click a filter or use Ctrl+1 (Todo), Ctrl+2 (Aplicaciones)
-or Ctrl+3 (Archivos). Todo shows up to three matching apps and three files
-while typing. Aplicaciones lists all matching apps without starting a file
-scan. Archivos shows up to 80 files, including with an empty query. Neither
-local filter submits to the web or Lumbre. Clear the query with the × button
+In Spotlight, click a filter or use Ctrl+1 (Todo), Ctrl+2 (Aplicaciones),
+Ctrl+3 (Archivos) or Ctrl+4 (Ventanas). Todo shows up to three matching apps,
+three open windows and three files while typing. Aplicaciones lists all
+matching apps without starting a file scan. Archivos shows up to 80 files,
+including with an empty query. The local filters never submit to the web
+or Lumbre. Clear the query with the × button
 without leaving the filter. Switching filters keeps the text and resets the
 selection. If files arrive just as Return is pressed, a newly highlighted
 file waits for a new press. LocalSend always stays in its own file picker.
+
+Ventanas is available when the compositor shares its window list with the
+shell. With an empty query it shows every open window, including minimised
+windows and other desktops. Type part of the title or the app name and
+press Return to focus that exact window. If it disappears, make a fresh
+selection. The list lives only for this search session. The grid and
+LocalSend picker do not subscribe to window titles.
 
 On demand, a worker inspects at most 12,000 entries under
 home, descending four directory levels and skipping hidden entries, build
@@ -541,6 +549,12 @@ Down move through the list. The wheel or a vertical trackpad gesture changes
 the selection without scrolling the application underneath. Releasing Alt
 or Super accepts the choice. Escape, a click outside the card, locking the
 session or unplugging its display dismisses the switcher.
+
+Keep Alt or Super held and press Shift+Return to bring the selected window
+to the current desktop. The footer shows where it is and offers the shortcut
+for eligible windows on other desktops. The move keeps the monitor and
+placement, subject to the active mosaic. Windows with attached dialogs
+cannot be moved separately. Regular Return still visits the window.
 
 ## Overview
 

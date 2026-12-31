@@ -15,6 +15,7 @@ use smithay::{
 
 use crate::{State, binds::Modifier, render::Frame, windows::memory};
 
+mod bring;
 mod layout;
 use layout::{Layout, Wheel, after_removal};
 
@@ -50,6 +51,7 @@ pub enum Press {
     PageUp,
     PageDown,
     Pick,
+    BringHere,
     Cancel,
     CloseWindow,
 }
@@ -66,6 +68,7 @@ impl Press {
             Keysym::Page_Down => Some(Press::PageDown),
             Keysym::Home => Some(Press::First),
             Keysym::End => Some(Press::Last),
+            Keysym::Return | Keysym::KP_Enter if shift => Some(Press::BringHere),
             Keysym::Return | Keysym::KP_Enter | Keysym::space => Some(Press::Pick),
             Keysym::Escape => Some(Press::Cancel),
             Keysym::q | Keysym::Q => Some(Press::CloseWindow),
@@ -77,6 +80,9 @@ impl Press {
 struct Open {
     windows: Vec<Window>,
     selected: usize,
+    /// Resolve the selected window only once during the fade. A transfer
+    /// always checks live state again, independently of this hint.
+    caption: std::cell::OnceCell<String>,
     output: Output,
     layout: Layout,
     wheel: Wheel,
@@ -84,6 +90,13 @@ struct Open {
     held: Modifier,
     since: Instant,
     animated: bool,
+}
+
+impl Open {
+    fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.caption.take();
+    }
 }
 
 #[derive(Default)]
@@ -201,6 +214,10 @@ impl State {
 
     /// Notes that a window has just been used.
     pub fn used(&mut self, window: &Window) {
+        // A client appearing during selection may be a dialog of the marked window.
+        if let Some(open) = &mut self.switcher.open {
+            open.caption.take();
+        }
         self.switcher.recent.retain(IsAlive::alive);
         touch(&mut self.switcher.recent, window.clone());
     }
@@ -221,7 +238,7 @@ impl State {
     /// A press of the switching key: brings the switcher up, or moves along it.
     pub fn switch_windows(&mut self, forward: bool, held: Modifier) {
         if let Some(open) = &mut self.switcher.open {
-            open.selected = step(open.selected, open.windows.len(), forward);
+            open.select(step(open.selected, open.windows.len(), forward));
             self.queue_redraw();
             return;
         }
@@ -276,6 +293,7 @@ impl State {
         self.switcher.open = Some(Open {
             windows,
             selected,
+            caption: Default::default(),
             output,
             layout,
             wheel: Wheel::default(),
@@ -297,7 +315,7 @@ impl State {
             return;
         };
         open.windows.remove(at);
-        open.selected = after_removal(open.selected, at, open.windows.len());
+        open.select(after_removal(open.selected, at, open.windows.len()));
         if let Some(layout) = layout_for(open.layout.screen, &open.windows) {
             open.layout = layout;
             self.queue_redraw();
@@ -320,6 +338,7 @@ impl State {
         }
         if let Some(layout) = screen.and_then(|area| layout_for(area, &open.windows)) {
             open.layout = layout;
+            open.caption.take();
             self.queue_redraw();
         } else {
             self.close_switcher();
@@ -339,6 +358,7 @@ impl State {
         };
         match press {
             Press::Pick => self.switcher_pick(),
+            Press::BringHere => self.switcher_bring(),
             Press::Cancel => self.close_switcher(),
             Press::CloseWindow => {
                 if let Some(window) = open.windows.get(open.selected).cloned() {
@@ -349,7 +369,7 @@ impl State {
             _ => {
                 let next = open.layout.navigate(open.selected, press);
                 if next != open.selected {
-                    open.selected = next;
+                    open.select(next);
                     self.queue_redraw();
                 }
             }
@@ -365,7 +385,7 @@ impl State {
             let count = open.windows.len() as isize;
             let next = (open.selected as isize + steps).rem_euclid(count) as usize;
             if next != open.selected {
-                open.selected = next;
+                open.select(next);
                 self.queue_redraw();
             }
         }
@@ -405,7 +425,7 @@ impl State {
             && let Some(open) = &mut self.switcher.open
             && open.selected != index
         {
-            open.selected = index;
+            open.select(index);
             self.queue_redraw();
         }
     }
@@ -414,7 +434,7 @@ impl State {
     pub fn switcher_click(&mut self, at: Point<f64, Logical>) {
         if let Some(index) = self.switcher_window_at(at) {
             if let Some(open) = &mut self.switcher.open {
-                open.selected = index;
+                open.select(index);
             }
             self.switcher_pick();
         } else if self
@@ -453,12 +473,15 @@ impl State {
         let mut names = Vec::new();
         let mut windows = Vec::new();
         let mut marks = Vec::new();
-        if let Some(area) = layout.footer {
-            let caption = format!("{} / {}", open.selected + 1, open.windows.len());
+        if let Some(window) = open.windows.get(open.selected) {
+            let area = layout.footer;
+            let caption = open.caption.get_or_init(|| {
+                self.switcher_caption(window, layout.position(open.selected), area.size.w)
+            });
             names.extend(self.name_picture(
                 renderer,
                 output,
-                &caption,
+                caption,
                 area,
                 palette.text_secondary,
                 opacity,
@@ -585,6 +608,17 @@ mod tests {
         assert!(small.size.w <= 210.0 + 0.001 && small.size.h <= THUMB + 0.001);
         // A window smaller than its place is not blown up.
         assert_eq!(thumbnail(place, (60.0, 40.0)).size, (60.0, 40.0).into());
+    }
+
+    #[test]
+    fn only_shift_enter_brings_the_window_here() {
+        for enter in [Keysym::Return, Keysym::KP_Enter] {
+            assert_eq!(Press::of(enter, false), Some(Press::Pick));
+            assert_eq!(Press::of(enter, true), Some(Press::BringHere));
+        }
+        assert_eq!(Press::of(Keysym::space, true), Some(Press::Pick));
+        assert_eq!(Press::of(Keysym::ISO_Left_Tab, true), Some(Press::Previous));
+        assert_eq!(Press::of(Keysym::Escape, true), Some(Press::Cancel));
     }
 
     #[test]

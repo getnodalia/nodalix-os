@@ -110,6 +110,13 @@ impl<T> Workspaces<T> {
             .position(|workspace| workspace.iter().any(&wanted))
     }
 
+    /// Take one item without switching desktops or disturbing its neighbours.
+    pub fn take_parked(&mut self, from: usize, wanted: impl Fn(&T) -> bool) -> Option<T> {
+        let parked = self.list.get_mut(from)?;
+        let slot = parked.iter().position(wanted)?;
+        Some(parked.remove(slot))
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
         for workspace in &mut self.list {
             workspace.retain(&mut keep);
@@ -330,6 +337,29 @@ mod tests {
         assert_eq!(spaces.by_key(first), &[11, 12]);
         assert_eq!(spaces.by_key(second), &[13]);
         assert_eq!(spaces.active(), 2);
+    }
+
+    #[test]
+    fn bringing_a_window_preserves_the_active_desktop_and_the_remaining_stack() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1, 2, 3]);
+        spaces.tidy(true);
+        spaces.switch(2, vec![4]);
+        let current = spaces.key();
+        assert_eq!(spaces.take_parked(0, |w| *w == 2), Some(2));
+        assert_eq!(spaces.take_parked(0, |w| *w == 2), None);
+        assert_eq!(spaces.take_parked(0, |w| *w == 4), None);
+        assert_eq!(spaces.take_parked(2, |_| true), None);
+        assert_eq!(spaces.take_parked(99, |_| true), None);
+        assert_eq!(spaces.previous(), Some(1));
+        assert_eq!(spaces.take_parked(1, |w| *w == 4), Some(4));
+        spaces.tidy(true);
+        assert_eq!(spaces.key(), current);
+        assert_eq!((spaces.active(), spaces.count()), (1, 3));
+        assert_eq!(spaces.previous(), None);
+        assert_eq!(spaces.get(0), &[1, 3]);
+        assert!(spaces.get(2).is_empty());
     }
 
     #[test]

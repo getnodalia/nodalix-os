@@ -15,7 +15,7 @@ pub(super) struct Layout {
     pub screen: Area,
     pub card: Area,
     pub places: Vec<Area>,
-    pub footer: Option<Area>,
+    pub footer: Area,
     columns: usize,
     count: usize,
 }
@@ -30,18 +30,25 @@ impl Layout {
             return None;
         }
         let inner = w - 2.0 * PAD;
-        let free = h - 2.0 * PAD;
+        // Keep the workspace hint and the counter in a single non-interactive row.
+        let free = h - 2.0 * PAD - FOOT;
         let number = |room: f64, length: f64| ((room + GAP) / (length + GAP)).floor() as usize;
         let centered = |width: f64, height: f64| {
             let x = screen.loc.x + ((screen.size.w - width) / 2.0).round();
             let y = screen.loc.y + ((screen.size.h - height) / 2.0).round();
             Area::new((x, y).into(), (width, height).into())
         };
+        let footer = |card: Area| {
+            Area::new(
+                (card.loc.x + PAD, card.loc.y + card.size.h - PAD - NAME).into(),
+                (card.size.w - 2.0 * PAD, NAME).into(),
+            )
+        };
         if free >= HEIGHT && count <= number(inner, NARROWEST + CELL * 2.0).min(MAX_COLUMNS) {
             let shapes: Vec<_> = (0..count).map(shape).collect();
             let (mut places, (width, height)) = arrange(&shapes, w);
             if height <= HEIGHT + PAD * 2.0 && width <= w {
-                let card = centered(width, height);
+                let card = centered(width, height + FOOT);
                 for place in &mut places {
                     place.loc += card.loc;
                 }
@@ -49,7 +56,7 @@ impl Layout {
                     screen,
                     card,
                     places,
-                    footer: None,
+                    footer: footer(card),
                     columns: count,
                     count,
                 });
@@ -57,21 +64,13 @@ impl Layout {
         }
         let columns = number(inner, 200.0).clamp(1, MAX_COLUMNS).min(count);
         let needed = count.div_ceil(columns);
-        let pages = needed > number(free, HEIGHT).clamp(1, MAX_ROWS);
-        let bottom = if pages { FOOT } else { 0.0 };
-        let rows = number(free - bottom, HEIGHT).clamp(1, MAX_ROWS).min(needed);
+        let rows = number(free, HEIGHT).clamp(1, MAX_ROWS).min(needed);
         let extent =
             |space: f64, n: usize, limit: f64| ((space + GAP) / n as f64 - GAP).floor().min(limit);
         let width = extent(inner, columns, WIDEST + 2.0 * CELL);
-        let height = extent(free - bottom, rows, HEIGHT);
+        let height = extent(free, rows, HEIGHT);
         let length = |n: usize, slot: f64| n as f64 * (slot + GAP) - GAP + 2.0 * PAD;
-        let card = centered(length(columns, width), length(rows, height) + bottom);
-        let footer = pages.then(|| {
-            Area::new(
-                (card.loc.x + PAD, card.loc.y + card.size.h - PAD - NAME).into(),
-                (card.size.w - 2.0 * PAD, NAME).into(),
-            )
-        });
+        let card = centered(length(columns, width), length(rows, height) + FOOT);
         let places = (0..(columns * rows).min(count))
             .map(|slot| {
                 let row = slot / columns;
@@ -85,10 +84,15 @@ impl Layout {
             screen,
             card,
             places,
-            footer,
+            footer: footer(card),
             columns,
             count,
         })
+    }
+
+    /// Only add the counter when there is more than one page.
+    pub fn position(&self, selected: usize) -> Option<(usize, usize)> {
+        (self.places.len() < self.count).then_some((selected + 1, self.count))
     }
 
     pub fn start(&self, selected: usize) -> usize {
@@ -191,15 +195,15 @@ mod tests {
                 let layout = Layout::new(screen, count, |i| [0.2, 1.77, 5.0][i % 3]).unwrap();
                 assert_eq!(layout.screen, screen);
                 assert!(screen.contains_rect(layout.card));
-                assert_eq!(layout.footer.is_some(), layout.places.len() < count);
+                assert_eq!(layout.position(0).is_some(), layout.places.len() < count);
+                let footer = layout.footer;
+                assert!(layout.card.contains_rect(footer));
+                assert_eq!(layout.hit(0, footer.loc), None);
                 for (i, &place) in layout.places.iter().enumerate() {
                     assert!(layout.card.contains_rect(place));
                     assert!(!layout.places[..i].iter().any(|a| a.overlaps(place)));
-                    if let Some(footer) = layout.footer {
-                        assert!(layout.card.contains_rect(footer));
-                        assert!(!place.overlaps(footer));
-                        assert_eq!(layout.hit(0, footer.loc), None);
-                    }
+                    assert!(!place.overlaps(footer));
+                    assert!(place.loc.y + place.size.h + GAP <= footer.loc.y);
                     for size in [(1920.0, 1080.0), (800.0, 1800.0), (60.0, 20.0)] {
                         let small = thumbnail(place, size);
                         assert!(small.size.w > 0.0 && small.size.h > 0.0);
