@@ -585,8 +585,19 @@ Choose a colour in **Settings → Appearance → Accent color**. Reset restores
 the distribution default. The nine choices use the existing
 `org.gnome.desktop.interface accent-color` preference. The shell, window
 manager and native apps follow it while running, including when an app
-has its own light or dark preference. Both Nodalix icon styles tint their
-accent layers in memory. Other icon themes and third-party logos stay intact.
+has its own light or dark preference.
+
+In **Settings → Appearance → App icons**, both Nodalix Glass and Nodalix
+Flat start with **Original colors** and **Automatic**. Select **System
+accent** to tint the application artwork. Switch back to **Original colors**
+to keep each app recognisable while controls and folders follow the accent.
+Automatic follows the desktop. **Light** or **Dark** pins the icon variant
+independently of windows. Both choices survive a switch between bundles.
+
+The session stores these choices in `os.nodalix.appearance` as
+`app-icon-color` and `app-icon-mode`. The two native renderers apply them
+when loading icons. They keep the light originals unchanged on disk, use
+separate dark palettes for the two styles and leave third-party logos alone.
 
 The Nodalix session also supplies `org.freedesktop.appearance` →
 `accent-color` through the settings portal. Apps that follow the portal

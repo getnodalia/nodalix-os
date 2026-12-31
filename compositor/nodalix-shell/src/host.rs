@@ -61,6 +61,9 @@ pub trait App: Sized + 'static {
     /// Whether it stays on long enough to have to change with the desktop's light or dark.
     const LASTS: bool = false;
 
+    /// Only clients displaying application icons need their appearance subscription.
+    const APP_ICONS: bool = false;
+
     /// Drop only derived artwork when the desktop switches theme.
     fn icons_changed(&mut self) {}
 
@@ -506,10 +509,11 @@ fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> 
             if let Some(new) = tone {
                 theme::set_accent(new);
             }
-            if icons || changed {
+            let mode = theme::mode();
+            let variant_changed = A::APP_ICONS && theme::set_icon_mode(mode);
+            if icons || changed || variant_changed {
                 host.app.icons_changed();
             }
-            let mode = theme::mode();
             for view in &host.views {
                 crate::signs::invalidate(&view.ui);
                 host.palette = theme::install(&view.ui, mode, None);
@@ -519,6 +523,26 @@ fn follow_theme<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> 
     });
     added
         .map_err(|error| tracing::warn!(%error, "the theme is not followed"))
+        .ok()?;
+    Some(watching)
+}
+
+fn follow_icons<A: App>(handle: &LoopHandle<'static, Host<A>>) -> Option<Watch> {
+    let (watching, changes) = watch::mapped(
+        "gsettings",
+        &["monitor", nodalix_accent::icons::SCHEMA],
+        |line| Some(line.to_owned()),
+    )?;
+    handle
+        .insert_source(changes, |event, (), host: &mut Host<A>| {
+            if let channel::Event::Msg(line) = event
+                && theme::update_icons(&line)
+            {
+                host.app.icons_changed();
+                host.redraw();
+            }
+        })
+        .map_err(|error| tracing::warn!(%error, "icon preferences are not followed"))
         .ok()?;
     Some(watching)
 }
@@ -561,7 +585,16 @@ fn serve<A: App>(
     let font = theme::font();
     // Read here for a part that has no screen yet; each surface takes it again.
     theme::load_accent();
-    let palette = theme::install(&egui::Context::default(), theme::mode(), None);
+    let mode = theme::mode();
+    let _icons = if A::APP_ICONS {
+        let subscription = follow_icons(&event_loop.handle());
+        theme::load_icons();
+        theme::set_icon_mode(mode);
+        subscription
+    } else {
+        None
+    };
+    let palette = theme::install(&egui::Context::default(), mode, None);
     let mut host = Host {
         app,
         registry: RegistryState::new(&globals),

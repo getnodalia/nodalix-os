@@ -54,6 +54,7 @@ impl Launcher {
 
 impl App for Launcher {
     const LASTS: bool = true;
+    const APP_ICONS: bool = true;
 
     fn shape(&self) -> Option<host::Shape> {
         self.spotlight

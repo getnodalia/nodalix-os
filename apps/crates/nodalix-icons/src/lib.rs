@@ -49,7 +49,13 @@ impl Drop for Icons {
 }
 
 fn watch(settings: &gio::Settings, generation: Arc<AtomicUsize>, ctx: Context) {
-    for key in ["icon-theme", "accent-color"] {
+    for key in [
+        "icon-theme",
+        "accent-color",
+        "color-scheme",
+        icons::COLOR,
+        icons::MODE,
+    ] {
         if !settings.settings_schema().is_some_and(|s| s.has_key(key)) {
             continue;
         }
@@ -64,6 +70,34 @@ fn watch(settings: &gio::Settings, generation: Arc<AtomicUsize>, ctx: Context) {
     }
 }
 
+fn string(settings: Option<&gio::Settings>, key: &str) -> Option<glib::GString> {
+    let settings = settings?;
+    settings
+        .settings_schema()?
+        .has_key(key)
+        .then(|| settings.string(key))
+}
+
+fn icon_style(
+    desktop: Option<&gio::Settings>,
+    preferences: Option<&gio::Settings>,
+) -> icons::Style {
+    let mut style = icons::Style {
+        tone: string(desktop, "accent-color")
+            .as_deref()
+            .and_then(Tone::from_key)
+            .unwrap_or_default(),
+        desktop_dark: string(desktop, "color-scheme").as_deref() == Some("prefer-dark"),
+        ..icons::Style::default()
+    };
+    for key in [icons::COLOR, icons::MODE] {
+        if let Some(value) = string(preferences, key) {
+            style.update(key, &value);
+        }
+    }
+    style
+}
+
 fn worker(
     ctx: Context,
     context: &glib::MainContext,
@@ -72,12 +106,15 @@ fn worker(
     tell: mpsc::Sender<Reply>,
 ) {
     let settings = theme::settings();
-    if let Some(settings) = &settings {
+    let preferences = gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(icons::SCHEMA, true))
+        .map(|schema| gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None));
+    for settings in settings.iter().chain(&preferences) {
         watch(settings, generation.clone(), ctx.clone());
     }
     let mut lookup = None;
     let mut indexed = usize::MAX;
-    let mut tone = Tone::default();
+    let mut style = icons::Style::default();
     loop {
         // Both a GSettings signal and a new request wake the same thread.
         // Dispatch changes even while a long list of icons is being decoded.
@@ -98,23 +135,16 @@ fn worker(
         if indexed != revision {
             lookup = None;
             indexed = revision;
-            tone = settings
-                .as_ref()
-                .filter(|s| {
-                    s.settings_schema()
-                        .is_some_and(|schema| schema.has_key("accent-color"))
-                })
-                .and_then(|s| Tone::from_key(&s.string("accent-color")))
-                .unwrap_or_default();
+            style = icon_style(settings.as_ref(), preferences.as_ref());
         }
         let image = if theme::is_path(name) {
-            load(Path::new(name), *size, tone)
+            load(Path::new(name), *size, style)
         } else {
             let theme =
                 lookup.get_or_insert_with(|| Lookup::new(&theme::name(settings.as_ref()), roots()));
             theme
                 .find(name, *size)
-                .and_then(|path| load(&path, *size, tone))
+                .and_then(|path| load(&path, *size, style))
         };
         if tell.send((request, image)).is_err() {
             return;
@@ -203,11 +233,11 @@ impl Icons {
     }
 }
 
-fn load(path: &Path, size: u32, tone: Tone) -> Option<ColorImage> {
+fn load(path: &Path, size: u32, style: icons::Style) -> Option<ColorImage> {
     let side = i32::try_from(size).ok()?;
     let pixbuf = if icons::themed(path) {
         let mut bytes = std::fs::read(path).ok()?;
-        icons::apply(path, &mut bytes, tone);
+        icons::apply(path, &mut bytes, style);
         let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
         gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, side, side, true, gio::Cancellable::NONE)
             .ok()?

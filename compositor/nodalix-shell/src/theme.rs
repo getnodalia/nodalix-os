@@ -9,18 +9,47 @@ use nodalia_theme::{
     for_egui::{self, Appearance},
 };
 
-use nodalix_accent::Tone;
+use nodalix_accent::{Tone, icons};
 
-// One preference per shell process. No subprocess, file or portal read
-// during painting or decoding a new icon.
-static ACCENT: std::sync::RwLock<Tone> = std::sync::RwLock::new(Tone::NODALIX);
+// The renderers take a snapshot at decode time. No file or bus reads per frame.
+static STYLE: std::sync::RwLock<icons::Style> = std::sync::RwLock::new(icons::Style::DEFAULT);
+
+pub fn icon_style() -> icons::Style {
+    *STYLE.read().unwrap_or_else(|e| e.into_inner())
+}
 
 pub fn accent() -> Tone {
-    *ACCENT.read().unwrap_or_else(|e| e.into_inner())
+    icon_style().tone
 }
 
 pub fn set_accent(tone: Tone) {
-    *ACCENT.write().unwrap_or_else(|e| e.into_inner()) = tone;
+    STYLE.write().unwrap_or_else(|e| e.into_inner()).tone = tone;
+}
+
+pub(crate) fn set_icon_mode(mode: Mode) -> bool {
+    let mut style = STYLE.write().unwrap_or_else(|e| e.into_inner());
+    let was_dark = style.dark();
+    style.desktop_dark = matches!(mode, Mode::Dark | Mode::DarkHc);
+    was_dark != style.dark()
+}
+
+pub(crate) fn update_icons(line: &str) -> bool {
+    STYLE
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .take_line(line)
+}
+
+pub(crate) fn load_icons() {
+    if let Ok(result) = Command::new("gsettings")
+        .args(["list-recursively", icons::SCHEMA])
+        .output()
+        && result.status.success()
+    {
+        for line in String::from_utf8_lossy(&result.stdout).lines() {
+            update_icons(line);
+        }
+    }
 }
 
 pub fn load_accent() {

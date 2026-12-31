@@ -4,7 +4,7 @@
 use ajustes_core::themes::{self, Theme};
 use gio::prelude::*;
 use nodalix_icons::{roots, Icons, Lookup};
-use nodalix_nui::accent::{Tone, ACCENTS};
+use nodalix_nui::accent::{icons, Tone, ACCENTS};
 use nodalix_nui::dialogs::{heading, sheet};
 use nodalix_nui::theme::{focus_ring, Look};
 use nodalix_nui::ui::{self, pos2, vec2, CornerRadius, Id, Rect, Sense, Stroke, Ui, WidgetInfo};
@@ -451,6 +451,81 @@ fn icon_cards(
     });
 }
 
+/// Keep the two preferences independent from the selected icon theme.
+/// The same controls work for both the glass and flat bundles.
+fn app_icon_options(ui: &mut Ui, look: &Look, settings: &gio::Settings, failed: &mut bool) {
+    let colors = [
+        (tr("Original colors"), "original"),
+        (tr("System accent"), "accent"),
+    ];
+    let modes = [
+        (tr("Automatic"), "auto"),
+        (tr("Light"), "light"),
+        (tr("Dark"), "dark"),
+    ];
+    kit::group(ui, look, "", "", |rows| {
+        for (key, title, choices) in [
+            (icons::COLOR, tr("Icon colors"), colors.as_slice()),
+            (icons::MODE, tr("Icon mode"), modes.as_slice()),
+        ] {
+            let current = settings.string(key);
+            let mut selected = choices
+                .iter()
+                .position(|&(_, value)| current == value)
+                .unwrap_or(0);
+            let names: Vec<_> = choices.iter().map(|&(name, _)| name).collect();
+            let available = rows.next();
+            ui::Frame::NONE
+                .inner_margin(ui::Margin::symmetric(14, 8))
+                .show(available, |ui| {
+                    let width = ui.available_width();
+                    let control = look.size(292.).min(width);
+                    let mut select = |ui: &mut Ui| {
+                        ui.add_enabled_ui(settings.is_writable(key), |ui| {
+                            ui.push_id(key, |ui| {
+                                let next = if control < look.size(255.) {
+                                    kit::pick(ui, look, key, title, &names, Some(selected), control)
+                                } else {
+                                    widgets::segmented(
+                                        ui,
+                                        look,
+                                        vec2(control, look.size(34.)),
+                                        &names,
+                                        &mut selected,
+                                    )
+                                    .then_some(selected)
+                                };
+                                if let Some(at) = next {
+                                    *failed = settings.set_string(key, choices[at].1).is_err();
+                                    ui.ctx().request_repaint();
+                                }
+                            });
+                        });
+                    };
+                    if width >= control + look.size(105.) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                ui::RichText::new(title)
+                                    .font(look.medium(14.))
+                                    .color(look.ink()),
+                            );
+                            ui.with_layout(ui::Layout::right_to_left(ui::Align::Center), select);
+                        });
+                    } else {
+                        ui.vertical(|ui| {
+                            kit::quiet(ui, look, title);
+                            ui.add_space(5.);
+                            select(ui);
+                        });
+                    }
+                });
+        }
+    });
+    if *failed {
+        kit::banner(ui, look, tr("Could not save icon settings."));
+    }
+}
+
 /// Keep complete rows centred even in the narrow pane of a tiled window.
 fn accent_columns(width: f32) -> usize {
     let fits = ((width - 12.0) / 44.).floor() as usize;
@@ -552,6 +627,8 @@ fn theme_row(
 
 pub struct Appearance {
     accent_failed: bool,
+    icons_failed: bool,
+    app_icons: Option<Gs>,
     interface: Option<Gs>,
     icon_themes: Vec<Theme>,
     cursor_themes: Vec<Theme>,
@@ -565,6 +642,9 @@ impl Appearance {
         let all = installed_themes();
         Self {
             accent_failed: false,
+            icons_failed: false,
+            app_icons: gs::open(icons::SCHEMA)
+                .filter(|s| s.has(icons::COLOR) && s.has(icons::MODE)),
             interface: gs::open(SCHEMA),
             icon_styles: icon_styles(&all),
             icon_themes: themes::sorted(all.clone(), false),
@@ -595,10 +675,16 @@ impl Page for Appearance {
             accent_swatches(ui, look, settings, &mut self.accent_failed);
         }
 
-        if !self.icon_styles.is_empty() && interface.has("icon-theme") {
+        if (self.app_icons.is_some() || !self.icon_styles.is_empty()) && interface.has("icon-theme")
+        {
             ui.vertical(|ui| {
                 kit::title(ui, look, tr("App icons"));
-                icon_cards(ui, look, settings, &mut cx.parts.icons, &self.icon_styles);
+                if !self.icon_styles.is_empty() {
+                    icon_cards(ui, look, settings, &mut cx.parts.icons, &self.icon_styles);
+                }
+                if let Some(prefs) = &self.app_icons {
+                    app_icon_options(ui, look, prefs.settings(), &mut self.icons_failed);
+                }
             });
         }
 
@@ -718,6 +804,54 @@ mod tests {
         assert_eq!(index_of(schemes, "nonsense"), 0);
         let accents = ACCENTS.iter().map(|(_, value, _)| *value);
         assert_eq!(index_of(accents, "purple"), 7);
+    }
+
+    #[test]
+    fn original_icons_and_scheme_are_independent_even_in_a_narrow_pane() {
+        use egui_kittest::{kittest::Queryable, Harness};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../compositor/data/os.nodalix.appearance.gschema.xml");
+        let dir = std::env::temp_dir().join(format!("nodalix-app-icons-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .args(["--strict", "--schema-file"])
+            .arg(path)
+            .arg("--targetdir")
+            .arg(&dir)
+            .status()
+            .unwrap()
+            .success());
+        let schema = gio::SettingsSchemaSource::from_directory(&dir, None, false)
+            .unwrap()
+            .lookup(icons::SCHEMA, false)
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for width in [320., 590.] {
+            let backend = gio::memory_settings_backend_new();
+            let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+            assert_eq!(settings.string(icons::COLOR), "original");
+            assert_eq!(settings.string(icons::MODE), "auto");
+            let mut shell = None;
+            let mut failed = false;
+            let mut harness = Harness::builder().with_size([width, 300.]).build_ui(|ui| {
+                let shell =
+                    shell.get_or_insert_with(|| nodalix_nui::Shell::detached(ui.ctx().clone()));
+                app_icon_options(ui, &shell.look, &settings, &mut failed);
+            });
+            harness.run_steps(3);
+            for (label, color, mode) in [
+                ("System accent", "accent", "auto"),
+                ("Dark", "accent", "dark"),
+                ("Original colors", "original", "dark"),
+                ("Light", "original", "light"),
+                ("Automatic", "original", "auto"),
+            ] {
+                harness.get_by_label(tr(label)).click();
+                harness.run_steps(3);
+                assert_eq!(settings.string(icons::COLOR), color);
+                assert_eq!(settings.string(icons::MODE), mode);
+            }
+        }
     }
 
     #[test]

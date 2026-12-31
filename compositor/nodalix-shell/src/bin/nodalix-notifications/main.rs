@@ -123,6 +123,7 @@ impl Notifications {
 
 impl App for Notifications {
     const LASTS: bool = true;
+    const APP_ICONS: bool = true;
 
     fn icons_changed(&mut self) {
         let themes = icons::themes(theme::icon_theme(), &self.data_dirs);

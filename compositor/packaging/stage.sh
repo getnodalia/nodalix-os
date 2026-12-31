@@ -37,6 +37,7 @@ install -Dm644 "$data/portal/xdg-desktop-portal-wlr.conf" "$root/etc/xdg/xdg-des
 schemas=$share/glib-2.0/schemas
 install -d "$schemas"
 install -Dm644 "$data/os.nodalix.dock.gschema.xml" "$schemas/os.nodalix.dock.gschema.xml"
+install -Dm644 "$data/os.nodalix.appearance.gschema.xml" "$schemas/os.nodalix.appearance.gschema.xml"
 defaults=$schemas/30-nodalix-native.gschema.override
 awk '/^\[/ { keep=($0 ~ /^\[org\.gnome\.desktop\.(background|screensaver|interface)\]$/) }
      keep && !/^enable-hot-corners=/' "$here/../gnome/session/90-nodalix.gschema.override" > "$defaults"

@@ -101,8 +101,13 @@ fn find_in(
 
 /// The icon drawn into a square of `side` pixels, with its colours multiplied by its alpha.
 pub fn render(path: &Path, side: u32) -> Option<Vec<u8>> {
+    render_with(path, side, crate::theme::icon_style())
+}
+
+/// Render with an explicit appearance, including previews for another style.
+pub fn render_with(path: &Path, side: u32, style: nodalix_accent::icons::Style) -> Option<Vec<u8>> {
     let mut data = std::fs::read(path).ok()?;
-    nodalix_accent::icons::apply(path, &mut data, crate::theme::accent());
+    nodalix_accent::icons::apply(path, &mut data, style);
     let mut square = tiny_skia::Pixmap::new(side, side)?;
     let fit = |width: f32, height: f32| {
         let scale = side as f32 / width.max(height);
