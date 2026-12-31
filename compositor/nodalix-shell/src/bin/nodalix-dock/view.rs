@@ -304,13 +304,11 @@ impl View {
             self.refresh_icons();
             self.texture_side = side;
         }
-        ui.painter().add(nodalix_shell::theme::material(
+        ui.painter().add(nodalix_shell::theme::floating(
             ui.ctx(),
             pill,
-            18,
-            palette.surface_panel,
+            palette,
             nodalix_shell::theme::Finish::Dock,
-            1.0,
         ));
         if let Some(first) = layout.arrows(ui, palette) {
             self.first = first;
@@ -324,7 +322,7 @@ impl View {
             let x = layout.cell(at).left() - layout.gap / 2.0;
             ui.painter().vline(
                 x,
-                pill.shrink(14.0).y_range(),
+                pill.shrink(16.0).y_range(),
                 Stroke::new(1.0, color(palette.border_default)),
             );
         }
@@ -332,7 +330,7 @@ impl View {
         if layout.trash {
             ui.painter().vline(
                 layout.cell(items.len() + 1).left() - layout.gap * 0.5,
-                pill.shrink(14.).y_range(),
+                pill.shrink(16.).y_range(),
                 Stroke::new(1.0, color(palette.border_default)),
             );
         }
@@ -413,7 +411,7 @@ impl View {
                 ui.painter().rect_filled(
                     area.shrink2(vec2(2.0, 4.0)),
                     12.0,
-                    color(palette.control_bg_hover).gamma_multiply(0.54 * lit),
+                    color(palette.surface_raised).gamma_multiply(0.38 * lit),
                 );
             }
             if self.preferences.labels && response.hovered() {

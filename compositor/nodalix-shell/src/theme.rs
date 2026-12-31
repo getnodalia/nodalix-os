@@ -57,6 +57,8 @@ pub fn glass(ink: nodalia_theme::Rgba, opacity: f32) -> egui::Color32 {
 pub enum Finish {
     Panel,
     Dock,
+    Desktop,
+    Widget,
     Notice,
     Grid,
     Folder,
@@ -67,7 +69,9 @@ fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
     let light = ink.r() > 128;
     let (top, bottom) = match finish {
         Finish::Panel => (0.92, 0.76),
-        Finish::Dock => (0.78, 0.46),
+        Finish::Dock => (0.68, 0.59),
+        Finish::Desktop => (0.79, 0.65),
+        Finish::Widget => (0.56, 0.39),
         Finish::Notice => (0.94, 0.78),
         Finish::Grid => (0.72, 0.52),
         Finish::Folder => (0.96, 0.72),
@@ -85,7 +89,7 @@ fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
     top_ink.lerp_to_gamma(base_ink, t).gamma_multiply(amount)
 }
 
-/// Reuse a one-pixel-wide ramp per surface style. NodUI clips the texture to the
+/// Reuse a cached texture per surface style. NodUI clips the texture to the
 /// original rounded rectangle, including the antialiased edge, in one draw.
 pub fn material(
     ctx: &egui::Context,
@@ -103,8 +107,29 @@ pub fn material(
     let key = Id::unique(("nodalix-glass", ink.to_array(), finish));
     let texture = ctx.data(|data| data.get_temp::<TextureHandle>(key));
     let texture = texture.unwrap_or_else(|| {
-        let colors = (0..64).map(|i| tint(ink, finish, i as f32 / 63.0));
-        let image = ColorImage::new([1, 64], colors.collect());
+        let width = if matches!(finish, Finish::Dock | Finish::Desktop | Finish::Widget) {
+            48
+        } else {
+            1
+        };
+        let colors = (0..width * 64).map(|i| {
+            let y = (i / width) as f32 / 63.;
+            let base = tint(ink, finish, y);
+            if width == 1 {
+                return base;
+            }
+            // Broad, off-centre reflection. No outline or moving shine.
+            let x = (i % width) as f32 / (width - 1) as f32;
+            let glow = (1. - (x - 0.18).abs()).max(0.).powi(3) * (1. - y).powi(2);
+            let edge = (1. - y).powi(22);
+            let sheen = if ink.r() > 128 {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(146, 182, 214)
+            };
+            base.lerp_to_gamma(sheen, 0.12 * glow + 0.07 * edge)
+        });
+        let image = ColorImage::new([width, 64], colors.collect());
         let texture = ctx.load_texture("glass", image, TextureOptions::LINEAR);
         ctx.data_mut(|data| data.insert_temp(key, texture.clone()));
         texture
@@ -113,6 +138,34 @@ pub fn material(
     let fill = Color32::WHITE.gamma_multiply(opacity);
     let body = RectShape::filled(rect, radius, fill);
     egui::Shape::Rect(body.with_texture(texture.id(), uv))
+}
+
+/// A single, soft contact shadow and the same silhouette as the compositor's
+/// backdrop. This leaves the dock icons, their shadows and text untouched.
+pub fn floating(
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    palette: &Palette,
+    finish: Finish,
+) -> egui::Shape {
+    use egui::{Color32, Shape, epaint::Shadow};
+    let dock = matches!(finish, Finish::Dock);
+    let radius = if dock { 18 } else { 20 };
+    let depth = if for_egui::color(palette.surface_panel).r() > 128 {
+        34
+    } else {
+        64
+    };
+    let shadow = Shadow {
+        offset: [0, if dock { 2 } else { 4 }],
+        blur: if dock { 10 } else { 20 },
+        spread: 0,
+        color: Color32::from_black_alpha(depth),
+    };
+    Shape::Vec(vec![
+        Shape::Rect(shadow.as_shape(rect, radius)),
+        material(ctx, rect, radius, palette.surface_panel, finish, 1.),
+    ])
 }
 
 /// Shared material for menus, search, authentication and the session lock.
@@ -246,7 +299,15 @@ mod tests {
         use Finish::{Dock, Folder, Grid, Notice, Panel};
         for mode in [Mode::Light, Mode::Dark] {
             let ink = for_egui::color(mode.palette_with(Accent::Nodalix).surface_panel);
-            for kind in [Panel, Dock, Notice, Grid, Folder] {
+            for kind in [
+                Panel,
+                Dock,
+                Notice,
+                Grid,
+                Folder,
+                Finish::Desktop,
+                Finish::Widget,
+            ] {
                 let top = tint(ink, kind, 0.0);
                 let middle = tint(ink, kind, 0.5);
                 let bottom = tint(ink, kind, 1.0);

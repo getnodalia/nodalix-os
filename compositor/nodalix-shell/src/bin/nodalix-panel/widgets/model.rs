@@ -4,21 +4,73 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Week,
     Focus,
     Usage,
+    Weather,
+    Recent,
+    Git,
+    Gpu,
+    Shelf,
+    App(String),
 }
 
-pub const KINDS: [Kind; 3] = [Kind::Week, Kind::Focus, Kind::Usage];
+pub const KINDS: [Kind; 8] = [
+    Kind::Week,
+    Kind::Focus,
+    Kind::Usage,
+    Kind::Weather,
+    Kind::Recent,
+    Kind::Git,
+    Kind::Gpu,
+    Kind::Shelf,
+];
 
 impl Kind {
-    fn key(self) -> &'static str {
+    fn key(&self) -> String {
         match self {
             Self::Week => "week",
             Self::Focus => "focus",
             Self::Usage => "usage",
+            Self::Weather => "weather",
+            Self::Recent => "recent",
+            Self::Git => "git",
+            Self::Gpu => "gpu",
+            Self::Shelf => "shelf",
+            Self::App(id) => return format!("app:{id}"),
+        }
+        .into()
+    }
+    fn parse(key: &str) -> Option<Self> {
+        if let Some(id) = key.strip_prefix("app:") {
+            return (!id.is_empty()
+                && id.len() <= 255
+                && !id.contains('/')
+                && !id.chars().any(char::is_control))
+            .then(|| Self::App(id.into()));
+        }
+        KINDS.into_iter().find(|k| k.key() == key)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    #[default]
+    Today,
+    Work,
+    Play,
+}
+
+pub const PROFILES: [Profile; 3] = [Profile::Today, Profile::Work, Profile::Play];
+
+impl Profile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Today => "Hoy",
+            Self::Work => "Trabajo",
+            Self::Play => "Juego",
         }
     }
 }
@@ -27,40 +79,112 @@ impl Kind {
 pub struct Layout {
     pub order: Vec<Kind>,
     pub folded: bool,
+    pub profile: Profile,
+    // The active profile always lives in order, never in two places.
+    saved: [Vec<Kind>; 3],
 }
 
 impl Default for Layout {
     fn default() -> Self {
+        use Kind::*;
         Self {
-            order: KINDS.to_vec(),
+            order: vec![Week, Focus, Usage],
             folded: false,
+            profile: Profile::Today,
+            saved: [
+                vec![],
+                vec![Shelf, Git, Recent, Focus],
+                vec![Shelf, Gpu, Usage],
+            ],
         }
     }
 }
 
+fn unique(keys: impl IntoIterator<Item = String>) -> Vec<Kind> {
+    let mut order = Vec::new();
+    for key in keys {
+        if let Some(kind) = Kind::parse(&key)
+            && !order.contains(&kind)
+        {
+            order.push(kind);
+        }
+    }
+    order
+}
+
 impl Layout {
+    pub fn initial() -> Self {
+        Self {
+            order: vec![Kind::Weather, Kind::Week, Kind::Focus, Kind::Usage],
+            ..Self::default()
+        }
+    }
+
+    pub fn select(&mut self, profile: Profile) {
+        if profile != self.profile {
+            self.saved[self.profile as usize] = std::mem::take(&mut self.order);
+            self.profile = profile;
+            self.order = std::mem::take(&mut self.saved[profile as usize]);
+        }
+    }
+
     pub fn parse(raw: &str) -> Self {
+        type Stored = (usize, bool, [Vec<String>; 3]);
+        if let Some(data) = raw.strip_prefix("v2 ") {
+            let Ok((index, folded, rows)) = serde_json::from_str::<Stored>(data) else {
+                return Self::default();
+            };
+            let Some(&profile) = PROFILES.get(index) else {
+                return Self::default();
+            };
+            let mut saved = rows.map(unique);
+            let order = std::mem::take(&mut saved[index]);
+            return Self {
+                order,
+                folded,
+                profile,
+                saved,
+            };
+        }
         let mut words = raw.split_whitespace();
         let folded = match words.next() {
             Some("folded") => true,
             Some("open") => false,
             _ => return Self::default(),
         };
-        let mut order = Vec::new();
-        for word in words {
-            if let Some(kind) = KINDS.into_iter().find(|k| k.key() == word)
-                && !order.contains(&kind)
-            {
-                order.push(kind);
-            }
+        Self {
+            folded,
+            order: unique(words.map(str::to_owned)),
+            ..Self::default()
         }
-        Self { order, folded }
     }
 
     pub fn encode(&self) -> String {
-        let mut words = vec![if self.folded { "folded" } else { "open" }];
-        words.extend(self.order.iter().map(|kind| kind.key()));
-        words.join(" ")
+        // Preserve the original single-profile format for old configurations.
+        if self.profile == Profile::Today
+            && self.saved == Self::default().saved
+            && !self.order.iter().any(|k| matches!(k, Kind::App(_)))
+        {
+            let mut words = vec![if self.folded {
+                "folded".to_owned()
+            } else {
+                "open".to_owned()
+            }];
+            words.extend(self.order.iter().map(Kind::key));
+            return words.join(" ");
+        }
+        let rows = PROFILES.map(|profile| {
+            let kinds = if self.profile == profile {
+                &self.order
+            } else {
+                &self.saved[profile as usize]
+            };
+            kinds.iter().map(Kind::key).collect::<Vec<_>>()
+        });
+        format!(
+            "v2 {}",
+            serde_json::json!([self.profile as usize, self.folded, rows])
+        )
     }
 
     pub fn toggle(&mut self, kind: Kind) {
@@ -222,6 +346,29 @@ mod tests {
         assert_eq!(Layout::parse(&view.encode()), view);
         assert_eq!(Layout::parse("invalid"), Layout::default());
         assert_eq!(Layout::parse("open").encode(), "open");
+    }
+
+    #[test]
+    fn profiles_round_trip_without_leaking_apps_or_forgetting_the_old_layout() {
+        let mut layout = Layout::parse("open focus week");
+        layout.select(Profile::Work);
+        layout.toggle(Kind::App("org.example.Test 1".into()));
+        layout.raise(Kind::Git);
+        layout.select(Profile::Play);
+        assert!(layout.order.contains(&Kind::Gpu));
+        assert!(!layout.order.contains(&Kind::Recent));
+        let mut read = Layout::parse(&layout.encode());
+        assert_eq!(layout, read);
+        read.select(Profile::Work);
+        assert_eq!(read.order[0], Kind::Git);
+        assert_eq!(
+            read.order.last(),
+            Some(&Kind::App("org.example.Test 1".into()))
+        );
+        read.select(Profile::Today);
+        assert_eq!(read.order, [Kind::Focus, Kind::Week]);
+        assert_eq!(Layout::parse("v2 [42,false,[[],[],[]]]"), Layout::default());
+        assert_eq!(Kind::parse("app:../bin/evil"), None);
     }
 
     #[test]

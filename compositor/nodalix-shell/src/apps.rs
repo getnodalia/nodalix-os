@@ -198,6 +198,11 @@ pub fn data_dirs(variable: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
 /// Every application, by name. A file earlier in `dirs` hides a later one of the same name,
 /// also when what it says is not to show it.
 pub fn scan(dirs: &[PathBuf], language: &str) -> Vec<Entry> {
+    scan_with(dirs, language, |app, _| app)
+}
+
+/// Attach data from the same desktop file that won XDG precedence.
+pub fn scan_with<T>(dirs: &[PathBuf], language: &str, map: impl Fn(Entry, &str) -> T) -> Vec<T> {
     let mut seen = HashSet::new();
     let mut found = Vec::new();
     for dir in dirs {
@@ -215,12 +220,12 @@ pub fn scan(dirs: &[PathBuf], language: &str) -> Vec<Entry> {
                 if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {
                     id.clone_into(&mut entry.id);
                 }
-                found.push(entry);
+                found.push((plain(&entry.name), map(entry, &text)));
             }
         }
     }
-    found.sort_by_cached_key(|entry| plain(&entry.name));
-    found
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Prepare a query once for a whole catalogue. A phrase outranks words

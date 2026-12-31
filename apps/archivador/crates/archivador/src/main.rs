@@ -25,6 +25,7 @@ mod system;
 mod thumbnailers;
 mod thumbs;
 mod views;
+mod widget;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -129,6 +130,11 @@ fn main() -> ExitCode {
     match arguments.first().map(String::as_str) {
         // The file chooser the desktop asks for, started by D-Bus: see `portal`.
         Some("--portal") => portal::run(),
+        Some("--widget-recent") if arguments.len() == 1 => {
+            let paths = widget::documents(&system::recent_list());
+            println!("{}", serde_json::json!(paths));
+            ExitCode::SUCCESS
+        }
         Some("--confirm-empty-trash") if arguments.len() == 1 => {
             let Some(trash) = external::locations(vec![Target::Trash], Vec::new()).pop() else {
                 return ExitCode::FAILURE;
