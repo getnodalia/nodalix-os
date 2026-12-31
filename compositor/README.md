@@ -6,6 +6,14 @@ candidate boots this session on the live ISO. The graphical installer and
 the shell run as the live user. The compatibility session remains available
 for recovery and is exercised in a second VM. See [ISO setup](../docs/iso.md).
 
+## Updating an existing Nodalix installation
+
+Since 0.8.0-beta.2, the signed release manifest requires `nodalix-session`.
+The updater installs its twelve executables, login entry, schemas, portal and
+PAM configuration together. Choose **Nodalix (Wayland Preview)** in GDM
+to run the new desktop. The existing **Nodalix** session remains available.
+See the [upgrade instructions](../docs/release-notes/v0.8.0-beta.2.md).
+
 ## Standalone session package for Arch test machines
 
 Run `bash tools/build-nodalix-session.sh` from a committed checkout as an
