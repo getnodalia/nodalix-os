@@ -154,18 +154,54 @@ pub const KEPT: usize = 50;
 /// program, summary, body and the second it came, counted from 1970.
 pub type Past = (u32, String, String, String, i64);
 
+/// The clock sees a fresh key for every replacement, even in the same second.
+/// Keep the public notification number private to the service on this path.
+pub type Entry = (u32, String, String, String, i64, bool);
+
+struct Record {
+    key: u32,
+    item: Past,
+    opens: bool,
+}
+
 /// The notifications the person has not dealt with, the newest first.
 #[derive(Default)]
-pub struct History(Vec<Past>);
+pub struct History {
+    rows: Vec<Record>,
+    last: u32,
+}
 
 impl History {
     /// A small reply for the panel without cloning message contents.
     pub fn newest(&self) -> i64 {
-        self.0.iter().map(|past| past.4).max().unwrap_or_default()
+        self.rows.iter().map(|r| r.item.4).max().unwrap_or_default()
     }
 
     pub fn list(&self) -> Vec<Past> {
-        self.0.clone()
+        self.rows.iter().map(|r| r.item.clone()).collect()
+    }
+
+    pub fn inbox(&self) -> Vec<Entry> {
+        self.rows
+            .iter()
+            .map(|row| {
+                let (_, app, title, body, at) = row.item.clone();
+                (row.key, app, title, body, at, row.opens)
+            })
+            .collect()
+    }
+
+    /// Resolve gestures on the banner thread, in order with replacements.
+    pub fn take(&mut self, keys: &[u32], open: bool) -> Vec<u32> {
+        let mut removed = Vec::new();
+        self.rows.retain(|row| {
+            if (!open || row.opens) && keys.contains(&row.key) {
+                removed.push(row.item.0);
+                return false;
+            }
+            true
+        });
+        removed
     }
 
     /// Keeps one, over an earlier one with its number.
@@ -178,16 +214,26 @@ impl History {
             notice.body.clone(),
             at,
         );
-        self.0.insert(0, past);
-        self.0.truncate(KEPT);
+        self.last = self.last.checked_add(1).unwrap_or(1);
+        self.rows.insert(
+            0,
+            Record {
+                key: self.last,
+                item: past,
+                opens: notice.opens,
+            },
+        );
+        self.rows.truncate(KEPT);
     }
 
-    pub fn remove(&mut self, id: u32) {
-        self.0.retain(|past| past.0 != id);
+    pub fn remove(&mut self, id: u32) -> bool {
+        let before = self.rows.len();
+        self.rows.retain(|r| r.item.0 != id);
+        self.rows.len() < before
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.rows.clear();
     }
 }
 
@@ -338,6 +384,45 @@ mod tests {
         // Nothing left has a time.
         assert_eq!(queue.next(now), None);
         assert_eq!(queue.list().count(), 1);
+    }
+
+    #[test]
+    fn old_gestures_cannot_open_or_clear_replacements_or_new_arrivals() {
+        let mut history = History::default();
+        let mut call = notice(51);
+        call.opens = true;
+        history.add(&call, 1);
+        history.add(&notice(52), 1);
+        let snapshot = history.inbox();
+        assert!(snapshot[1].5);
+        let old = snapshot[1].0;
+        let keys = [old, snapshot[0].0, snapshot[0].0];
+        history.add(&call, 1); // Identical text, same second and same public id.
+        history.add(&notice(53), 1);
+        assert!(history.take(&[old], true).is_empty());
+        assert_eq!(history.take(&keys, false), [52]);
+        let fresh = history.inbox();
+        assert_eq!(fresh.len(), 2);
+        assert_ne!(fresh[1].0, old);
+        assert_eq!(history.take(&[fresh[1].0], true), [51]);
+        assert!(history.take(&[fresh[1].0], true).is_empty());
+        assert_eq!(history.list()[0].0, 53);
+    }
+
+    #[test]
+    fn a_read_only_notice_survives_open_and_clear_does_not_recycle_its_key() {
+        let mut history = History::default();
+        let mut item = notice(91);
+        item.opens = false;
+        history.add(&item, 10);
+        let key = history.inbox()[0].0;
+        assert!(history.take(&[key], true).is_empty());
+        assert_eq!(history.newest(), 10);
+        history.clear();
+        history.add(&item, 11);
+        assert!(history.take(&[key], false).is_empty());
+        assert!(history.remove(91));
+        assert!(!history.remove(91));
     }
 
     #[test]

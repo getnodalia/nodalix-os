@@ -89,6 +89,90 @@ def brand_boot_configs(profile: Path, version: str) -> None:
 
 
 
+LIVE_TITLE = "Probar Nodalix sin instalar"
+LIVE_OPTION = "nodalix.mode=desktop"
+
+
+def desktop_entry(entry: str, command: str) -> str:
+    """Keep the original boot volume, kernel, initrd and archiso arguments."""
+    for directive, name in (("linux", "vmlinuz-linux"), ("initrd", "initramfs-linux.img")):
+        values = [line.split()[1:] for line in entry.splitlines()
+                  if line.lower().split()[:1] == [directive]]
+        if len(values) != 1 or len(values[0]) != 1 or Path(values[0][0]).name != name:
+            raise ValueError(f"Expected a single {name} directive")
+    if "nodalix.mode=" in entry or "accessibility=" in entry:
+        raise ValueError("Expected the regular Archiso boot entry")
+    lines = entry.splitlines(keepends=True)
+    args = [i for i, line in enumerate(lines) if line.split()[:1] == [command]]
+    if len(args) != 1 or "archisobasedir=" not in lines[args[0]]:
+        raise ValueError(f"Ambiguous Archiso {command} line")
+    i = args[0]
+    lines[i] = lines[i].replace("archisobasedir=", LIVE_OPTION + " archisobasedir=", 1)
+    return "".join(lines)
+
+
+def syslinux_arch_entry(text: str) -> tuple[int, str]:
+    """Scan all labels for duplicates, delimiting the regular entry at the next label or EOF."""
+    start = end = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        position = offset
+        offset += len(line)
+        fields = line.split(maxsplit=2)
+        if len(fields) < 2 or fields[0].upper() != "LABEL":
+            continue
+        if fields[1] == "nodalix-live":
+            raise ValueError("Duplicate Syslinux live entry")
+        if start is not None and end is None:
+            end = position
+        if fields[1] == "arch":
+            if start is not None:
+                raise ValueError("Duplicate Syslinux boot entry")
+            start = position
+    if start is None:
+        raise ValueError("Missing Syslinux boot entry")
+    return start, text[start:end]
+
+
+def add_live_boot_entries(profile: Path) -> None:
+    """Offer the live desktop without changing the default or speech entries."""
+    def config(name: str) -> Path:
+        path = profile / name
+        if path.resolve() != profile.resolve() / name or not path.is_file():
+            raise ValueError(f"Missing or linked boot configuration: {name}")
+        return path
+
+    efi = config("efiboot/loader/entries/01-archiso-linux.conf")
+    live = desktop_entry(efi.read_text(encoding="utf-8"), "options")
+    live, titles = re.subn(r"(?m)^title[ \t].*$", f"title    {LIVE_TITLE}", live)
+    live, keys = re.subn(r"(?m)^sort-key[ \t]+01$", "sort-key 01-live", live)
+    if (titles, keys) != (1, 1):
+        raise ValueError("Unexpected systemd-boot title or sort key")
+
+    bios = config("syslinux/archiso_sys-linux.cfg")
+    text = bios.read_text(encoding="utf-8")
+    start, block = syslinux_arch_entry(text)
+    desktop_entry(block, "APPEND")
+    # Keep comments for the following accessibility entry in their original place.
+    end = re.search(r"(?m)^APPEND [^\n]+$", block)
+    if end is None:
+        raise ValueError("Missing Syslinux arguments")
+    insert = start + end.end()
+    desktop = desktop_entry(block[:end.end()], "APPEND")
+    desktop, count = re.subn(
+        r"(?ms)^LABEL arch\n(?:TEXT HELP\n.*?^ENDTEXT\n)?MENU LABEL [^\n]+$",
+        f"LABEL nodalix-live\nTEXT HELP\nInicia el escritorio desde el USB. "
+        f"No inicia el instalador.\nENDTEXT\nMENU LABEL {LIVE_TITLE}", desktop,
+    )
+    if count != 1:
+        raise ValueError("Unexpected Syslinux label")
+    with efi.with_name("01-nodalix-live.conf").open("x", encoding="utf-8") as output:
+        output.write(live)
+    with os.fdopen(os.open(bios, os.O_WRONLY | os.O_NOFOLLOW), "w", encoding="utf-8") as output:
+        output.write(text[:insert] + "\n\n" + desktop + text[insert:])
+        output.truncate()
+
+
 def prepare(assets: Path, work: Path) -> tuple[Path, str]:
     if work.exists():
         raise ValueError(
@@ -474,8 +558,24 @@ printf 'LANG=es_ES.UTF-8\\n' > /etc/locale.conf
     )
 
     brand_boot_configs(profile, version)
+    add_live_boot_entries(profile)
 
     return profile, version
+
+
+def unpack_session(profile: Path, stage: Path) -> None:
+    """Use exactly the signed release package for both ISO and updater installs."""
+    assets = profile / "airootfs/usr/share/nodalix-installer/packages"
+    manifest = json.loads((assets / "nodalix-manifest.json").read_text(encoding="utf-8"))
+    policy = runpy.run_path(str(ROOT / "iso/installer/release_policy.py"))
+    row = policy["session_component"](manifest, (ROOT / "VERSION").read_text().strip())
+    archive = assets / row["asset"]
+    if (archive.is_symlink() or not archive.is_file()
+            or archive.stat().st_size != row["size"] or sha256(archive) != row["sha256"]):
+        raise ValueError("Native session package checksum failed")
+    stage.mkdir()
+    subprocess.run(["bsdtar", "-xf", str(archive), "-C", str(stage),
+                    "--no-same-owner", "usr", "etc"], check=True)
 
 
 def stage_native_session(profile: Path, stage: Path) -> None:
@@ -561,7 +661,7 @@ def main() -> None:
         return
 
     stage = work / "native-session"
-    subprocess.run(["bash", str(ROOT / "tools/compile-live-session.sh"), str(stage)], check=True)
+    unpack_session(profile, stage)
     stage_native_session(profile, stage)
 
     subprocess.run(

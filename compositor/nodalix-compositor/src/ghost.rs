@@ -16,7 +16,6 @@ use smithay::{
                 AsRenderElements, Kind,
                 surface::WaylandSurfaceRenderElement,
                 texture::{TextureBuffer, TextureRenderElement},
-                utils::RescaleRenderElement,
             },
             gles::{GlesRenderer, GlesTexture},
         },
@@ -29,32 +28,30 @@ use smithay::{
 
 use crate::{
     State,
-    anim::{self, between},
+    anim::{self, Look},
     render::Frame,
     windows::memory,
 };
 
+mod trajectory;
+pub use trajectory::{Morph, Pose};
+use trajectory::{fold_target, picture_bounds};
+
 /// How long a window that was asked to change size is waited for before it moves anyway.
 const PATIENCE: Duration = Duration::from_millis(200);
 
-/// The picture of a window that has been closed.
+type Area = Rectangle<i32, Logical>;
+
 pub struct Ghost {
     picture: TextureBuffer<GlesTexture>,
     id: u64,
-    target: Option<Rectangle<i32, Logical>>,
-    /// Where it was, on the whole desktop.
-    at: Rectangle<i32, Logical>,
+    geometry: Area,
+    bbox: Area,
+    target: Option<Area>,
+    from: Pose,
+    /// Shared by all outputs and by an immediate reversal.
+    shown: Pose,
     since: Instant,
-}
-
-/// A window on its way to another size or place.
-#[derive(Clone, Copy)]
-pub struct Morph {
-    pub from: Rectangle<i32, Logical>,
-    /// Identifies this resize so an earlier timer cannot release a newer one.
-    requested: Instant,
-    /// Nothing while the program has not drawn at its new size.
-    pub since: Option<Instant>,
 }
 
 /// Draws a window as it is into a picture of its own.
@@ -95,17 +92,11 @@ fn picture(
     ))
 }
 
-fn dock_target(
-    screen: Rectangle<i32, Logical>,
-    at: Rectangle<i32, Logical>,
-) -> Rectangle<i32, Logical> {
-    let (w, h) = ((at.size.w / 10).max(1), (at.size.h / 10).max(1));
-    let x = screen.loc.x + (screen.size.w - w) / 2;
-    let y = screen.loc.y + screen.size.h - 38 - h / 2;
-    Rectangle::new((x, y).into(), (w, h).into())
-}
-
 impl State {
+    fn fold_destination(&self, output: &Output, screen: Area, window: Area) -> Area {
+        fold_target(screen, self.dock_places(output).map(|p| p.0), window)
+    }
+
     /// Keeps a picture of a window that is about to go, to see it off.
     pub fn leave_ghost(&mut self, window: &Window) {
         self.keep_ghost(window, false);
@@ -127,16 +118,29 @@ impl State {
         };
         let scale = output.current_scale().fractional_scale();
         let bbox = window.bbox();
-        let at = Rectangle::new(place - window.geometry().loc + bbox.loc, bbox.size);
-        let id = memory(window, |m| m.id);
+        let geometry = window.geometry();
+        if geometry.size.is_empty() {
+            return;
+        }
+        let (id, appeared) = memory(window, |m| (m.id, m.appeared));
         if self.ghosts.iter().any(|ghost| ghost.id == id) {
             return;
+        }
+        let at = Area::new(place, geometry.size);
+        let time = self.animations.frame.at;
+        let mut from = self.drawn(window, at, time);
+        let entrance = Look::entrance(appeared, time);
+        if from.rect == at {
+            from = from.scaled(entrance);
+            from.rect.loc.y += entrance.lift().round() as i32;
+        } else {
+            from.opacity *= entrance.opacity;
         }
         let target = self
             .space
             .output_geometry(&output)
             .filter(|_| folding)
-            .map(|screen| dock_target(screen, at));
+            .map(|screen| self.fold_destination(&output, screen, at));
         let Some(backend) = self.backend.as_mut() else {
             return;
         };
@@ -147,8 +151,11 @@ impl State {
             self.ghosts.push(Ghost {
                 picture,
                 id,
+                geometry,
+                bbox,
                 target,
-                at,
+                from,
+                shown: from,
                 since,
             });
         }
@@ -162,25 +169,28 @@ impl State {
             if ghost.id != id {
                 return true;
             }
-            if let Some(target) = ghost.target
-                && let Some(done) = anim::progress(ghost.since, Instant::now(), motion::STATE)
-            {
-                current = Some(between(ghost.at, target, done));
+            if ghost.target.is_some() {
+                current = Some(ghost.shown);
             }
             false
         });
-        let Some(screen) = self
-            .output_of(window)
-            .and_then(|output| self.space.output_geometry(&output))
-        else {
+        let Some(output) = self.output_of(window) else {
+            return;
+        };
+        let Some(screen) = self.space.output_geometry(&output) else {
             return;
         };
         if let Some(since) = self.animations.begin(motion::PANEL) {
-            let from = current.unwrap_or_else(|| dock_target(screen, window.geometry()));
+            let from = current
+                .filter(|p| screen.overlaps(p.rect))
+                .unwrap_or_else(|| {
+                    Pose::hidden(self.fold_destination(&output, screen, window.geometry()))
+                });
             memory(window, |m| {
-                m.appeared = current.is_none().then_some(since);
+                m.appeared = None;
                 m.morph = Some(Morph {
                     from,
+                    restoring: true,
                     requested: since,
                     since: Some(since),
                 });
@@ -188,43 +198,38 @@ impl State {
         }
     }
 
-    /// Forgets the pictures that have finished leaving.
-    pub fn drop_ghosts(&mut self) {
-        let now = Instant::now();
-        self.ghosts
-            .retain(|ghost| anim::progress(ghost.since, now, motion::STATE).is_some());
+    /// Sample once per frame, even when a window spans multiple outputs.
+    pub fn update_ghosts(&mut self) {
+        let now = self.animations.frame.at;
+        self.ghosts.retain_mut(|ghost| {
+            let Some(done) = anim::progress(ghost.since, now, motion::STATE) else {
+                return false;
+            };
+            ghost.shown = ghost.from.leaving(ghost.target, done);
+            true
+        });
     }
 
     pub fn ghost_elements(&self, output: &Output) -> Vec<Frame> {
         let scale = output.current_scale().fractional_scale();
-        let origin = self.space.output_geometry(output).unwrap_or_default().loc;
-        let now = Instant::now();
+        let screen = self.space.output_geometry(output).unwrap_or_default();
         self.ghosts
             .iter()
             .filter_map(|ghost| {
-                let done = anim::progress(ghost.since, now, motion::STATE)?;
-                let mut look = anim::leaving(done);
-                let drawn = if let Some(target) = ghost.target {
-                    look.scale = 1.0;
-                    look.opacity = 1.0 - (done * done) as f32;
-                    between(ghost.at, target, done)
-                } else {
-                    ghost.at
-                };
-                let at = drawn.loc - origin;
+                let drawn = picture_bounds(ghost.geometry, ghost.bbox, ghost.shown.rect);
+                if !screen.overlaps(drawn) || ghost.shown.opacity <= 0.0 {
+                    return None;
+                }
+                let at = drawn.loc - screen.loc;
                 let element = TextureRenderElement::from_texture_buffer(
                     at.to_f64().to_physical(scale),
                     &ghost.picture,
-                    Some(look.opacity),
+                    Some(ghost.shown.opacity),
                     None,
                     Some(drawn.size),
                     Kind::Unspecified,
                 );
-                let middle =
-                    (at + drawn.size.downscale(2).to_point()).to_physical_precise_round(scale);
-                Some(Frame::Ghost(RescaleRenderElement::from_element(
-                    element, middle, look.scale,
-                )))
+                Some(Frame::Ghost(element))
             })
             .collect()
     }
@@ -243,7 +248,7 @@ impl State {
             return;
         }
         // Picked up from wherever it is being drawn.
-        let from = self.drawn(window, now);
+        let from = self.drawn(window, now, Instant::now());
         // One that only moves has nothing to wait for.
         let since = (now.size == to.size)
             .then(|| self.animations.begin(motion::PANEL))
@@ -255,6 +260,7 @@ impl State {
         memory(window, |m| {
             m.morph = Some(Morph {
                 from,
+                restoring: false,
                 since,
                 requested,
             })
@@ -290,34 +296,19 @@ impl State {
     }
 
     /// Where a window that is at `now` is drawn on this frame.
-    pub fn drawn(&self, window: &Window, now: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    pub fn drawn(&self, window: &Window, now: Rectangle<i32, Logical>, at: Instant) -> Pose {
         let Some(morph) = memory(window, |m| m.morph) else {
-            return now;
+            return Pose::open(now);
         };
         let Some(since) = morph.since else {
             return morph.from;
         };
-        match anim::progress(since, Instant::now(), motion::PANEL) {
-            Some(done) => between(morph.from, now, done),
+        match anim::progress(since, at, motion::PANEL) {
+            Some(done) => morph.sample(now, done),
             None => {
                 memory(window, |m| m.morph = None);
-                now
+                Pose::open(now)
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fold_aims_at_the_dock_on_the_windows_own_monitor() {
-        let screen = Rectangle::new((-1440, 100).into(), (1440, 900).into());
-        let at = Rectangle::new((-1200, 200).into(), (800, 600).into());
-        let target = dock_target(screen, at);
-        assert_eq!(target, Rectangle::new((-760, 932).into(), (80, 60).into()));
-        assert_eq!(between(at, target, 0.0), at);
-        assert_eq!(between(target, at, 1.0), at);
     }
 }

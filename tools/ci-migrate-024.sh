@@ -8,30 +8,14 @@ pacman -Syu --noconfirm
 pacman-key --init
 pacman -S --needed --noconfirm python libarchive curl diffutils glibc-locales git glib2-devel
 python - <<'PY'
-import hashlib,json,subprocess
+import json
 from pathlib import Path
+from tools.ci_baseline import fetch, fetch_package
 root=Path('/src/dist/baseline-024')
 base='https://github.com/getnodalia/nodalix-os/releases/download/0.2.4/'
-curl=['curl','--fail','--location','--retry','4','--retry-delay','1',
-      '--retry-connrefused','--connect-timeout','20','--max-time','180',
-      '--silent','--show-error','--user-agent','Nodalix-upgrade-tests']
-data=json.loads(subprocess.check_output([*curl,'--url',base+'nodalix-manifest.json']))
+data=json.loads(fetch(base+'nodalix-manifest.json'))
 for c in data['components']:
-    name=c['asset']
-    if Path(name).name != name or '\\' in name:
-        raise ValueError('Unsafe asset filename')
-    p=root/name
-    if not p.exists():
-        temporary=p.with_suffix(p.suffix+'.part')
-        try:
-            subprocess.run([*curl,'--output',str(temporary),'--url',base+name],check=True)
-            with temporary.open('rb') as stream:
-                assert hashlib.file_digest(stream,'sha256').hexdigest()==c['sha256'],p.name
-            temporary.replace(p)
-        finally:
-            temporary.unlink(missing_ok=True)
-    with p.open('rb') as stream:
-        assert hashlib.file_digest(stream,'sha256').hexdigest()==c['sha256'],p.name
+    fetch_package(root,c,base+c['asset'])
 (root/'manifest.json').write_text(json.dumps(data,indent=2))
 PY
 # Resolve the original package dependencies in the clean Arch root, then install

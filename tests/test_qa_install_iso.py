@@ -222,41 +222,98 @@ class RoundtripTests(unittest.TestCase):
         vm.type_text.assert_not_called()
         vm.click.assert_not_called()
         vm.reset_mock()
-        vm.wait.side_effect = [[('marinanodalix', 352, 255)], TimeoutError('missing disk')]
+        vm.wait.side_effect = [[('marinanodalix', 352, 255)], TimeoutError('missing user')]
+        with self.assertRaisesRegex(TimeoutError, 'missing user'):
+            QA['probe_terminal'](vm)
+        self.assertEqual(vm.type_text.call_args_list, [call('whoami', interval=.6)])
+        user_check = vm.wait.call_args.args[1]
+        self.assertFalse(user_check([('marina', 667, 16), ('marinanodalix', 352, 255)]))
+        self.assertTrue(user_check([('marina', 360, 280)]))
+        vm.reset_mock()
+        vm.wait.side_effect = [[('marinanodalix', 352, 255)],
+                               [('marina', 360, 280)], TimeoutError('missing disk')]
         with self.assertRaises(TimeoutError):
             QA['probe_terminal'](vm)
-        self.assertEqual(vm.method_calls[1:6], [
-            call.click(352, 255), call.type_text('whoami'), call.key('ret'),
-            call.type_text('lsblk'), call.key('ret')])
+        self.assertEqual(vm.method_calls[1:4], [
+            call.click(950, 255), call.type_text('whoami', interval=.6), call.key('ret')])
+        self.assertEqual(vm.method_calls[4].args[0], 'installed user')
+        self.assertEqual(vm.method_calls[5:7], [call.type_text('lsblk', interval=.6), call.key('ret')])
         check = vm.wait.call_args.args[1]
         self.assertFalse(check([('marina', 360, 280), ('vdb', 302, 336)]))
         self.assertFalse(check([('marinanodalix', 352, 255), ('vda', 302, 336)]))
+        self.assertFalse(check([('marina', 360, 280), ('vda', 302, 16)]))
         self.assertTrue(check([('marina', 360, 280), ('vda', 302, 336)]))
 
-    def test_both_keyboard_layouts_must_fail_closed_without_compositor_output(self):
+    def test_layout_independent_probe_fails_closed_without_session_output(self):
         from unittest.mock import Mock, call
         vm = Mock()
         vm.wait.side_effect = [[('marinanodalix', 352, 255)],
+                               [('marina', 360, 280)],
                                [('marina', 360, 280), ('vda', 302, 336)],
-                               TimeoutError('no session'), TimeoutError('no session')]
-        with self.assertRaisesRegex(RuntimeError, 'Native compositor'):
+                               TimeoutError('no session')]
+        with self.assertRaisesRegex(TimeoutError, 'no session'):
             QA['probe_terminal'](vm)
-        self.assertIn(call('slash'), vm.key.call_args_list)
-        self.assertIn(call('minus'), vm.key.call_args_list)
+        self.assertEqual(vm.type_text.call_args_list, [
+            call('whoami', interval=.6), call('lsblk', interval=.6),
+            call('pgrep -a compos', interval=.6)])
+        self.assertEqual(vm.key.call_args_list, [call('ret')] * 3)
+        self.assertIs(vm.wait.call_args.args[1], QA['native_session'])
 
     def test_native_session_needs_process_output_not_the_echoed_command(self):
-        command = [('ps', 1, 1), ('c', 2, 1), ('nodalixcompositor', 3, 1), ('o', 4, 1), ('args', 5, 1)]
+        command = [('ps', 300, 360), ('c', 340, 360), ('nodalixcompositor', 460, 360),
+                   ('o', 560, 360), ('args', 600, 360)]
         self.assertFalse(QA['native_session'](command))
-        self.assertTrue(QA['native_session'](command + [('usrlibnodalixshellnodalixcompositor', 1, 2),
-                                                         ('session', 2, 2)]))
+        self.assertFalse(QA['native_session'](command + [('session', 640, 16)]))
+        self.assertFalse(QA['native_session'](command + [('session', 640, 390)]))
+        self.assertTrue(QA['native_session'](command + [
+            ('usrlibnodalixshellnodalixcompositor', 500, 390), ('session', 680, 392)]))
+        binary = 'usrlibnodalixshellnodalixcompositor'
+        self.assertTrue(QA['native_session']([(binary + 'session', 500, 390)]))
+        for word in ('nodalixcompositor', 'tmpnodalixcompositor', 'pgrepacompos'):
+            self.assertFalse(QA['native_session']([(word + 'session', 500, 390)]))
+            self.assertFalse(QA['native_session']([(word, 500, 390), ('session', 680, 390)]))
+        for x, y in ((680, 16), (680, 410), (400, 390)):
+            self.assertFalse(QA['native_session']([(binary, 500, 390), ('session', x, y)]))
+
+    def test_terminal_ocr_retries_sparse_contrast_on_the_same_frame(self):
+        from unittest.mock import patch
+        reader = QA['terminal_words']
+        frame = b'P6\n1440 900\n255\n'
+        original = [('marina', 240, 120)]
+        complete = [('marina', 240, 120), ('vda', 120, 288)]
+        with patch('subprocess.run') as scale:
+            scale.side_effect = [type('Result', (), {'stdout': b'block'})(),
+                                 type('Result', (), {'stdout': b'sparse'})()]
+            with patch.dict(reader.__globals__, words=lambda data, **kwargs: (
+                    original if data == b'block' else complete)):
+                rows = reader(frame, QA['installed_user_and_disk'])
+            self.assertEqual(rows, [('marina', 360, 280), ('vda', 320, 336)])
+            for attempt in scale.call_args_list:
+                self.assertEqual(attempt.kwargs['input'], frame)
+            self.assertIn('format=gray,negate', scale.call_args.args[0][scale.call_args.args[0].index('-vf')+1])
+
+    def test_terminal_ocr_never_mixes_partial_contrast_reads(self):
+        from unittest.mock import patch
+        reader = QA['terminal_words']
+        frame = b'P6\n1440 900\n255\n'
+        with patch('subprocess.run') as scale:
+            scale.side_effect = [type('Result', (), {'stdout': b'block'})(),
+                                 type('Result', (), {'stdout': b'sparse'})()]
+            with patch.dict(reader.__globals__, words=lambda data, **kwargs: (
+                    [('marina', 240, 120)] if data == b'block' else [('vda', 120, 288)]),
+                    first_boot_words=lambda *_: []):
+                self.assertFalse(QA['installed_user_and_disk'](
+                    reader(frame, QA['installed_user_and_disk'])))
 
     def test_typing_releases_each_character_and_its_modifiers_in_one_qmp_batch(self):
         from unittest.mock import patch, Mock
         vm = Mock()
         with patch('time.sleep'):
-            QA['VM'].type_text(vm, 'A4')
-        self.assertEqual(vm.qmp.call_count, 2)
-        for call, codes in zip(vm.qmp.call_args_list, [['shift', 'a', 'a', 'shift'], ['4', '4']], strict=True):
+            QA['VM'].type_text(vm, 'A -4')
+        self.assertEqual(vm.qmp.call_count, 4)
+        expected = [['shift', 'a', 'a', 'shift'], ['spc', 'spc'],
+                    ['kp_subtract', 'kp_subtract'], ['4', '4']]
+        for call, codes in zip(vm.qmp.call_args_list, expected, strict=True):
             self.assertEqual(call.args[0], 'input-send-event')
             data = [e['data'] for e in call.kwargs['events']]
             self.assertEqual([d['key']['data'] for d in data], codes)

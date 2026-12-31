@@ -195,21 +195,25 @@ class VM:
         self.qmp('send-key', keys=[dict(type='qcode', data=k) for k in keys], **{'hold-time': 60})
         time.sleep(.14)
 
-    def type_text(self, text):
+    def type_text(self, text, *, interval=.25):
         for char in text:
             if char == ' ':
-                self.key('spc')
+                keys = ['spc']
+            elif char == '-':
+                # The number row and slash keys depend on the layout selected
+                # by the greeter. Keypad subtract is a hyphen in both ES and US.
+                keys = ['kp_subtract']
             elif char.isascii() and char.isalnum():
-                # Submit each stroke as one batch. A delayed key-up in TCG can
-                # otherwise cause password characters to auto-repeat.
                 keys = ['shift', char.lower()] if char.isupper() else [char]
-                self.qmp('input-send-event', events=[
-                    dict(type='key', data=dict(down=pressed, key=dict(type='qcode', data=key)))
-                    for pressed, codes in [(True, keys), (False, reversed(keys))]
-                    for key in codes])
-                time.sleep(.25)
             else:
                 raise ValueError('Unsupported input character')
+            # Submit spaces as well as letters as one batch. A delayed key-up
+            # in TCG can otherwise repeat characters or split command arguments.
+            self.qmp('input-send-event', events=[
+                dict(type='key', data=dict(down=pressed, key=dict(type='qcode', data=key)))
+                for pressed, codes in [(True, keys), (False, reversed(keys))]
+                for key in codes])
+            time.sleep(interval)
 
     def click(self, x, y):
         self.send_click(x, y)
@@ -363,9 +367,33 @@ def first_boot_words(frame, predicate):
     return rows
 
 
+def terminal_body(rows):
+    return [(word, x, y) for word, x, y in rows
+            if 280 <= x < 1160 and 240 <= y < 780]
+
+
+def terminal_account(rows):
+    return find(terminal_body(rows), ACCOUNT)
+
+
+def installed_user_and_disk(rows):
+    return has(ACCOUNT, 'vda')(terminal_body(rows))
+
+
 def native_session(rows):
-    text = ''.join(word for word, _, _ in rows)
-    return 'nodalixcompositorsession' in text or ('nodalixcompositor' in text and 'session' in text)
+    # Do not concatenate the command echo with unrelated words in the tab,
+    # panel or another line. The process and its session argument must appear
+    # together on a line in the terminal output.
+    path = 'usrlibnodalixshellnodalixcompositor'
+    body = terminal_body(rows)
+    for word, x, y in body:
+        if word == path + 'session':
+            return True
+        if word == path and any(
+                argument == 'session' and at_x > x and abs(at_y - y) <= 8
+                for argument, at_x, at_y in body):
+            return True
+    return False
 
 
 def desktop_panel(rows):
@@ -378,57 +406,46 @@ def desktop_panel(rows):
 def terminal_prompt(rows):
     # The panel and the tab can already show the user@host title while
     # the shell is still starting. Wait for the prompt in the terminal body.
-    for word, x, y in rows:
-        if word == ACCOUNT + 'nodalix' and 280 <= x < 1160 and 240 <= y < 780:
-            return x, y
-    return None
+    return find(terminal_body(rows), ACCOUNT + 'nodalix')
 
 
 def terminal_words(frame, predicate):
     # The default 900x560 terminal is centered on the 1440x900 desktop.
     # Exclude window decorations and read the monospace lines as a block.
     if frame.split(b'\n', 2)[1] == b'1440 900':
-        zoom = subprocess.run([
-            'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-vf',
-            'crop=880:540:280:240,scale=iw*3:ih*3:flags=lanczos',
-            '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1',
-        ], input=frame, capture_output=True, check=True, timeout=15)
-        rows = [(word, 280 + x // 3, 240 + y // 3)
-                for word, x, y in words(zoom.stdout, layout=6, languages='eng')]
-        if predicate(rows):
-            return rows
+        # Light-on-dark text and sparse console output can be misread by the
+        # block OCR. Re-read the same frame with contrast and sparse layout,
+        # never combining partial results across renderings or frames.
+        for filter_suffix, layout in (('', 6), (',format=gray,negate', 11)):
+            zoom = subprocess.run([
+                'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-vf',
+                'crop=880:540:280:240,scale=iw*3:ih*3:flags=lanczos' + filter_suffix,
+                '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1',
+            ], input=frame, capture_output=True, check=True, timeout=15)
+            rows = [(word, 280 + x // 3, 240 + y // 3)
+                    for word, x, y in words(zoom.stdout, layout=layout, languages='eng')]
+            if predicate(rows):
+                return rows
     return first_boot_words(frame, predicate)
 
 
 def probe_terminal(vm):
     prompt = vm.wait('interactive terminal prompt', terminal_prompt, 120,
                      reader=lambda frame: terminal_words(frame, terminal_prompt))
-    vm.click(*terminal_prompt(prompt))
-    vm.type_text('whoami')
-    vm.key('ret')
-    vm.type_text('lsblk')
-    vm.key('ret')
-    installed = has(ACCOUNT, 'vda')
-    vm.wait('installed user and virtio root', installed, 45,
-            reader=lambda frame: terminal_words(frame, installed))
-    # The system keyboard is Spanish. Physical slash types a hyphen there.
-    # GDM can keep the US map on the first login. Try both layouts.
-    for minus in ('slash', 'minus'):
-        vm.type_text('ps ')
-        vm.key(minus)
-        vm.type_text('C nodalix')
-        vm.key(minus)
-        vm.type_text('compositor ')
-        vm.key(minus)
-        vm.type_text('o args')
+    # Focus inside the same row, away from the prompt and the output.
+    vm.click(950, terminal_prompt(prompt)[1])
+    # TCG can be several seconds behind on a busy runner. Use short commands
+    # and wait for each result before entering anything else. pgrep -a shows
+    # the complete command line even when Linux truncates the process name.
+    for command, label, check in (
+        ('whoami', 'installed user', terminal_account),
+        ('lsblk', 'installed user and virtio root', installed_user_and_disk),
+        ('pgrep -a compos', 'native compositor session', native_session),
+    ):
+        vm.type_text(command, interval=.6)
         vm.key('ret')
-        try:
-            vm.wait('native compositor session', native_session, 20,
-                    reader=lambda frame: terminal_words(frame, native_session))
-        except TimeoutError:
-            continue
-        return
-    raise RuntimeError('Native compositor not confirmed on first boot')
+        vm.wait(label, check, 90,
+                reader=lambda frame, check=check: terminal_words(frame, check))
 
 
 def first_boot(vm, password):

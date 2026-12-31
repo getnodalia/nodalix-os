@@ -228,6 +228,7 @@ impl History {
             |key| focused && ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
         let down = pressed(Key::ArrowDown);
         let up = pressed(Key::ArrowUp);
+        let preview = focused && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter));
         let enter = pressed(Key::Enter);
         let requested = std::mem::take(&mut self.request_focus);
         if requested {
@@ -276,6 +277,7 @@ impl History {
         // A dismissal can race Enter. Don't redirect the key to a different
         // notice until the replacement has been shown.
         let disappeared = previous.is_some() && current.is_none() && !changed;
+        let chosen = items.get(index).copied().filter(|_| !disappeared);
         Results {
             items,
             highlighted,
@@ -285,7 +287,10 @@ impl History {
                 || disappeared
                 || requested
                 || (focused && previous != self.selected),
-            activate: (enter && !disappeared).then_some(self.selected).flatten(),
+            activate: chosen.filter(|n| enter && n.opens).map(|n| n.id),
+            preview: chosen
+                .filter(|n| preview || (enter && !n.opens))
+                .map(|n| n.id),
         }
     }
 
@@ -307,6 +312,7 @@ pub(super) struct Results<'a> {
     pub highlighted: Option<u32>,
     pub reveal: bool,
     pub activate: Option<u32>,
+    pub preview: Option<u32>,
 }
 
 #[cfg(test)]
@@ -324,6 +330,7 @@ mod tests {
         let mut history = History::default();
         let mut notice = Past {
             id: 8,
+            opens: true,
             app: "Correo".into(),
             summary: "Mensaje".into(),
             body: "Texto".into(),

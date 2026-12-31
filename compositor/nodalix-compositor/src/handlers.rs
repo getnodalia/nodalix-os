@@ -95,7 +95,7 @@ impl CompositorHandler for State {
                 window.on_commit();
                 // It has drawn at the size it was asked for: it can set off.
                 if memory(&window, |m| m.morph).is_some_and(|morph| {
-                    morph.since.is_none() && morph.from.size != window.geometry().size
+                    morph.since.is_none() && morph.from.rect.size != window.geometry().size
                 }) {
                     self.begin_morph(&window);
                 }

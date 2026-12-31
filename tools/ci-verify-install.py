@@ -43,6 +43,25 @@ def verify_migration(root, packages):
             raise RuntimeError(f"Legacy desktop path remains after migration: {path}")
 
 
+def verify_native_session(root):
+    # The fallback desktop boots independently. A passing GDM smoke test
+    # alone cannot prove that the updater actually installed the native one.
+    subprocess.run(["pacman", "-Qk", "nodalix-session"], check=True)
+    shell = root / "usr/lib/nodalix/shell"
+    entry = root / "usr/share/wayland-sessions/nodalix-native.desktop"
+    if "Exec=/usr/lib/nodalix/shell/nodalix-compositor --session" not in entry.read_text().splitlines():
+        raise RuntimeError("The native desktop does not launch the Nodalix compositor")
+    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock",
+                 "polkit", "capture", "clock", "notifications", "idle", "osd"):
+        binary = shell / ("nodalix-" + part)
+        if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
+            raise RuntimeError(f"Missing native session executable: {binary}")
+        dependencies = subprocess.check_output(["ldd", str(binary)], text=True,
+                                                env=dict(os.environ, LC_ALL="C"))
+        if "not found" in dependencies:
+            raise RuntimeError(f"Unresolved desktop libraries: {binary}\n{dependencies}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("clean", "migrated"))
@@ -61,6 +80,7 @@ def main():
         packages = subprocess.check_output(["pacman", "-Qq"], text=True).splitlines()
         verify_migration(Path("/"), packages)
         print("Legacy desktop packages and configuration absent after migration")
+    verify_native_session(Path("/"))
     print("Nodalix repository key verified in the installed pacman keyring")
 
 

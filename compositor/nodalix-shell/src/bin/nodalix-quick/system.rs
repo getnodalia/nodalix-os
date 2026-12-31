@@ -13,13 +13,17 @@ pub use nodalix_shell::{
     wifi,
 };
 
-use crate::sound::Devices;
+use crate::{
+    mixer::{App, Change, Sink, Target},
+    sound::Devices,
+};
 
 /// A list refresh may arrive after a newer slider drag or route change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Revision {
     devices: u64,
     speaker: u64,
+    pub mixer: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,6 +51,9 @@ pub struct Status {
     pub session: bool,
     /// Where the sound can go and come from.
     pub sound: Devices,
+    pub playback: Vec<App>,
+    pub sinks: Vec<Sink>,
+    pub mixer_failed: bool,
     pub revision: Revision,
     /// Confirmed gain and mute of the selected input only.
     pub microphone: Option<(f32, bool)>,
@@ -79,6 +86,7 @@ pub enum News {
         mic_failed: bool,
     },
     Speaker(Revision, Option<(f32, bool)>),
+    Mixer(u64, Vec<App>, Vec<Sink>, bool),
     Networks(Vec<wifi::Network>),
     Sharing(Option<bool>, bool),
     /// A network has let us in or not, and what is used now.
@@ -104,6 +112,9 @@ pub enum Action {
     /// A drag that starts while muted. Set the new level before restoring sound.
     RestoreVolume(f32),
     Mic(u32, bool),
+    Mix(Target, Change),
+    Route(Target, Sink),
+    RefreshMixer,
     Mute(bool),
     Brightness(String, u32),
     KeyboardLight(String, u32),
@@ -173,6 +184,13 @@ impl Status {
                     self.volume = volume.or(self.volume);
                 }
             }
+            News::Mixer(revision, apps, sinks, failed) => {
+                if revision == self.revision.mixer {
+                    self.playback = apps;
+                    self.sinks = sinks;
+                    self.mixer_failed |= failed;
+                }
+            }
             News::Speaker(revision, volume) => {
                 if revision.speaker == self.revision.speaker {
                     self.volume = volume.or(self.volume);
@@ -206,6 +224,22 @@ impl Status {
             Action::Mute(on) => {
                 self.revision.speaker += 1;
                 self.volume = self.volume.map(|(level, _)| (level, *on));
+            }
+            Action::RefreshMixer => {}
+            Action::Route(..) => {
+                // Show the actual destination until the server confirms the move.
+                self.revision.mixer += 1;
+                self.mixer_failed = false;
+            }
+            Action::Mix(target, change) => {
+                self.revision.mixer += 1;
+                self.mixer_failed = false;
+                // Keep mute tied to confirmed playback state while dragging.
+                if let Change::Volume(percent) = change
+                    && let Some(app) = self.playback.iter_mut().find(|app| &app.target == target)
+                {
+                    app.percent = *percent;
+                }
             }
             Action::Mic(..) => {
                 // In particular, never report a microphone as muted before confirmation.
@@ -250,6 +284,10 @@ impl Status {
                 choose(&mut self.sound.inputs, *id);
             }
             Action::Look(List::Sound) => {
+                self.revision.mixer += 1;
+                self.playback.clear();
+                self.sinks.clear();
+                self.mixer_failed = false;
                 self.revision.devices += 1;
                 self.microphone = None;
                 self.mic_failed = false;
@@ -277,7 +315,12 @@ pub fn queue(waiting: &mut Vec<Action>, action: Action) {
     let boundary = |a: &Action| {
         matches!(
             a,
-            Action::RestoreVolume(_) | Action::Output(_) | Action::Input(_) | Action::Mic(..)
+            Action::RestoreVolume(_)
+                | Action::Output(_)
+                | Action::Input(_)
+                | Action::Mic(..)
+                | Action::Route(..)
+                | Action::Mix(_, Change::Mute(_))
         )
     };
     if boundary(&action) {
@@ -291,6 +334,7 @@ pub fn queue(waiting: &mut Vec<Action>, action: Action) {
         .take_while(|a| !boundary(a))
         .find(|known| match (&**known, &action) {
             (Action::Look(a), Action::Look(b)) => a == b,
+            (Action::Mix(a, _), Action::Mix(b, _)) => a == b,
             (Action::KeyboardLight(a, _), Action::KeyboardLight(b, _))
             | (Action::Brightness(a, _), Action::Brightness(b, _)) => a == b,
             _ => std::mem::discriminant(*known) == kind,
@@ -390,7 +434,10 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
             session?.to_owned(),
         ],
         // Asked over the bus or of the machine, not by running one program.
-        Action::Sharing(_)
+        Action::Mix(..)
+        | Action::Route(..)
+        | Action::RefreshMixer
+        | Action::Sharing(_)
         | Action::Send
         | Action::Brightness(..)
         | Action::KeyboardLight(..)

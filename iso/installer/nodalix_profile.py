@@ -281,10 +281,12 @@ class NodalixProfile(Profile):
         )
 
         subprocess.run(["arch-chroot", str(target), "nodalix-gnome-migrate", "--system"], check=True)
+        # Pacman now owns the desktop. Never repair a missing or altered
+        # package by copying unmanaged executables over the installed system.
         for name, source in native_files():
             path = target / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, path)
+            if path.is_symlink() or not path.is_file() or sha256(path) != sha256(source):
+                raise ValueError(f"Native session package mismatch: {name}")
         subprocess.run(["arch-chroot", str(target), "glib-compile-schemas",
                         "/usr/share/glib-2.0/schemas"], check=True)
 

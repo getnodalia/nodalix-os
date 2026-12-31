@@ -12,7 +12,7 @@ use smithay::{
     wayland::compositor::{self, RectangleKind, SurfaceAttributes},
 };
 
-use crate::{anim, state::State};
+use crate::{anim, state::State, windows::memory};
 
 pub const NAMESPACE: &str = "dock";
 /// The bar's, which like the dock has a surface on every screen.
@@ -59,6 +59,24 @@ pub struct Docked {
     covered: bool,
 }
 
+impl Docked {
+    /// A fullscreen client owns the edge. Avoid starting invisible dock
+    /// animations while aiming or scrolling in a game on this output.
+    fn follow(
+        &mut self,
+        pointer: Option<Point<f64, Logical>>,
+        screen: Area,
+        answering: Area,
+        fullscreen: bool,
+        overview: bool,
+    ) {
+        self.revealed = (!fullscreen || overview)
+            && pointer.is_some_and(|at| {
+                screen.to_f64().contains(at) && revealed(self.revealed, at, screen, answering)
+            });
+    }
+}
+
 impl Hiding {
     pub fn hidden(&self) -> bool {
         self.hidden
@@ -84,30 +102,45 @@ impl Hiding {
     }
 }
 
-/// A rectangle with round corners as upright strips, none of them poking out of the curve.
+/// Build one cap, fill the straight centre in one step and reflect the cap.
+/// Merge neighbouring rows with identical widths, including across the equator.
 pub fn rounded(area: Area, radius: i32) -> Vec<Area> {
-    let radius = radius.min(area.size.w / 2).min(area.size.h / 2).max(0);
-    // How far in the curve starts on a row, counted from the nearer end.
-    let inset = |row: i32| {
-        let from_end = row.min(area.size.h - 1 - row);
-        if from_end >= radius {
-            return 0;
-        }
-        let r = f64::from(radius);
-        let rise = r - f64::from(from_end) - 0.5;
-        (r - (r * r - rise * rise).sqrt()).ceil() as i32
-    };
-    let mut strips: Vec<Area> = Vec::new();
-    for row in 0..area.size.h {
-        let inset = inset(row);
-        let (left, width) = (area.loc.x + inset, area.size.w - 2 * inset);
+    if area.size.is_empty() {
+        return Vec::new();
+    }
+    let radius = radius.clamp(0, (area.size.w / 2).min(area.size.h / 2));
+    if radius == 0 {
+        return vec![area];
+    }
+    let mut strips: Vec<Area> = Vec::with_capacity((2 * radius + 1) as usize);
+    let r = f64::from(radius);
+    for row in 0..radius {
+        let rise = r - f64::from(row) - 0.5;
+        let inset = (r - (r * r - rise * rise).sqrt()).ceil() as i32;
+        let left = area.loc.x + inset;
         match strips.last_mut() {
             Some(last) if last.loc.x == left => last.size.h += 1,
             _ => strips.push(Rectangle::new(
                 (left, area.loc.y + row).into(),
-                (width, 1).into(),
+                (area.size.w - 2 * inset, 1).into(),
             )),
         }
+    }
+    let mut reflect = strips.len();
+    let centre = area.size.h - 2 * radius;
+    if centre > 0 {
+        strips.push(Rectangle::new(
+            (area.loc.x, area.loc.y + radius).into(),
+            (area.size.w, centre).into(),
+        ));
+    } else {
+        reflect -= 1;
+        strips[reflect].size.h *= 2;
+    }
+    for i in (0..reflect).rev() {
+        let mut strip = strips[i];
+        strip.loc.y = area.loc.y + area.size.h - (strip.loc.y - area.loc.y) - strip.size.h;
+        strips.push(strip);
     }
     strips
 }
@@ -134,6 +167,31 @@ pub fn places(surface: &LayerSurface, whole: Area) -> (Area, Area) {
     (body, added.fold(body, Area::merge))
 }
 
+/// Independent blur masks. Never turn a full-size desktop into a frosted
+/// overlay. Bound both the number and size of hints from a layer client.
+pub fn widget_bodies(surface: &LayerSurface, whole: Area) -> Vec<Area> {
+    compositor::with_states(surface.wl_surface(), |states| {
+        let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+        let region = attributes.current().input_region.as_ref();
+        region
+            .into_iter()
+            .flat_map(|r| &r.rects)
+            .take(32)
+            .filter(|(kind, r)| {
+                matches!(kind, RectangleKind::Add) && (2..=540).contains(&r.size.w) && r.size.h >= 2
+            })
+            .filter(|(_, r)| {
+                r.loc.x >= 0
+                    && r.loc.y >= 0
+                    && r.loc.x.saturating_add(r.size.w) <= whole.size.w
+                    && r.loc.y.saturating_add(r.size.h) <= whole.size.h
+            })
+            .map(|(_, r)| Rectangle::new(r.loc + whole.loc, r.size))
+            .filter(|r| *r != whole)
+            .collect()
+    })
+}
+
 impl State {
     /// The dock's body and where it answers on a screen, if it is there.
     pub fn dock_places(&self, output: &Output) -> Option<(Area, Area)> {
@@ -149,7 +207,7 @@ impl State {
         let gone = self
             .docks
             .get(output)
-            .map_or(0.0, |dock| dock.hiding.gone(Instant::now()));
+            .map_or(0.0, |dock| dock.hiding.gone(self.animations.frame.at));
         let (Some((body, _)), Some(screen)) =
             (self.dock_places(output), self.space.output_geometry(output))
         else {
@@ -190,11 +248,13 @@ impl State {
             return;
         };
         // The window in use is the one on top of this screen.
-        let covered = self
+        let front = self
             .space
             .elements()
             .rev()
-            .find(|window| self.output_of(window).as_ref() == Some(output))
+            .find(|window| self.output_of(window).as_ref() == Some(output));
+        let fullscreen = front.is_some_and(|window| memory(window, |m| m.fullscreen));
+        let covered = front
             .and_then(|window| {
                 let at = self.space.element_location(window)? - screen.loc;
                 Some(Rectangle::new(at, window.geometry().size))
@@ -211,10 +271,8 @@ impl State {
 
         let dock = self.docks.entry(output.clone()).or_default();
         let was_covered = std::mem::replace(&mut dock.covered, covered);
-        dock.revealed = pointer.is_some_and(|at| {
-            here.to_f64().contains(at) && revealed(dock.revealed, at, here, answering)
-        });
-        let hidden = viewed || (covered && !dock.revealed && !overview);
+        dock.follow(pointer, here, answering, fullscreen, overview);
+        let hidden = viewed || (!overview && (fullscreen || (covered && !dock.revealed)));
         if was_covered != covered {
             self.queue_redraw();
         }
@@ -258,6 +316,24 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_owns_the_edge_until_overview_or_exit() {
+        let screen = area(0, 0, 1000, 800);
+        let body = area(300, 732, 400, 60);
+        let edge = Some((500.0, 799.0).into());
+        let mut dock = Docked::default();
+        for (fullscreen, overview, expected) in [
+            (false, false, true),
+            (true, false, false),
+            (true, true, true),
+            (true, false, false),
+            (false, false, true),
+        ] {
+            dock.follow(edge, screen, body, fullscreen, overview);
+            assert_eq!(dock.revealed, expected);
+        }
+    }
+
+    #[test]
     fn it_leaves_and_returns_from_where_it_is() {
         let start = Instant::now();
         let after = |ms| start + Duration::from_millis(ms);
@@ -280,6 +356,33 @@ mod tests {
         // Without animations it is there at once.
         assert!(dock.turn(true, None));
         assert_eq!(dock.gone(start), 1.0);
+    }
+
+    #[test]
+    fn reflected_strips_match_the_scanline_mask_including_tiny_pills() {
+        for w in [1, 2, 5, 28, 47, 300] {
+            for h in [1, 2, 3, 6, 27, 38, 39, 72, 1080] {
+                for radius in [-1, 0, 1, 3, 18, 20, 200] {
+                    let actual = rounded(area(-45, 70, w, h), radius);
+                    let r = f64::from(radius.clamp(0, (w / 2).min(h / 2)));
+                    let mut y = 0;
+                    let mut previous = None;
+                    for strip in actual {
+                        assert_ne!(previous, Some(strip.size.w));
+                        previous = Some(strip.size.w);
+                        assert_eq!(strip.loc.y, 70 + y);
+                        for _ in 0..strip.size.h {
+                            let dy = (r - f64::from(y.min(h - 1 - y)) - 0.5).max(0.0);
+                            let inset = (r - (r * r - dy * dy).sqrt()).ceil() as i32;
+                            assert_eq!((strip.loc.x, strip.size.w), (inset - 45, w - 2 * inset));
+                            y += 1;
+                        }
+                    }
+                    assert_eq!(y, h);
+                }
+            }
+        }
+        assert!(rounded(area(0, 0, 23, 0), 3).is_empty());
     }
 
     #[test]

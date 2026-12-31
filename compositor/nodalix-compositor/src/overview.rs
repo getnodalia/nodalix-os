@@ -227,6 +227,7 @@ fn close_button(area: Area) -> Option<Area> {
 
 /// Where everything of one screen's overview is, once open.
 struct Layout {
+    screen: Area,
     /// Each window on the screen: where it really is, and where the overview shows it.
     windows: Vec<(Window, Area, Area)>,
     spaces: Vec<Area>,
@@ -264,7 +265,7 @@ impl State {
         }
         self.close_launcher();
         self.close_cards();
-        self.overview.start = self.overview_amount().unwrap_or(0.0);
+        self.overview.start = self.overview_amount(Instant::now()).unwrap_or(0.0);
         self.overview.open = true;
         self.overview.since = self.animations.begin(motion::PANEL);
         self.overview.selected = self
@@ -279,7 +280,7 @@ impl State {
         if !self.overview.open {
             return;
         }
-        self.overview.start = self.overview_amount().unwrap_or(1.0);
+        self.overview.start = self.overview_amount(Instant::now()).unwrap_or(1.0);
         self.overview.open = false;
         self.overview.closing = None;
         self.overview.carried = None;
@@ -289,11 +290,11 @@ impl State {
     }
 
     /// How far open the overview is drawn: nothing when it is closed.
-    fn overview_amount(&self) -> Option<f64> {
+    fn overview_amount(&self, now: Instant) -> Option<f64> {
         let moving = self
             .overview
             .since
-            .and_then(|since| anim::progress(since, Instant::now(), motion::PANEL));
+            .and_then(|since| anim::progress(since, now, motion::PANEL));
         let start = self.overview.start;
         match (self.overview.open, moving) {
             (true, Some(done)) => Some(start + (1.0 - start) * done),
@@ -346,7 +347,11 @@ impl State {
             .zip(grid(&real, free, GAP))
             .map(|((window, place), target)| (window, place, target))
             .collect();
-        Some(Layout { windows, spaces })
+        Some(Layout {
+            screen,
+            windows,
+            spaces,
+        })
     }
 
     fn layout_at(&self, at: Point<f64, Logical>) -> Option<Layout> {
@@ -403,8 +408,10 @@ impl State {
         {
             Some((window, _, target)) => {
                 if close_button(target).is_some_and(|button| button.contains(at)) {
-                    if self.overview_amount().is_some_and(|amount| amount >= 0.99)
-                        && self.animations.departing().is_none()
+                    if self
+                        .overview_amount(Instant::now())
+                        .is_some_and(|amount| amount >= 0.99)
+                        && !self.animations.sliding()
                     {
                         self.overview.closing = Some(window);
                         self.queue_redraw();
@@ -432,7 +439,7 @@ impl State {
                 && let Some((_, _, target)) = self.carried_place(&window)
                 && let Some(button) = close_button(target)
                 && button.contains(pointer.current_location())
-                && self.animations.departing().is_none()
+                && !self.animations.sliding()
             {
                 self.close(&window);
             }
@@ -547,24 +554,26 @@ impl State {
 
     /// Marks the next window in one direction.
     fn overview_move(&mut self, direction: Direction) {
-        let windows: Vec<(Window, Area)> = self
+        let (windows, places): (Vec<_>, Vec<_>) = self
             .space
             .outputs()
             .filter_map(|output| self.overview_layout(output))
-            .flat_map(|layout| layout.windows)
-            .map(|(window, _, target)| (window, target))
-            .collect();
-        let places: Vec<Area> = windows.iter().map(|(_, target)| *target).collect();
-        let selected = self.selected_window();
+            .flat_map(|layout| {
+                layout
+                    .windows
+                    .into_iter()
+                    .map(move |(window, _, target)| (window, (layout.screen, target)))
+            })
+            .unzip();
         let from = windows
             .iter()
-            .position(|(window, _)| Some(window) == selected.as_ref());
+            .position(|window| Some(window) == self.overview.selected.as_ref());
         let next = match from {
             Some(from) => toward(&places, from, direction),
             None => (!windows.is_empty()).then_some(0),
         };
         if let Some(next) = next {
-            self.overview.selected = Some(windows[next].0.clone());
+            self.overview.selected = Some(windows[next].clone());
             self.queue_redraw();
         }
     }
@@ -611,9 +620,9 @@ impl State {
         renderer: &mut GlesRenderer,
         output: &Output,
     ) -> Option<Vec<Frame>> {
-        let amount = self.overview_amount()?;
+        let amount = self.overview_amount(self.animations.frame.at)?;
         let layout = self.overview_layout(output)?;
-        let screen = self.space.output_geometry(output)?.to_f64();
+        let screen = layout.screen;
         let scale = output.current_scale().fractional_scale();
         let palette = Mode::Dark.palette_with(Accent::Nodalix);
         let selected = self.selected_window();
@@ -644,18 +653,15 @@ impl State {
             );
         }
 
+        let workspace = self.animations.frame.window(None);
         // The windows, on their way between where they are and their places in the grid.
         for (window, real, target) in layout.windows.iter().rev() {
             if carried.is_some_and(|c| c.window == *window) {
                 continue;
             }
             let mut at = between(*real, *target, amount);
-            let mut alpha = 1.0;
-            if self.animations.departing().is_some() {
-                let look = self.animations.window(None);
-                at.loc.x += look.shift * screen.size.w;
-                alpha = f64::from(look.opacity);
-            }
+            at.loc.x += workspace.shift * screen.size.w;
+            let alpha = f64::from(workspace.opacity);
             let shown = amount * alpha;
             if let Some(button) = close_button(at) {
                 let hot = self
@@ -789,9 +795,9 @@ impl State {
     }
 }
 
-/// A taller monitor on the right isn't a monitor below. Compare facing edges
-/// and favour a shared edge over crossing a corner or a gap.
-fn adjacent_screen(places: &[Area], from: usize, direction: Direction) -> Option<usize> {
+/// A taller monitor on the right isn't a monitor below. Navigation and
+/// moving a window must agree about which screens face the requested edge.
+fn facing(from: Area, to: Area, direction: Direction) -> Option<(f64, f64)> {
     let edges = |area: Area| {
         let (x, y) = (area.loc.x, area.loc.y);
         let (r, b) = (x + area.size.w, y + area.size.h);
@@ -802,32 +808,46 @@ fn adjacent_screen(places: &[Area], from: usize, direction: Direction) -> Option
             Direction::Down => (y, b, x, r),
         }
     };
-    let (_, edge, start, end) = edges(*places.get(from)?);
+    let (_, edge, start, end) = edges(from);
+    let (near, _, low, high) = edges(to);
+    let overlap = high.min(end) - low.max(start);
+    (near >= edge && overlap > 0.0).then_some((near - edge, overlap))
+}
+
+fn adjacent_screen(places: &[Area], from: usize, direction: Direction) -> Option<usize> {
+    let origin = *places.get(from)?;
     places
         .iter()
         .enumerate()
         .filter_map(|(i, &place)| {
-            let (near, _, low, high) = edges(place);
-            let overlap = high.min(end) - low.max(start);
-            (i != from && near >= edge && overlap > 0.0).then_some((i, near - edge, overlap))
+            let (gap, overlap) = facing(origin, place, direction)?;
+            (i != from).then_some((i, gap, overlap))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)))
         .map(|(i, _, _)| i)
 }
 
-/// The nearest rectangle from `from` in the direction of an arrow.
-fn toward(places: &[Area], from: usize, direction: Direction) -> Option<usize> {
+/// Each thumbnail carries the bounds of its output. Prefer a local target,
+/// then the nearest occupied display in the direction of the arrow.
+fn toward(places: &[(Area, Area)], from: usize, direction: Direction) -> Option<usize> {
     let middle = |area: &Area| {
         (
             area.loc.x + area.size.w / 2.0,
             area.loc.y + area.size.h / 2.0,
         )
     };
-    let start = middle(&places[from]);
+    let (origin, selected) = places.get(from)?;
+    let start = middle(selected);
     places
         .iter()
         .enumerate()
-        .filter_map(|(i, place)| {
+        .filter_map(|(i, (screen, place))| {
+            // Screen gaps are nonnegative, so a local thumbnail sorts first.
+            let gap = if screen == origin {
+                -1.0
+            } else {
+                facing(*origin, *screen, direction)?.0
+            };
             let (dx, dy) = (middle(place).0 - start.0, middle(place).1 - start.1);
             let (ahead, aside) = match direction {
                 Direction::Left => (-dx, dy),
@@ -835,10 +855,10 @@ fn toward(places: &[Area], from: usize, direction: Direction) -> Option<usize> {
                 Direction::Up => (-dy, dx),
                 Direction::Down => (dy, dx),
             };
-            (ahead > 1.0).then(|| (i, ahead + aside.abs() * 2.0))
+            (ahead > 1.0).then(|| (i, gap, ahead + aside.abs() * 2.0))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+        .map(|(i, _, _)| i)
 }
 
 #[cfg(test)]
@@ -999,12 +1019,53 @@ mod tests {
     }
 
     #[test]
+    fn down_does_not_jump_to_a_taller_screen_on_the_right() {
+        let laptop = area(0.0, 0.0, 1280.0, 720.0);
+        let portrait = area(1280.0, 0.0, 1080.0, 1920.0);
+        let window = area(0.0, 0.0, 540.0, 360.0);
+        let places = [laptop, portrait].map(|screen| (screen, grid(&[window], screen, GAP)[0]));
+        assert_eq!(toward(&places, 0, Direction::Down), None);
+        assert_eq!(toward(&places, 1, Direction::Up), None);
+        assert_eq!(toward(&places, 0, Direction::Right), Some(1));
+        assert_eq!(toward(&places, 1, Direction::Left), Some(0));
+    }
+
+    #[test]
+    fn left_does_not_jump_to_a_narrower_screen_above() {
+        let monitor = area(0.0, 0.0, 1920.0, 1080.0);
+        let upper = area(0.0, -720.0, 1280.0, 720.0);
+        let window = area(0.0, 0.0, 540.0, 360.0);
+        let places = [monitor, upper].map(|screen| (screen, grid(&[window], screen, GAP)[0]));
+        assert_eq!(toward(&places, 0, Direction::Left), None);
+        assert_eq!(toward(&places, 1, Direction::Right), None);
+        assert_eq!(toward(&places, 0, Direction::Up), Some(1));
+        assert_eq!(toward(&places, 1, Direction::Down), Some(0));
+    }
+
+    #[test]
+    fn arrows_stop_at_the_nearest_occupied_screen_even_if_a_farther_window_lines_up() {
+        let laptop = area(-1280.0, 0.0, 1280.0, 720.0);
+        let portrait = area(0.0, 0.0, 1080.0, 1920.0);
+        let monitor = area(1080.0, 0.0, 1280.0, 720.0);
+        let window = area(0.0, 0.0, 540.0, 360.0);
+        let places =
+            [laptop, portrait, monitor].map(|screen| (screen, grid(&[window], screen, GAP)[0]));
+        assert_eq!(toward(&places, 0, Direction::Right), Some(1));
+        assert_eq!(toward(&places, 2, Direction::Left), Some(1));
+        let empty_middle = [places[0], places[2]];
+        assert_eq!(toward(&empty_middle, 0, Direction::Right), Some(1));
+        assert_eq!(toward(&empty_middle, 2, Direction::Left), None);
+        assert_eq!(toward(&[], 0, Direction::Left), None);
+    }
+
+    #[test]
     fn arrows_go_to_the_window_that_way() {
         let places = [
             area(0.0, 0.0, 100.0, 100.0),
             area(200.0, 0.0, 100.0, 100.0),
             area(0.0, 200.0, 100.0, 100.0),
-        ];
+        ]
+        .map(|target| (area(0.0, 0.0, 320.0, 320.0), target));
         assert_eq!(toward(&places, 0, Direction::Right), Some(1));
         assert_eq!(toward(&places, 0, Direction::Down), Some(2));
         assert_eq!(toward(&places, 0, Direction::Left), None);

@@ -1,0 +1,37 @@
+name: Installed widget applications
+on:
+  pull_request:
+    paths:
+      - 'compositor/nodalix-shell/src/**'
+      - 'tools/test-widget-linux.py'
+      - '.github/workflows/widget-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  widget-linux:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      GDK_BACKEND: x11
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install system libraries and desktop applications
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpam0g-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dri libegl1 mesa-vulkan-drivers libxkbcommon-x11-0 dbus-x11 xvfb xauth xdotool fonts-dejavu-core inkscape libreoffice-calc libreoffice-writer libreoffice-impress
+      - name: Build panel tests
+        run: |
+          cargo +stable test --locked --manifest-path compositor/Cargo.toml -p nodalix-shell --bin nodalix-panel --no-run --message-format=json > "$RUNNER_TEMP/panel.jsonl" || {
+            tail -20 "$RUNNER_TEMP/panel.jsonl"
+            exit 1
+          }
+      - name: Exercise widgets with published applications
+        run: xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- python3 tools/test-widget-linux.py "$RUNNER_TEMP/panel.jsonl"

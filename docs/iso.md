@@ -14,8 +14,10 @@ no se puede cerrar, minimizar ni apartar el asistente con atajos de escritorio.
 Puedes volver atrás y apagar el equipo desde el primer paso, con confirmación,
 antes de iniciar la escritura. Al terminar podrás reiniciar.
 
-Para probar el escritorio sin instalar, añade `nodalix.mode=desktop` a la línea
-del kernel en el menú de arranque. Desde esa sesión puedes abrir «Instalar
+En las nuevas imágenes de pruebas, elige «Probar Nodalix sin instalar» en
+el menú UEFI o BIOS. En la ISO publicada de 0.8.0-beta.1, añade
+`nodalix.mode=desktop` a la línea del kernel en el menú de arranque.
+La [beta 2](release-notes/v0.8.0-beta.2.md) se distribuye por el actualizador. Desde esa sesión puedes abrir «Instalar
 Nodalix» cuando quieras empezar. La vista previa fuera de la ISO se puede cerrar
 y no permite escribir en el disco.
 
@@ -38,6 +40,8 @@ y no permite escribir en el disco.
    reinicio solo se ofrece al terminar. La cuenta creada utiliza la sesión
    `nodalix-native` y el gestor de acceso conserva la sesión de recuperación.
 
+El instalador coteja la identidad del disco al listar las unidades y al elegir una.
+Si el disco cambia, borra la elección y vuelve a leer la lista.
 El ayudante de la ISO comprueba el identificador de conexión del dispositivo,
 su capacidad y todas sus particiones antes de escribir. Valida también el plan
 interpretado por Archinstall y los SHA-256 de los paquetes y de la sesión.

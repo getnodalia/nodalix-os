@@ -41,9 +41,8 @@ pub struct Frost {
 }
 
 /// Include stacking order, sampling, opacity and movement, not only new buffers.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct Sample {
-    id: Id,
     commit: CommitCounter,
     geometry: Rectangle<i32, Physical>,
     source: Rectangle<f64, Buffer>,
@@ -51,10 +50,38 @@ struct Sample {
     alpha: f32,
 }
 
+/// Borrow element IDs while checking a hit. Only a new filtered texture
+/// needs an owned scene. Iterator equality checks order and length as well.
+fn samples(
+    scene: &[Frame],
+    scale: f64,
+    source: Rectangle<i32, Physical>,
+) -> impl Iterator<Item = (&Id, Sample)> + Clone {
+    scene.iter().filter_map(move |item| {
+        let geometry = item.geometry(scale.into());
+        geometry.overlaps(source).then(|| {
+            (
+                item.id(),
+                Sample {
+                    commit: item.current_commit(),
+                    geometry,
+                    source: item.src(),
+                    transform: item.transform(),
+                    alpha: item.alpha(),
+                },
+            )
+        })
+    })
+}
+
+fn unchanged<'a>(old: &'a [(Id, Sample)], current: impl Iterator<Item = (&'a Id, Sample)>) -> bool {
+    current.eq(old.iter().map(|(id, sample)| (id, *sample)))
+}
+
 struct Cached {
     input: Area,
     scale: f64,
-    scene: Vec<Sample>,
+    scene: Vec<(Id, Sample)>,
     filtered: Texture,
 }
 
@@ -64,26 +91,16 @@ struct Backing(RefCell<Option<Cached>>);
 
 fn offscreen<E: RenderElement<GlesRenderer>>(
     renderer: &mut GlesRenderer,
+    buffer: &mut GlesTexture,
     size: Size<i32, Physical>,
     scale: f64,
     elements: &[E],
-) -> Option<Texture> {
-    let mut buffer: GlesTexture = renderer
-        .create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())
+) -> Option<()> {
+    let mut target = renderer.bind(buffer).ok()?;
+    OutputDamageTracker::new(size, scale, Transform::Normal)
+        .render_output(renderer, &mut target, 0, elements, BACKGROUND)
         .ok()?;
-    {
-        let mut target = renderer.bind(&mut buffer).ok()?;
-        OutputDamageTracker::new(size, scale, Transform::Normal)
-            .render_output(renderer, &mut target, 0, elements, BACKGROUND)
-            .ok()?;
-    }
-    Some(TextureBuffer::from_texture(
-        renderer,
-        buffer,
-        1,
-        Transform::Normal,
-        None,
-    ))
+    Some(())
 }
 
 fn filter(
@@ -111,8 +128,19 @@ fn filter(
             RescaleRenderElement::from_element(at, (0, 0).into(), factor)
         })
         .collect();
-    let mut texture = offscreen(renderer, size, scale, &local)?;
-    for axis in [[1.0 / size.w as f32, 0.0], [0.0, 1.0 / size.h as f32]] {
+    // Capture into A, blur A into B, then B into A. Never target a texture
+    // sampled by the same draw or reuse one held by an earlier cached frame.
+    let mut allocate = || -> Option<GlesTexture> {
+        renderer
+            .create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())
+            .ok()
+    };
+    let mut result = allocate()?;
+    let mut scratch = allocate()?;
+    offscreen(renderer, &mut result, size, scale, &local)?;
+    let mut blur = |src: &GlesTexture, dst: &mut GlesTexture, axis: [f32; 2]| {
+        let texture =
+            TextureBuffer::from_texture(renderer, src.clone(), 1, Transform::Normal, None);
         let inner = TextureRenderElement::from_texture_buffer(
             (0.0, 0.0),
             &texture,
@@ -123,9 +151,17 @@ fn filter(
         );
         let pass =
             TextureShaderElement::new(inner, program.clone(), vec![Uniform::new("axis", axis)]);
-        texture = offscreen(renderer, size, 1.0, &[pass])?;
-    }
-    Some(texture)
+        offscreen(renderer, dst, size, 1.0, &[pass])
+    };
+    blur(&result, &mut scratch, [1.0 / size.w as f32, 0.0])?;
+    blur(&scratch, &mut result, [0.0, 1.0 / size.h as f32])?;
+    Some(TextureBuffer::from_texture(
+        renderer,
+        result,
+        1,
+        Transform::Normal,
+        None,
+    ))
 }
 
 impl Frost {
@@ -160,29 +196,15 @@ impl Frost {
         let mut cache = data.get::<Backing>()?.0.borrow_mut();
         let input = region.input;
         let source: Rectangle<i32, Physical> = input.to_physical_precise_round(scale);
-        let samples: Vec<_> = scene
-            .iter()
-            .filter_map(|item| {
-                let geometry = item.geometry(scale.into());
-                geometry.overlaps(source).then(|| Sample {
-                    id: item.id().clone(),
-                    commit: item.current_commit(),
-                    geometry,
-                    source: item.src(),
-                    transform: item.transform(),
-                    alpha: item.alpha(),
-                })
-            })
-            .collect();
-        if cache
-            .as_ref()
-            .is_none_or(|old| old.input != input || old.scale != scale || old.scene != samples)
-        {
+        let current = samples(scene, scale, source);
+        if cache.as_ref().is_none_or(|old| {
+            old.input != input || old.scale != scale || !unchanged(&old.scene, current.clone())
+        }) {
             let filtered = filter(renderer, program, input, scale, scene)?;
             *cache = Some(Cached {
                 input,
                 scale,
-                scene: samples,
+                scene: current.map(|(id, sample)| (id.clone(), sample)).collect(),
                 filtered,
             });
             tracing::debug!("filtered {} backdrop", surface.namespace());
@@ -210,5 +232,68 @@ impl Frost {
                 })
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::backend::renderer::element::solid::{SolidColorBuffer, SolidColorRenderElement};
+
+    #[test]
+    fn paired_shader_weights_reproduce_the_normalized_gaussian() {
+        let source = include_str!("frost.frag");
+        let taps: Vec<_> = (0..=12).map(|i| (-f64::from(i * i) / 40.5).exp()).collect();
+        let norm = 2.0 * taps.iter().sum::<f64>() - taps[0];
+        let number = |s: &str| s.trim_end_matches(';').parse::<f64>().unwrap();
+        let center = source
+            .lines()
+            .find(|line| line.contains("vec4 result ="))
+            .unwrap();
+        assert!((number(center.split_once(" * ").unwrap().1) - 1.0 / norm).abs() < 1e-8);
+        let mut pairs = source
+            .lines()
+            .filter_map(|s| s.trim().strip_prefix("result += pairAt("));
+        for i in (1..=11).step_by(2) {
+            let (distance, weight) = pairs.next().unwrap().split_once(") * ").unwrap();
+            let fraction = number(distance) - i as f64;
+            assert!((number(weight) * (1.0 - fraction) - taps[i] / norm).abs() < 1e-8);
+            assert!((number(weight) * fraction - taps[i + 1] / norm).abs() < 1e-8);
+        }
+        assert!(pairs.next().is_none());
+    }
+
+    #[test]
+    fn only_overlapping_elements_matter_but_their_order_and_state_must_match() {
+        let area = Rectangle::new((10, 10).into(), (30, 30).into());
+        let mut a = SolidColorBuffer::new((20, 20), [0.0, 0.0, 0.0, 1.0]);
+        let b = SolidColorBuffer::new((20, 20), [0.0, 0.0, 0.0, 1.0]);
+        let element = |buffer: &SolidColorBuffer, x, alpha| {
+            Frame::Solid(SolidColorRenderElement::from_buffer(
+                buffer,
+                (x, 12),
+                1.0,
+                alpha,
+                Kind::Unspecified,
+            ))
+        };
+        let scene = [element(&a, 11, 1.0), element(&b, 12, 1.0)];
+        let old: Vec<_> = samples(&scene, 1.0, area)
+            .map(|(id, sample)| (id.clone(), sample))
+            .collect();
+        let same = |scene: &[Frame]| unchanged(&old, samples(scene, 1.0, area));
+        assert!(same(&scene));
+        assert!(same(&[
+            element(&a, 11, 1.0),
+            element(&b, 12, 1.0),
+            element(&a, 60, 1.0)
+        ]));
+        assert!(!same(&scene[..1]));
+        assert!(!same(&[element(&b, 12, 1.0), element(&a, 11, 1.0)]));
+        assert!(!same(&[element(&a, 11, 0.5), element(&b, 12, 1.0)]));
+        assert!(!same(&[element(&a, 15, 1.0), element(&b, 12, 1.0)]));
+        assert!(!same(&[element(&a, 11, 1.0), element(&a, 12, 1.0)]));
+        a.update((20, 20), [0.5, 0.5, 0.5, 1.0]);
+        assert!(!same(&[element(&a, 11, 1.0), element(&b, 12, 1.0)]));
     }
 }
