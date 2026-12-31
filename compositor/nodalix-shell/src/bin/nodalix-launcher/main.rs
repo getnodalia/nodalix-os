@@ -21,6 +21,8 @@ use nodalix_shell::{
     },
 };
 
+use nodalix_shell::windows::{HasWindows, Windows};
+
 use crate::grid::{Grid, Outcome};
 
 struct Launcher {
@@ -29,10 +31,11 @@ struct Launcher {
     spotlight: Option<spotlight::Spotlight>,
     data_dirs: Vec<PathBuf>,
     themes: Vec<String>,
+    windows: Windows,
 }
 
 impl Launcher {
-    fn new(full: bool, share: bool) -> Self {
+    fn new(full: bool, share: bool, windows: Windows) -> Self {
         let data_dirs = apps::data_dirs(|name| std::env::var(name).ok());
         let language = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
@@ -48,7 +51,14 @@ impl Launcher {
             spotlight: (!full).then(|| spotlight::Spotlight::new(share)),
             themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
+            windows,
         }
+    }
+}
+
+impl HasWindows for Launcher {
+    fn windows(&mut self) -> &mut Windows {
+        &mut self.windows
     }
 }
 
@@ -69,14 +79,17 @@ impl App for Launcher {
             self.grid.refresh_icons();
         }
     }
-    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
+    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
         let (data_dirs, themes) = (&self.data_dirs, &self.themes);
         let mut draw = |entry: &Entry, side: u32| {
             let file = icons::find(entry.icon.as_deref()?, data_dirs, themes)?;
             icons::render(&file, side)
         };
         let action = match &mut self.spotlight {
-            Some(view) => view.show(ui, palette, &mut self.grid, &self.list, &mut draw),
+            Some(view) => {
+                view.sync_windows(&self.windows, &self.list);
+                view.show(ui, palette, &mut self.grid, &self.list, &mut draw)
+            }
             None => self.grid.show(ui, palette, &self.list, &mut draw),
         };
         match action {
@@ -120,6 +133,16 @@ impl App for Launcher {
                     nodalix_shell::launch(&entry.exec);
                 }
                 false
+            }
+            Outcome::Activate(token) => {
+                if seat.is_some_and(|seat| self.windows.activate_exact(token, seat)) {
+                    return false;
+                }
+                if let Some(view) = &mut self.spotlight {
+                    view.window_failed();
+                    ui.ctx().request_repaint();
+                }
+                true
             }
             Outcome::Copy(text) => {
                 copy(text);
@@ -193,5 +216,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exclusive_zone: 0,
         keyboard: KeyboardInteractivity::Exclusive,
     };
-    host::run(surface, |_, _| Launcher::new(full, share))
+    host::run(surface, |globals, queue| {
+        let windows = if full || share {
+            Windows::default()
+        } else {
+            Windows::bind(globals, queue)
+        };
+        Launcher::new(full, share, windows)
+    })
 }

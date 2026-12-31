@@ -112,12 +112,14 @@ pub enum Scope {
     All,
     Apps,
     Files,
+    Windows,
 }
 
-const FILTERS: [(Scope, &str, Key); 3] = [
+const FILTERS: [(Scope, &str, Key); 4] = [
     (Scope::All, "Todo", Key::Num1),
     (Scope::Apps, "Aplicaciones", Key::Num2),
     (Scope::Files, "Archivos", Key::Num3),
+    (Scope::Windows, "Ventanas", Key::Num4),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -145,65 +147,85 @@ pub struct Filters {
     host: Host,
     selected: Signal<Scope>,
     ink: Signal<Ink>,
+    layout: (bool, bool),
 }
 
 impl Filters {
-    pub fn new(p: &Palette) -> Self {
+    pub fn fits(&self, windows: bool, compact: bool) -> bool {
+        self.layout == (windows, compact)
+    }
+
+    pub fn new(p: &Palette, windows: bool, compact: bool, scope: Scope) -> Self {
         let ink = Signal::new(Ink::from(p));
-        let selected = Signal::new(Scope::All);
-        let buttons = FILTERS.map(|(scope, label, _)| {
-            let choose = selected.clone();
-            let current = selected.clone();
-            let highlight = selected.clone();
-            let fg = ink.clone();
-            let bg = ink.clone();
-            button(
-                label,
-                move || choose.set(scope),
-                move |state| {
-                    let text = styled_text(label, TextStyle::new(13.0).one_line(), move || {
-                        let c = fg.get();
-                        if current.get() == scope {
-                            c.active
-                        } else {
-                            c.text
-                        }
-                    });
-                    frame(
-                        Point::ZERO,
-                        move || {
-                            let c = bg.get();
-                            FrameStyle {
-                                fill: if state.pressed.get() {
-                                    c.pressed
-                                } else if highlight.get() == scope {
-                                    c.background
-                                } else if state.hovered.get() {
-                                    c.hover
+        let selected = Signal::new(scope);
+        let buttons = FILTERS
+            .into_iter()
+            .filter(move |(scope, _, _)| windows || *scope != Scope::Windows)
+            .map(|(scope, label, _)| {
+                let label = if compact && scope == Scope::Apps {
+                    "Apps"
+                } else {
+                    label
+                };
+                let choose = selected.clone();
+                let current = selected.clone();
+                let highlight = selected.clone();
+                let fg = ink.clone();
+                let bg = ink.clone();
+                button(
+                    label,
+                    move || choose.set(scope),
+                    move |state| {
+                        let text = styled_text(
+                            label,
+                            TextStyle::new(if compact { 11.5 } else { 13.0 }).one_line(),
+                            move || {
+                                let c = fg.get();
+                                if current.get() == scope {
+                                    c.active
                                 } else {
-                                    Color::default()
-                                },
-                                radius: 9.0,
-                                ..Default::default()
-                            }
-                        },
-                        row_with(0.0, Align::Center, [stack(Align::Center, [text]).flex(1.0)]),
-                    )
-                },
-            )
-            .flex(1.0)
-        });
+                                    c.text
+                                }
+                            },
+                        );
+                        frame(
+                            Point::ZERO,
+                            move || {
+                                let c = bg.get();
+                                FrameStyle {
+                                    fill: if state.pressed.get() {
+                                        c.pressed
+                                    } else if highlight.get() == scope {
+                                        c.background
+                                    } else if state.hovered.get() {
+                                        c.hover
+                                    } else {
+                                        Color::default()
+                                    },
+                                    radius: 9.0,
+                                    ..Default::default()
+                                }
+                            },
+                            row_with(0.0, Align::Center, [stack(Align::Center, [text]).flex(1.0)]),
+                        )
+                    },
+                )
+                .flex(1.0)
+            });
         Self {
             host: Host::new(row_with(3.0, Align::Stretch, buttons)),
             selected,
             ink,
+            layout: (windows, compact),
         }
     }
 
     pub fn show(&mut self, ui: &mut Ui, area: Rect, p: &Palette) -> Scope {
         self.ink.set(Ink::from(p));
         for (scope, _, key) in FILTERS {
-            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) {
+            if (self.layout.0 || scope != Scope::Windows)
+                && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, key))
+            {
                 self.selected.set(scope);
             }
         }

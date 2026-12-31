@@ -2,6 +2,8 @@
 //! Search is local while typing. The web and Lumbre are explicit actions.
 //! The dock's application grid shares the catalogue, calculator and icon cache.
 
+mod windows;
+
 use crate::grid::{self, Draw, Grid, Outcome};
 use crate::search::{Editor, Filters, Scope};
 use egui::{
@@ -220,6 +222,7 @@ fn poll<T: Default>(slot: &mut Option<Receiver<T>>, ui: &Ui) -> Option<T> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Hit {
     App(usize),
+    Window(u64),
     Multitasking,
     File(usize),
     Sum(String),
@@ -230,6 +233,7 @@ impl Hit {
     fn kind(&self, share: bool) -> &'static str {
         match self {
             Self::App(_) => "Aplicación",
+            Self::Window(_) => "Ventana",
             Self::Multitasking => "Ajustes",
             Self::File(_) if share => "Enviar",
             Self::File(_) => "Archivo",
@@ -270,6 +274,8 @@ pub struct Spotlight {
     editor: Option<Editor>,
     filters: Option<Filters>,
     scope: Scope,
+    windows: windows::Index,
+    lost_window: bool,
     files: Option<Vec<File>>,
     scanning: Option<Receiver<Vec<File>>>,
     waiting: Option<Receiver<String>>,
@@ -298,6 +304,20 @@ impl Spotlight {
     pub fn open_failed(&mut self) {
         self.unavailable = true;
     }
+    pub fn sync_windows(&mut self, windows: &nodalix_shell::windows::Windows, list: &[Entry]) {
+        self.windows.update(
+            windows.revision(),
+            windows.available(),
+            windows.visible(),
+            list,
+        );
+    }
+
+    pub fn window_failed(&mut self) {
+        self.lost_window = true;
+        self.navigated = false;
+    }
+
     fn matches(&self, grid: &Grid, list: &[Entry]) -> Vec<Hit> {
         let q = grid.query.trim();
         if self.share || self.scope == Scope::Files {
@@ -306,6 +326,9 @@ impl Spotlight {
                 .as_ref()
                 .map(|files| best_files(files, q, MAX_FILES))
                 .unwrap_or_default();
+        }
+        if self.scope == Scope::Windows {
+            return self.windows.matching(q);
         }
         if self.scope == Scope::Apps {
             return apps::matching(list, q).into_iter().map(Hit::App).collect();
@@ -336,6 +359,9 @@ impl Spotlight {
         {
             hits.push(Hit::Multitasking);
         }
+        if self.windows.available {
+            hits.extend(self.windows.matching(q).into_iter().take(3));
+        }
         if let Some(files) = &self.files {
             hits.extend(best_files(files, q, 3));
         }
@@ -350,6 +376,7 @@ impl Spotlight {
         let text = grid.query.trim();
         match hit {
             Hit::App(i) => Outcome::Launch(*i),
+            Hit::Window(token) => Outcome::Activate(*token),
             Hit::Multitasking => Outcome::Multitasking,
             Hit::File(i) => {
                 let file = self.files.as_ref().unwrap()[*i].path.clone();
@@ -405,14 +432,26 @@ impl Spotlight {
         let previous_scope = self.scope;
         let mut top = y + 65.0;
         if !self.share {
+            // Never drop a local search into All on a disconnect.
+            let windows = self.windows.available || self.scope == Scope::Windows;
             let area = Rect::from_min_size(
                 pos2(x + 14.0, top - 7.0),
-                vec2((width - 28.0).min(342.0), 30.0),
+                vec2(
+                    (width - 28.0).min(if windows { 420.0 } else { 342.0 }),
+                    30.0,
+                ),
             );
-            self.scope = self
+            let compact = windows && area.width() < 366.0;
+            if self
                 .filters
-                .get_or_insert_with(|| Filters::new(p))
-                .show(ui, area, p);
+                .as_ref()
+                .is_none_or(|f| !f.fits(windows, compact))
+            {
+                self.filters = Some(Filters::new(p, windows, compact, self.scope));
+            }
+            if let Some(filters) = &mut self.filters {
+                self.scope = filters.show(ui, area, p);
+            }
             top += FILTER_HEIGHT;
         }
         let switched = self.scope != previous_scope;
@@ -421,6 +460,7 @@ impl Spotlight {
             (_, Scope::All) => "Buscar o preguntar a Lumbre",
             (_, Scope::Apps) => "Buscar aplicaciones",
             (_, Scope::Files) => "Buscar archivos",
+            (_, Scope::Windows) => "Buscar ventanas abiertas",
         };
         let clear = Rect::from_center_size(pos2(x + width - 32.0, y + 32.0), vec2(30., 30.));
         if !grid.query.is_empty() {
@@ -465,6 +505,7 @@ impl Spotlight {
         }
         let changed = switched || self.previous.as_ref() != Some(&grid.query);
         if changed {
+            self.lost_window = false;
             self.unavailable = false;
             self.previous = Some(grid.query.clone());
             self.selected = 0;
@@ -489,7 +530,14 @@ impl Spotlight {
             }));
         }
         let found = poll(&mut self.scanning, ui);
-        let arrived = found.is_some() && self.scope != Scope::Apps;
+        let windows_changed = std::mem::take(&mut self.windows.changed);
+        let arrived = (found.is_some() && matches!(self.scope, Scope::All | Scope::Files))
+            || (windows_changed
+                && !self.share
+                && (self.scope == Scope::Windows
+                    || (self.scope == Scope::All
+                        && !grid.query.trim().is_empty()
+                        && !grid.query.trim().starts_with('?'))));
         if found.is_some() {
             self.files = found;
         }
@@ -501,14 +549,17 @@ impl Spotlight {
         if changed || arrived {
             self.hits = self.matches(grid, list);
             if !changed
-                && self.navigated
                 && let Some(previous) = selection.as_ref()
+                && (self.navigated || matches!(previous, Hit::Window(_)))
             {
-                self.selected = self
-                    .hits
-                    .iter()
-                    .position(|hit| hit == previous)
-                    .unwrap_or(0);
+                if let Some(i) = self.hits.iter().position(|hit| hit == previous) {
+                    self.selected = i;
+                } else {
+                    self.selected = self.selected.min(self.hits.len().saturating_sub(1));
+                    if matches!(previous, Hit::Window(_)) {
+                        self.window_failed();
+                    }
+                }
             }
         }
         if let Some(text) = poll(&mut self.waiting, ui) {
@@ -522,6 +573,20 @@ impl Spotlight {
         top += 8.0;
         let rows = (((whole.bottom() - top - 66.0) / 46.0).floor() as usize).clamp(1, 8);
         let n = self.hits.len();
+        if self.scope == Scope::Windows && width >= 580.0 && self.windows.available {
+            let count = if n == 1 {
+                "1 ventana".to_owned()
+            } else {
+                format!("{n} ventanas")
+            };
+            ui.painter().text(
+                pos2(x + width - 23.0, y + 73.0),
+                Align2::RIGHT_CENTER,
+                count,
+                FontId::proportional(12.0),
+                color(p.text_secondary),
+            );
+        }
         let mut action = Outcome::Stay;
         if self.response.is_some() || self.waiting.is_some() || n == 0 {
             let text = self
@@ -531,6 +596,14 @@ impl Spotlight {
                     "Consultando a Lumbre…"
                 } else if self.scope == Scope::Apps {
                     "No hay aplicaciones que coincidan."
+                } else if self.scope == Scope::Windows {
+                    if !self.windows.available {
+                        "La lista de ventanas ya no está disponible."
+                    } else if grid.query.trim().is_empty() {
+                        "No hay ventanas abiertas."
+                    } else {
+                        "No hay ventanas que coincidan."
+                    }
                 } else if self.scanning.is_some() {
                     "Buscando archivos…"
                 } else if self.share || self.scope == Scope::Files {
@@ -592,6 +665,9 @@ impl Spotlight {
             self.wheel -= steps as f32 * 32.0;
             self.selected = self.selected.saturating_add_signed(-steps).min(n - 1);
             self.navigated |= up || down || steps != 0;
+            if up || down || page_up || page_down || steps != 0 {
+                self.lost_window = false;
+            }
             // Returning to a preceding row must not move the whole list under the pointer.
             self.first = self
                 .first
@@ -607,6 +683,7 @@ impl Spotlight {
                 let button = ui.interact(row, results_id.with((i - start, hit)), Sense::click());
                 if button.hovered() && ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO) {
                     self.selected = i;
+                    self.lost_window = false;
                 }
                 if !self.share
                     && let Hit::File(k) = hit
@@ -645,6 +722,35 @@ impl Spotlight {
                             glyph = None;
                         }
                         item.name.clone()
+                    }
+                    Hit::Window(token) => {
+                        let Some(window) = self.windows.get(*token) else {
+                            continue;
+                        };
+                        kind = if window.minimized {
+                            "Minimizada"
+                        } else if window.active {
+                            "Activa"
+                        } else if self.scope == Scope::Windows {
+                            ""
+                        } else {
+                            kind
+                        };
+                        glyph = None;
+                        if let Some(k) = window.app
+                            && let Some(icon) = grid.icon(ui, k, &list[k], draw)
+                        {
+                            egui::Image::new(icon)
+                                .paint_at(ui, Rect::from_center_size(point, vec2(28.0, 28.0)));
+                        } else {
+                            let rect = Rect::from_center_size(point, vec2(20.0, 16.0));
+                            let stroke = Stroke::new(1.6, color(p.accent_default));
+                            ui.painter()
+                                .rect_stroke(rect, 3.5, stroke, egui::StrokeKind::Inside);
+                            ui.painter().hline(rect.x_range(), rect.top() + 5.0, stroke);
+                        }
+                        sub = window.subtitle.clone();
+                        window.title.clone()
                     }
                     Hit::Multitasking => {
                         glyph = Some(signs::SETTINGS);
@@ -704,7 +810,9 @@ impl Spotlight {
                 }
                 // Give narrow screens the whole file name line. Its directory
                 // already distinguishes a document from an application.
-                let right = if width < 380.0 && !self.share && matches!(hit, Hit::File(_)) {
+                let right = if kind.is_empty()
+                    || (width < 380.0 && !self.share && matches!(hit, Hit::File(_)))
+                {
                     row.right() - 14.0
                 } else {
                     ui.painter()
@@ -745,6 +853,7 @@ impl Spotlight {
             }
             // An answer to Enter must belong to the result the user saw.
             if reveal
+                && !self.lost_window
                 && !self.share
                 && !changed
                 && !arrived
@@ -754,6 +863,7 @@ impl Spotlight {
                 action = Outcome::Reveal(self.files.as_ref().unwrap()[*i].path.clone());
             }
             if enter
+                && !self.lost_window
                 && !switched
                 && let Some(hit) = self.hits.get(self.selected)
                 && (!arrived || selection.as_ref() == Some(hit))
@@ -774,7 +884,13 @@ impl Spotlight {
         let position = (self.response.is_none() && self.waiting.is_none() && n > rows)
             .then(|| format!("{} / {n}", self.selected + 1));
         let compact = width < if position.is_some() { 450.0 } else { 390.0 };
-        let footer = if self.unavailable {
+        let footer = if self.lost_window {
+            if compact {
+                "Ventana no disponible"
+            } else {
+                "Ventana no disponible   ·   Elige otro resultado"
+            }
+        } else if self.unavailable {
             "No se pudo abrir el archivo"
         } else if !self.share
             && self.response.is_none()
@@ -804,6 +920,17 @@ impl Spotlight {
             } else {
                 "Intro para abrir   ·   Mayús + Intro para mostrar en Archivador"
             }
+        } else if self.response.is_none()
+            && self.waiting.is_none()
+            && matches!(self.hits.get(self.selected), Some(Hit::Window(_)))
+        {
+            if compact {
+                "Intro para ir a la ventana"
+            } else if self.scope == Scope::Windows {
+                "Intro para ir a la ventana   ·   Ctrl + 1 para volver a Todo"
+            } else {
+                "Intro para ir a la ventana   ·   Ctrl + 4 para ver todas"
+            }
         } else if self.scope != Scope::All {
             if compact {
                 "Ctrl + 1 para volver a Todo"
@@ -818,6 +945,8 @@ impl Spotlight {
             "Intro para copiar   ·   Esc para cerrar"
         } else if compact {
             "? para preguntar a Lumbre"
+        } else if self.windows.available {
+            "Ctrl + 4 para ver ventanas   ·   ? para preguntar a Lumbre"
         } else {
             "Aplicaciones y archivos   ·   ? para preguntar a Lumbre"
         };
