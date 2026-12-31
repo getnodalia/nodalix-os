@@ -360,6 +360,7 @@ impl Page<'_> {
         }
         if let Some(today) = today {
             let depth = self.units.depth(today.rain);
+            let depth = nodalix_base::decimals(depth, nodalix_base::spanish());
             // Spanish writes decimals with a comma.
             let depth = if nodalix_base::spanish() {
                 depth.replace('.', ",")

@@ -8,3 +8,4 @@ license.workspace = true
 
 [dependencies]
 libc = "0.2"
+nodalix-base = { workspace = true }

@@ -2,6 +2,11 @@
 
 /// A size the way GNOME writes it: powers of 1000, one decimal from 10 kB up only when it helps.
 pub fn size(bytes: u64) -> String {
+    size_in(bytes, nodalix_base::spanish())
+}
+
+/// [`size`] with the decimal mark chosen: a comma when `comma`.
+pub fn size_in(bytes: u64, comma: bool) -> String {
     const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];
     if bytes < 1000 {
         return if bytes == 1 {
@@ -19,7 +24,8 @@ pub fn size(bytes: u64) -> String {
     if value >= 100.0 {
         format!("{value:.0} {}", UNITS[unit])
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        let number = nodalix_base::decimals(format!("{value:.1}"), comma);
+        format!("{number} {}", UNITS[unit])
     }
 }
 
@@ -55,14 +61,15 @@ mod tests {
 
     #[test]
     fn sizes_use_powers_of_a_thousand() {
-        assert_eq!(size(0), "0 bytes");
-        assert_eq!(size(1), "1 byte");
-        assert_eq!(size(999), "999 bytes");
-        assert_eq!(size(1000), "1.0 kB");
-        assert_eq!(size(1536), "1.5 kB");
-        assert_eq!(size(250_000), "250 kB");
-        assert_eq!(size(4_200_000), "4.2 MB");
-        assert_eq!(size(3_500_000_000), "3.5 GB");
-        assert_eq!(size(u64::MAX), "18447 PB");
+        assert_eq!(size_in(0, false), "0 bytes");
+        assert_eq!(size_in(1, false), "1 byte");
+        assert_eq!(size_in(999, false), "999 bytes");
+        assert_eq!(size_in(1000, false), "1.0 kB");
+        assert_eq!(size_in(1536, false), "1.5 kB");
+        assert_eq!(size_in(250_000, false), "250 kB");
+        assert_eq!(size_in(4_200_000, false), "4.2 MB");
+        assert_eq!(size_in(4_200_000, true), "4,2 MB");
+        assert_eq!(size_in(3_500_000_000, false), "3.5 GB");
+        assert_eq!(size_in(u64::MAX, false), "18447 PB");
     }
 }

@@ -402,6 +402,7 @@ impl Reminders {
     fn sidebar(&mut self, ui: &mut Ui, look: &Look, area: Rect) {
         let today = self.today();
         let mut go = None;
+        let area = window::sidebar(ui, look, area);
         let width = (area.width() - window::GAP) / 2.0;
         for (at, (view, label, icon)) in CARDS.iter().enumerate() {
             let wide = at == CARDS.len() - 1 && at % 2 == 0;
@@ -618,7 +619,7 @@ impl Reminders {
             tr("Reminders"),
             "",
             |ui| {
-                if widgets::icon_button(ui, look, "new-item", tr("New reminder")).clicked() {
+                if widgets::icon_button(ui, look, "plus", tr("New reminder")).clicked() {
                     new = Some(Command::New);
                 }
             },
@@ -688,7 +689,7 @@ impl Card {
         let hover = ctx.animate_bool_responsive(response.id.with("hover"), response.hovered());
         let palette = &look.palette;
         let fill = look
-            .color(palette.surface_panel)
+            .color(palette.surface_window)
             .lerp_to_gamma(look.color(palette.accent_default), chosen);
         let ink = if self.chosen {
             look.color(palette.text_on_accent)

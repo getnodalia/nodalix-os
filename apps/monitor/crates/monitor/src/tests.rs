@@ -122,3 +122,22 @@ fn the_menu_of_a_process_opens_on_a_right_click() {
         Some(10)
     );
 }
+
+#[test]
+fn the_menu_lists_the_keyboard_shortcuts() {
+    let mut harness = window();
+    harness.get_by_label(tr("More actions")).click();
+    harness.run_steps(3);
+    harness.get_by_label(tr("Keyboard shortcuts")).click();
+    harness.run_steps(3);
+    harness.get_by_label_contains(tr("Close search or selection"));
+}
+
+#[test]
+fn without_swap_there_is_no_graph_of_it() {
+    let harness = window();
+    harness.get_by_label(tr("This system has no swap"));
+    assert!(harness
+        .query_by_label(&format!("{}: —", tr("Swap")))
+        .is_none());
+}

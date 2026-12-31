@@ -14,6 +14,7 @@ const ES: &[(&str, &str)] = &[
     ("Choose", "Elegir"),
     ("Allow", "Permitir"),
     ("Search settings", "Buscar en los ajustes"),
+    ("Nothing found.", "No se ha encontrado nada."),
     ("Appearance", "Apariencia"),
     ("Updates", "Actualizaciones"),
     ("Icons shrink to fit narrow screens", "Los iconos se reducen para caber en pantallas estrechas"),
