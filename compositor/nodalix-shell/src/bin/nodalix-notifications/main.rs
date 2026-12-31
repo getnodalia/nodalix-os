@@ -61,12 +61,18 @@ impl Notifications {
     fn take(&mut self, asked: Asked) {
         match asked {
             Asked::Show(notice, timeout) => {
-                if !notice.passing {
+                if notice.passing {
+                    // A transient replacement must not leave the old action live.
+                    if lock(&self.history).remove(notice.id) {
+                        self.service.changed();
+                    }
+                } else {
                     let at = chrono::Utc::now().timestamp();
                     lock(&self.history).add(&notice, at);
                     self.service.changed();
                 }
                 if quiet() && !notice.critical {
+                    self.queue.remove(notice.id);
                     self.service.closed(notice.id, model::EXPIRED);
                     return;
                 }
@@ -87,7 +93,23 @@ impl Notifications {
                 self.service.invoked(id, "default");
                 self.dismiss(id);
             }
+            Asked::Open(key) => self.handle_inbox(&[key], true),
+            Asked::Dismiss(keys) => self.handle_inbox(&keys, false),
         }
+    }
+
+    fn handle_inbox(&mut self, keys: &[u32], open: bool) {
+        let ids = lock(&self.history).take(keys, open);
+        for id in ids {
+            if open {
+                self.service.invoked(id, "default");
+            }
+            if self.queue.remove(id) {
+                self.service.closed(id, model::DISMISSED);
+            }
+        }
+        // One signal per gesture, including a stale gesture needing a refresh.
+        self.service.changed();
     }
 
     fn dismiss(&mut self, id: u32) {

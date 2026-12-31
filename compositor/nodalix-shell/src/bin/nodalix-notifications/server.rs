@@ -28,6 +28,9 @@ pub enum Asked {
     Close(u32),
     /// Open a past one, as a press on its banner would have.
     Activate(u32),
+    /// Private inbox keys, checked by the banner thread before acting.
+    Dismiss(Vec<u32>),
+    Open(u32),
 }
 
 /// The past notifications, read by the bus and written by the banners.
@@ -52,6 +55,20 @@ impl Past {
 
     fn history(&self) -> Vec<model::Past> {
         lock(&self.history).list()
+    }
+
+    fn inbox(&self) -> Vec<model::Entry> {
+        lock(&self.history).inbox()
+    }
+
+    fn dismiss(&self, keys: Vec<u32>) {
+        if (1..=model::KEPT).contains(&keys.len()) {
+            self.ask(Asked::Dismiss(keys));
+        }
+    }
+
+    fn open(&self, key: u32) {
+        self.ask(Asked::Open(key));
     }
 
     fn remove(&self, id: u32) {
@@ -254,6 +271,39 @@ impl Service {
 mod tests {
     use super::*;
     use zbus::zvariant::{LE, serialized::Context, to_bytes};
+
+    #[test]
+    fn the_clock_gets_private_keys_and_a_bounded_batch_of_dismissals() {
+        let (banners, asked) = nodalix_shell::toolkit::reexports::calloop::channel::channel();
+        let past = Past {
+            history: Shared::default(),
+            banners,
+        };
+        lock(&past.history).add(
+            &Notice {
+                id: 70,
+                opens: true,
+                ..Default::default()
+            },
+            300,
+        );
+        let rows = past.inbox();
+        let key = rows[0].0;
+        assert_ne!(key, 70);
+        assert_eq!(past.history()[0].0, 70);
+        let wire = to_bytes(Context::new_dbus(LE, 0), &rows).unwrap();
+        let (decoded, _): (Vec<model::Entry>, _) = wire.deserialize().unwrap();
+        assert_eq!(decoded, rows);
+        past.dismiss(vec![]);
+        past.dismiss(vec![key; model::KEPT + 1]);
+        assert!(asked.try_recv().is_err());
+        past.open(key);
+        assert!(matches!(asked.try_recv(), Ok(Asked::Open(k)) if k == key));
+        past.dismiss(vec![key]);
+        assert!(matches!(asked.try_recv(), Ok(Asked::Dismiss(keys)) if keys == [key]));
+        // The banner thread, not a bus callback, resolves the key.
+        assert_eq!(past.newest(), 300);
+    }
 
     #[test]
     fn the_panel_receives_eight_bytes_even_with_a_full_history() {

@@ -3,6 +3,7 @@
 use crate::widgets::{
     Board, Kind, Layout,
     feeds::{Feed, Reply},
+    policy::{Managed, Status},
 };
 use nodalia_theme::Palette;
 use nodalix_shell::{
@@ -28,7 +29,6 @@ use std::{
 };
 
 type Host = host::Host<Desktop>;
-const WIDTH: u32 = 352;
 
 fn config() -> Option<PathBuf> {
     let path = |key| {
@@ -43,10 +43,10 @@ fn config() -> Option<PathBuf> {
     )
 }
 
-fn save(layout: &Layout) -> io::Result<()> {
+fn save(name: &str, text: &str) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let Some(file) = config() else {
-        return Ok(());
+    let Some(file) = config().map(|p| p.with_file_name(name)) else {
+        return Err(io::Error::other("no configuration directory"));
     };
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
@@ -57,7 +57,7 @@ fn save(layout: &Layout) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&tmp)?;
-    let result = writeln!(output, "{}", layout.encode()).and_then(|_| fs::rename(&tmp, file));
+    let result = writeln!(output, "{text}").and_then(|_| fs::rename(&tmp, file));
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
@@ -97,10 +97,14 @@ struct Desktop {
     board: Board,
     screen: Screen,
     bounds: HashMap<Screen, Shape>,
+    managed: Managed,
+    checking: bool,
+    check_at: u64,
     pages: HashMap<Screen, usize>,
     changed: bool,
     pending: Vec<Feed>,
-    due: [u64; 5],
+    projects: Option<channel::Sender<(&'static str, String)>>,
+    due: [u64; 6],
     tick: u64,
 }
 
@@ -112,27 +116,25 @@ impl App for Desktop {
     }
     fn turn_to(&mut self, screen: Screen) {
         self.screen = screen;
-    }
-    fn available(&mut self, screen: Screen, width: u32) {
-        self.bounds.insert(
-            screen,
-            Shape {
-                size: (width.clamp(1, WIDTH), 0),
-                body: [0, 0, 1, 1],
-                extra: None,
-            },
-        );
+        self.bounds.entry(screen).or_insert(Shape {
+            size: (0, 0),
+            body: [0, 0, 1, 1],
+            extra: None,
+        });
     }
     fn forget(&mut self, screen: Screen) {
         self.bounds.remove(&screen);
         self.pages.remove(&screen);
+    }
+    fn islands(&self) -> &[[i32; 4]] {
+        &self.board.islands
     }
     fn shape(&self) -> Option<Shape> {
         self.bounds.get(&self.screen).copied()
     }
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let before = self.board.layout.clone();
-        let editing = (self.board.editing, self.board.programs);
+        let editing = (self.board.editing, self.board.programs, self.board.settings);
         self.board.page = self.pages.get(&self.screen).copied().unwrap_or_default();
         let (body, launch) = self.board.show(
             ui,
@@ -143,13 +145,23 @@ impl App for Desktop {
         if let Some(args) = launch {
             nodalix_shell::launch(&args);
         }
+        if let Some(request) = self.board.actions.request.take()
+            && let Some(sender) = self.projects.clone()
+        {
+            self.board.actions.busy = Some(request.id.clone());
+            self.board.actions.notice = None;
+            std::thread::spawn(move || {
+                let result = request.run();
+                let _ = sender.send((result.err().unwrap_or(""), request.id));
+            });
+        }
         if before != self.board.layout {
-            if let Err(error) = save(&self.board.layout) {
+            if let Err(error) = save("widgets", &self.board.layout.encode()) {
                 tracing::warn!(%error,"could not save widgets");
             }
             self.changed = true;
         }
-        if editing != (self.board.editing, self.board.programs)
+        if editing != (self.board.editing, self.board.programs, self.board.settings)
             || before.profile != self.board.layout.profile
         {
             self.pages.clear();
@@ -168,6 +180,22 @@ impl App for Desktop {
         true
     }
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        let (sender, events) = channel::channel::<(&'static str, String)>();
+        if let Err(error) = handle.insert_source(events, |event, (), host: &mut Host| {
+            if let Event::Msg((msg, id)) = event {
+                let actions = &mut host.app.board.actions;
+                actions.busy = None;
+                if !msg.is_empty() {
+                    actions.notice = Some((id, msg, Instant::now()));
+                }
+                host.app.due[Feed::Recent as usize] = 0;
+                host.redraw();
+            }
+        }) {
+            tracing::warn!(%error,"desktop project actions unavailable");
+        } else {
+            self.projects = Some(sender);
+        }
         let (sender, results) = channel::channel();
         if let Err(error) = handle.insert_source(results, |event, (), host: &mut Host| {
             if let Event::Msg((kind, reply)) = event {
@@ -186,6 +214,7 @@ impl App for Desktop {
                     }
                     Reply::Recent(files) => data.files = files,
                     Reply::Git(projects) => data.projects = projects,
+                    Reply::Players(players) => data.players = players,
                     Reply::Gpu(sample) => {
                         if let Some(busy) = sample.as_ref().and_then(|gpu| gpu.busy) {
                             if board.gpu_samples.len() >= 40 {
@@ -203,10 +232,45 @@ impl App for Desktop {
         }) {
             tracing::warn!(%error,"desktop providers unavailable");
         }
+        let (send_status, updates) = channel::channel::<(Managed, Status)>();
+        if let Err(error) = handle.insert_source(updates, |event, (), host: &mut Host| {
+            if let Event::Msg((managed, status)) = event {
+                host.app.managed = managed;
+                host.app.checking = false;
+                if host.app.board.status != status || host.app.board.applying {
+                    host.app.board.status = status;
+                    host.app.board.applying = host.app.board.change.any();
+                    host.redraw();
+                }
+            }
+        }) {
+            tracing::warn!(%error,"desktop profile controls unavailable");
+        }
         let timer = Timer::from_duration(Duration::ZERO);
         if let Err(error) = handle.insert_source(timer, move |_, (), host: &mut Host| {
             let tick = host.app.tick;
             let board = &mut host.app.board;
+            // Serialize transitions and coalesce rapid profile switches. No D-Bus
+            // request or command blocks the frame that handles a pointer event.
+            if !host.app.checking && (board.change.any() || tick >= host.app.check_at) {
+                let plan = board.layout.plans[board.layout.profile as usize];
+                let change = std::mem::take(&mut board.change);
+                let before = host.app.managed;
+                host.app.check_at = tick
+                    + if plan.mode == crate::widgets::policy::Mode::System {
+                        60
+                    } else {
+                        20
+                    };
+                host.app.checking = true;
+                let sender = send_status.clone();
+                std::thread::spawn(move || {
+                    let result = before.apply(plan, change, |state| {
+                        save("widget-overrides", &state.encode()).is_ok()
+                    });
+                    let _ = sender.send(result);
+                });
+            }
             let visible =
                 !board.layout.folded && !board.editing && board.layout.order.contains(&Kind::Usage);
             // At most one outstanding request of each kind, shared across
@@ -217,9 +281,17 @@ impl App for Desktop {
                 (Feed::Recent, 15),
                 (Feed::Git, 20),
                 (Feed::Gpu, 3),
+                (Feed::Players, 3),
             ] {
                 let due = &mut host.app.due[feed as usize];
+                if feed == Feed::Players && board.transport.is_some() {
+                    *due = 0;
+                }
                 if !wanted(board, feed) {
+                    if feed == Feed::Players {
+                        board.data.players.clear();
+                        board.transport = None;
+                    }
                     if !matches!(feed, Feed::Catalog | Feed::Weather) {
                         *due = 0;
                     }
@@ -234,8 +306,18 @@ impl App for Desktop {
                     host.app.pending.push(feed);
                     *due = tick + every;
                     let reply = sender.clone();
+                    let services = if feed == Feed::Players {
+                        board.players()
+                    } else {
+                        vec![]
+                    };
+                    let action = if feed == Feed::Players {
+                        board.transport.take()
+                    } else {
+                        None
+                    };
                     std::thread::spawn(move || {
-                        let _ = reply.send((feed, feed.read()));
+                        let _ = reply.send((feed, feed.read(action, services)));
                     });
                 }
             }
@@ -248,7 +330,10 @@ impl App for Desktop {
             } else if !visible && !board.history.ram.is_empty() {
                 board.history = Default::default();
             }
-            let running = board.focus.running();
+            let running = board.focus.running()
+                || (board.stopwatch.running()
+                    && !board.editing
+                    && board.layout.order.contains(&Kind::Stopwatch));
             if board.focus.finish(Instant::now()) {
                 finished();
             }
@@ -281,7 +366,10 @@ fn wanted(board: &Board, feed: Feed) -> bool {
     }
     board.layout.order.contains(&match feed {
         Feed::Weather => Kind::Weather,
+        Feed::Recent if board.needs_files() => return true,
         Feed::Recent => Kind::Recent,
+        Feed::Players => return !board.players().is_empty(),
+        Feed::Git if board.needs_git() => return true,
         Feed::Git => Kind::Git,
         Feed::Gpu => Kind::Gpu,
         Feed::Catalog => return false,
@@ -292,8 +380,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let surface = Surface {
         namespace: "widgets",
         layer: Layer::Bottom,
-        anchor: Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
-        width: WIDTH,
+        anchor: Anchor::LEFT | Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
+        width: 0,
         height: 0,
         margin_bottom: 0,
         exclusive_zone: 0,
@@ -303,6 +391,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut desktop = Desktop::default();
         desktop.board.layout = Layout::initial();
         desktop.board.art.refresh();
+        if let Some(text) =
+            config().and_then(|p| fs::read_to_string(p.with_file_name("widget-overrides")).ok())
+        {
+            desktop.managed = Managed::parse(&text);
+        }
         if let Some(text) = config().and_then(|file| fs::read_to_string(file).ok()) {
             desktop.board.layout = Layout::parse(&text);
         }

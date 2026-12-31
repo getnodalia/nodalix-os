@@ -2,6 +2,7 @@
 //! Nodalix's quick settings: sound, light, networks, Bluetooth, battery, power. It opens over
 //! the windows like the application view, does what is asked and leaves.
 
+mod mixer;
 mod sound;
 mod system;
 mod view;
@@ -149,6 +150,25 @@ fn audio_devices() -> sound::Devices {
     sound::devices(&answer("wpctl", &["status"]).unwrap_or_default())
 }
 
+fn playback() -> mixer::Mixer {
+    answer("pactl", &["--format=json", "list", "sink-inputs"])
+        .map(|json| mixer::parse(&json))
+        .unwrap_or_default()
+}
+
+fn sinks() -> Vec<mixer::Sink> {
+    answer("pactl", &["--format=json", "list", "sinks"])
+        .map(|json| mixer::sinks(&json))
+        .unwrap_or_default()
+}
+
+fn pactl(args: &[String]) -> bool {
+    Command::new("pactl")
+        .args(args)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn current_input(devices: &sound::Devices) -> Option<u32> {
     devices
         .inputs
@@ -234,6 +254,9 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>
     let (sender, asked) = mpsc::channel::<(Action, Revision)>();
     let working = thread::spawn(move || {
         let mut slow = Vec::new();
+        // Reuse the last device list across volume drags. A hotplug or a
+        // route request refreshes it together with the streams below.
+        let mut outputs = Vec::new();
         while let Ok((first, mut revision)) = asked.recv() {
             let mut waiting = vec![first];
             while let Ok((next, latest)) = asked.try_recv() {
@@ -243,10 +266,28 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>
             // Read back once, after all changes in this batch have finished.
             let mut refresh = false;
             let mut check_speaker = false;
+            let mut read_mixer = false;
+            let mut read_sinks = false;
+            let mut mixer_failed = false;
             let mut mic = None;
             for action in waiting {
                 match action {
-                    Action::Look(List::Sound) => refresh = true,
+                    Action::Look(List::Sound) => {
+                        refresh = true;
+                        read_mixer = true;
+                        read_sinks = true;
+                    }
+                    Action::RefreshMixer => read_mixer = true,
+                    Action::Mix(ref target, change) => {
+                        mixer_failed |= !playback().apply(target, change, pactl);
+                        read_mixer = true;
+                    }
+                    Action::Route(ref target, ref output) => {
+                        let available = sinks();
+                        mixer_failed |= !playback().move_to(target, output, &available, pactl);
+                        read_sinks = true;
+                        read_mixer = true;
+                    }
                     Action::Look(_) | Action::Join(..) | Action::Connect(..) => {
                         let told = told.clone();
                         slow.push(thread::spawn(move || take_time(&action, &told)));
@@ -285,6 +326,17 @@ fn doer(told: Sender<News>) -> (mpsc::Sender<(Action, Revision)>, JoinHandle<()>
                     _ => carry_out(&action),
                 }
             }
+            if read_sinks {
+                outputs = sinks();
+            }
+            if read_mixer {
+                let _ = told.send(News::Mixer(
+                    revision.mixer,
+                    playback().apps,
+                    outputs.clone(),
+                    mixer_failed,
+                ));
+            }
             if refresh {
                 let _ = told.send(sound(revision, mic));
             } else if check_speaker {
@@ -308,34 +360,28 @@ impl Quick {
         let Some(handle) = self.input_loop.take() else {
             return;
         };
-        let Some((watching, changes)) = watch::matching(
-            "env",
-            &["LC_ALL=C", "pactl", "subscribe"],
-            sound::input_changed,
-        ) else {
+        let Some((watching, changes)) =
+            watch::mapped("env", &["LC_ALL=C", "pactl", "subscribe"], sound::refresh)
+        else {
             return;
         };
         let added = handle.insert_source(changes, |event, (), host: &mut Host| {
             let app = &mut host.app;
             match event {
-                Event::Msg(()) if app.view.sound_open() => {
+                Event::Msg(refresh) if app.view.sound_open() => {
                     // Refresh in the same queue as route changes. Keep showing
                     // the last confirmed state while the new reading is in flight.
-                    if app
-                        .doer
-                        .send((Action::Look(List::Sound), app.status.revision))
-                        .is_err()
-                    {
+                    if app.doer.send((refresh, app.status.revision)).is_err() {
                         tracing::warn!("the audio worker stopped");
                     }
                 }
-                Event::Msg(()) => {}
+                Event::Msg(_) => {}
                 Event::Closed => drop(app.input_watch.take()),
             }
         });
         match added {
             Ok(_) => self.input_watch = Some(watching),
-            Err(error) => tracing::warn!(%error, "microphone changes are not shown live"),
+            Err(error) => tracing::warn!(%error, "sound changes are not shown live"),
         }
     }
 }
@@ -381,7 +427,21 @@ impl App for Quick {
         };
         let added = handle.insert_source(read, |event, (), host: &mut Host| {
             if let Event::Msg(news) = event {
+                // Start the optional mixer only after the initial machine
+                // snapshot, which would otherwise overwrite its first reply.
+                let sound = matches!(news, News::Status(_)) && host.app.view.sound_open();
                 host.app.status.hear(news);
+                if sound && host.app.status.volume.is_some() {
+                    host.app.follow_input();
+                    if host
+                        .app
+                        .doer
+                        .send((Action::Look(List::Sound), host.app.status.revision))
+                        .is_err()
+                    {
+                        tracing::warn!("the audio worker stopped");
+                    }
+                }
                 host.redraw();
             }
         });
@@ -392,10 +452,9 @@ impl App for Quick {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--local-send-service")
-    {
+    let arg = std::env::args_os().nth(1);
+    let mode = arg.as_deref().and_then(std::ffi::OsStr::to_str);
+    if mode == Some("--local-send-service") {
         return Err(nodalix_shell::share::service().into());
     }
     let filter =
@@ -416,7 +475,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             brightness: system::backlight(Path::new("/sys/class/backlight")),
             ..Status::default()
         },
-        view: View::default(),
+        view: View::initial(mode == Some("--sound")),
         doer,
         read: Some(news),
         input_loop: None,

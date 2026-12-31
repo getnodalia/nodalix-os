@@ -35,12 +35,12 @@ fn visible(path: &Path) -> bool {
     true
 }
 
-pub fn documents(list: &Path) -> Vec<String> {
+pub fn documents(list: &Path, limit: usize) -> Vec<String> {
     archivador_core::recent::load(list)
         .into_iter()
         .filter(|f| !f.is_dir && !f.is_link && !f.is_hidden() && visible(&f.path))
         .filter_map(|f| f.path.into_os_string().into_string().ok())
-        .take(3)
+        .take(limit.min(32))
         .collect()
 }
 
@@ -85,9 +85,13 @@ mod tests {
             ));
         }
         let list = dir.join("recent.xbel");
-        assert!(documents(&list).is_empty());
+        assert!(documents(&list, 3).is_empty());
         fs::write(&list, xbel).unwrap();
-        let found = documents(&list);
+        let found = documents(&list, 3);
+        assert_eq!(
+            documents(&list, 32),
+            ["d", "c", "b", "a"].map(|name| dir.join(name).display().to_string())
+        );
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             found,

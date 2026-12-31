@@ -9,6 +9,7 @@ mod pins;
 mod preferences;
 mod trash;
 mod view;
+mod wave;
 
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 

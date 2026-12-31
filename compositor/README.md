@@ -56,7 +56,8 @@ the clock menu was last opened. On small screens the dot moves beside the time.
 
 Select the audio indicator to show supported MPRIS controls inline. The source
 counter or a secondary click switches players. A game or call that only exposes
-a playback stream opens sound settings. The panel queries MPRIS on a worker and
+a playback stream opens the mixer directly. A secondary click on the speaker
+opens the same mixer. The panel queries MPRIS on a worker and
 uses the unique session bus owner for commands. Pulse stream changes use the
 existing audio subscription, with a 30-second fallback scan.
 
@@ -69,12 +70,60 @@ Calendar. Focus uses a monotonic deadline and notifies once at the end of the
 session, even when folded. The two-minute CPU and memory histories open Monitor.
 Sampling pauses while the group is folded or the performance widget is disabled.
 
-Hoy, Trabajo and Juego each remember their own cards and order. The profiles
-only change the desktop layout. They leave clocks, power policy and notification
-preferences alone. Use the sliders, then Programas to pin any installed launcher.
-Its widget uses the current desktop file and up to two declared quick actions.
-Only launcher identifiers are saved. The profile shelf suggests up to four apps
-from the relevant categories. On smaller displays, page arrows and wheel or
+Hoy, Trabajo and Juego each remember their cards, order, positions and sizes.
+Drag any card, including the date, to move it. Release it near an edge to
+align it. Overlapping drops use the nearest open space. Positions are relative
+to the available area on each output. Changing resolution preserves the
+original layout. Drag either lower corner to resize a widget. The date bar
+keeps its controls at a fixed size. Neighbours move as you drag. Release to save the new size.
+When a page is full, an impossible resize leaves the previous layout intact.
+Select Perfil → Restablecer tamaño y posición for automatic columns.
+Expanding the week reveals a full month. Larger cards show hourly weather
+icons, taller performance graphs, focus progress and up to six files or projects.
+Only the header and visible cards receive input and wallpaper blur.
+
+Click the energy and bell indicators below the date to configure the current
+profile. Trabajo defaults to balanced on mains and power saver on battery.
+Juego requests performance on supported hardware while plugged in and balanced
+on battery. At or below 20% on battery, managed modes use power saver. Both
+profiles keep critical alerts and suppress other banners. The history remains
+available. Choose Sistema to restore the prior value for either setting.
+This is the default in Hoy. Changing the setting directly in Quick Settings
+takes precedence until a profile is selected again.
+
+The controls use powerprofilesctl and the existing show-banners preference.
+A single worker serializes requests, reads the actual state back and keeps
+a private recovery record next to the layout in `widget-overrides`. The first
+read on a new installation leaves both settings unchanged.
+
+Use the sliders, then Apps to pin any installed launcher.
+Its widget uses the current desktop file. Up to eight declared quick actions
+are available in pairs. Click the page number to move to the next pair.
+Ábaco adds a local calculator. Vinilo, Spotify and VLC each show their own
+MPRIS controls. Commands are checked against the service, owner and current
+capabilities. The widget never starts another player to service a command.
+Pluma, Lienzo, Lámina, Forja, Torno, Vortia, Trama, Ánima, Código, Celdas,
+Letra and Papel filter the latest 32 visible documents by extension.
+Select a filename to open it in that app, or its folder icon to reveal it
+in Archivador. The header opens the app. Abrir uses Archivador’s filtered
+file chooser. The extra folder button opens a workspace in a code editor or
+a case with a system/controlDict file in Vortia.
+
+Nuevo asks for a filename and creates a private blank document without
+overwriting an existing path. Torno, Ánima and Trama start in their design
+formats. Pluma uses SVG, Lienzo a transparent 1920 × 1080 PNG, Forja a DXF,
+Código a Markdown file, Papel an A4 PDF, and the office apps DOCX, XLSX and
+PPTX. Nuevo caso opens Vortia’s own wizard. Template generation is a
+development tool. The installed shell embeds the blank files.
+
+Specialised widgets are also available for Blender, FreeCAD, Inkscape, Krita,
+GIMP, Audacity, Kdenlive, VS Code, VSCodium, Zed and the three LibreOffice
+editors. A widget offers creation only when a compatible starter is available.
+Paths stay separate from launch arguments, including file and URI slots in
+Flatpak launchers. The shell checks the launcher again after the chooser closes.
+The shell respects the session file history preference and never records
+paths, commands, calculations or track titles in the widget configuration.
+The profile shelf suggests up to eight apps in two rows when expanded. On smaller displays, page arrows and wheel or
 trackpad scrolling keep entire cards together. Each monitor has its own page.
 
 Tiempo uses the same city, units and cached forecast as the clock. Recientes
@@ -86,8 +135,7 @@ or the NVIDIA driver utility when available. Missing metrics stay blank.
 The desktop shares provider workers between outputs. Folding the group or
 removing a card stops new requests for it.
 
-The compositor clips the blurred wallpaper to the widget group. Cards and the
-dock use cached gradients. Set `NODALIX_BLUR=0` for opaque surfaces.
+Each card and the dock use cached gradients and a soft shadow. Set `NODALIX_BLUR=0` for opaque surfaces.
 
 Panel sources share a bounded wakeup. A sink volume event reads only the
 volume. Changes to "do not disturb" and notifications have separate signals.
@@ -294,6 +342,14 @@ width independently. The dock reads
 `os.nodalix.dock` once at startup and applies monitor events without starting
 another process for each slider step.
 
+Magnification follows distance from the pointer, with Subtle, Standard
+(default) and Strong settings. The wave settles on elapsed time and stops
+requesting frames at rest. Reduced motion clears it immediately. Fullscreen
+applications keep the bottom edge until the overview opens or fullscreen ends.
+The window chooser, pin controls and trash menu use a retained NodUI tree
+for the visible page. Title and focus changes update in place. A change to
+the targets cancels a held press.
+
 The panel, dock, launcher and notifications reload theme artwork on a change
 between Glass, Flat or a custom theme. Dock targets stay put during hover and
 press, and the launcher staggers its first rows for at most 266 ms. The active
@@ -324,8 +380,31 @@ Use the wheel, Page Up, Page Down, Home or End. Opening the power menu shows
 its first entry. The password field scrolls into view when first requested or
 after a refused connection.
 
-The arrows open the lists. Next to the volume, where the sound goes and comes
-from. On Wi-Fi, the networks in reach: one that needs nothing is joined with a
+The arrow beside volume opens the playback mixer, outputs and inputs. Each
+application has a mute button and a volume slider. Moving a slider keeps the
+current mute state and channel balance. When an application has several
+streams, the slider shows the highest channel level, capped at 100%, and
+sets the peak of each stream. Notification sounds are excluded.
+
+When two or more outputs are available, press the output beside an application
+to send its current streams to a different device. For example, keep music on
+the speakers and move a call to headphones. “Varias salidas” means the streams
+are split across devices. The dot marks a confirmed destination. Escape folds
+the chooser. “Salida general” still changes the system default.
+
+The chooser uses Pulse sink indices, independently of wpctl's device IDs. It
+closes when the devices or the application's streams change. A move rechecks
+the stream group and the destination, skips streams already there and stops
+on the first rejected command. Moves are per stream, so the list is read back
+even after a partial failure. The Shell does not save routing preferences.
+
+The mixer uses the PulseAudio interface of PipeWire. It reads playback streams
+when the list opens and on changes. Before writing, it checks that the streams
+still belong to the same application. If a target has changed, it refreshes
+the list and asks for a new gesture. No names or volume settings are saved
+by the Shell. The master volume and device controls work independently.
+
+On Wi-Fi, the networks in reach: one that needs nothing is joined with a
 press, a new one asks for its password, which goes straight to NetworkManager
 and nowhere else, and company networks are left to the settings app. On
 Bluetooth, the paired devices, pressed to connect or let go; pairing a new one
@@ -343,11 +422,20 @@ everything, so no other program can put up a window that passes for it.
 
 ## The clock's menu
 
-The date in the middle of the bar opens `nodalix-clock`: the past notifications
-on one side, the month on the other. A press on a notification does what a press
-on its banner would have done, the cross takes it away and "Borrar" takes them
-all. `nodalix-notifications` keeps the last fifty while the session lasts;
-nothing is written to disk. One that its program marks as passing is not kept.
+The date in the middle of the bar opens `nodalix-clock` with notifications beside
+the month. The list follows arrivals, replacements and dismissals while the
+menu is open. Ctrl+F searches by application, title and body. Pick a result
+with the arrow keys. The small arrow on each row or Ctrl+Enter in the search
+field shows the full stored text without opening the application. Page Up,
+Page Down, Home and End scroll the text. Escape goes back to the same search.
+
+Pressing the row or Enter uses the application's default action when present.
+Otherwise it opens the text. The cross dismisses one notice. "Borrar" is
+available only with no search filter and dismisses the listed notices.
+The service gives each replacement a fresh key, so a delayed click cannot
+act on the replacement. The previous History interface remains available.
+`nodalix-notifications` keeps at most fifty notices in memory for the session
+and excludes transient notifications.
 
 A dot marks days with events. Pick a date to see its agenda, or use the arrow
 keys for days and weeks, Page Up/Down for months, Home for today and Enter to
@@ -471,7 +559,10 @@ the main thread. Both panel tint and wallpaper blur fade down to zero. The
 lock always uses the wallpaper and never samples windows. For search, menus,
 authorization, the on-screen display and an overlapping dock, the compositor
 filters the underlying area in two passes at quarter resolution and reuses
-it until the scene changes. The soft picture is the fallback. Set
+it until the scene changes. A sliding sheet or dock uses one sampling area
+for its entire path. The rounded mask moves over the filtered texture.
+The filter alternates between two working textures, leaving earlier frames
+untouched. The soft picture is the fallback. Set
 `NODALIX_BLUR=0` for opaque controls and no live filter.
 
 ## Snapping and automatic tiling
@@ -490,10 +581,17 @@ the window in use out of it. Dialogs and windows of a fixed size stay floating.
 
 ## Animations
 
-A window that opens grows into place and one that closes shrinks and fades.
+A window rises eight logical pixels as it opens. Closing shrinks and fades
+the current image. Minimising curves towards the centre of the dock on the
+window's monitor. Restoring mid-flight picks up the last displayed position,
+size and opacity. The client and its shadow scale together, with the input
+area kept at its destination. Locking discards outstanding window snapshots.
 Maximising, restoring, snapping to an edge and arranging the mosaic take a
 window from where it was to where it goes. A change of workspace slides and the
-application view fades in. All of it with the times and curves of Nodalia Design.
+application view fades in. Reversing a slide to the workspace just left
+preserves the position and opacity of both desktops. The compositor samples
+the Nodalia Design curves once for the workspace pair and wallpaper in
+each draw cycle. Windows, panels, blur strips and outputs share that clock.
 They follow the desktop's "reduce animations" setting, and
 `NODALIX_ANIMATIONS=0` turns them off.
 

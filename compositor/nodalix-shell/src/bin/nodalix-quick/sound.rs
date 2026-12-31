@@ -7,6 +7,19 @@ pub fn input_changed(line: &str) -> bool {
     line.contains(" on source #") || line.contains(" on server") || line.contains(" on card #")
 }
 
+/// A stream notification must not trigger device or microphone queries.
+pub fn refresh(line: &str) -> Option<crate::Action> {
+    if line.contains(" on sink-input #") {
+        Some(crate::Action::RefreshMixer)
+    } else if line.contains("'new' on sink #") || line.contains("'remove' on sink #") {
+        // Hotplug can also move existing streams. Ignore 'change' here so a
+        // drag on the master slider does not repeatedly enumerate devices.
+        Some(crate::Action::Look(crate::List::Sound))
+    } else {
+        input_changed(line).then_some(crate::Action::Look(crate::List::Sound))
+    }
+}
+
 /// A speaker, a screen with speakers, a microphone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -79,6 +92,34 @@ mod tests {
         for other in ["source-output", "sink", "sink-input", "client", "module"] {
             assert!(!input_changed(&format!("Event 'new' on {other} #47")));
         }
+    }
+
+    #[test]
+    fn playback_updates_do_not_trigger_input_queries_or_feedback() {
+        for event in ["new", "change", "remove"] {
+            assert_eq!(
+                refresh(&format!("Event '{event}' on sink-input #7")),
+                Some(crate::Action::RefreshMixer)
+            );
+        }
+        assert_eq!(
+            refresh("Event 'change' on source #10"),
+            Some(crate::Action::Look(crate::List::Sound))
+        );
+        for kind in ["client", "source-output"] {
+            assert_eq!(refresh(&format!("Event 'new' on {kind} #7")), None);
+        }
+    }
+
+    #[test]
+    fn hotplug_refreshes_routes_but_master_volume_changes_do_not() {
+        for event in ["new", "remove"] {
+            assert_eq!(
+                refresh(&format!("Event '{event}' on sink #7")),
+                Some(crate::Action::Look(crate::List::Sound))
+            );
+        }
+        assert_eq!(refresh("Event 'change' on sink #7"), None);
     }
 
     const STATUS: &str = "\

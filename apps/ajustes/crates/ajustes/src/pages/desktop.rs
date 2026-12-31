@@ -20,6 +20,12 @@ const POSITIONS: &[(&str, gs::Val)] = &[
     s("Right", "RIGHT"),
 ];
 
+const MAGNIFICATION: &[(&str, gs::Val)] = &[
+    s("Subtle", "subtle"),
+    s("Standard", "standard"),
+    s("Strong", "strong"),
+];
+
 const CLICKS: &[(&str, gs::Val)] = &[
     s("Show its next window", "cycle-windows"),
     s("Minimize it", "minimize"),
@@ -91,6 +97,9 @@ impl Page for Desktop {
                             tr("Respects the reduced motion setting"),
                         )
                         .map(|row| row.icon("search")),
+                    native
+                        .choice("magnification", tr("Magnification strength"), MAGNIFICATION)
+                        .map(|row| row.enabled(native.boolean("magnify").unwrap_or(true))),
                     native
                         .switch(
                             "show-labels",

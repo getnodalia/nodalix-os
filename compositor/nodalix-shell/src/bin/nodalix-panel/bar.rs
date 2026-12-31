@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the bar looks like: the open windows on the left, the date and time in the middle.
 
+use crate::scroll::Scroll;
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 use nodalia_theme::{Accent, Mode, Palette, for_egui::color};
 use nodalix_shell::{
@@ -40,6 +41,11 @@ pub enum Click {
     Workspace(usize),
     /// The sound, the battery and the rest, at the right end.
     Quick,
+    Mixer,
+    ToggleQuiet,
+    ToggleMute,
+    /// One media-key step, true for louder and false for quieter.
+    Volume(bool),
     Playback(usize, crate::media::Transport),
     /// The date and time.
     Clock,
@@ -136,6 +142,21 @@ fn marks(
             .circle_filled(area.center(), MARK / 2.0, color(ink));
         if response.clicked() {
             clicked = Some(position);
+        }
+    }
+    let strip = Rect::from_min_size(
+        pos2(left, whole.top()),
+        vec2(range.len() as f32 * STRIDE, whole.height()),
+    );
+    if clicked.is_none()
+        && let Some(index) = current
+        && ui.rect_contains_pointer(strip)
+        && !ui.input(|i| i.pointer.any_down())
+    {
+        let id = ui.scope_id().with("workspace-wheel");
+        let next = Scroll::read(ui, id, index, active.len());
+        if next != index {
+            clicked = Some(next);
         }
     }
     if let Some(at) = at {
@@ -370,34 +391,39 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         } else {
             signs::BELL
         };
-        symbol.paint(ui, bell, palette.text_primary);
+        symbol.paint(
+            ui,
+            Rect::from_center_size(bell.center(), vec2(16., 16.)),
+            palette.text_primary,
+        );
         if unread {
-            let at = bell.right_top() + vec2(-6., 5.);
-            painter.circle_filled(at, 4.4, color(palette.surface_panel));
-            painter.circle_filled(at, 3., color(palette.accent_default));
+            let at = bell.right_top() + vec2(-7., 6.);
+            painter.circle_filled(at, 3.5, color(palette.surface_panel));
+            painter.circle_filled(at, 2.4, color(palette.accent_default));
         }
-        if hit.clicked() {
+        if hit.secondary_clicked() {
+            clicked = Some(Click::ToggleQuiet);
+        } else if hit.clicked() {
             clicked = Some(Click::Clock);
         }
         start = bell.right() + 8.;
     }
     let room = whole.right() - start - 12.;
+    let player_width = crate::now::width(ui, sources);
     let reserve = if sources.is_empty() || room < 68. {
         0.
     } else {
-        (room - 40.).clamp(28., 144.)
+        (room - 40.).clamp(28., player_width.min(144.))
     };
     let mut health = *status;
     if has_bell {
         health.quiet = false;
     }
     let (quick, tray_left) = tray(ui, palette, &health, room - reserve);
-    if quick {
-        clicked = Some(Click::Quick);
-    }
+    clicked = quick.or(clicked);
     let end = tray_left - 4.;
     let bounds = Rect::from_min_max(
-        pos2(start.max(end - 268.), date.top()),
+        pos2(start.max(end - player_width), date.top()),
         pos2(end, date.bottom()),
     );
     if let Some(action) = crate::now::show(ui, palette, bounds, sources) {
@@ -434,7 +460,7 @@ fn signs(status: &Status) -> Vec<Sign> {
 }
 
 /// The button of quick settings, which shows how the computer stands.
-fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
+fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (Option<Click>, f32) {
     let whole = ui.max_rect();
     let mut shown = signs(status);
     let capacity = ((room - 14.0) / SIGN).floor() as usize;
@@ -459,6 +485,7 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
     );
     let response = ui.interact(area, ui.scope_id().with("status"), Sense::click());
     highlight(ui, &response, palette);
+    let mut action = response.clicked().then_some(Click::Quick);
     for (place, sign) in shown.iter().enumerate() {
         let at = Rect::from_min_size(
             pos2(area.left() + 7.0 + SIGN * place as f32, area.top()),
@@ -473,6 +500,26 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
             Sign::Network(_) => signs::OFFLINE.paint(ui, at, palette.text_secondary),
             Sign::Bluetooth => signs::BLUETOOTH.paint(ui, at, palette.text_primary),
             Sign::Sound(Some((percent, muted))) => {
+                if (response.middle_clicked() || response.secondary_clicked())
+                    && response
+                        .interact_pointer_pos()
+                        .is_some_and(|p| at.contains(p))
+                {
+                    action = Some(if response.middle_clicked() {
+                        Click::ToggleMute
+                    } else {
+                        Click::Mixer
+                    });
+                } else if action.is_none()
+                    && ui.rect_contains_pointer(at)
+                    && !ui.input(|i| i.pointer.any_down())
+                {
+                    // The middle position lets one wheel step go either way.
+                    let step = Scroll::read(ui, response.id.with("volume"), 1, 3);
+                    if step != 1 {
+                        action = Some(Click::Volume(step == 0));
+                    }
+                }
                 signs::speaker(percent, muted).paint(ui, at, palette.text_primary);
             }
             Sign::Sound(None) => signs::SOUND.paint(ui, at, palette.text_secondary),
@@ -491,7 +538,7 @@ fn tray(ui: &Ui, palette: &Palette, status: &Status, room: f32) -> (bool, f32) {
             }
         }
     }
-    (response.clicked(), area.left())
+    (action, area.left())
 }
 
 #[cfg(test)]
@@ -587,6 +634,7 @@ mod tests {
                     time: "jue 24 dic  07:05",
                     status: &Status {
                         battery: Some((80, false)),
+                        volume: Some((50, false)),
                         ..Status::default()
                     },
                     unread: true,
@@ -600,11 +648,14 @@ mod tests {
     }
 
     fn click(at: Pos2) -> Option<Click> {
+        send(at, PointerButton::Primary)
+    }
+    fn send(at: Pos2, key: PointerButton) -> Option<Click> {
         let ctx = egui::Context::default();
         install(&ctx, Mode::Dark, None);
         let button = |pressed| Event::PointerButton {
             pos: at,
-            button: PointerButton::Primary,
+            button: key,
             pressed,
             modifiers: Modifiers::NONE,
         };
@@ -618,8 +669,64 @@ mod tests {
     const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
 
     #[test]
+    fn wheel_actions_are_local_and_one_swipe_does_not_repeat() {
+        let ctx = egui::Context::default();
+        install(&ctx, Mode::Dark, None);
+        let turn = |x, dx, dy, modifiers| {
+            frame(
+                &ctx,
+                vec![
+                    Event::PointerMoved(pos2(x, 16.)),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(dx, dy),
+                        modifiers,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            )
+        };
+        let wheel = |x, dy| turn(x, 0., dy, Modifiers::NONE);
+        assert_eq!(frame(&ctx, vec![]), None);
+        assert_eq!(wheel(1240., 12.), None);
+        assert_eq!(wheel(620., -12.), None);
+        assert_eq!(turn(1186., 0., -12., Modifiers::CTRL), None);
+        assert_eq!(turn(1186., 18., 11., Modifiers::NONE), None);
+        assert_eq!(wheel(1186., 4.), None);
+        assert_eq!(wheel(1186., -6.), None);
+        assert_eq!(wheel(1186., -5.), Some(Click::Volume(false)));
+        assert_eq!(wheel(1186., -22.), None);
+        assert_eq!(wheel(FIRST_MARK + 6., -10.), Some(Click::Workspace(1)));
+        assert_eq!(wheel(FIRST_MARK + 6., -20.), None);
+        for _ in 0..18 {
+            assert_eq!(frame(&ctx, vec![]), None);
+        }
+        assert_eq!(wheel(FIRST_MARK + 6., 10.), None);
+        assert_eq!(wheel(1186., 10.), Some(Click::Volume(true)));
+    }
+
+    #[test]
     fn the_bell_opens_notification_history() {
         assert_eq!(click(pos2(722.0, 16.0)), Some(Click::Clock));
+        assert_eq!(click(pos2(746., 16.)), Some(Click::Clock));
+        assert_eq!(
+            send(pos2(746., 16.), PointerButton::Secondary),
+            Some(Click::ToggleQuiet)
+        );
+        assert_eq!(
+            send(pos2(1186., 16.), PointerButton::Middle),
+            Some(Click::ToggleMute)
+        );
+        assert_eq!(send(pos2(1240., 16.), PointerButton::Middle), None);
+    }
+
+    #[test]
+    fn only_secondary_clicks_on_the_speaker_open_the_mixer() {
+        let right = |x| send(pos2(x, 16.), PointerButton::Secondary);
+        assert_eq!(right(1186.), Some(Click::Mixer));
+        assert_eq!(right(1240.), None);
+        assert_eq!(click(pos2(1186., 16.)), Some(Click::Quick));
     }
 
     #[test]

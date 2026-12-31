@@ -78,7 +78,7 @@ pub struct Project {
     pub branch: String,
 }
 
-fn head(dir: &Path) -> Option<(std::time::SystemTime, Project)> {
+pub(super) fn head(dir: &Path) -> Option<(std::time::SystemTime, Project)> {
     // Do not execute git hooks, resolve refs outside the checkout or start
     // external file monitors just to get a branch name.
     let git = dir.join(".git");
@@ -155,7 +155,7 @@ fn projects(home: &Path) -> Vec<Project> {
     found.dedup_by(|a, b| a.1.dir == b.1.dir);
     found
         .into_iter()
-        .take(3)
+        .take(6)
         .map(|(_, project)| project)
         .collect()
 }
@@ -246,7 +246,7 @@ fn drm(root: &Path) -> Option<Gpu> {
 
 // Only known, small, non-interactive queries. A stalled provider cannot pin a
 // worker indefinitely, and a full output pipe also triggers the deadline.
-fn query(command: &str, args: &[&str], seconds: u64) -> Option<Vec<u8>> {
+pub(super) fn query(command: &str, args: &[&str], seconds: u64) -> Option<Vec<u8>> {
     let mut process = Command::new(command)
         .args(args)
         .stdin(Stdio::null())
@@ -311,14 +311,14 @@ fn recent() -> Vec<PathBuf> {
     {
         return vec![];
     }
-    let Some(bytes) = query("nodalix-archivador", &["--widget-recent"], 4) else {
+    let Some(bytes) = query("nodalix-archivador", &["--widget-library"], 4) else {
         return vec![];
     };
     serde_json::from_slice::<Vec<PathBuf>>(&bytes)
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.is_absolute())
-        .take(3)
+        .take(32)
         .collect()
 }
 
@@ -328,6 +328,7 @@ pub struct Program {
     pub name: String,
     pub icon: String,
     pub exec: Vec<String>,
+    pub slot: super::projects::Slot,
     pub group: String,
     pub actions: Vec<(String, Vec<String>)>,
 }
@@ -361,11 +362,11 @@ fn actions(desktop: &str, lang: &str) -> Vec<(String, Vec<String>)> {
             let cmd = apps::arguments(values.get("Exec")?);
             (!cmd.is_empty() && !title.is_empty()).then(|| (title.to_string(), cmd))
         })
-        .take(2)
+        .take(8)
         .collect()
 }
 
-fn catalog() -> Vec<Program> {
+pub(super) fn catalog() -> Vec<Program> {
     let dirs = apps::data_dirs(|key| std::env::var(key).ok());
     let lang = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
@@ -378,6 +379,7 @@ fn catalog() -> Vec<Program> {
             name: app.name,
             icon: app.icon.unwrap_or_default(),
             group: app.folder.into(),
+            slot: super::projects::Slot::parse(text, &app.exec),
             exec: app.exec,
             actions,
         }
@@ -387,6 +389,7 @@ fn catalog() -> Vec<Program> {
 #[derive(Default)]
 pub struct Data {
     pub apps: Vec<Program>,
+    pub players: crate::media::WidgetPlayers,
     pub weather: Weather,
     pub gpu: Option<Gpu>,
     pub files: Vec<PathBuf>,
@@ -404,7 +407,7 @@ impl Data {
         for group in groups {
             for program in self.apps.iter().filter(|app| app.group == group) {
                 out.push(program);
-                if out.len() == 4 {
+                if out.len() == 8 {
                     return out;
                 }
             }
@@ -420,6 +423,7 @@ pub enum Feed {
     Gpu,
     Recent,
     Git,
+    Players,
 }
 
 pub enum Reply {
@@ -428,10 +432,15 @@ pub enum Reply {
     Gpu(Option<Gpu>),
     Recent(Vec<PathBuf>),
     Git(Vec<Project>),
+    Players(crate::media::WidgetPlayers),
 }
 
 impl Feed {
-    pub fn read(self) -> Reply {
+    pub fn read(
+        self,
+        transport: Option<crate::media::WidgetCommand>,
+        services: Vec<&'static str>,
+    ) -> Reply {
         match self {
             Self::Catalog => Reply::Catalog(catalog()),
             Self::Weather => Reply::Weather(
@@ -441,6 +450,7 @@ impl Feed {
             ),
             Self::Gpu => Reply::Gpu(gpu()),
             Self::Recent => Reply::Recent(recent()),
+            Self::Players => Reply::Players(crate::media::widget_players(services, transport)),
             Self::Git => Reply::Git(
                 std::env::var_os("HOME")
                     .map(PathBuf::from)

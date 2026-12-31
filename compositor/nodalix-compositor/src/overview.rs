@@ -264,7 +264,7 @@ impl State {
         }
         self.close_launcher();
         self.close_cards();
-        self.overview.start = self.overview_amount().unwrap_or(0.0);
+        self.overview.start = self.overview_amount(Instant::now()).unwrap_or(0.0);
         self.overview.open = true;
         self.overview.since = self.animations.begin(motion::PANEL);
         self.overview.selected = self
@@ -279,7 +279,7 @@ impl State {
         if !self.overview.open {
             return;
         }
-        self.overview.start = self.overview_amount().unwrap_or(1.0);
+        self.overview.start = self.overview_amount(Instant::now()).unwrap_or(1.0);
         self.overview.open = false;
         self.overview.closing = None;
         self.overview.carried = None;
@@ -289,11 +289,11 @@ impl State {
     }
 
     /// How far open the overview is drawn: nothing when it is closed.
-    fn overview_amount(&self) -> Option<f64> {
+    fn overview_amount(&self, now: Instant) -> Option<f64> {
         let moving = self
             .overview
             .since
-            .and_then(|since| anim::progress(since, Instant::now(), motion::PANEL));
+            .and_then(|since| anim::progress(since, now, motion::PANEL));
         let start = self.overview.start;
         match (self.overview.open, moving) {
             (true, Some(done)) => Some(start + (1.0 - start) * done),
@@ -403,8 +403,10 @@ impl State {
         {
             Some((window, _, target)) => {
                 if close_button(target).is_some_and(|button| button.contains(at)) {
-                    if self.overview_amount().is_some_and(|amount| amount >= 0.99)
-                        && self.animations.departing().is_none()
+                    if self
+                        .overview_amount(Instant::now())
+                        .is_some_and(|amount| amount >= 0.99)
+                        && !self.animations.sliding()
                     {
                         self.overview.closing = Some(window);
                         self.queue_redraw();
@@ -432,7 +434,7 @@ impl State {
                 && let Some((_, _, target)) = self.carried_place(&window)
                 && let Some(button) = close_button(target)
                 && button.contains(pointer.current_location())
-                && self.animations.departing().is_none()
+                && !self.animations.sliding()
             {
                 self.close(&window);
             }
@@ -611,7 +613,7 @@ impl State {
         renderer: &mut GlesRenderer,
         output: &Output,
     ) -> Option<Vec<Frame>> {
-        let amount = self.overview_amount()?;
+        let amount = self.overview_amount(self.animations.frame.at)?;
         let layout = self.overview_layout(output)?;
         let screen = self.space.output_geometry(output)?.to_f64();
         let scale = output.current_scale().fractional_scale();
@@ -644,18 +646,15 @@ impl State {
             );
         }
 
+        let workspace = self.animations.frame.window(None);
         // The windows, on their way between where they are and their places in the grid.
         for (window, real, target) in layout.windows.iter().rev() {
             if carried.is_some_and(|c| c.window == *window) {
                 continue;
             }
             let mut at = between(*real, *target, amount);
-            let mut alpha = 1.0;
-            if self.animations.departing().is_some() {
-                let look = self.animations.window(None);
-                at.loc.x += look.shift * screen.size.w;
-                alpha = f64::from(look.opacity);
-            }
+            at.loc.x += workspace.shift * screen.size.w;
+            let alpha = f64::from(workspace.opacity);
             let shown = amount * alpha;
             if let Some(button) = close_button(at) {
                 let hot = self
