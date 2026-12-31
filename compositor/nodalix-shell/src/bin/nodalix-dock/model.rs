@@ -2,6 +2,9 @@
 //! What the dock holds: the pinned applications and the ones with a window open, and what a
 //! press on each of them does.
 
+pub use nodalix_shell::pins::toggled;
+#[cfg(test)]
+pub use nodalix_shell::pins::{defaults, pinned, written};
 use nodalix_shell::{apps::Entry, windows::Window};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,16 +29,6 @@ pub enum Action {
     Nothing,
 }
 
-pub fn defaults() -> Vec<String> {
-    [
-        "os.nodalix.Archivador",
-        "os.nodalix.Terminal",
-        "os.nodalix.Settings",
-    ]
-    .map(String::from)
-    .to_vec()
-}
-
 /// Move between visible pins by id. Leave missing, temporarily uninstalled applications
 /// in their original slots so they return in the right place.
 pub fn moved(pins: &[String], items: &[Item], from: usize, to: usize) -> Option<Vec<String>> {
@@ -57,16 +50,6 @@ pub fn moved(pins: &[String], items: &[Item], from: usize, to: usize) -> Option<
     Some(result)
 }
 
-/// The desktop ids in a `gsettings` list such as `['a.desktop', 'b.desktop']`.
-pub fn pinned(answer: &str) -> Vec<String> {
-    answer
-        .split('\'')
-        .skip(1)
-        .step_by(2)
-        .map(|file| file.trim_end_matches(".desktop").to_owned())
-        .collect()
-}
-
 /// The application a window belongs to: by its desktop id, its window class, or the last part
 /// of a reverse-domain id, without telling capitals apart.
 fn owner(app_id: &str, apps: &[Entry]) -> Option<usize> {
@@ -85,29 +68,6 @@ fn owner(app_id: &str, apps: &[Entry]) -> Option<usize> {
             apps.iter()
                 .position(|app| app.id.rsplit('.').next().is_some_and(same))
         })
-}
-
-/// The pins after the person pins or unpins an application.
-pub fn toggled(pins: &[String], id: &str) -> Vec<String> {
-    let mut after: Vec<String> = pins.iter().filter(|pin| *pin != id).cloned().collect();
-    if after.len() == pins.len() {
-        after.push(id.to_owned());
-    }
-    after
-}
-
-/// The list as `gsettings` reads it.
-pub fn written(pins: &[String]) -> String {
-    let files: Vec<String> = pins
-        .iter()
-        .filter(|id| !id.contains(['\'', '\\']))
-        .map(|id| format!("'{id}.desktop'"))
-        .collect();
-    if files.is_empty() {
-        "@as []".to_owned()
-    } else {
-        format!("[{}]", files.join(", "))
-    }
 }
 
 /// The pinned applications in their order, then the rest that have a window open.

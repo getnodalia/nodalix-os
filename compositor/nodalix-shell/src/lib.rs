@@ -14,6 +14,8 @@ pub mod host;
 pub mod icons;
 pub mod level;
 pub mod locking;
+pub mod motion;
+pub mod pins;
 pub mod secret;
 pub mod share;
 pub mod shot;
