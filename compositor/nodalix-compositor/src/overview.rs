@@ -24,6 +24,8 @@ use crate::{
     render::{Frame, paint},
 };
 
+mod selection;
+
 pub type Area = Rectangle<f64, Logical>;
 
 /// Room between windows, and between them and the edges.
@@ -42,6 +44,8 @@ pub struct Overview {
     closing: Option<Window>,
     /// The window the keyboard or the pointer is on.
     selected: Option<Window>,
+    /// Independent of keyboard focus and pointer hover.
+    marks: selection::Marks,
     /// A window being carried to another workspace.
     carried: Option<Carried>,
 }
@@ -50,6 +54,8 @@ pub struct Overview {
 #[derive(Debug)]
 struct Carried {
     window: Window,
+    /// Never drop on a different desktop that inherited the same slot.
+    desktops: Vec<u64>,
     /// Where the pointer was when it took hold, and where it is now.
     from: Point<f64, Logical>,
     at: Point<f64, Logical>,
@@ -81,6 +87,11 @@ pub enum Press {
     SendNext,
     PreviousWorkspace,
     NextWorkspace,
+    Visit(usize),
+    Back,
+    ToggleMark,
+    MarkAll,
+    SendMarked(usize),
     CloseWindow,
 }
 
@@ -240,6 +251,7 @@ impl State {
         if self.overview.open {
             self.overview.carried = None;
             self.overview.closing = None;
+            self.overview.marks = Default::default();
             self.overview.selected = self.space.elements().next_back().cloned();
         }
     }
@@ -284,6 +296,7 @@ impl State {
         self.overview.open = false;
         self.overview.closing = None;
         self.overview.carried = None;
+        self.overview.marks = Default::default();
         self.overview.since = self.animations.begin(motion::PANEL);
         self.refresh_pointer();
         self.queue_redraw();
@@ -387,6 +400,20 @@ impl State {
     /// A button going down: on a window takes hold of it, on a workspace shows it, and
     /// anywhere else leaves.
     pub fn overview_down(&mut self, at: Point<f64, Logical>, primary: bool) {
+        let mark = self
+            .seat
+            .get_keyboard()
+            .is_some_and(|k| k.modifier_state().ctrl);
+        // Hit targets use settled geometry. A Ctrl+click on an outgoing
+        // thumbnail must not select the client arriving underneath it.
+        if (mark || !self.overview.marks.is_empty())
+            && !selection::settled(
+                self.overview_amount(Instant::now()),
+                self.animations.sliding(),
+            )
+        {
+            return;
+        }
         if !primary || self.overview.carried.is_some() || self.overview.closing.is_some() {
             return;
         }
@@ -394,6 +421,9 @@ impl State {
             return;
         };
         if let Some(to) = layout.spaces.iter().position(|space| space.contains(at)) {
+            if mark {
+                return;
+            }
             if to == self.workspaces.active() {
                 self.close_overview();
             } else {
@@ -408,6 +438,9 @@ impl State {
         {
             Some((window, _, target)) => {
                 if close_button(target).is_some_and(|button| button.contains(at)) {
+                    if mark {
+                        return;
+                    }
                     if self
                         .overview_amount(Instant::now())
                         .is_some_and(|amount| amount >= 0.99)
@@ -419,7 +452,17 @@ impl State {
                     return;
                 }
                 self.overview.selected = Some(window.clone());
+                if mark {
+                    self.overview_press(Press::ToggleMark);
+                    return;
+                }
+                if !self.overview.marks.contains(&window) {
+                    self.overview.marks = Default::default();
+                }
                 self.overview.carried = Some(Carried {
+                    desktops: (0..self.workspaces.count())
+                        .filter_map(|i| self.workspaces.key_at(i))
+                        .collect(),
                     window,
                     from: at,
                     at,
@@ -428,6 +471,7 @@ impl State {
                 });
                 self.queue_redraw();
             }
+            None if mark => {}
             None => self.close_overview(),
         }
     }
@@ -466,10 +510,7 @@ impl State {
                     .iter()
                     .position(|space| space.contains(carried.at))
             });
-            self.move_to_output(&carried.window, &output);
-            if let Some(to) = onto {
-                self.send_to_workspace(&carried.window, to);
-            }
+            self.overview_drop(&carried, &output, onto);
         }
         self.queue_redraw();
     }
@@ -481,6 +522,11 @@ impl State {
                 self.overview.closing = None;
                 self.queue_redraw();
             }
+            return;
+        }
+        if press == Press::Leave && self.overview.marks.visible() {
+            self.overview.marks = Default::default();
+            self.queue_redraw();
             return;
         }
         match press {
@@ -496,6 +542,23 @@ impl State {
                 self.switch_workspace(self.workspaces.active().saturating_sub(1));
             }
             Press::NextWorkspace => self.switch_workspace(self.workspaces.active() + 1),
+            Press::Visit(to) => self.switch_workspace(to),
+            Press::Back => {
+                if let Some(to) = self.workspaces.previous() {
+                    self.switch_workspace(to);
+                }
+            }
+            Press::ToggleMark => self.toggle_mark(),
+            Press::MarkAll => self.mark_all(),
+            Press::SendMarked(to) => self.send_marked(to),
+            Press::SendNext | Press::SendPrevious if self.overview.marks.visible() => {
+                let active = self.workspaces.active();
+                self.send_marked(if press == Press::SendNext {
+                    active + 1
+                } else {
+                    active.saturating_sub(1)
+                });
+            }
             Press::CloseWindow => {
                 if let Some(window) = self.selected_window() {
                     self.close(&window);
@@ -510,6 +573,14 @@ impl State {
                 } else {
                     active + 1
                 };
+                if to != active
+                    && to < self.workspaces.count()
+                    && let Some(window) = self.overview.selected.as_ref()
+                    && !self.can_send_overview_group(std::slice::from_ref(window), to)
+                {
+                    self.reject_move();
+                    return;
+                }
                 if let Some(window) = self.selected_window() {
                     self.send_to_workspace(&window, to);
                 }
@@ -633,6 +704,13 @@ impl State {
         let onto = carried.and_then(|c| layout.spaces.iter().position(|s| s.contains(c.at)));
         let mut elements = Vec::new();
 
+        let badges = selection::Badges {
+            state: self,
+            output,
+            palette: &palette,
+        };
+        badges.labels(renderer, &layout, amount, onto, &mut elements);
+
         // The one being carried follows the pointer, small, even onto another screen.
         if let Some(carried) = carried
             && let Some((window, real, target)) = self.carried_place(&carried.window)
@@ -676,6 +754,9 @@ impl State {
                     fill = palette.accent_default;
                 }
                 fill.a = if hot { 255 } else { 205 };
+                if self.overview.marks.contains(window) {
+                    badges.dot(renderer, at, shown, &mut elements);
+                }
                 elements.extend(self.name_picture(
                     renderer,
                     output,
@@ -700,6 +781,9 @@ impl State {
                     .into_iter()
                     .map(Frame::Moving),
             );
+            if close_button(at).is_none() && self.overview.marks.contains(window) {
+                badges.small(renderer, at, shown, &mut elements);
+            }
             if Some(window) == selected.as_ref() {
                 elements.push(self.solid(
                     output,

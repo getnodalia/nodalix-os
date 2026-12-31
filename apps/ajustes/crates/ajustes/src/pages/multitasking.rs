@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Multitasking follows the compositor of the current desktop.
 
+mod shortcuts;
+
 use gio::prelude::*;
 use nodalix_nui::theme::Look;
 use nodalix_nui::ui::{self, vec2, Rect, Sense, Stroke, Ui};
@@ -222,6 +224,8 @@ fn native(ui: &mut Ui, look: &Look, g: &Gs) {
             }),
         ],
     );
+
+    shortcuts::show(ui, look);
 }
 
 fn tiling_row(ui: &mut Ui, look: &Look, on: bool, writable: bool) -> Option<bool> {
@@ -376,6 +380,7 @@ mod tests {
             view.run_steps(3);
             view.get_by_label_contains(message);
             assert!(view.query_all_by_role(ui::Role::Switch).next().is_none());
+            assert!(view.query_by_label(tr("Window shortcuts")).is_none());
         }
     }
 

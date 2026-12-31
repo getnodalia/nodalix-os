@@ -562,6 +562,21 @@ Drag a thumbnail across monitors to move its window. Dropping on the other scree
 workspace strip also changes its workspace. The × on a thumbnail asks the client to
 close normally, so it can still offer to save edits.
 
+In the overview, press 1–9 to visit a desktop, or 0 to return to the
+previous one. The strip shows numbers where there is room. Ctrl+click a
+thumbnail or press M on the highlighted window to mark or unmark it.
+Ctrl+A marks all visible windows on this desktop across monitors.
+Escape cancels a drag first, then clears the marks. Delete and the close
+button still apply to just one window.
+
+Press Shift+1–9 or Shift+Page Up/Down to send the selection without
+following it. You can also drag a marked window to the desktop strip.
+Groups keep their stacking order and monitor positions, subject to tiling
+when you visit the destination. Include a dialog and its parent together.
+A missing member or a replaced drop target cancels the transfer. Switching
+desktops clears the marks. The native Multitasking settings page lists
+the shortcuts under Window shortcuts.
+
 The Super key alone, or Super+W, shows the windows of the workspace side by side
 and every workspace above them. Click a window to go to it, a workspace to show
 it, or empty room to leave. Drag a window onto a workspace to send it there.
