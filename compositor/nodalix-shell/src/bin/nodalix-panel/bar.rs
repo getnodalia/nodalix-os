@@ -219,9 +219,43 @@ impl Samples {
     }
 }
 
+/// A wallpaper update replaces this object. Between updates the clock,
+/// pointer, media and status changes all share a single immutable mesh.
+pub struct Backdrop {
+    samples: Samples,
+    cached: Option<Fade>,
+}
+
+pub struct Fade {
+    bounds: Rect,
+    ink: &'static Palette,
+    mesh: std::sync::Arc<egui::Mesh>,
+}
+
+impl Backdrop {
+    pub fn new(samples: Samples) -> Self {
+        Self {
+            samples,
+            cached: None,
+        }
+    }
+
+    pub fn fit(&mut self, bounds: Rect) -> &Fade {
+        self.cached.take_if(|last| last.bounds != bounds);
+        self.cached.get_or_insert_with(|| {
+            let (ink, mesh) = adaptive_fade(bounds, self.samples);
+            Fade {
+                bounds,
+                ink,
+                mesh: mesh.into(),
+            }
+        })
+    }
+}
+
 /// What the bar has to show.
 pub struct Contents<'a> {
-    pub strip: Option<Samples>,
+    pub strip: Option<&'a Fade>,
     /// For each workspace in order, whether it is the one on screen.
     pub workspaces: &'a [bool],
     pub windows: &'a [Entry],
@@ -348,13 +382,13 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     // Lets the blurred wallpaper through, which the engine draws behind the bar.
     let glass = nodalix_shell::theme::blur_enabled();
     let (palette, fade) = match strip {
-        Some(samples) if glass => adaptive_fade(whole, samples),
+        Some(fade) if glass => (fade.ink, egui::Shape::Mesh(fade.mesh.clone())),
         _ => {
             let (ink, top, bottom) = bar_style(palette, glass);
-            (ink, bar_fade(whole, top, bottom))
+            (ink, egui::Shape::mesh(bar_fade(whole, top, bottom)))
         }
     };
-    painter.add(egui::Shape::mesh(fade));
+    painter.add(fade);
 
     let font = FontId::proportional(13.0);
     let time = if whole.width() < 560.0 {
@@ -604,6 +638,32 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
     use nodalix_shell::theme::install;
+
+    #[test]
+    fn repaints_share_the_mesh_until_the_bounds_or_wallpaper_change() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, HEIGHT as f32));
+        let mut day = Backdrop::new(Samples::decode(&[200; 160]).unwrap());
+        let original = day.fit(area).mesh.clone();
+        let shares = std::sync::Arc::ptr_eq;
+        for _ in 0..120 {
+            assert!(shares(&original, &day.fit(area).mesh));
+        }
+        let wider = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, HEIGHT as f32));
+        let resized = day.fit(wider);
+        assert!(!shares(&original, &resized.mesh));
+        assert_eq!(resized.mesh.vertices.last().unwrap().pos, wider.max);
+        let mut night = Backdrop::new(Samples::decode(&[32; 160]).unwrap());
+        let changed = night.fit(wider);
+        assert!(!shares(&resized.mesh, &changed.mesh));
+        assert_ne!(
+            resized.mesh.vertices[0].color,
+            changed.mesh.vertices[0].color
+        );
+        assert_ne!(
+            color(resized.ink.text_primary),
+            color(changed.ink.text_primary)
+        );
+    }
 
     #[test]
     fn wallpaper_packets_keep_legacy_bounds_and_interpolate_neighbouring_colours() {

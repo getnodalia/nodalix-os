@@ -37,7 +37,7 @@ type Host = host::Host<Panel>;
 
 struct Panel {
     spanish: bool,
-    strip: Option<bar::Samples>,
+    strip: Option<bar::Backdrop>,
     status: Status,
     sources: Vec<media::Source>,
     controls: Option<std::sync::mpsc::SyncSender<media::Request>>,
@@ -90,7 +90,7 @@ impl App for Panel {
             })
             .collect();
         let contents = bar::Contents {
-            strip: self.strip,
+            strip: self.strip.as_mut().map(|strip| strip.fit(ui.max_rect())),
             workspaces: &self.workspaces.active(),
             windows: &windows,
             time: &time,
@@ -239,7 +239,7 @@ fn follow_wallpaper(handle: &LoopHandle<'static, Host>, colors: bool) {
     let (sender, changes) = channel::channel();
     let added = handle.insert_source(changes, |event, (), host: &mut Host| {
         if let Event::Msg(strip) = event {
-            host.app.strip = Some(strip);
+            host.app.strip = Some(bar::Backdrop::new(strip));
             host.redraw();
         }
     });
