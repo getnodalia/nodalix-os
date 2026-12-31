@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys and pointer: shortcuts first, then whatever is under them.
 
+mod overview;
 mod swipe;
 pub(crate) use swipe::Swipe;
 
@@ -187,8 +188,9 @@ impl State {
                     state.swallowed.insert(code);
                     return FilterResult::Intercept(Some(Action::Media(word)));
                 }
+                let raw = key.raw_latin_sym_or_raw_current_sym();
                 let action = binds::console(sym).or_else(|| {
-                    let sym = key.raw_latin_sym_or_raw_current_sym()?;
+                    let sym = raw?;
                     if state.mosaic.on
                         && !state.overview_open()
                         && let Some(action) = binds::neighbour(state.modifier, mods, sym)
@@ -209,8 +211,7 @@ impl State {
                     && !sym.is_modifier_key()
                     && !matches!(action, Some(Action::Lock | Action::Console(_)))
                 {
-                    key.raw_latin_sym_or_raw_current_sym()
-                        .and_then(|sym| switcher::Press::of(sym, mods.shift))
+                    raw.and_then(|sym| switcher::Press::of(sym, mods.shift))
                         .map(Action::InSwitcher)
                 } else {
                     action
@@ -224,13 +225,18 @@ impl State {
                 if !taken {
                     return FilterResult::Forward;
                 }
-                state.swallowed.insert(code);
-                FilterResult::Intercept(action.or_else(|| {
-                    if !state.overview_open() {
-                        return None;
-                    }
-                    Press::of(sym, mods.shift).map(Action::InOverview)
-                }))
+                let first = state.swallowed.insert(code);
+                if state.overview_open() && !state.lock.locked && !state.switcher_open() {
+                    FilterResult::Intercept(overview::action(
+                        action,
+                        raw.unwrap_or(sym),
+                        sym,
+                        mods,
+                        first,
+                    ))
+                } else {
+                    FilterResult::Intercept(action)
+                }
             },
         );
         // Letting go of the key that brought the switcher up chooses.
@@ -277,10 +283,9 @@ impl State {
                 Action::NextWorkspace => return self.overview_press(Press::NextWorkspace),
                 Action::MoveToPreviousWorkspace => return self.overview_press(Press::SendPrevious),
                 Action::MoveToNextWorkspace => return self.overview_press(Press::SendNext),
-                // Keep the overview's selection and any in-progress drag intact.
-                Action::GoToWorkspace(_) | Action::SendToWorkspace(_) | Action::LastWorkspace => {
-                    return;
-                }
+                Action::GoToWorkspace(to) => return self.overview_press(Press::Visit(to)),
+                Action::SendToWorkspace(to) => return self.overview_press(Press::SendMarked(to)),
+                Action::LastWorkspace => return self.overview_press(Press::Back),
                 _ => self.close_overview(),
             }
         }

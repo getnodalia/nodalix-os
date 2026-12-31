@@ -195,6 +195,7 @@ impl State {
             return;
         };
         let focused = self.focused_window().as_ref() == Some(window);
+        self.forget_overview_mark(window);
         self.fold_ghost(window);
         memory(window, |m| m.morph = None);
         window.set_activated(false);

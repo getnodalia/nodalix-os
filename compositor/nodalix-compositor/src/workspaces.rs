@@ -9,6 +9,7 @@ use smithay::{
 
 use crate::State;
 
+mod group;
 mod indicator;
 pub use indicator::Indicator;
 
