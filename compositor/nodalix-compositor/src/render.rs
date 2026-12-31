@@ -509,6 +509,9 @@ impl State {
     pub fn prepare_scene(&mut self) {
         let wallpaper = self.previous_wallpaper.as_ref().map(|(_, since)| *since);
         self.animations.sample(Instant::now(), wallpaper);
+        if !self.overview_open() {
+            self.animations.frame = self.animations.frame.for_desktop();
+        }
         self.update_ghosts();
         if self.lock.locked || self.animations.frame.wallpaper.is_none() {
             self.previous_wallpaper = None;
@@ -595,6 +598,10 @@ impl State {
             return elements;
         }
         let mut desktop = self.switcher_elements(renderer, output);
+        if !self.switcher_open() && !self.overview_open() && self.launcher_opacity(output).is_none()
+        {
+            desktop.extend(self.workspace_indicator_elements(renderer, output));
+        }
         desktop.extend(self.desktop_elements(renderer, output));
         let mut elements = self.layer_elements(renderer, output, Layer::Overlay, &desktop);
         elements.extend(desktop);
@@ -616,6 +623,7 @@ impl State {
                 windows.extend(self.blurred(renderer, output, shown));
             }
             let area = self.space.output_geometry(output).unwrap_or_default();
+            let live_start = windows.len();
             windows.extend(self.ghost_elements(output));
             for window in self.space.elements().rev() {
                 if self
@@ -628,6 +636,7 @@ impl State {
             }
             // Reuse parked surfaces for the outgoing half, without another screen texture.
             if let Some((key, look)) = self.animations.frame.departing {
+                let parked_start = windows.len();
                 for (window, at) in self.workspaces.by_key(key).iter().rev() {
                     let real = Rectangle::new(*at, window.geometry().size);
                     if !area.overlaps(real) {
@@ -641,6 +650,11 @@ impl State {
                             .into_iter()
                             .map(Frame::Moving),
                     );
+                }
+                // Keep the destination in front across release, even while
+                // its surfaces still belong to a parked workspace.
+                if self.animations.frame.parked_in_front() {
+                    windows[live_start..].rotate_left(parked_start - live_start);
                 }
             }
             windows

@@ -12,7 +12,7 @@ use smithay::utils::{Logical, Rectangle};
 
 /// A window appearing: how small it starts.
 const APPEAR_FROM: f64 = 0.92;
-/// A workspace arriving: how far to the side it starts, as part of the screen.
+/// Travel in the overview grid, as a fraction of screen width.
 const SLIDE_FROM: f64 = 0.12;
 
 /// The height of a CSS `cubic-bezier` curve at `x`, both from 0 to 1.
@@ -59,6 +59,18 @@ impl Look {
         scale: 1.0,
         shift: 0.0,
     };
+
+    /// In the full desktop use separate, readable pages instead of laying
+    /// translucent text over text. Leave a slim gutter between neighbours;
+    /// only the last sliver fades as it crosses the edge of the display.
+    fn page(self) -> Self {
+        let edge = (self.opacity * 6.).min(1.);
+        Self {
+            shift: self.shift / SLIDE_FROM * (1. + 1. / 64.),
+            opacity: edge * edge * (3. - 2. * edge),
+            ..self
+        }
+    }
 
     pub fn entrance(since: Option<Instant>, at: Instant) -> Look {
         since
@@ -159,13 +171,23 @@ pub fn leaving(done: f64) -> Look {
     }
 }
 
-/// A workspace on its way in.
-#[derive(Clone, Copy)]
+/// During a drag the target is parked, including on the way back. Only a
+/// confirmed switch exchanges the roles of the two sets of surfaces.
+#[derive(Clone, Copy, PartialEq)]
+enum SlidePhase {
+    Drag,
+    Return(Instant),
+    Switch(Instant),
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Slide {
     previous: u64,
-    since: Instant,
+    phase: SlidePhase,
+    parked_in_front: bool,
     /// 1 when it comes from the right, -1 from the left.
     from: f64,
+    /// Visible fraction of the live workspace at the start of this phase.
     start: f64,
 }
 
@@ -174,20 +196,37 @@ impl Slide {
         let from = if forward { 1.0 } else { -1.0 };
         // Reversing before arrival swaps the two roles. Match both position
         // and opacity, even after several reversals or workspace renumbering.
-        let start = old
+        let (start, parked_in_front) = old
             .filter(|s| s.previous == next && s.from == -from)
-            .and_then(|s| s.amount(since))
-            .map_or(0.0, |done| 1.0 - done);
+            .and_then(|s| Some((1.0 - s.amount(since)?, !s.parked_in_front)))
+            .unwrap_or((0.0, false));
         Self {
             previous,
-            since,
+            phase: SlidePhase::Switch(since),
+            parked_in_front,
             from,
             start,
         }
     }
 
+    fn playback(self) -> Option<(Instant, Transition)> {
+        let since = match self.phase {
+            SlidePhase::Drag => return None,
+            SlidePhase::Return(since) | SlidePhase::Switch(since) => since,
+        };
+        // A short remaining distance only needs a brief settle. A complete
+        // keyboard switch still runs for exactly one panel transition.
+        let mut how = motion::PANEL;
+        let span = how.duration_ms - motion::FEEDBACK.duration_ms;
+        how.duration_ms -= (f64::from(span) * self.start).round() as u32;
+        Some((since, how))
+    }
+
     fn amount(self, now: Instant) -> Option<f64> {
-        progress(self.since, now, motion::PANEL).map(|done| self.start + (1.0 - self.start) * done)
+        let Some((since, how)) = self.playback() else {
+            return Some(self.start);
+        };
+        progress(since, now, how).map(|done| self.start + (1.0 - self.start) * done)
     }
 }
 
@@ -197,6 +236,8 @@ impl Slide {
 pub struct FrameMotion {
     pub at: Instant,
     pub departing: Option<(u64, Look)>,
+    travel: f64,
+    parked_in_front: bool,
     arriving: Look,
     pub wallpaper: Option<f32>,
 }
@@ -206,6 +247,8 @@ impl FrameMotion {
         let mut frame = Self {
             at,
             departing: None,
+            travel: 0.,
+            parked_in_front: false,
             arriving: Look::STILL,
             wallpaper: wallpaper
                 .and_then(|since| progress(since, at, motion::PANEL))
@@ -215,6 +258,8 @@ impl FrameMotion {
             && let Some(done) = slide.amount(at)
         {
             let distance = slide.from * SLIDE_FROM;
+            frame.parked_in_front = slide.parked_in_front;
+            frame.travel = 1. - done;
             frame.arriving.shift = distance * (1.0 - done);
             frame.arriving.opacity = done as f32;
             frame.departing = Some((
@@ -227,6 +272,28 @@ impl FrameMotion {
             ));
         }
         frame
+    }
+
+    /// The parked workspace and its visible fraction in this exact draw.
+    /// This is the target during a drag and the origin after a switch.
+    pub fn workspace_progress(&self) -> Option<(u64, f64)> {
+        self.departing.map(|(key, _)| (key, self.travel))
+    }
+
+    /// Preserve compositing order where translucent workspaces overlap,
+    /// even when the parked and live surfaces exchange roles.
+    pub fn parked_in_front(&self) -> bool {
+        self.parked_in_front
+    }
+
+    /// Project the sampled transition once per draw, independently of the
+    /// number of monitors and windows. Keep travel separate from opacity.
+    pub fn for_desktop(mut self) -> Self {
+        if let Some((_, look)) = self.departing.as_mut() {
+            *look = look.page();
+            self.arriving = self.arriving.page();
+        }
+        self
     }
 
     pub fn window(self, since: Option<Instant>) -> Look {
@@ -247,7 +314,7 @@ pub struct Animations {
     pub frame: FrameMotion,
     enabled: bool,
     slide: Option<Slide>,
-    /// Until when something is still moving.
+    /// Deadline of animations other than the independently interruptible slide.
     until: Option<Instant>,
 }
 
@@ -296,8 +363,48 @@ impl Animations {
 
     pub fn slide(&mut self, forward: bool, previous: u64, next: u64) {
         self.slide = self
-            .begin(motion::PANEL)
-            .map(|since| Slide::new(self.slide, since, previous, next, forward));
+            .enabled
+            .then(|| Slide::new(self.slide, Instant::now(), previous, next, forward))
+            .filter(|s| s.start < 1.0);
+    }
+
+    /// Follow the finger without running a timer. The live workspace slides
+    /// out, so committing is an ordinary reversal with both looks preserved.
+    /// Returns whether input needs to request a draw.
+    pub fn preview_workspace(&mut self, target_key: u64, forward: bool, progress: f64) -> bool {
+        if !self.enabled || !progress.is_finite() || progress <= 0.0 {
+            return self.clear_workspace_preview();
+        }
+        let slide = Slide {
+            previous: target_key,
+            phase: SlidePhase::Drag,
+            parked_in_front: true,
+            from: if forward { -1.0 } else { 1.0 },
+            start: 1.0 - progress.min(1.0),
+        };
+        if self.slide == Some(slide) {
+            return false;
+        }
+        self.slide = Some(slide);
+        true
+    }
+
+    /// Continue smoothly back to the live workspace without switching focus.
+    pub fn cancel_workspace_preview(&mut self) -> bool {
+        if let Some(slide) = &mut self.slide
+            && slide.phase == SlidePhase::Drag
+        {
+            slide.phase = SlidePhase::Return(Instant::now());
+            return true;
+        }
+        false
+    }
+
+    /// Invalidate a drag or its return without disturbing a confirmed switch.
+    pub fn clear_workspace_preview(&mut self) -> bool {
+        self.slide
+            .take_if(|slide| !matches!(slide.phase, SlidePhase::Switch(_)))
+            .is_some()
     }
 
     pub fn sliding(&self) -> bool {
@@ -311,13 +418,23 @@ impl Animations {
 
     /// Whether another frame is due.
     pub fn moving(&mut self) -> bool {
-        let moving = self.until.is_some_and(|until| Instant::now() < until);
-        if !moving && self.until.take().is_some() {
-            self.slide = None;
-            // One more, to draw everything where it ends.
-            return true;
+        self.moving_at(Instant::now())
+    }
+
+    fn moving_at(&mut self, now: Instant) -> bool {
+        // Request the last frame before dropping each expired timer. A drag
+        // stays sampled, but cannot keep an otherwise idle display awake.
+        let playback = self.slide.and_then(Slide::playback);
+        let due = self.until.is_some() || playback.is_some();
+        if self.until.is_some_and(|end| now >= end) {
+            self.until = None;
         }
-        moving
+        if let Some((since, how)) = playback
+            && now.saturating_duration_since(since) >= Duration::from_millis(how.duration_ms.into())
+        {
+            self.slide = None;
+        }
+        due
     }
 }
 
@@ -456,6 +573,7 @@ mod tests {
             let before = FrameMotion::sample(now, Some(slide), None);
             slide = Slide::new(Some(slide), now, previous, next, forward);
             let after = FrameMotion::sample(now, Some(slide), None);
+            assert_ne!(before.parked_in_front(), after.parked_in_front());
             for (a, b) in [
                 (before.arriving, after.departing.unwrap().1),
                 (before.departing.unwrap().1, after.arriving),
@@ -471,9 +589,131 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_tracks_the_finger_and_can_rest_without_a_frame_timer() {
+        let mut motion = Animations::enabled(true);
+        motion.slide(true, 30, 70);
+        let start = motion.begin(motion::ENTER).unwrap();
+        let later = start + Duration::from_secs(2);
+        assert!(motion.preview_workspace(30, false, 0.5));
+        assert!(!motion.preview_workspace(30, false, 0.5));
+        assert!(motion.sliding());
+        assert!(motion.moving_at(later)); // Last frame of the unrelated entrance.
+        assert!(!motion.moving_at(later));
+        for p in [0.75, 0.25, 0.5, 1.0] {
+            assert!(motion.preview_workspace(30, false, p));
+            motion.sample(later, None);
+            assert_eq!(motion.frame.workspace_progress(), Some((30, p)));
+            let live = motion.frame.window(None);
+            let parked = motion.frame.departing.unwrap().1;
+            assert_eq!(live.shift, SLIDE_FROM * p);
+            assert_eq!(parked.shift, -SLIDE_FROM * (1.0 - p));
+            assert_eq!(live.opacity + parked.opacity, 1.0);
+            assert!(!motion.moving_at(later));
+        }
+        assert!(motion.preview_workspace(30, false, 0.0));
+        motion.sample(later, None);
+        assert_eq!(motion.frame.window(None), Look::STILL);
+        assert_eq!(motion.frame.workspace_progress(), None);
+    }
+
+    #[test]
+    fn desktop_pages_never_overlap_or_dim_a_half_visible_document() {
+        let mut motion = Animations::enabled(true);
+        for p in [0.01, 0.25, 0.5, 0.74, 0.99] {
+            motion.preview_workspace(9, true, p);
+            motion.sample(Instant::now(), None);
+            let desktop = motion.frame.for_desktop();
+            assert_eq!(
+                desktop.workspace_progress(),
+                motion.frame.workspace_progress()
+            );
+            let live = desktop.window(None);
+            let next = desktop.departing.unwrap().1;
+            assert!(next.shift - live.shift > 1.);
+            if (0.25..=0.75).contains(&p) {
+                assert_eq!((live.opacity, next.opacity), (1., 1.));
+            }
+        }
+        let now = Instant::now();
+        let frame = FrameMotion::sample(now, None, None);
+        assert_eq!(
+            frame.for_desktop().window(Some(now)),
+            Look::entrance(Some(now), now)
+        );
+    }
+
+    #[test]
+    fn releasing_a_drag_preserves_both_looks_and_settles_once() {
+        for (forward, commit) in [(true, true), (true, false), (false, true), (false, false)] {
+            for p in [0.04, 0.5, 0.81] {
+                let mut motion = Animations::enabled(true);
+                assert!(motion.preview_workspace(41, forward, p));
+                motion.sample(Instant::now(), None);
+                let before = motion.frame;
+                assert!(before.parked_in_front());
+                if commit {
+                    motion.slide(forward, 25, 41);
+                } else {
+                    assert!(motion.cancel_workspace_preview());
+                }
+                assert!(!motion.cancel_workspace_preview());
+                let (since, how) = motion.slide.unwrap().playback().unwrap();
+                let length = Duration::from_millis(how.duration_ms.into());
+                motion.sample(since, None);
+                assert_eq!(motion.frame.parked_in_front(), !commit);
+                let live = before.window(None);
+                let parked = before.departing.unwrap().1;
+                let (a, b) = if commit {
+                    (parked, live)
+                } else {
+                    (live, parked)
+                };
+                assert_eq!(motion.frame.window(None), a);
+                assert_eq!(
+                    motion.frame.departing,
+                    Some((if commit { 25 } else { 41 }, b))
+                );
+                let mut last = a;
+                for step in 1..=20 {
+                    let at = since + length * step / 20;
+                    assert!(motion.moving_at(at));
+                    motion.sample(at, None);
+                    let next = motion.frame.window(None);
+                    assert!(next.opacity >= last.opacity && next.shift.abs() <= last.shift.abs());
+                    last = next;
+                }
+                assert_eq!(last, Look::STILL);
+                assert_eq!(motion.frame.workspace_progress(), None);
+                assert!(!motion.moving_at(since + length));
+            }
+        }
+    }
+
+    #[test]
+    fn clearing_a_preview_can_interrupt_a_return_but_never_a_switch() {
+        let mut motion = Animations::enabled(true);
+        assert!(!motion.preview_workspace(2, true, f64::NAN));
+        assert!(motion.preview_workspace(2, true, 0.6));
+        assert!(motion.cancel_workspace_preview());
+        assert!(motion.clear_workspace_preview());
+        assert!(!motion.moving());
+        assert!(motion.preview_workspace(2, true, 2.0));
+        motion.slide(true, 1, 2);
+        assert!(!motion.moving()); // Already at the destination.
+        assert!(motion.preview_workspace(1, false, 0.7));
+        motion.slide(false, 2, 8);
+        assert!(!motion.clear_workspace_preview());
+        assert_eq!(motion.slide.unwrap().start, 0.0);
+        assert!(motion.moving());
+    }
+
+    #[test]
     fn nothing_moves_when_animations_are_off() {
         let mut still = Animations::enabled(false);
         assert_eq!(still.begin(motion::ENTER), None);
+        assert!(!still.preview_workspace(1, true, 0.5));
+        assert!(!still.cancel_workspace_preview());
+        assert!(!still.sliding());
         still.slide(true, 0, 1);
         still.sample(Instant::now(), None);
         assert!(still.frame.departing.is_none());

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys and pointer: shortcuts first, then whatever is under them.
 
+mod swipe;
+pub(crate) use swipe::Swipe;
+
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, GestureBeginEvent,
+        GestureEndEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, InputTime, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     desktop::{WindowSurfaceType, layer_map_for_output},
     input::{
@@ -70,8 +73,37 @@ impl State {
             self.idle_notifier.notify_activity(&self.seat);
             self.wake_screens();
         }
+        // A competing input takes effect against the real workspace, even if
+        // the touchpad never sends its final event (unplug or seat suspend).
+        if matches!(
+            event,
+            InputEvent::Keyboard { .. }
+                | InputEvent::PointerButton { .. }
+                | InputEvent::PointerAxis { .. }
+                | InputEvent::DeviceRemoved { .. }
+                | InputEvent::TouchDown { .. }
+                | InputEvent::GesturePinchBegin { .. }
+                | InputEvent::GestureHoldBegin { .. }
+        ) {
+            self.interrupt_swipe();
+        }
         match event {
             InputEvent::Keyboard { event } => self.key::<B>(&event),
+            InputEvent::GestureSwipeBegin { event } => {
+                self.swipe_begin(event.device().id(), event.time().micros(), event.fingers());
+            }
+            InputEvent::GestureSwipeUpdate { event } => self.swipe_update(
+                &event.device().id(),
+                event.time().micros(),
+                [event.delta_x(), event.delta_y()],
+            ),
+            InputEvent::GestureSwipeEnd { event } => {
+                self.swipe_end(
+                    &event.device().id(),
+                    event.time().micros(),
+                    event.cancelled(),
+                );
+            }
             InputEvent::PointerMotionAbsolute { event } => {
                 let Some(screen) = self
                     .space

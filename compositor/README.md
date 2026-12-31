@@ -608,15 +608,21 @@ only on changes or in reply to a request. Another compositor without the
 protocol will not show the control. The switch applies to this session.
 At startup `NODALIX_TILING=1` or `0` overrides the previous desktop preference.
 
-Each monitor on each desktop keeps its own layout for up to four windows.
-The planner honours application minimum sizes and reserves space for controls
-based on the original floating size. Wayland does not expose a client's tabs.
-For example, the extra width allowance is two thirds of the original width,
-bounded to 320–640 logical pixels, before applying larger client minimums.
-If a split no longer works, the planner tries another split direction and
-grouping. A window that cannot fit stays floating. Dialogs and fixed-size
-utilities stay out, as do windows whose maximum size would prevent them
-filling the available area. Turning the mode off restores floating rectangles,
+Each monitor on each desktop has its own layout of up to eight windows.
+The planner keeps user splits where possible, then tries different rows,
+columns and groupings. It first reserves two thirds of the original floating
+width (320–640 logical pixels) and half its height (240–360). A second pass
+can lower these allowances to 480 × 288 for large windows. Neither pass can
+override an application's declared minimum. Only first maps can open another
+desktop. If the new window cannot share this screen it opens on the empty
+desktop with a short notice. Super+0 returns to the previous desktop.
+
+Wayland does not expose a client's internal tabs. Terminal, Archivador and
+Editor use a common NodUI strip that compresses inactive titles and scrolls
+the selected tab into view. A change to a client's size constraints triggers
+a reflow. Existing windows that cannot fit after a resize stay on their
+desktop and float. Dialogs, fixed-size tools and windows capped below the
+available area stay out. Turning the mode off restores floating rectangles,
 including those of minimised and parked windows.
 
 Drag a tile to exchange or split, and resize its edge to move the shared
@@ -628,6 +634,14 @@ Super+1 through Super+9 switches directly to an existing desktop, including
 the empty last one. Add Ctrl to send just the focused window and stay on
 the current desktop. Super+0 switches back to the last desktop if it still
 exists. These number keys remain available to apps in a nested window.
+
+On a native touchpad, swipe three fingers left for the next desktop, right
+for the previous one, up for the overview or down to dismiss it. The scene
+follows horizontal movement. The workspace and keyboard focus change on
+release. Pull back to cancel. A single swipe never skips a desktop or wraps.
+The Shell defers to pointer grabs and constrained pointers, including games.
+A stationary gesture does not request frames. With reduced motion enabled
+the switch is immediate on release.
 
 ## Animations
 
