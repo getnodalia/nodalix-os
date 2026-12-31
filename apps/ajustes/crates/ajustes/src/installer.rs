@@ -4,6 +4,7 @@ mod transaction;
 use nodalix_nui::ui::{vec2, Rect, Sense};
 use transaction::{eligible, sequence, usable, Account, Event, BOOT, STEPS};
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -101,12 +102,47 @@ impl Stage {
 enum Inventory {
     Loading,
     Unavailable,
-    Ready(std::sync::Arc<[Drive]>),
+    Ready(std::sync::Arc<[ScannedDrive]>),
+}
+
+struct ScannedDrive {
+    disk: Drive,
+    sequence: Option<u64>,
+}
+
+impl ScannedDrive {
+    fn new(disk: Drive, before: &HashMap<String, u64>, after: Option<u64>) -> Self {
+        let sequence = before
+            .get(&disk.name)
+            .copied()
+            .filter(|&id| id > 0 && Some(id) == after && eligible(&disk));
+        Self { disk, sequence }
+    }
+}
+
+// A hot-plugged drive can reuse the previous name and capacity. Bind the
+// displayed inventory to the same kernel diskseq on both sides of lsblk.
+fn disk_sequences(root: &Path) -> Option<HashMap<String, u64>> {
+    let entries = std::fs::read_dir(root).ok()?;
+    Some(
+        entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name().into_string().ok()?;
+                let id = std::fs::read_to_string(entry.path().join("diskseq")).ok()?;
+                Some((name, id.trim().parse().ok()?))
+            })
+            .collect(),
+    )
 }
 
 fn scan(inventory: &Live<Inventory>) {
     inventory.set(|state| *state = Inventory::Loading);
     inventory.run(|live| async move {
+        let Some(before) = disk_sequences(Path::new("/sys/block")) else {
+            live.set(|state| *state = Inventory::Unavailable);
+            return;
+        };
         let output = cmd::run(&[
             "/usr/bin/timeout",
             "8s",
@@ -118,10 +154,19 @@ fn scan(inventory: &Live<Inventory>) {
             "NAME,TYPE,SIZE,RO,RM,TRAN,MODEL,MOUNTPOINTS",
         ])
         .await;
-        let result = output
-            .as_deref()
-            .and_then(|json| drives(json).ok())
-            .map_or(Inventory::Unavailable, |list| Inventory::Ready(list.into()));
+        let result = output.as_deref().and_then(|json| drives(json).ok()).map_or(
+            Inventory::Unavailable,
+            |list| {
+                Inventory::Ready(
+                    list.into_iter()
+                        .map(|disk| {
+                            let after = sequence(&disk);
+                            ScannedDrive::new(disk, &before, after)
+                        })
+                        .collect(),
+                )
+            },
+        );
         live.set(|state| *state = result);
     });
 }
@@ -144,7 +189,7 @@ fn describe(drive: &Drive) -> String {
 
 fn disk_hint(state: &Inventory) -> &'static str {
     if let Inventory::Ready(disks) = state {
-        if !disks.is_empty() && disks.iter().all(|d| !eligible(d)) {
+        if !disks.is_empty() && disks.iter().all(|d| d.sequence.is_none()) {
             return "No se ve ningún disco libre para instalar. Conecta otro disco y actualiza la lista.";
         }
     }
@@ -186,14 +231,31 @@ impl Installer {
         .then_some(name)
     }
 
+    fn choose_disk(&mut self, row: &ScannedDrive, current: Option<u64>) {
+        let Some(id) = row.sequence.filter(|&id| Some(id) == current) else {
+            self.reset_disk(
+                "El disco ha cambiado o ya no está disponible. Revisa la lista actualizada.",
+            );
+            return;
+        };
+        self.confirmation.clear();
+        self.home = false;
+        self.system_gib = 48.min(usable(&row.disk) / 1024 - 8);
+        self.destination = Some((row.disk.clone(), id));
+        self.error = None;
+    }
+
     fn storage(&mut self, ui: &mut Ui, shell: &Shell) {
         let look = &shell.look;
-        let inventory = self.inventory.get_or_insert_with(|| {
-            let (bg, _) = Bg::start(shell.ctx.clone());
-            let inventory = Live::new(&bg, Inventory::Loading);
-            scan(&inventory);
-            inventory
-        });
+        let inventory = self
+            .inventory
+            .get_or_insert_with(|| {
+                let (bg, _) = Bg::start(shell.ctx.clone());
+                let inventory = Live::new(&bg, Inventory::Loading);
+                scan(&inventory);
+                inventory
+            })
+            .clone();
         let state = inventory.get().clone();
         kit::group(ui, look, "Discos detectados", disk_hint(&state), |rows| {
             match &state {
@@ -211,7 +273,8 @@ impl Installer {
                     |_| {},
                 ),
                 Inventory::Ready(disks) => {
-                    for disk in disks.iter() {
+                    for row in disks.iter() {
+                        let disk = &row.disk;
                         let label = if disk.live {
                             "Nodalix Live"
                         } else if disk.model.is_empty() {
@@ -219,27 +282,24 @@ impl Installer {
                         } else {
                             &disk.model
                         };
-                        rows.row("database", label, &describe(disk), |ui| {
+                        let mut description = describe(disk);
+                        if eligible(disk) && row.sequence.is_none() {
+                            description.push_str(" · Identidad sin verificar. Actualiza la lista.");
+                        }
+                        rows.row("database", label, &description, |ui| {
                             let capacity = monitor_core::format_bytes(disk.bytes);
-                            if eligible(disk) {
+                            if let Some(id) = row.sequence {
                                 let current = self
                                     .destination
                                     .as_ref()
-                                    .is_some_and(|(selected, _)| selected == disk);
+                                    .is_some_and(|(selected, seq)| selected == disk && *seq == id);
                                 let label = if current {
                                     format!("Elegido · {capacity}")
                                 } else {
                                     format!("Elegir · {capacity}")
                                 };
                                 if kit::button(ui, look, &label).clicked() {
-                                    self.confirmation.clear();
-                                    self.home = false;
-                                    self.system_gib = 48.min(usable(disk) / 1024 - 8);
-                                    self.destination = sequence(disk).map(|id| (disk.clone(), id));
-                                    self.error = self.destination.is_none().then(|| {
-                                        "No se pudo identificar el disco de forma segura."
-                                            .to_owned()
-                                    });
+                                    self.choose_disk(row, sequence(disk));
                                 }
                             } else {
                                 kit::value(ui, look, &capacity);
@@ -254,7 +314,7 @@ impl Installer {
                 self.destination = None;
                 self.confirmation.clear();
                 self.error = None;
-                scan(inventory);
+                scan(&inventory);
             }
         });
     }
@@ -1003,6 +1063,84 @@ impl Screen for Installer {
 mod tests {
     use super::*;
 
+    fn observed(disk: Drive) -> ScannedDrive {
+        let before = HashMap::from([(disk.name.clone(), 19)]);
+        ScannedDrive::new(disk, &before, Some(19))
+    }
+
+    #[test]
+    fn unreadable_or_incomplete_scans_never_invent_an_identity() {
+        let root = std::env::temp_dir().join(format!("nodalix-scan-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        assert!(disk_sequences(&root.join("missing")).is_none());
+        for (name, value) in [("sda", "19\n"), ("sdb", "invalid")] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("diskseq"), value).unwrap();
+        }
+        std::fs::create_dir(root.join("sdc")).unwrap();
+        let ids = disk_sequences(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(ids, HashMap::from([("sda".into(), 19)]));
+    }
+
+    #[test]
+    fn replacing_a_disk_between_scan_and_click_cannot_select_the_replacement() {
+        let row = observed(Drive {
+            name: "vda".into(),
+            model: "Identical model".into(),
+            bytes: 64 << 30,
+            live: false,
+            mounted: false,
+            read_only: false,
+            external: false,
+        });
+        for current in [Some(20), None] {
+            let mut setup = Installer {
+                live: true,
+                stage: Stage::Disk,
+                ..Installer::default()
+            };
+            setup.choose_disk(&row, Some(19));
+            assert_eq!(setup.destination, Some((row.disk.clone(), 19)));
+            setup.confirmation = "BORRAR vda".into();
+            setup.account.password = "only test data".into();
+            setup.choose_disk(&row, current);
+            assert!(setup.destination.is_none());
+            assert!(setup.sizes().is_none());
+            assert!(setup.confirmation.is_empty());
+            assert!(setup.account.password.is_empty());
+            assert!(setup.error.is_some());
+            assert!(setup.worker.is_none());
+        }
+    }
+
+    #[test]
+    fn a_disk_must_have_one_positive_identity_throughout_the_scan() {
+        let disk = Drive {
+            name: "nvme0n1".into(),
+            model: "Test drive".into(),
+            bytes: 64 << 30,
+            live: false,
+            mounted: false,
+            read_only: false,
+            external: false,
+        };
+        let ids = HashMap::from([(disk.name.clone(), 19), ("nvme1n1".into(), 20)]);
+        for (before, after) in [
+            (&ids, Some(20)),
+            (&ids, None),
+            (&HashMap::new(), Some(19)),
+            (&HashMap::from([(disk.name.clone(), 0)]), Some(0)),
+        ] {
+            let row = ScannedDrive::new(disk.clone(), before, after);
+            assert_eq!(row.sequence, None);
+            let mut setup = Installer::default();
+            setup.choose_disk(&row, Some(19));
+            assert!(setup.destination.is_none());
+        }
+        assert_eq!(ScannedDrive::new(disk, &ids, Some(19)).sequence, Some(19));
+    }
+
     #[test]
     fn only_a_preview_outside_the_transaction_can_be_closed() {
         let mut shell = Shell::detached(Default::default());
@@ -1148,7 +1286,8 @@ mod tests {
             read_only: false,
             external: false,
         };
-        let hint = |drive: &Drive| disk_hint(&Inventory::Ready(vec![drive.clone()].into()));
+        let hint =
+            |drive: &Drive| disk_hint(&Inventory::Ready(vec![observed(drive.clone())].into()));
         assert_eq!(hint(&disk), normal);
         disk.mounted = true;
         assert_ne!(hint(&disk), normal);
@@ -1161,7 +1300,9 @@ mod tests {
         let mut second = disk.clone();
         second.live = false;
         assert_eq!(
-            disk_hint(&Inventory::Ready(vec![disk, second].into())),
+            disk_hint(&Inventory::Ready(
+                vec![observed(disk), observed(second)].into()
+            )),
             normal
         );
     }
@@ -1189,7 +1330,7 @@ mod tests {
                 let shell = state.1.get_or_insert_with(|| Shell::detached(ctx.clone()));
                 state.0.inventory.get_or_insert_with(|| {
                     let (bg, _) = Bg::detached(ctx);
-                    Live::new(&bg, Inventory::Ready(vec![disk.clone()].into()))
+                    Live::new(&bg, Inventory::Ready(vec![observed(disk.clone())].into()))
                 });
                 state.0.ui(ui, shell);
             },
