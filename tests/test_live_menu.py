@@ -86,6 +86,27 @@ class LiveMenuTests(unittest.TestCase):
             f"LINUX {KERNEL}", f"INITRD {INITRD}", f"APPEND nodalix.mode=desktop {ARGS}",
         ])
 
+    def test_padded_title_and_tab_separated_next_label(self):
+        padded = EFI.replace("title    ", "title" + " \t" * 32768)
+        speech = SPEECH.replace("LABEL archspeech", "LABEL\tarchspeech")
+        self.efi.write_text(padded)
+        self.bios.write_text(BIOS + "\n" + speech)
+        add_live(self.root)
+        self.assertEqual(self.efi.read_text(), padded)
+        self.assertEqual(self.live.read_text().splitlines()[0],
+                         "title    Probar Nodalix sin instalar")
+        menu = self.bios.read_text()
+        self.assertTrue(menu.startswith(BIOS))
+        self.assertTrue(menu.endswith(speech))
+        self.assertEqual(menu.count("nodalix.mode=desktop"), 1)
+
+    def test_last_bios_entry_without_trailing_newline(self):
+        self.bios.write_text(SPEECH + BIOS.rstrip("\n"))
+        add_live(self.root)
+        menu = self.bios.read_text()
+        self.assertTrue(menu.startswith(SPEECH + BIOS + "\nLABEL nodalix-live\n"))
+        self.assertTrue(menu.endswith("APPEND nodalix.mode=desktop " + ARGS))
+
     def test_malformed_templates_leave_both_menus_untouched(self):
         original = self.bios.read_text()
         for path, old, new in [
@@ -105,6 +126,9 @@ class LiveMenuTests(unittest.TestCase):
             (self.bios, ARGS, ARGS + "\nAPPEND quiet"),
             (self.bios, SPEECH, BIOS + SPEECH),
             (self.bios, SPEECH, "LABEL nodalix-live\n" + SPEECH),
+            (self.bios, SPEECH, "LABEL\tnodalix-live\n" + SPEECH),
+            (self.bios, SPEECH, "LABEL  arch\n" + SPEECH),
+            (self.bios, SPEECH, "  label arch\n" + SPEECH),
         ]:
             with self.subTest(path=path.name, old=old, new=new):
                 text = path.read_text()

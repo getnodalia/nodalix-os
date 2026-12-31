@@ -111,6 +111,29 @@ def desktop_entry(entry: str, command: str) -> str:
     return "".join(lines)
 
 
+def syslinux_arch_entry(text: str) -> tuple[int, str]:
+    """Scan all labels for duplicates, delimiting the regular entry at the next label or EOF."""
+    start = end = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        position = offset
+        offset += len(line)
+        fields = line.split(maxsplit=2)
+        if len(fields) < 2 or fields[0].upper() != "LABEL":
+            continue
+        if fields[1] == "nodalix-live":
+            raise ValueError("Duplicate Syslinux live entry")
+        if start is not None and end is None:
+            end = position
+        if fields[1] == "arch":
+            if start is not None:
+                raise ValueError("Duplicate Syslinux boot entry")
+            start = position
+    if start is None:
+        raise ValueError("Missing Syslinux boot entry")
+    return start, text[start:end]
+
+
 def add_live_boot_entries(profile: Path) -> None:
     """Offer the live desktop without changing the default or speech entries."""
     def config(name: str) -> Path:
@@ -121,24 +144,20 @@ def add_live_boot_entries(profile: Path) -> None:
 
     efi = config("efiboot/loader/entries/01-archiso-linux.conf")
     live = desktop_entry(efi.read_text(encoding="utf-8"), "options")
-    live, titles = re.subn(r"(?m)^title[ \t]+.*$", f"title    {LIVE_TITLE}", live)
+    live, titles = re.subn(r"(?m)^title[ \t].*$", f"title    {LIVE_TITLE}", live)
     live, keys = re.subn(r"(?m)^sort-key[ \t]+01$", "sort-key 01-live", live)
     if (titles, keys) != (1, 1):
         raise ValueError("Unexpected systemd-boot title or sort key")
 
     bios = config("syslinux/archiso_sys-linux.cfg")
     text = bios.read_text(encoding="utf-8")
-    entries = list(re.finditer(r"(?ms)^LABEL arch\n(?:(?!^LABEL ).)*?(?=^LABEL |\Z)", text))
-    if len(entries) != 1 or "LABEL nodalix-live" in text:
-        raise ValueError("Missing or duplicate Syslinux boot entry")
-    original = entries[0]
-    block = original.group()
+    start, block = syslinux_arch_entry(text)
     desktop_entry(block, "APPEND")
     # Keep comments for the following accessibility entry in their original place.
     end = re.search(r"(?m)^APPEND [^\n]+$", block)
     if end is None:
         raise ValueError("Missing Syslinux arguments")
-    insert = original.start() + end.end()
+    insert = start + end.end()
     desktop = desktop_entry(block[:end.end()], "APPEND")
     desktop, count = re.subn(
         r"(?ms)^LABEL arch\n(?:TEXT HELP\n.*?^ENDTEXT\n)?MENU LABEL [^\n]+$",
