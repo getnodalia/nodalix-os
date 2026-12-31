@@ -2,6 +2,8 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
+import shutil
 import runpy
 import subprocess
 import sys
@@ -53,6 +55,54 @@ class UpgradeFrom070Tests(unittest.TestCase):
         client.write_config(dict(config, channel="beta"))
         self.assertEqual(client.select_release(releases, client.load_config()["channel"])["tag_name"],
                          "0.8.0-beta.2")
+
+        releases[0]["draft"] = False
+        self.assertEqual(client.select_release(releases, "beta")["tag_name"], "0.8.0-beta.3")
+        self.assertEqual(client.select_release(releases, "stable")["tag_name"], "0.7.0")
+
+    def test_cursor_directory_to_alias_with_shipped_preflight(self):
+        src = self.directory / "src"
+        shutil.copytree(ROOT / "packaging/nodalix-cursor-theme", src)
+        theme = src / "Nodalix"
+        (theme / "cursors").mkdir(parents=True)
+        scalable = theme / "cursors_scalable"
+        (scalable / "default").mkdir(parents=True)
+        (scalable / "default/metadata.json").write_text("{}")
+        (scalable / "wayland-cursor").symlink_to("default")
+        staged = self.directory / "package"
+        subprocess.run(["bash", "-eu", "-c", """
+            srcdir=$PWD
+            pkgdir=$1
+            source PKGBUILD
+            mkdir "nodalix-icon-theme-$_theme_commit"
+            touch "nodalix-icon-theme-$_theme_commit/LICENSE"
+            package
+        """, "package", str(staged)], cwd=src, check=True)
+        alias = Path("usr/share/nodalix/cursor-theme/Nodalix/cursors_scalable/wayland-cursor")
+        self.assertFalse(os.path.lexists(staged / alias))
+        root = self.directory / "root"
+        (root / alias).mkdir(parents=True)
+        (root / alias / "metadata.json").write_text("legacy")
+
+        def conflicts():
+            paths = [str(p.relative_to(staged)) for p in staged.rglob("*")
+                     if p.is_symlink() or p.is_file()]
+            return self.client.package_conflicts(
+                ["cursor"], root=root, owner_lookup=lambda _: None,
+                payload_reader=lambda _: ("nodalix-cursor-theme", paths))
+
+        self.assertEqual(conflicts(), [])
+        (staged / alias).symlink_to("default")
+        self.assertTrue(conflicts(), "beta 2 must reproduce the old client conflict")
+        (staged / alias).unlink()
+        shutil.rmtree(root / alias)
+        (root / alias).symlink_to("default")
+        self.assertEqual(conflicts(), [])
+        subprocess.run(["sh", str(src / "migrate-cursor-theme")], check=True,
+                       env=dict(os.environ, NODALIX_ROOT=str(staged)))
+        mirror = staged / "usr/share/icons/Nodalix/cursors_scalable/wayland-cursor"
+        self.assertEqual(mirror.readlink(), Path("default"))
+        self.assertTrue((mirror / "metadata.json").is_file())
 
     def test_release_offers_native_session_and_requires_trusted_signature(self):
         client = self.client

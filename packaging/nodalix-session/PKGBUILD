@@ -1,15 +1,15 @@
 # The same locked Wayland session for in-place upgrades and fresh installations.
 pkgname=nodalix-session
-pkgver=0.8.0beta.2
+pkgver=0.8.0beta.3
 pkgrel=1
 pkgdesc='Nodalix Wayland compositor and native NodUI desktop'
 arch=('x86_64')
 url='https://github.com/getnodalia/nodalix-os'
 license=('GPL-3.0-or-later')
 depends=('wayland' 'libxkbcommon' 'mesa' 'libglvnd' 'libinput' 'seatd' 'systemd-libs' 'systemd' 'curl' 'xdg-utils'
-         'pam' 'polkit' 'dbus' 'glib2' 'dconf' 'gsettings-desktop-schemas' 'fontconfig'
+         'pam' 'polkit' 'dbus' 'glib2' 'dconf' 'gsettings-desktop-schemas' 'fontconfig' 'ffmpeg' 'util-linux'
          'xdg-desktop-portal' 'xdg-desktop-portal-gtk' 'xdg-desktop-portal-wlr'
-         'nodalix-fonts>=1.3.0' 'nodalix-cursor-theme>=0.5.1-8'
+         'nodalix-fonts>=1.3.0' 'nodalix-cursor-theme>=0.5.1-9'
          'nodalix-colloid-icons>=0.5.1-14' 'nodalix-wallpapers>=0.8.0-2'
          'nodalix-terminal' 'nodalix-archivador' 'nodalix-ajustes')
 makedepends=('git' 'rust' 'pkgconf')

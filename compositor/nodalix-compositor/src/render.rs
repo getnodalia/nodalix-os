@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What goes on a screen, whichever way the engine is running.
 
+mod corners;
+use corners::Rounded;
 use std::{
     cell::RefCell,
     time::{Duration, Instant},
@@ -11,7 +13,7 @@ use nodalia_theme::{Accent, Mode, Rgba, motion};
 use smithay::{
     backend::renderer::{
         element::{
-            AsRenderElements, Id, Kind,
+            AsRenderElements, Element, Id, Kind,
             memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
             solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
@@ -39,6 +41,8 @@ pub const BACKGROUND: [f32; 4] = [0.075, 0.08, 0.1, 1.0];
 smithay::backend::renderer::element::render_elements! {
     pub Frame<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Round=Rounded<WaylandSurfaceRenderElement<GlesRenderer>>,
+    RoundMoving=Rounded<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
     Moving=RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
     Cropped=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
     Picture=MemoryRenderBufferRenderElement<GlesRenderer>,
@@ -287,6 +291,15 @@ impl State {
             scale.into(),
             look.opacity * pose.opacity,
         );
+        let round = memory(window, |m| {
+            !m.fullscreen && !m.installer && m.snap != Some(crate::geometry::Snap::Maximized)
+        });
+        let body = Rectangle::new(at, now.size).to_physical_precise_round(scale);
+        // Keep popups and small subsurfaces (menus, tooltips) independent.
+        let covers = |surface: &WaylandSurfaceRenderElement<GlesRenderer>| {
+            round && surface.geometry(scale.into()).contains_rect(body)
+        };
+        let radius = (14.0 * scale).round() as i32;
         if drawn != now && now.size.w > 0 && now.size.h > 0 {
             // Its picture is stretched into where it is on its way.
             let corner = at.to_physical_precise_round(scale);
@@ -300,17 +313,33 @@ impl State {
             return surfaces
                 .into_iter()
                 .map(|surface| {
+                    let clip = covers(&surface);
                     let sized = RescaleRenderElement::from_element(surface, corner, scaled);
-                    Frame::Moving(RelocateRenderElement::from_element(
-                        sized,
-                        moved,
-                        Relocate::Relative,
-                    ))
+                    let item =
+                        RelocateRenderElement::from_element(sized, moved, Relocate::Relative);
+                    if !clip {
+                        return Frame::Moving(item);
+                    }
+                    let rect = Rectangle::new(
+                        body.loc + moved,
+                        drawn.size.to_physical_precise_round(scale),
+                    );
+                    let bounds = item.geometry(scale.into());
+                    Frame::RoundMoving(Rounded::new(item, rect, bounds, radius))
                 })
                 .collect();
         }
         if look == Look::STILL {
-            return surfaces.into_iter().map(Frame::Surface).collect();
+            return surfaces
+                .into_iter()
+                .map(|item| {
+                    if !covers(&item) {
+                        return Frame::Surface(item);
+                    }
+                    let bounds = item.geometry(scale.into());
+                    Frame::Round(Rounded::new(item, body, bounds, radius))
+                })
+                .collect();
         }
         // It grows from its middle.
         let middle =
@@ -320,12 +349,20 @@ impl State {
         surfaces
             .into_iter()
             .map(|surface| {
+                let clip = covers(&surface);
                 let grown = RescaleRenderElement::from_element(surface, middle, look.scale);
-                Frame::Moving(RelocateRenderElement::from_element(
-                    grown,
-                    (aside, lift),
-                    Relocate::Relative,
-                ))
+                let item =
+                    RelocateRenderElement::from_element(grown, (aside, lift), Relocate::Relative);
+                if !clip {
+                    return Frame::Moving(item);
+                }
+                let size = now.size.to_physical_precise_round(scale * look.scale);
+                let rect = Rectangle::new(
+                    middle - size.downscale(2).to_point() + Point::from((aside, lift)),
+                    size,
+                );
+                let bounds = item.geometry(scale.into());
+                Frame::RoundMoving(Rounded::new(item, rect, bounds, radius))
             })
             .collect()
     }
@@ -466,6 +503,15 @@ impl State {
     /// Sample once before drawing any monitor. This is also the time of
     /// any captures made while presenting these frames.
     pub fn prepare_scene(&mut self) {
+        let outputs: Vec<_> = self.space.outputs().cloned().collect();
+        let hidden = self.lock.locked
+            || outputs.iter().all(|out| {
+                self.screen_is_on(out) == Some(false)
+                    || (!self.overview_open() && self.fullscreen_on(out).is_some())
+            });
+        self.wallpaper_source
+            .paused
+            .store(hidden, std::sync::atomic::Ordering::Relaxed);
         let wallpaper = self.previous_wallpaper.as_ref().map(|(_, since)| *since);
         self.animations.sample(Instant::now(), wallpaper);
         self.update_ghosts();

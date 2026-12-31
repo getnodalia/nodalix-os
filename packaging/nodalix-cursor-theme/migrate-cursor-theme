@@ -78,6 +78,13 @@ if ! cp -al "$target_real/." "$scratch/new/" 2>/dev/null; then
     cp -a "$target_real/." "$scratch/new/"
 fi
 backup="$scratch/previous"
+# Recreate the alias only in the freshly staged public theme. Never
+# follow or remove unowned files left in the private package directory.
+scalable="$scratch/new/cursors_scalable"
+if [ -d "$scalable/default" ] && [ ! -L "$scalable" ] &&
+    [ ! -e "$scalable/wayland-cursor" ] && [ ! -L "$scalable/wayland-cursor" ]; then
+    ln -s default "$scalable/wayland-cursor"
+fi
 if [ -e "$legacy" ] || [ -L "$legacy" ]; then
     mv -T -- "$legacy" "$backup"
 fi

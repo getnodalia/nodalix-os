@@ -3,6 +3,7 @@
 //!
 //! One graphics card draws, and the screens wired to it are the ones used.
 
+mod pointer;
 use std::{
     fmt::Write,
     path::PathBuf,
@@ -167,7 +168,7 @@ impl Screen {
         let Some(picture) = &self.picture else {
             return;
         };
-        if on == !self.off {
+        if on != self.off {
             return;
         }
         if on {
@@ -434,11 +435,40 @@ pub fn init(
         }
         Err(error) => tracing::warn!(%error,"live display settings unavailable"),
     }
+    let devices = std::rc::Rc::new(std::cell::RefCell::new(Vec::<InputDevice>::new()));
+    let settings = std::rc::Rc::new(std::cell::Cell::new([pointer::Preferences::default(); 2]));
+    let (sender, updates) = smithay::reexports::calloop::channel::channel();
+    let pointer_watch = pointer::follow(sender);
+    let known = devices.clone();
+    let prefs = settings.clone();
+    handle.insert_source(updates, move |event, (), _| {
+        if let smithay::reexports::calloop::channel::Event::Msg(pref) = event {
+            let mut current = prefs.get();
+            current[pref.index()] = pref;
+            prefs.set(current);
+            for device in known.borrow_mut().iter_mut() {
+                pref.apply(device);
+            }
+        }
+    })?;
     handle.insert_source(
         LibinputInputBackend::new(libinput.clone()),
-        |mut event, _, state| {
-            if let InputEvent::DeviceAdded { device } = &mut event {
-                configure(device);
+        move |mut event, _, state| {
+            let _keep_alive = &pointer_watch;
+            match &mut event {
+                InputEvent::DeviceAdded { device } => {
+                    configure(device);
+                    if device.config_accel_is_available() {
+                        for pref in settings.get() {
+                            pref.apply(device);
+                        }
+                        devices.borrow_mut().push(device.clone());
+                    }
+                }
+                InputEvent::DeviceRemoved { device } => {
+                    devices.borrow_mut().retain(|d| d != device)
+                }
+                _ => {}
             }
             state.handle_input(event);
         },

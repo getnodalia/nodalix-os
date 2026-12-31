@@ -109,6 +109,7 @@ pub struct Layout {
     gap: f32,
     width: f32,
     popup: Option<Popup>,
+    configured_room: Option<f32>,
 }
 
 impl Layout {
@@ -147,11 +148,26 @@ impl Layout {
             gap,
             width,
             popup: None,
+            configured_room: None,
         }
     }
 
     fn room(self) -> f32 {
-        self.popup.map_or(LABEL_ROOM, Popup::room)
+        self.configured_room
+            .unwrap_or_else(|| self.popup.map_or(LABEL_ROOM, Popup::room))
+    }
+
+    /// The compositor may deliver more frame callbacks before acknowledging
+    /// set_size. Anchor icons and input to the bottom of the *current* buffer.
+    fn configured(mut self, height: f32) -> Self {
+        let room = (height - self.height).max(0.0);
+        if let Some(mut popup) = self.popup {
+            let offset = room - popup.room();
+            popup.rect = popup.rect.translate(vec2(0., offset));
+            self.popup = (offset >= 0.).then_some(popup);
+        }
+        self.configured_room = Some(room);
+        self
     }
 
     pub fn menu_input(self) -> Option<[i32; 4]> {
@@ -293,9 +309,10 @@ impl View {
         windows: &[Window],
         draw: &mut Draw<'_>,
     ) -> Option<Click> {
-        let layout = self.layout(items);
+        let wanted = self.layout(items);
+        let layout = wanted.configured(ui.max_rect().height());
         self.painted = Some(layout);
-        if layout.popup.is_none() {
+        if wanted.popup.is_none() {
             self.panel = None;
             self.menu = None;
         }
@@ -1043,6 +1060,22 @@ mod tests {
         screen.windows.remove(0);
         screen.frame(vec![]);
         assert_eq!(screen.frame(vec![press(false)]), None);
+    }
+
+    #[test]
+    fn right_click_keeps_icons_at_the_bottom_until_configure_arrives() {
+        let mut screen = Screen::new();
+        screen.running(5);
+        let closed = screen.layout();
+        screen.click(closed.cell(0).center(), PointerButton::Secondary);
+        let open = screen.layout();
+        assert!(open.popup.is_some());
+        let waiting = open.configured(closed.size().1 as f32);
+        assert_eq!(waiting.pill(), closed.pill());
+        assert_eq!(waiting.menu_input(), None);
+        let shrinking = closed.configured(open.size().1 as f32);
+        assert_eq!(shrinking.pill(), open.pill());
+        assert_eq!(shrinking.menu_input(), None);
     }
 
     #[test]

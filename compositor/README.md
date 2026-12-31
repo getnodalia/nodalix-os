@@ -12,7 +12,7 @@ Since 0.8.0-beta.2, the signed release manifest requires `nodalix-session`.
 The updater installs its twelve executables, login entry, schemas, portal and
 PAM configuration together. Choose **Nodalix (Wayland Preview)** in GDM
 to run the new desktop. The existing **Nodalix** session remains available.
-See the [upgrade instructions](../docs/release-notes/v0.8.0-beta.2.md).
+See the [upgrade instructions](../docs/release-notes/v0.8.0-beta.3.md).
 
 ## Standalone session package for Arch test machines
 

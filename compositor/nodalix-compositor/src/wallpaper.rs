@@ -2,6 +2,8 @@
 //! The desktop's picture behind everything, and a blurred copy of it for what goes over it.
 //! Both are made once, off the main thread; drawing them costs no more than any picture.
 
+mod video;
+use std::sync::{Arc, atomic::AtomicBool};
 use std::{
     cell::RefCell,
     io::{BufRead, BufReader},
@@ -44,7 +46,7 @@ pub struct Wallpaper {
     pub sharp: Picture,
     pub soft: Picture,
     pub panel: MemoryRenderBuffer,
-    pub strip: [u8; 64],
+    strip: [u8; 160],
 }
 
 /// Decoded pixels on their way to the main thread.
@@ -52,20 +54,21 @@ struct Loaded {
     sharp: RgbaImage,
     soft: RgbaImage,
     panel: RgbaImage,
-    strip: [u8; 64],
+    strip: [u8; 160],
 }
 
 /// The loader, and the program that says when the desktop's picture changes.
 #[derive(Default)]
 pub struct Source {
     wanted: Option<mpsc::Sender<(u32, u32)>>,
-    watch: Option<Child>,
+    watch: Vec<Child>,
+    pub paused: Arc<AtomicBool>,
     panel: RefCell<Option<UnixDatagram>>,
 }
 
 impl Drop for Source {
     fn drop(&mut self) {
-        if let Some(watch) = &mut self.watch {
+        for watch in &mut self.watch {
             let _ = watch.kill();
             let _ = watch.wait();
         }
@@ -151,7 +154,7 @@ fn path_of(uri: &str) -> Option<PathBuf> {
     Some(std::ffi::OsString::from_vec(bytes).into())
 }
 
-fn setting(schema: &str, key: &str) -> Option<String> {
+pub(crate) fn setting(schema: &str, key: &str) -> Option<String> {
     let answer = Command::new("gsettings")
         .args(["get", schema, key])
         .output()
@@ -236,6 +239,31 @@ fn panel_strip(image: &RgbaImage, screen: (u32, u32)) -> [u8; 64] {
     strip
 }
 
+/// Panel protocol v2. Keep the 64 contrast bounds, followed by one RGB
+/// average per column. Only sample the already blurred wallpaper, never
+/// application pixels. Compute this once on the worker, including on resize.
+fn panel_samples(soft: &RgbaImage, panel: &RgbaImage, screen: (u32, u32)) -> [u8; 160] {
+    let mut samples = [0; 160];
+    samples[..64].copy_from_slice(&panel_strip(soft, screen));
+    let width = panel.width().max(1);
+    for (column, rgb) in samples[64..].as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let start = column as u32 * width / 32;
+        let end = ((column as u32 + 1) * width).div_ceil(32);
+        let mut sum = [0u32; 3];
+        for x in start..end {
+            for y in 0..8 {
+                let pixel = panel.get_pixel(x, y);
+                for (value, channel) in sum.iter_mut().zip(pixel.0) {
+                    *value += u32::from(channel);
+                }
+            }
+        }
+        let count = (end - start) * 8;
+        *rgb = sum.map(|n| ((n + count / 2) / count) as u8);
+    }
+    samples
+}
+
 /// One premultiplied strip, computed on the wallpaper worker. Separate one-pixel
 /// render elements can round to empty source regions on the low-resolution blur.
 fn panel_backdrop(soft: &RgbaImage, screen: (u32, u32)) -> RgbaImage {
@@ -249,7 +277,7 @@ fn panel_backdrop(soft: &RgbaImage, screen: (u32, u32)) -> RgbaImage {
     let span = crop.size.h * 32.0 / f64::from(height);
     let h = (span.ceil() as u32).clamp(1, soft.height() - top);
     let band = imageops::crop_imm(soft, left, top, w, h).to_image();
-    let mut image = imageops::resize(&band, w, 32, imageops::FilterType::Triangle);
+    let mut image = imageops::resize(&band, w, 32, imageops::FilterType::Lanczos3);
     for (_, y, pixel) in image.enumerate_pixels_mut() {
         let t = (y as f32 / 31.0 - 0.68).max(0.0) / 0.32;
         let fade = 1.0 - t * t * (3.0 - 2.0 * t);
@@ -288,15 +316,15 @@ fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
     };
     let sharp = if fill < 1.0 {
         let (w, h) = shrunk(fill);
-        imageops::resize(&whole, w, h, imageops::FilterType::Triangle)
+        imageops::resize(&whole, w, h, imageops::FilterType::Lanczos3)
     } else {
         whole
     };
     let (w, h) = sharp.dimensions();
     let small = imageops::thumbnail(&sharp, (w / SHRINK).max(1), (h / SHRINK).max(1));
     let soft = imageops::blur(&small, blur_radius((w, h), screen));
-    let strip = panel_strip(&soft, screen);
     let panel = panel_backdrop(&soft, screen);
+    let strip = panel_samples(&soft, &panel, screen);
     Some(Loaded {
         sharp,
         soft,
@@ -305,11 +333,25 @@ fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
     })
 }
 
+enum Update {
+    Poster(Option<Box<Loaded>>),
+    Frame(RgbaImage),
+}
+
 /// Starts loading the wallpaper for a screen of `size` pixels, and keeps watching for another.
 pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, u32)) {
-    let (ready, receive) = channel::channel::<Option<Loaded>>();
-    let inserted = handle.insert_source(receive, |event, (), state| {
-        if let channel::Event::Msg(loaded) = event {
+    let (ready, receive) = channel::sync_channel::<Update>(1);
+    let inserted = handle.insert_source(receive, |event, (), state| match event {
+        channel::Event::Msg(Update::Frame(image)) => {
+            if !state.lock.locked
+                && let Some(wallpaper) = &mut state.wallpaper
+            {
+                wallpaper.sharp = Picture::new(&image);
+                state.queue_redraw();
+            }
+        }
+        channel::Event::Closed => {}
+        channel::Event::Msg(Update::Poster(loaded)) => {
             let old = state.wallpaper.take();
             state.wallpaper = loaded.map(|loaded| Wallpaper {
                 sharp: Picture::new(&loaded.sharp),
@@ -340,10 +382,13 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
     }
 
     let (wanted, asked) = mpsc::channel::<(u32, u32)>();
+    let paused = Arc::new(AtomicBool::new(false));
+    let pause = paused.clone();
     let loader = thread::Builder::new()
         .name("wallpaper".into())
         .spawn(move || {
             let mut shown = None;
+            let mut player = None;
             let mut size = (0, 0);
             while let Ok(mut next) = asked.recv() {
                 // Several changes in a row are loaded once.
@@ -360,14 +405,28 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
                     std::env::var_os("NODALIX_WALLPAPER").map(Into::into),
                     setting,
                 );
-                if shown.as_ref() == Some(&choice) && next == (0, 0) {
+                let path = if choice == Choice::Disabled {
+                    None
+                } else {
+                    video::selected()
+                };
+                let selection = (choice, path);
+                if shown.as_ref() == Some(&selection) && next == (0, 0) {
                     continue;
                 }
-                let loaded = load(&choice, size);
-                shown = Some(choice);
-                if ready.send(loaded).is_err() {
+                drop(player.take());
+                let loaded = load(&selection.0, size);
+                let visible = loaded.is_some();
+                if ready.send(Update::Poster(loaded.map(Box::new))).is_err() {
                     break;
                 }
+                if visible && let Some(path) = &selection.1 {
+                    match video::play(path, size, ready.clone(), pause.clone()) {
+                        Ok(next) => player = Some(next),
+                        Err(error) => tracing::warn!(%error,"showing wallpaper poster"),
+                    }
+                }
+                shown = Some(selection);
             }
         });
     if let Err(error) = loader {
@@ -377,41 +436,38 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, 
     let _ = wanted.send(size);
 
     // `setpriv` has the kernel end the watcher if the engine is stopped without a goodbye.
-    let watched = ["gsettings", "monitor", "org.gnome.desktop.background"];
-    let watch = Command::new("setpriv")
-        .args(["--pdeathsig", "TERM", "--"])
-        .args(watched)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .or_else(|_| {
-            Command::new(watched[0])
-                .args(&watched[1..])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-        });
     let mut source = Source {
         wanted: Some(wanted.clone()),
-        watch: None,
+        paused,
+        watch: Vec::new(),
         panel: RefCell::default(),
     };
-    if let Ok(mut watch) = watch {
-        if let Some(lines) = watch.stdout.take() {
-            let spawned = thread::Builder::new()
-                .name("wallpaper-watch".into())
-                .spawn(move || {
+    for keys in [
+        &["org.gnome.desktop.background"][..],
+        &["org.gnome.desktop.interface", "enable-animations"],
+        &["org.gnome.shell", "enabled-extensions"],
+        &["io.github.jeffshee.hanabi-extension", "video-path"],
+        &["os.nodalix.shell.effects", "low-power"],
+    ] {
+        let watch = Command::new("setpriv")
+            .args(["--pdeathsig", "TERM", "--", "gsettings", "monitor"])
+            .args(keys)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut watch) = watch {
+            let changed = wanted.clone();
+            if let Some(lines) = watch.stdout.take() {
+                thread::spawn(move || {
                     for line in BufReader::new(lines).lines() {
-                        if line.is_err() || wanted.send((0, 0)).is_err() {
+                        if line.is_err() || changed.send((0, 0)).is_err() {
                             break;
                         }
                     }
                 });
-            if let Err(error) = spawned {
-                tracing::warn!(%error, "could not watch the wallpaper");
             }
+            source.watch.push(watch);
         }
-        source.watch = Some(watch);
     }
     state.wallpaper_source = source;
 }
@@ -423,7 +479,7 @@ impl Source {
         let (writer, reader) = UnixDatagram::pair()?;
         writer.set_nonblocking(true)?;
         cmd.stdin(OwnedFd::from(reader));
-        cmd.env("NODALIX_PANEL_STRIP", "1");
+        cmd.env("NODALIX_PANEL_STRIP", "2");
         self.panel.replace(Some(writer));
         self.publish(image);
         Ok(())
@@ -431,7 +487,16 @@ impl Source {
 
     fn publish(&self, current: Option<&Wallpaper>) {
         if let Some(writer) = self.panel.borrow().as_ref() {
-            let samples = current.map_or([0; 64], |picture| picture.strip);
+            let samples = current.map_or_else(
+                || {
+                    // Match render::BACKGROUND when the wallpaper is disabled.
+                    let mut solid = [0; 160];
+                    let [r, g, b, _] = crate::render::BACKGROUND.map(|v| (v * 255.0).round() as u8);
+                    solid[64..].as_chunks_mut::<3>().0.fill([r, g, b]);
+                    solid
+                },
+                |picture| picture.strip,
+            );
             if let Err(error) = writer.send(&samples) {
                 tracing::debug!(%error, "panel unavailable");
             }
@@ -473,6 +538,31 @@ mod tests {
         let pink = RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 255, 255]));
         let values = panel_strip(&pink, (960, 540));
         assert!(values[0] < 80 && values[1] > 130);
+    }
+
+    #[test]
+    fn panel_samples_retain_contrast_bounds_and_average_only_the_visible_edge() {
+        for w in [1, 7, 32, 63, 512] {
+            let image = RgbaImage::from_pixel(w, 84, image::Rgba([90, 110, 150, 255]));
+            let size = (w, 84);
+            let band = panel_backdrop(&image, size);
+            let packet = panel_samples(&image, &band, size);
+            assert_eq!(packet[..64], panel_strip(&image, size));
+            assert!(
+                packet[64..]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .all(|&c| c == [90, 110, 150])
+            );
+        }
+        let image = RgbaImage::from_fn(64, 40, |x, y| {
+            image::Rgba([x as u8 * 2, if y < 8 { 50 } else { 190 }, 77, 255])
+        });
+        let band = panel_backdrop(&image, (64, 40));
+        let packet = panel_samples(&image, &band, (64, 40));
+        assert_eq!(&packet[64..67], &[1, 50, 77]);
+        assert_eq!(&packet[157..], &[125, 50, 77]);
     }
 
     #[test]

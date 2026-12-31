@@ -116,6 +116,11 @@ def synchronize(source, icons, state):
                     shutil.copyfile(source.parent / 'default/index.theme', stage / 'index.theme')
                 else:
                     shutil.copytree(source, stage, symlinks=True)
+                    scalable = stage / 'cursors_scalable'
+                    alias = scalable / 'wayland-cursor'
+                    if (not scalable.is_symlink() and (scalable / 'default').is_dir()
+                            and not alias.exists() and not alias.is_symlink()):
+                        alias.symlink_to('default')
                 record = dict(generation=token, files=snapshot(stage))
                 prior = stage.with_name('previous')
                 if target.exists():

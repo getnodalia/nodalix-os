@@ -181,9 +181,81 @@ fn button_width(room: f32, count: usize) -> f32 {
     ((room - GAP * (count - 1.0)) / count).clamp(0.0, WINDOW_WIDTH)
 }
 
+/// v1 provides contrast bounds. In v2 the compositor also sends the
+/// mean colour of each blurred column to keep the top edge in the scene.
+#[derive(Clone, Copy)]
+pub struct Samples {
+    range: [u8; 64],
+    edge: Option<[[u8; 3]; 32]>,
+}
+
+impl From<&[u8; 64]> for Samples {
+    fn from(range: &[u8; 64]) -> Self {
+        Self {
+            range: *range,
+            edge: None,
+        }
+    }
+}
+
+impl Samples {
+    pub fn decode(packet: &[u8]) -> Option<Self> {
+        match packet.len() {
+            64 => Some(Self::from(packet.first_chunk::<64>()?)),
+            160 => Some(Self {
+                range: *packet.first_chunk()?,
+                edge: Some(packet[64..].as_chunks::<3>().0.try_into().ok()?),
+            }),
+            _ => None,
+        }
+    }
+
+    fn color_at(&self, column: usize) -> Option<Color32> {
+        let colors = self.edge.as_ref()?;
+        let left = colors[column.saturating_sub(1)];
+        let right = colors[column.min(31)];
+        let [r, g, b] = std::array::from_fn(|i| u8::midpoint(left[i], right[i]));
+        Some(Color32::from_rgb(r, g, b))
+    }
+}
+
+/// A wallpaper update replaces this object. Between updates the clock,
+/// pointer, media and status changes all share a single immutable mesh.
+pub struct Backdrop {
+    samples: Samples,
+    cached: Option<Fade>,
+}
+
+pub struct Fade {
+    bounds: Rect,
+    ink: &'static Palette,
+    mesh: std::sync::Arc<egui::Mesh>,
+}
+
+impl Backdrop {
+    pub fn new(samples: Samples) -> Self {
+        Self {
+            samples,
+            cached: None,
+        }
+    }
+
+    pub fn fit(&mut self, bounds: Rect) -> &Fade {
+        self.cached.take_if(|last| last.bounds != bounds);
+        self.cached.get_or_insert_with(|| {
+            let (ink, mesh) = adaptive_fade(bounds, self.samples);
+            Fade {
+                bounds,
+                ink,
+                mesh: mesh.into(),
+            }
+        })
+    }
+}
+
 /// What the bar has to show.
 pub struct Contents<'a> {
-    pub strip: Option<[u8; 64]>,
+    pub strip: Option<&'a Fade>,
     /// For each workspace in order, whether it is the one on screen.
     pub workspaces: &'a [bool],
     pub windows: &'a [Entry],
@@ -225,7 +297,9 @@ fn bar_fade(whole: Rect, top: Color32, bottom: Color32) -> egui::Mesh {
 
 /// Use one ink across the bar. Only the tint changes locally, taking the
 /// strongest correction on either side of each vertex to protect mixed scenes.
-fn adaptive_fade(whole: Rect, strip: &[u8; 64]) -> (&'static Palette, egui::Mesh) {
+fn adaptive_fade(whole: Rect, samples: impl Into<Samples>) -> (&'static Palette, egui::Mesh) {
+    let samples = samples.into();
+    let strip = &samples.range;
     static DAY: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
     static NIGHT: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
     let sum = strip.iter().map(|&x| u32::from(x)).sum::<u32>();
@@ -245,22 +319,40 @@ fn adaptive_fade(whole: Rect, strip: &[u8; 64]) -> (&'static Palette, egui::Mesh
             ((high - 86.0) / (high - 24.0).max(1.0)).clamp(0.09, 0.76)
         }
     };
+    // A soft shoulder on each side avoids vertical seams without reducing
+    // the correction in either column that shares the vertex.
+    let needs: [f32; 32] = std::array::from_fn(need);
     let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(33 * 6);
+    mesh.indices.reserve(32 * 5 * 6);
     for column in 0..=32_usize {
         let x = whole.left() + whole.width() * column as f32 / 32.0;
-        let strength = need(column.saturating_sub(1)).max(need(column.min(31)));
+        let minimum = needs[column.saturating_sub(1)].max(needs[column.min(31)]);
+        let shoulder = needs[column.saturating_sub(2)].max(needs[(column + 1).min(31)]);
+        let strength = minimum + (shoulder - minimum).max(0.0) * 0.08;
+        // The edge is opaque, but inherits the wallpaper hue instead of
+        // starting every column at paper white or charcoal. A single slope
+        // reaches the protected glyph area, then fades into the desktop.
+        let (top, amount) = match samples.color_at(column) {
+            Some(bg) => {
+                let amount = strength + (1.0 - strength) * if light { 0.23 } else { 0.30 };
+                (bg.lerp_to_gamma(shade, amount), amount)
+            }
+            None => (shade, 1.0),
+        };
+        let tint = |a| shade.gamma_multiply(a);
         let stops = [
-            (0.0, 1.0),
-            (0.46, strength + (1.0 - strength) * 0.22),
-            (0.70, strength),
-            (0.81, strength * 0.67),
-            (0.92, strength * 0.18),
-            (1.0, 0.0),
+            (0.0, top),
+            (0.34, tint(f32::midpoint(amount, strength))),
+            (0.68, tint(strength)),
+            (0.79, tint(strength * 0.76)),
+            (0.91, tint(strength * 0.24)),
+            (1.0, Color32::TRANSPARENT),
         ];
         let base = mesh.vertices.len() as u32;
-        for (t, alpha) in stops {
+        for (t, ink) in stops {
             let point = pos2(x, whole.top() + whole.height() * t);
-            mesh.colored_vertex(point, shade.gamma_multiply(alpha));
+            mesh.colored_vertex(point, ink);
         }
         if column > 0 {
             let stride = stops.len() as u32;
@@ -290,13 +382,13 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     // Lets the blurred wallpaper through, which the engine draws behind the bar.
     let glass = nodalix_shell::theme::blur_enabled();
     let (palette, fade) = match strip {
-        Some(samples) if glass => adaptive_fade(whole, &samples),
+        Some(fade) if glass => (fade.ink, egui::Shape::Mesh(fade.mesh.clone())),
         _ => {
             let (ink, top, bottom) = bar_style(palette, glass);
-            (ink, bar_fade(whole, top, bottom))
+            (ink, egui::Shape::mesh(bar_fade(whole, top, bottom)))
         }
     };
-    painter.add(egui::Shape::mesh(fade));
+    painter.add(fade);
 
     let font = FontId::proportional(13.0);
     let time = if whole.width() < 560.0 {
@@ -546,6 +638,75 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
     use nodalix_shell::theme::install;
+
+    #[test]
+    fn repaints_share_the_mesh_until_the_bounds_or_wallpaper_change() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, HEIGHT as f32));
+        let mut day = Backdrop::new(Samples::decode(&[200; 160]).unwrap());
+        let original = day.fit(area).mesh.clone();
+        let shares = std::sync::Arc::ptr_eq;
+        for _ in 0..120 {
+            assert!(shares(&original, &day.fit(area).mesh));
+        }
+        let wider = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, HEIGHT as f32));
+        let resized = day.fit(wider);
+        assert!(!shares(&original, &resized.mesh));
+        assert_eq!(resized.mesh.vertices.last().unwrap().pos, wider.max);
+        let mut night = Backdrop::new(Samples::decode(&[32; 160]).unwrap());
+        let changed = night.fit(wider);
+        assert!(!shares(&resized.mesh, &changed.mesh));
+        assert_ne!(
+            resized.mesh.vertices[0].color,
+            changed.mesh.vertices[0].color
+        );
+        assert_ne!(
+            color(resized.ink.text_primary),
+            color(changed.ink.text_primary)
+        );
+    }
+
+    #[test]
+    fn wallpaper_packets_keep_legacy_bounds_and_interpolate_neighbouring_colours() {
+        let mut bytes = [90; 160];
+        bytes[64..67].copy_from_slice(&[10, 30, 60]);
+        bytes[157..].copy_from_slice(&[15, 5, 0]);
+        for size in [0, 1, 63, 65, 159] {
+            assert!(Samples::decode(&bytes[..size]).is_none());
+        }
+        assert!(Samples::decode(&[0; 161]).is_none());
+        let old = Samples::decode(&bytes[..64]).unwrap();
+        let new = Samples::decode(&bytes).unwrap();
+        assert_eq!(new.range, old.range);
+        assert!(old.color_at(0).is_none());
+        assert_eq!(new.color_at(0), Some(Color32::from_rgb(10, 30, 60)));
+        assert_eq!(new.color_at(1), Some(Color32::from_rgb(50, 60, 75)));
+        assert_eq!(new.color_at(32), Some(Color32::from_rgb(15, 5, 0)));
+    }
+
+    #[test]
+    fn edge_blends_into_both_wallpapers_without_a_highlight_or_shadow_ridge() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, HEIGHT as f32));
+        for background in [60u8, 200] {
+            let samples = Samples::decode(&[background; 160]).unwrap();
+            let (ink, mesh) = adaptive_fade(area, samples);
+            let surface = color(ink.surface_panel).r();
+            for vertices in mesh.vertices.as_chunks::<6>().0 {
+                // Composite the premultiplied stops against the same flat wallpaper.
+                let values = vertices.map(|v| {
+                    let c = v.color;
+                    u16::from(c.r()) + (u16::from(background) * u16::from(255 - c.a()) + 127) / 255
+                });
+                assert_eq!(values[5], u16::from(background));
+                let distance = values.map(|v| v.abs_diff(u16::from(background)));
+                assert!(
+                    distance[0] > 0 && distance[0] < u16::from(surface.abs_diff(background)) / 2
+                );
+                assert!(distance.windows(2).all(|pair| pair[0] >= pair[1]));
+                assert_eq!(vertices[0].color.a(), 255);
+                assert_eq!(vertices[5].color, Color32::TRANSPARENT);
+            }
+        }
+    }
 
     #[test]
     fn adaptive_ink_reverses_on_white_and_only_shades_bright_columns_at_night() {
