@@ -210,6 +210,17 @@ if [[ ${NODALIX_SKIP_MAKEPKG:-0} != 1 ]]; then
     cp "$root/packaging/nodalix-brujula/PKGBUILD" "$brujula_dir/"
     makepkg_one "$brujula_dir"
   fi
+  # Build the session here as a required pacman package. It must also
+  # reach machines which update in place and never boot the installer.
+  session_dir="$workdir/nodalix-session"
+  mkdir -p "$session_dir"
+  cp "$root/packaging/nodalix-session/PKGBUILD" "$session_dir/"
+  tar --zstd -C "$root" -cf "$session_dir/nodalix-session-$pkgver.tar.zst" \
+    --exclude='compositor/target' --exclude='apps/target' \
+    compositor apps gnome/session/90-nodalix.gschema.override \
+    packaging/nodalix-wallpapers/nodalix-pliegue.jpg
+  inject_sha256 "$session_dir/PKGBUILD" "$session_dir/nodalix-session-$pkgver.tar.zst"
+  makepkg_one "$session_dir"
   makepkg_one "$keyring_dir"
   makepkg_one "$release_dir"
   find "$workdir" -mindepth 2 -maxdepth 2 -type f -name '*.pkg.tar.zst' ! -name '*-debug-*' -exec cp {} "$outdir/" \;

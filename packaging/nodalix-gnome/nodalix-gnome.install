@@ -1,6 +1,6 @@
 post_install() {
     /usr/bin/nodalix-gnome-migrate --system
-    echo 'Reinicio obligatorio: GNOME se iniciará automáticamente después de reiniciar.'
+    echo 'Reinicia el equipo. Para probar el escritorio propio, elige «Nodalix (Wayland en pruebas)» en la pantalla de acceso.'
 }
 
 post_upgrade() {

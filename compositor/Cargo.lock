@@ -329,7 +329,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "calculadora-core"
-version = "0.8.0-beta.1"
+version = "0.8.0-beta.2"
 
 [[package]]
 name = "calloop"
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-compositor"
-version = "0.8.0-beta.1"
+version = "0.8.0-beta.2"
 dependencies = [
  "ab_glyph",
  "image",
@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "nodalix-shell"
-version = "0.8.0-beta.1"
+version = "0.8.0-beta.2"
 dependencies = [
  "async-io",
  "calculadora-core",
