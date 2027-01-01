@@ -166,6 +166,7 @@ impl State {
             }
             m.id = id;
         });
+        self.make_room(window, &output);
         self.space.map_element(window.clone(), at, true);
         self.refresh_window_scale(window);
         // A window may ask to be maximised or full screen before it first draws.

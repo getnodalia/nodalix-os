@@ -144,6 +144,7 @@ pub struct State {
     pub x11: Option<X11>,
     pub animations: Animations,
     pub overview: Overview,
+    pub swipe: crate::input::Swipe,
     /// The Super key, while nothing else has been pressed with it.
     pub tap: Option<Keycode>,
     /// A button whose press the overview took, so its release is taken too.
@@ -153,6 +154,7 @@ pub struct State {
     pub frost: crate::frost::Frost,
     pub wallpaper_source: wallpaper::Source,
     pub mosaic: Mosaic,
+    pub workspace_indicator: crate::workspaces::Indicator,
     /// A window being dragged by the pointer.
     pub carried: Option<Window>,
     /// Where it would go if let go.
@@ -296,6 +298,7 @@ impl State {
             x11: None,
             animations: Animations::new(),
             overview: Overview::default(),
+            swipe: crate::input::Swipe::default(),
             tap: None,
             taken_button: None,
             wallpaper: None,
@@ -303,6 +306,7 @@ impl State {
             frost: crate::frost::Frost::default(),
             wallpaper_source: wallpaper::Source::default(),
             mosaic: Mosaic::new(),
+            workspace_indicator: Default::default(),
             carried: None,
             preview: None,
             docks: HashMap::new(),

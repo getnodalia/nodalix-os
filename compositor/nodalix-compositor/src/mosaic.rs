@@ -27,7 +27,7 @@ use crate::{
     windows::{TILED, memory, rectangle},
 };
 
-/// The most windows the mosaic shares one screen between; more of them float.
+/// Work per output is bounded even when many applications start at once.
 const MOST: usize = tiling::MAX_TILES;
 
 #[derive(Debug, Default)]
@@ -89,7 +89,7 @@ fn limits(window: &Window) -> Limits {
 impl State {
     /// Avoid interpreting a size assigned by the mosaic as a new preferred
     /// size. Otherwise repeated reflows could shrink controls indefinitely.
-    fn candidate(window: &Window, area: Area) -> Option<(tiling::Id, (i32, i32))> {
+    fn candidate(window: &Window, area: Area) -> Option<(tiling::Id, plan::Space)> {
         if window.toplevel()?.parent().is_some() {
             return None;
         }
@@ -102,14 +102,59 @@ impl State {
                 (m.id, (initial.w, initial.h))
             })
         })?;
-        Some((id, plan::minimum(limits(window), original, area)?))
+        Some((id, plan::space(limits(window), original, area)?))
     }
 
     fn sizes(&self, area: Area) -> Sizes {
         self.space
             .elements()
             .filter_map(|w| Self::candidate(w, area))
+            .map(|(id, request)| (id, request.compact))
             .collect()
+    }
+
+    /// Only a new, sizeable toplevel can open a fresh desktop. Reflows,
+    /// title changes, dialogs and hotplug never move an existing session.
+    pub fn make_room(&mut self, window: &Window, output: &Output) {
+        if !self.mosaic.on
+            || self.lock.locked
+            || self.setup_active()
+            || self.carried.is_some()
+            || self.switcher_open()
+        {
+            return;
+        }
+        let area = inside(self.usable_area(output));
+        let Some(incoming) = Self::candidate(window, area) else {
+            return;
+        };
+        let mut current = self
+            .space
+            .elements()
+            .filter(|w| self.output_of(w).as_ref() == Some(output))
+            .filter_map(|w| Self::candidate(w, area))
+            .peekable();
+        if current.peek().is_none() {
+            return;
+        }
+        let key = (self.workspaces.key(), output.name());
+        let group = self.mosaic.groups.get(&key);
+        let used = self.focused_window().map(|w| id(&w));
+        if let Some(prepared) = group
+            .unwrap_or(&Group::default())
+            .prepare(area, current, incoming, used)
+        {
+            self.mosaic.groups.insert(key, prepared);
+            return;
+        }
+        // A burst of first commits may precede the event loop's normal tidy.
+        // Leave occupied desktops intact, including those on other outputs.
+        self.tidy_workspaces();
+        let fresh = self.workspaces.count() - 1;
+        if fresh != self.workspaces.active() && self.workspaces.get(fresh).is_empty() {
+            self.switch_workspace(fresh);
+            self.indicate_workspace(true);
+        }
     }
 
     /// Gives every window of the workspace its place in the mosaic.
@@ -152,7 +197,7 @@ impl State {
         let used = self.focused_window().map(|window| id(&window));
         let key = (self.workspaces.key(), output.name());
         let mut group = self.mosaic.groups.remove(&key).unwrap_or_default();
-        let updated = group.update(
+        let updated = group.fit(
             area,
             on_screen.iter().filter_map(|w| Self::candidate(w, area)),
             used,

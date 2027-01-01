@@ -9,6 +9,9 @@ use smithay::{
 
 use crate::State;
 
+mod indicator;
+pub use indicator::Indicator;
+
 /// A window that is not on screen, and where it was.
 pub type Parked = (Window, Point<i32, Logical>);
 
@@ -39,6 +42,10 @@ impl<T> Default for Workspaces<T> {
 impl<T> Workspaces<T> {
     pub fn active(&self) -> usize {
         self.active
+    }
+
+    pub fn key_at(&self, index: usize) -> Option<u64> {
+        self.keys.get(index).copied()
     }
 
     pub fn previous(&self) -> Option<usize> {
@@ -180,6 +187,7 @@ impl State {
 
     /// Shows another workspace, taking `carried` there on top if there is one.
     fn show_workspace(&mut self, to: usize, carried: Option<Parked>) {
+        self.interrupt_swipe();
         self.release_workspace_grab();
         let shown = self.take_shown();
         let next = self.workspaces.switch(to, shown);
@@ -194,6 +202,7 @@ impl State {
             self.refresh_window_scale(window);
         }
         self.focus_topmost();
+        self.indicate_workspace(false);
         self.sync_overview_workspace();
         self.queue_redraw();
     }
@@ -259,6 +268,9 @@ impl State {
     pub fn tidy_workspaces(&mut self) {
         let shown = self.space.elements().next().is_some();
         self.workspaces.tidy(shown);
+        if !self.swipe.valid(&self.workspaces) {
+            self.interrupt_swipe();
+        }
     }
 }
 
