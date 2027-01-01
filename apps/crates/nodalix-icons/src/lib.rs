@@ -88,8 +88,10 @@ fn worker(
                 lookup = None;
                 indexed = *version;
             }
-            let theme =
-                lookup.get_or_insert_with(|| Lookup::new(&theme::name(settings.as_ref()), roots()));
+            let theme = lookup.get_or_insert_with(|| {
+                let roots = roots();
+                Lookup::new(&theme::name(settings.as_ref(), &roots), roots)
+            });
             theme.find(name, *size).and_then(|path| load(&path, *size))
         };
         if tell.send((request, image)).is_err() {
@@ -237,8 +239,10 @@ mod tests {
                 .unwrap();
             while run.iteration(false) {}
             assert_eq!(generation.load(Ordering::Acquire), 1);
-            assert_eq!(theme::name(Some(&settings)), "Nodalix-Icons-Flat");
-            assert_eq!(theme::name(None), "hicolor");
+            assert_eq!(theme::name(Some(&settings), &[]), "Nodalix-Icons-Flat");
+            assert_eq!(theme::name(None, &[]), "hicolor");
+            settings.set_string("icon-theme", "Custom").unwrap();
+            assert_eq!(theme::name(Some(&settings), &[]), "Custom");
         })
         .unwrap();
     }

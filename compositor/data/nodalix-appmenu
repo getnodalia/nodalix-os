@@ -1,0 +1,297 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Session menu broker. Only the compositor supplies the foreground process.
+
+GMenu/GAction for native apps and com.canonical.dbusmenu for registered clients.
+The panel sends only focus tokens and action indices, never commands or bus paths.
+"""
+import json
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+REG = 'com.canonical.AppMenu.Registrar'
+PATH = '/com/canonical/AppMenu/Registrar'
+DBUSMENU = 'com.canonical.dbusmenu'
+NATIVE = '/os/nodalix/Menu'
+STRING = GLib.VariantType.new('s')
+XML = f"""<node><interface name="{REG}">
+<method name="RegisterWindow"><arg type="u" direction="in"/><arg type="o" direction="in"/></method>
+<method name="UnregisterWindow"><arg type="u" direction="in"/></method>
+<method name="GetMenuForWindow"><arg type="u" direction="in"/><arg type="s" direction="out"/><arg type="o" direction="out"/></method>
+<method name="GetMenus"><arg type="a(uso)" direction="out"/></method>
+<signal name="WindowRegistered"><arg type="u"/><arg type="s"/><arg type="o"/></signal>
+<signal name="WindowUnregistered"><arg type="u"/></signal>
+</interface></node>"""
+
+
+def label(text):
+    return ' '.join(str(text).replace('__', '\0').replace('_', '').replace('\0', '_').split())[:80]
+
+
+def flatten(layout):
+    """Keep disabled, hidden and nested entries distinct. Bound all menu work."""
+    rows = []
+    remaining = 512
+
+    def visit(node, parents, depth, enabled):
+        nonlocal remaining
+        if remaining <= 0 or depth > 6:
+            return
+        remaining -= 1
+        number, props, children = node
+        if props.get('visible', True) is not True or props.get('type') == 'separator':
+            return
+        name = label(props.get('label', ''))
+        enabled = enabled and props.get('enabled', True) is True
+        if children:
+            for child in children[:128]:
+                visit(child, parents + ([name] if name else []), depth + 1, enabled)
+        elif (name and not props.get('children-display')
+              and type(number) is int and -(2 ** 31) <= number < 2 ** 31):
+            rows.append((parents[0] if parents else 'Menú',
+                         ' › '.join([*parents[1:], name]), enabled, number))
+
+    for child in layout[2][:32]:
+        visit(child, [], 0, True)
+    return rows
+
+
+def export(bus, path, interface, handler):
+    # Older GLib installations only expose the original PyGObject wrapper.
+    register = getattr(bus, 'register_object_with_closures2', bus.register_object)
+    return register(path, interface, handler)
+
+
+class Broker:
+    def __init__(self, bus, output):
+        self.bus, self.output = bus, output
+        self.windows = {}
+        self.pid = self.serial = self.revision = 0
+        self.actions = []
+        self.native = self.group = self.owner = self.path = None
+        self.pending = False
+        self.request = None
+        self.nodes = []
+        self.subscriptions = []
+        interface = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+        export(bus, PATH, interface, self.register)
+        self.name = Gio.bus_own_name_on_connection(bus, REG, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+                                                   None, None)
+        bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                             '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, self.changed)
+
+    def bus_query(self, method, name):
+        try:
+            return self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                      'org.freedesktop.DBus', method, GLib.Variant('(s)', (name,)),
+                                      None, Gio.DBusCallFlags.NO_AUTO_START, 500, None).unpack()[0]
+        except GLib.Error:
+            return None
+
+    def register(self, bus, sender, path, interface, method, params, invocation):
+        args = params.unpack()
+        wid = args[0] if args else None
+        previous = self.windows.get(wid)
+        if method == 'GetMenus':
+            entries = [(k, v[0], v[1]) for k, v in self.windows.items()]
+            invocation.return_value(GLib.Variant('(a(uso))', (entries,)))
+            return
+        if method == 'GetMenuForWindow':
+            invocation.return_value(GLib.Variant('(so)', previous[:2] if previous else ('', '/')))
+            return
+        if previous and previous[0] != sender:
+            invocation.return_dbus_error(REG + '.NotOwner', 'Window belongs to another connection')
+            return
+        if method == 'RegisterWindow':
+            pid = self.bus_query('GetConnectionUnixProcessID', sender)
+            if not pid or (not previous and len(self.windows) >= 512):
+                invocation.return_dbus_error(REG + '.Rejected', 'Registration unavailable')
+                return
+            self.windows[wid] = (sender, args[1], pid)
+            bus.emit_signal(None, PATH, REG, 'WindowRegistered',
+                            GLib.Variant('(uso)', (wid, sender, args[1])))
+        elif previous:
+            self.windows.pop(wid)
+            bus.emit_signal(None, PATH, REG, 'WindowUnregistered', GLib.Variant('(u)', (wid,)))
+        invocation.return_value(None)
+        if self.pid and ((previous and previous[2] == self.pid)
+                         or self.windows.get(wid, (0, 0, 0))[2] == self.pid):
+            self.focus(self.pid, self.serial)
+
+    def changed(self, bus, sender, path, interface, name, params):
+        service, old, new = params.unpack()
+        refresh = service == f'os.nodalix.Menu.p{self.pid}'
+        if service.startswith(':') and old and not new:
+            for wid, (owner, _, pid) in list(self.windows.items()):
+                if owner == old:
+                    del self.windows[wid]
+                    refresh |= pid == self.pid
+        if refresh and self.pid:
+            self.focus(self.pid, self.serial)
+
+    def publish(self, rows):
+        self.revision += 1
+        self.actions = []
+        menus = {}
+        for title, caption, enabled, action in rows[:512]:
+            entries = menus.setdefault(title, [])
+            entries.append([caption, bool(enabled), len(self.actions)])
+            self.actions.append(action if enabled else None)
+        self.output([self.serial, self.revision, list(menus.items())])
+
+    def disconnect(self):
+        self.cancel_request()
+        for obj, token in self.nodes:
+            obj.disconnect(token)
+        self.nodes.clear()
+        for token in self.subscriptions:
+            self.bus.signal_unsubscribe(token)
+        self.subscriptions.clear()
+
+    def focus(self, pid, serial):
+        self.disconnect()
+        self.pid, self.serial = pid, serial
+        self.native = self.group = self.owner = self.path = None
+        self.publish([])
+        if pid <= 0:
+            return
+        owner = self.bus_query('GetNameOwner', f'os.nodalix.Menu.p{pid}')
+        if owner and self.bus_query('GetConnectionUnixProcessID', owner) == pid:
+            self.owner = owner
+            self.native = Gio.DBusMenuModel.get(self.bus, owner, NATIVE)
+            self.group = Gio.DBusActionGroup.get(self.bus, owner, NATIVE)
+            for signal in ('action-added', 'action-removed', 'action-enabled-changed'):
+                self.nodes.append((self.group, self.group.connect(signal, self.queue)))
+            self.group.list_actions()
+            self.queue()
+            return
+        endpoints = {(s, p) for s, p, n in self.windows.values() if n == pid}
+        # Without a trusted XID we cannot choose between two menus of one process.
+        if len(endpoints) != 1:
+            return
+        self.owner, self.path = endpoints.pop()
+        for signal in ('LayoutUpdated', 'ItemsPropertiesUpdated'):
+            self.subscriptions.append(self.bus.signal_subscribe(
+                self.owner, DBUSMENU, signal, self.path, None, Gio.DBusSignalFlags.NONE, self.queue))
+        self.queue()
+
+    def cancel_request(self):
+        if self.request is not None:
+            request, self.request = self.request, None
+            request.cancel()
+
+    def queue(self, *_):
+        self.cancel_request()
+        if not self.pending:
+            self.pending = True
+            GLib.idle_add(self.reload)
+
+    def reload(self):
+        self.pending = False
+        if self.native is not None:
+            rows = []
+            # A D-Bus submenu is populated asynchronously. Keep the old models
+            # alive until their replacements are referenced, or each refresh
+            # may create a cold proxy and trigger an endless round of reads.
+            previous = self.nodes
+            self.nodes = [(obj, token) for obj, token in previous if obj == self.group]
+            self.watch(self.native)
+            for i in range(min(32, self.native.get_n_items())):
+                menu = self.native.get_item_link(i, 'submenu')
+                title = self.native.get_item_attribute_value(i, 'label', STRING)
+                if menu is None or title is None:
+                    continue
+                self.watch(menu)
+                for j in range(min(128, menu.get_n_items())):
+                    text = menu.get_item_attribute_value(j, 'label', STRING)
+                    action = menu.get_item_attribute_value(j, 'action', STRING)
+                    if text is not None and action is not None and action.get_string().startswith('app.'):
+                        key = action.get_string()[4:]
+                        rows.append((label(title.get_string()), label(text.get_string()),
+                                     self.enabled(key), key))
+            for obj, token in previous:
+                if obj != self.group:
+                    obj.disconnect(token)
+            self.publish(rows)
+        elif self.path:
+            request = self.request = Gio.Cancellable.new()
+
+            def ready(bus, result):
+                try:
+                    reply = bus.call_finish(result)
+                    if self.request is not request:
+                        return
+                    rows = flatten(reply.unpack()[1])
+                except (GLib.Error, ValueError, TypeError, IndexError, AttributeError, RecursionError):
+                    rows = []
+                if self.request is request:
+                    self.request = None
+                    self.publish(rows)
+
+            self.bus.call(self.owner, self.path, DBUSMENU, 'GetLayout',
+                          GLib.Variant('(iias)', (0, 6, ['label', 'enabled', 'visible', 'type',
+                                                         'children-display'])),
+                          GLib.VariantType.new('(u(ia{sv}av))'), Gio.DBusCallFlags.NO_AUTO_START,
+                          1000, request, ready)
+        return False
+
+    def watch(self, menu):
+        self.nodes.append((menu, menu.connect('items-changed', self.queue)))
+
+    def enabled(self, action):
+        return (self.group.has_action(action) and self.group.get_action_enabled(action)
+                and self.group.get_action_parameter_type(action) is None)
+
+    def activate(self, serial, revision, index):
+        if (self.pending or self.request is not None or not 0 <= index < len(self.actions)
+                or (serial, revision) != (self.serial, self.revision)):
+            return
+        action = self.actions[index]
+        if action is None or not self.owner:
+            return
+        if self.group is not None:
+            if self.enabled(action):
+                self.group.activate_action(action, None)
+        elif self.path:
+            self.bus.call(self.owner, self.path, DBUSMENU, 'Event',
+                          GLib.Variant('(isvu)', (action, 'clicked', GLib.Variant('i', 0),
+                                                  int(time.monotonic() * 1000) & 0xffffffff)),
+                          None, Gio.DBusCallFlags.NO_AUTO_START, 1000, None, None)
+
+
+def receive(source, condition, broker, loop):
+    # PyGObject returns (status, text, length, terminator position), including
+    # on EOF. Drain the final command even when HUP arrives alongside it.
+    status, line, _, _ = source.read_line()
+    if status == GLib.IOStatus.AGAIN:
+        return True
+    if status != GLib.IOStatus.NORMAL or not line or not line.endswith('\n'):
+        loop.quit()
+        return False
+    fields = line.split()
+    if not all(word.isdecimal() and len(word) <= 20 for word in fields):
+        return True
+    if len(fields) == 2:
+        broker.focus(*map(int, fields))
+    elif len(fields) == 3:
+        broker.activate(*map(int, fields))
+    return True
+
+
+def listen(fd, broker, loop):
+    channel = GLib.IOChannel.unix_new(fd)
+    channel.set_flags(channel.get_flags() | GLib.IOFlags.NONBLOCK)
+    GLib.io_add_watch(channel, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, receive,
+                      broker, loop)
+    loop.run()
+
+
+def main():
+    broker = Broker(Gio.bus_get_sync(Gio.BusType.SESSION), lambda msg: print(json.dumps(msg), flush=True))
+    listen(sys.stdin.fileno(), broker, GLib.MainLoop())
+
+
+if __name__ == '__main__':
+    main()

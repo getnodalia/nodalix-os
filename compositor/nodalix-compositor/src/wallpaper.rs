@@ -17,7 +17,10 @@ use std::{
 use image::{ImageReader, Limits, RgbaImage, imageops};
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
-    reexports::calloop::{LoopHandle, channel},
+    reexports::{
+        calloop::{LoopHandle, channel},
+        wayland_server::{Client, DisplayHandle, backend::ClientId},
+    },
     utils::{Logical, Rectangle, Size, Transform},
 };
 
@@ -63,7 +66,35 @@ pub struct Source {
     wanted: Option<mpsc::Sender<(u32, u32)>>,
     watch: Vec<Child>,
     pub paused: Arc<AtomicBool>,
-    panel: RefCell<Option<UnixDatagram>>,
+    panel: RefCell<Option<Panel>>,
+}
+
+struct Panel {
+    writer: UnixDatagram,
+    active: Option<ClientId>,
+}
+
+/// Keep only the identity the panel actually received. A full nonblocking queue
+/// must leave the change pending for the next turn, including a clear on lock.
+fn update_focus<T: Eq>(
+    last: &mut Option<T>,
+    client: Option<T>,
+    credentials: impl FnOnce() -> Option<u32>,
+    send: impl FnOnce(&[u8]) -> std::io::Result<usize>,
+) {
+    if *last == client {
+        return;
+    }
+    let pid = client
+        .as_ref()
+        .and_then(|_| credentials())
+        .unwrap_or_default();
+    let mut packet = *b"PID\0\0\0\0\0";
+    packet[4..].copy_from_slice(&pid.to_le_bytes());
+    if let Ok(8) = send(&packet) {
+        // Missing credentials clear any stale menu and are retried if still active.
+        *last = client.filter(|_| pid != 0);
+    }
 }
 
 impl Drop for Source {
@@ -335,19 +366,26 @@ fn load(choice: &Choice, screen: (u32, u32)) -> Option<Loaded> {
 
 enum Update {
     Poster(Option<Box<Loaded>>),
-    Frame(RgbaImage),
+    Frame(Arc<video::Frames>),
 }
 
 /// Starts loading the wallpaper for a screen of `size` pixels, and keeps watching for another.
 pub fn init(state: &mut State, handle: &LoopHandle<'static, State>, size: (u32, u32)) {
     let (ready, receive) = channel::sync_channel::<Update>(1);
     let inserted = handle.insert_source(receive, |event, (), state| match event {
-        channel::Event::Msg(Update::Frame(image)) => {
-            if !state.lock.locked
-                && let Some(wallpaper) = &mut state.wallpaper
-            {
-                wallpaper.sharp = Picture::new(&image);
-                state.queue_redraw();
+        channel::Event::Msg(Update::Frame(frames)) => {
+            let visible = !state.lock.locked
+                && !state
+                    .wallpaper_source
+                    .paused
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            let destination = state
+                .wallpaper
+                .as_mut()
+                .filter(|_| visible)
+                .map(|w| &mut w.sharp);
+            if frames.present(destination) {
+                state.queue_video_redraw();
             }
         }
         channel::Event::Closed => {}
@@ -479,14 +517,33 @@ impl Source {
         let (writer, reader) = UnixDatagram::pair()?;
         writer.set_nonblocking(true)?;
         cmd.stdin(OwnedFd::from(reader));
-        cmd.env("NODALIX_PANEL_STRIP", "2");
-        self.panel.replace(Some(writer));
+        cmd.env("NODALIX_PANEL_STRIP", "3");
+        self.panel.replace(Some(Panel {
+            writer,
+            active: None,
+        }));
         self.publish(image);
         Ok(())
     }
 
+    /// Only kernel-reported credentials identify the menu owner. Neither window
+    /// titles nor application IDs are a trustworthy way to select a D-Bus peer.
+    pub fn publish_active(&self, client: Option<Client>, display: &DisplayHandle) {
+        if let Some(Panel { writer, active }) = self.panel.borrow_mut().as_mut() {
+            update_focus(
+                active,
+                client.as_ref().map(Client::id),
+                || {
+                    let pid = client.as_ref()?.get_credentials(display).ok()?.pid;
+                    u32::try_from(pid).ok()
+                },
+                |packet| writer.send(packet),
+            );
+        }
+    }
+
     fn publish(&self, current: Option<&Wallpaper>) {
-        if let Some(writer) = self.panel.borrow().as_ref() {
+        if let Some(Panel { writer, .. }) = self.panel.borrow().as_ref() {
             let samples = current.map_or_else(
                 || {
                     // Match render::BACKGROUND when the wallpaper is disabled.
@@ -522,6 +579,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn focus_packets_retry_after_backpressure_and_clear_on_loss_of_focus() {
+        let mut active = None;
+        let credentials = || Some(0x0123_4567);
+        update_focus(&mut active, Some(1), credentials, |_| {
+            Err(std::io::ErrorKind::WouldBlock.into())
+        });
+        assert_eq!(active, None);
+        update_focus(&mut active, Some(1), credentials, |packet| {
+            assert_eq!(packet, b"PID\0\x67\x45\x23\x01");
+            Ok(packet.len())
+        });
+        assert_eq!(active, Some(1));
+        update_focus(&mut active, Some(1), || unreachable!(), |_| unreachable!());
+        update_focus(
+            &mut active,
+            None,
+            || unreachable!(),
+            |packet| {
+                assert_eq!(packet, b"PID\0\0\0\0\0");
+                Ok(packet.len())
+            },
+        );
+        assert_eq!(active, None);
+        active = Some(2);
+        update_focus(
+            &mut active,
+            Some(3),
+            || None,
+            |packet| {
+                assert_eq!(packet, b"PID\0\0\0\0\0");
+                Ok(packet.len())
+            },
+        );
+        assert_eq!(active, None);
+    }
 
     #[test]
     fn panel_uses_the_cropped_top_edge_and_handles_tiny_pictures() {

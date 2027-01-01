@@ -1,6 +1,6 @@
 pkgname=nodalix-cursor-theme
 pkgver=0.5.1
-pkgrel=9
+pkgrel=10
 options=("!strip")
 pkgdesc="Nodalix cursors in the scalable GNOME format and Xcursor"
 arch=("any")
@@ -13,7 +13,7 @@ _theme_commit=5f024ac7c64c5dc79124159b4b099cdc08755272
 source=("nodalix-icon-theme-$_theme_commit.tar.gz::https://codeload.github.com/getnodalia/nodalix-icon-theme/tar.gz/$_theme_commit"
         "nodalix-cursor.conf" "UPSTREAM.md" "migrate-cursor-theme" "sync-session-cursor.py" "nodalix-cursor-sync.desktop" "default.index.theme")
 sha256sums=("f1409a4181bb677f3227235d8faeb2175e41dbd00846377ec440be8155f38c1f"
-            "940bccb9b018c6bd360f0c18ccdd8669662e02c0ade0e4e51c44578c56eecb7a"
+            "34a50f0aee8feb6b2166a8e20b2971a999b926c78bcca166904bb551cc57d1ea"
             "ee28263e9818b74c174b542a7a86ba5260d4f7bdf0b42e5a4e0ae2b235f15b3b"
             "e5c77c5a7991d0a58e8b5d25a56c9dac22b632bcc1f18cf7888e35e7cbe153dc"
             "dcab5a997006702a56da87bb7860c38e949527baa9e03f978b523fe604f69250"

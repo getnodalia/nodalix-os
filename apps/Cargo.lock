@@ -254,6 +254,7 @@ name = "archivador-core"
 version = "0.8.0-beta.3"
 dependencies = [
  "libc",
+ "nodalix-base",
  "serde",
  "serde_json",
 ]
@@ -2405,6 +2406,7 @@ name = "monitor-core"
 version = "0.8.0-beta.3"
 dependencies = [
  "libc",
+ "nodalix-base",
 ]
 
 [[package]]

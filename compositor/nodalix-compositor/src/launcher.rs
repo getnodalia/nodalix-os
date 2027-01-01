@@ -18,7 +18,7 @@ pub const QUICK: &str = "quick";
 pub const CLOCK: &str = "clock";
 /// The cards that open over the windows from the bar. Only one view is open at a time.
 pub const SEARCH: &str = "spotlight";
-pub const CARDS: [&str; 3] = [QUICK, CLOCK, SEARCH];
+pub const CARDS: [&str; 4] = [QUICK, CLOCK, SEARCH, "appmenu"];
 
 /// Next to the engine's own program, unless `NODALIX_LAUNCHER` says otherwise.
 fn program() -> Option<String> {

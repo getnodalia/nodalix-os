@@ -83,9 +83,16 @@ impl Drop for Watch {
         }
     }
 }
-pub fn follow(sender: Sender<Preferences>) -> Watch {
+
+pub enum Update {
+    Device(Preferences),
+    Size(u32),
+    Theme(String),
+}
+
+pub fn follow(sender: Sender<Update>) -> Watch {
     let mut watch = Watch::default();
-    for schema in [MOUSE, TOUCH] {
+    for schema in [MOUSE, TOUCH, "org.gnome.desktop.interface"] {
         let mut child = Command::new("setpriv")
             .args(["--pdeathsig", "TERM", "--", "gsettings", "monitor", schema])
             .stdout(Stdio::piped())
@@ -95,14 +102,37 @@ pub fn follow(sender: Sender<Preferences>) -> Watch {
         watch.0.extend(child);
         let reply = sender.clone();
         thread::spawn(move || {
-            if reply.send(Preferences::read(schema)).is_err() {
+            let interface = schema == "org.gnome.desktop.interface";
+            if !interface
+                && reply
+                    .send(Update::Device(Preferences::read(schema)))
+                    .is_err()
+            {
                 return;
             }
             if let Some(stdout) = stdout {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if (line.starts_with("speed:") || line.starts_with("accel-profile:"))
-                        && reply.send(Preferences::read(schema)).is_err()
-                    {
+                    let update = if interface {
+                        if let Some(size) = line
+                            .strip_prefix("cursor-size:")
+                            .and_then(crate::cursor::valid_size)
+                        {
+                            Update::Size(size)
+                        } else if line.starts_with("cursor-theme:") {
+                            let Some(theme) = crate::wallpaper::setting(schema, "cursor-theme")
+                            else {
+                                continue;
+                            };
+                            Update::Theme(theme)
+                        } else {
+                            continue;
+                        }
+                    } else if line.starts_with("speed:") || line.starts_with("accel-profile:") {
+                        Update::Device(Preferences::read(schema))
+                    } else {
+                        continue;
+                    };
+                    if reply.send(update).is_err() {
                         break;
                     }
                 }

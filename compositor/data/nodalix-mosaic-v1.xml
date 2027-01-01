@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<protocol name="nodalix_mosaic_v1">
+  <interface name="nodalix_mosaic_v1" version="1">
+    <description summary="automatic window layout for this desktop">
+      Available to the trusted shell only. The compositor owns the state.
+      A client receives it on binding, after a request and on external changes.
+      No client needs to poll or know anything about other windows.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="set_enabled">
+      <description summary="request a state, without inverting a stale view">
+        Zero disables automatic tiling and one enables it. A rejected request,
+        including while locked, returns the current state to the caller.
+      </description>
+      <arg name="enabled" type="uint"/>
+    </request>
+    <event name="state">
+      <arg name="enabled" type="uint" summary="one if active, zero otherwise"/>
+    </event>
+  </interface>
+</protocol>

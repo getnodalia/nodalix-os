@@ -168,7 +168,8 @@ impl Screen {
         let Some(picture) = &self.picture else {
             return;
         };
-        if on != self.off {
+        let off = !on;
+        if self.off == off {
             return;
         }
         if on {
@@ -180,7 +181,7 @@ impl Screen {
             tracing::warn!(%error, "could not turn a screen off");
             return;
         }
-        self.off = !on;
+        self.off = off;
     }
 }
 
@@ -215,6 +216,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn configure_cursor(&self, command: &mut std::process::Command) {
+        self.cursors.configure(command);
+    }
+
     fn prepare_modes(&mut self, profile: &Profile, restore: Option<&Previous>) -> bool {
         if restore.is_none() {
             for (port, mode) in &profile.timings {
@@ -441,14 +446,32 @@ pub fn init(
     let pointer_watch = pointer::follow(sender);
     let known = devices.clone();
     let prefs = settings.clone();
-    handle.insert_source(updates, move |event, (), _| {
-        if let smithay::reexports::calloop::channel::Event::Msg(pref) = event {
-            let mut current = prefs.get();
-            current[pref.index()] = pref;
-            prefs.set(current);
-            for device in known.borrow_mut().iter_mut() {
-                pref.apply(device);
+    handle.insert_source(updates, move |event, (), state| {
+        use smithay::reexports::calloop::channel::Event;
+        match event {
+            Event::Msg(pointer::Update::Device(pref)) => {
+                let mut current = prefs.get();
+                current[pref.index()] = pref;
+                prefs.set(current);
+                for device in known.borrow_mut().iter_mut() {
+                    pref.apply(device);
+                }
             }
+            Event::Msg(pointer::Update::Size(size)) => {
+                if let Some(session) = state.session()
+                    && session.cursors.resize(size)
+                {
+                    session.queue_redraw();
+                }
+            }
+            Event::Msg(pointer::Update::Theme(theme)) => {
+                if let Some(session) = state.session()
+                    && session.cursors.change_theme(theme)
+                {
+                    session.queue_redraw();
+                }
+            }
+            Event::Closed => {}
         }
     })?;
     handle.insert_source(
@@ -475,6 +498,8 @@ pub fn init(
     )?;
     handle.insert_source(session_events, move |event, &mut (), state| match event {
         SessionEvent::PauseSession => {
+            state.dismiss_edge();
+            state.interrupt_swipe();
             state.cancel_screen_trial();
             libinput.suspend();
             if let Some(Backend::Session(session)) = &mut state.backend {
@@ -1011,14 +1036,40 @@ impl State {
         }
     }
 
+    /// Avoid waking a fullscreen game on one monitor for video on another.
+    pub(crate) fn queue_video_redraw(&mut self) {
+        let Some(mut session) = self.take_session() else {
+            self.queue_redraw();
+            return;
+        };
+        if session.active {
+            for screen in &mut session.screens {
+                if !screen.off
+                    && screen.picture.is_some()
+                    && self.wallpaper_visible_on(&screen.output)
+                {
+                    screen.pace.want();
+                }
+            }
+        }
+        self.backend = Some(Backend::Session(session));
+    }
+
     /// Draws the screens that have something new to show and are ready for it.
     pub fn draw_pending(&mut self) {
         let Some(mut session) = self.take_session() else {
             return;
         };
+        self.update_video_visibility(
+            session
+                .screens
+                .iter()
+                .filter(|screen| session.active && !screen.off && screen.picture.is_some())
+                .map(|screen| &screen.output),
+        );
         if session.active {
             // Asked before drawing, so that the frame where a movement ends is drawn too.
-            if self.animations.moving() {
+            if self.animations.moving() || self.edge_animating() {
                 session.queue_redraw();
             }
             self.prepare_scene();

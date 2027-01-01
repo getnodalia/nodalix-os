@@ -152,7 +152,9 @@ impl State {
             }
             // A window that takes its picture away is hidden until it draws again.
             (None, false) => {
+                self.forget_overview_mark(window);
                 self.switcher_remove(window);
+                self.reflow_overview(window);
                 self.space.unmap_elem(window);
                 self.workspaces.retain(|(parked, _)| parked != window);
                 self.minimized.retain(|(parked, _)| parked != window);
@@ -337,7 +339,9 @@ impl XdgShellHandler for State {
         if let Some(handle) = memory(&window, |m| m.listed.take()) {
             handle.send_closed();
         }
+        self.forget_overview_mark(&window);
         self.switcher_remove(&window);
+        self.reflow_overview(&window);
         self.leave_ghost(&window);
         self.pending.retain(|pending| *pending != window);
         self.space.unmap_elem(&window);
@@ -571,6 +575,11 @@ impl WlrLayerShellHandler for State {
             }
         }
     }
+}
+
+// The cursor-shape protocol can be used by both pointers and tablet tools.
+impl smithay::input::tablet::TabletSeatHandler for State {
+    type ToolFocus = WlSurface;
 }
 
 impl SeatHandler for State {

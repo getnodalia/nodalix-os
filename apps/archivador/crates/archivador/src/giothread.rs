@@ -548,17 +548,32 @@ fn apps_for(path: PathBuf, is_dir: bool) {
     state.tell(Event::Apps { path, apps });
 }
 
+const GLASS: &str = "Nodalix-Icons";
+
 /// The icon theme the system has chosen.
 fn icon_theme() -> String {
     gio::SettingsSchemaSource::default()
         .and_then(|source| source.lookup("org.gnome.desktop.interface", true))
+        .filter(|schema| schema.has_key("icon-theme"))
         .map(|schema| {
             gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None)
                 .string("icon-theme")
                 .to_string()
         })
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "hicolor".to_owned())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| GLASS.to_owned())
+}
+
+/// In Open With, Plano overrides just the suite apps. Keep the rest of the
+/// Cristal artwork in the same order as in the dock.
+fn app_themes(theme: &str) -> impl Iterator<Item = &str> {
+    [
+        Some(theme),
+        theme.starts_with("Nodalix-Icons-").then_some(GLASS),
+        (theme != "hicolor").then_some("hicolor"),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// The file behind an application's icon: the file itself, or the one the icon theme has.
@@ -574,7 +589,7 @@ fn icon_file(icon: &gio::Icon, theme: &str) -> Option<PathBuf> {
             .map(|d| d.join("icons")),
     );
     for name in themed.names() {
-        for theme in [theme, "hicolor"] {
+        for theme in app_themes(theme) {
             for root in &roots {
                 let base = root.join(theme);
                 for sub in [
@@ -628,5 +643,25 @@ fn nearby() {
         .map(|json| localsend::devices(&json).unwrap_or_default());
     if let Some(state) = state() {
         state.tell(Event::Nearby(devices));
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn application_picker_respects_the_flat_overlay_and_custom_themes() {
+        let flat = "Nodalix-Icons-Flat";
+        assert_eq!(app_themes(GLASS).collect::<Vec<_>>(), [GLASS, "hicolor"]);
+        assert_eq!(
+            app_themes(flat).collect::<Vec<_>>(),
+            [flat, GLASS, "hicolor"]
+        );
+        assert_eq!(
+            app_themes("Custom").collect::<Vec<_>>(),
+            ["Custom", "hicolor"]
+        );
+        assert_eq!(app_themes("hicolor").collect::<Vec<_>>(), ["hicolor"]);
     }
 }

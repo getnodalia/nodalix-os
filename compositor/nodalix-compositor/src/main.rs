@@ -8,6 +8,7 @@ mod capture;
 mod cursor;
 mod dock;
 mod draw;
+mod edge;
 mod frost;
 mod geometry;
 mod ghost;
@@ -20,6 +21,7 @@ mod launcher;
 mod lock;
 mod media;
 mod mosaic;
+mod multitasking;
 mod overview;
 mod pace;
 mod power;
@@ -50,7 +52,11 @@ const USAGE: &str = "nodalix-compositor [--nested | --session] [--spawn PROGRAM]
   --spawn PROGRAM  start a program inside it (may be repeated)\n\n\
   Shortcuts use Super on the real screens and Alt in a window:\n\
   Return terminal, Space applications, Q close, Left/Right half, Up maximise,\n\
-  Down restore, Shift+Up/Down quarter, F full screen, Tab next window, Shift+E leave.\n\
+  Down restore, Shift+Up/Down quarter, Shift+Left/Right cycle thirds, F full screen,\n\
+  Tab next window, T automatic tiling, Shift+Space float a tile, Shift+E leave.\n\
+  In a session use Super+1 to 9 for desktops, add Ctrl to send a window, Super+0 to return.\n\
+  Super+Alt+arrow focuses a neighbouring tile, add Shift to exchange positions.\n\
+  Drag to the top, then down to choose a layout.\n\
   Dragging with the key held moves a window, with the right button it resizes it.";
 
 /// The parts of the shell that are always there.
@@ -117,9 +123,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_ok_and(|desktop| desktop.split(':').any(|name| name == "Nodalix"))
     {
         let display = state.x11.as_ref().map(|x11| x11.name()).unwrap_or_default();
-        let exported = std::process::Command::new("dbus-update-activation-environment")
+        let mut activation = std::process::Command::new("dbus-update-activation-environment");
+        if let Some(state::Backend::Session(session)) = &state.backend {
+            session.configure_cursor(&mut activation);
+        }
+        let exported = activation
             .args([
                 "--systemd",
+                "XCURSOR_THEME",
+                "XCURSOR_PATH",
+                "XCURSOR_SIZE",
                 "WAYLAND_DISPLAY",
                 "DISPLAY",
                 "XDG_CURRENT_DESKTOP",
@@ -135,9 +148,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let size = state.largest_screen();
+    multitasking::init(&mut state, !nested);
     wallpaper::init(&mut state, &event_loop.handle(), size);
 
     tracing::info!(socket = %state.socket_name.to_string_lossy(), "window engine ready");
+    // There is no GNOME autostart manager in this session. Expose the
+    // selected artwork to sandboxed clients without blocking the first frame.
+    if !nested && std::path::Path::new(cursor::SYNC).is_file() {
+        state.spawn(cursor::SYNC);
+    }
     for program in &spawn {
         state.spawn(program);
     }
@@ -145,6 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.refresh_multitasking();
         state.retile();
         state.refresh_dock();
         state.refresh_lock();

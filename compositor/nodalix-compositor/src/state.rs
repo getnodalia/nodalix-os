@@ -33,6 +33,7 @@ use smithay::{
     wayland::session_lock::SessionLockManagerState,
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
@@ -144,6 +145,7 @@ pub struct State {
     pub x11: Option<X11>,
     pub animations: Animations,
     pub overview: Overview,
+    pub swipe: crate::input::Swipe,
     /// The Super key, while nothing else has been pressed with it.
     pub tap: Option<Keycode>,
     /// A button whose press the overview took, so its release is taken too.
@@ -153,8 +155,11 @@ pub struct State {
     pub frost: crate::frost::Frost,
     pub wallpaper_source: wallpaper::Source,
     pub mosaic: Mosaic,
+    pub multitasking: crate::multitasking::Controller,
+    pub workspace_indicator: crate::workspaces::Indicator,
     /// A window being dragged by the pointer.
     pub carried: Option<Window>,
+    pub edge_drag: crate::edge::EdgeDrag,
     /// Where it would go if let go.
     pub preview: Option<Preview>,
     /// For each screen, how far its dock is out of the way.
@@ -199,6 +204,8 @@ impl State {
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         OutputManagerState::new_with_xdg_output::<Self>(&dh);
         ViewporterState::new::<Self>(&dh);
+        // Standard client shapes use the same live size and theme as the desktop.
+        CursorShapeManagerState::new::<Self>(&dh);
         // What games need to take hold of the mouse.
         PointerConstraintsState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
@@ -217,6 +224,7 @@ impl State {
         let capture = capture::Capture::new(&dh);
         toplevels::announce_global(&dh);
         workspace_protocol::announce_global(&dh);
+        crate::mosaic::protocol::announce(&dh);
         power::announce_global(&dh);
 
         let mut seat_state = SeatState::new();
@@ -295,14 +303,18 @@ impl State {
             x11: None,
             animations: Animations::new(),
             overview: Overview::default(),
+            swipe: crate::input::Swipe::default(),
             tap: None,
             taken_button: None,
             wallpaper: None,
             previous_wallpaper: None,
             frost: crate::frost::Frost::default(),
             wallpaper_source: wallpaper::Source::default(),
-            mosaic: Mosaic::new(),
+            mosaic: Mosaic::default(),
+            multitasking: crate::multitasking::Controller::default(),
+            workspace_indicator: Default::default(),
             carried: None,
+            edge_drag: Default::default(),
             preview: None,
             docks: HashMap::new(),
             paint: RefCell::default(),
@@ -334,8 +346,9 @@ impl State {
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "Nodalix");
         // The shell only offers to log out when this engine is the session.
-        if matches!(self.backend, Some(Backend::Session(_))) {
+        if let Some(Backend::Session(session)) = &self.backend {
             command.env("NODALIX_SESSION", "1");
+            session.configure_cursor(&mut command);
         } else {
             command.env_remove("NODALIX_SESSION");
         }

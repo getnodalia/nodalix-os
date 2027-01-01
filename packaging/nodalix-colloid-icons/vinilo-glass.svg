@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Vinilo · Cristal</title>
+  <defs>
+    <linearGradient id="glass" x1=".18" y1="0" x2=".8" y2="1">
+      <stop stop-color="#ff945b"/><stop offset=".44" stop-color="#ff426a"/>
+      <stop offset=".78" stop-color="#ec2068"/><stop offset="1" stop-color="#b31266"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".26" y2="1">
+      <stop stop-color="#fff" stop-opacity=".85"/><stop offset=".5" stop-color="#ffdce5" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#ffb5ce" stop-opacity=".64"/>
+    </linearGradient>
+    <linearGradient id="record" x1=".35" y1="0" x2=".65" y2="1">
+      <stop stop-color="#4c294a"/><stop offset=".52" stop-color="#27162e"/><stop offset="1" stop-color="#140f21"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="1" x2=".87" y2=".1">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset=".42" stop-color="#fff3ef" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#b4abff" stop-opacity=".04"/>
+    </linearGradient>
+    <radialGradient id="label" cx=".28" cy=".1" r="1">
+      <stop stop-color="#ff956b"/><stop offset="1" stop-color="#f42d64"/>
+    </radialGradient>
+    <linearGradient id="note" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#ffe4ea"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="21" width="224" height="224" rx="52" fill="#260927" opacity=".22"/>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#glass)"/>
+  <rect x="18" y="18" width="220" height="220" rx="50" fill="none" stroke="url(#edge)" stroke-width="4"/>
+  <path d="M25 92V69Q25 25 69 25H187Q227 25 231 63Q116 43 25 92" fill="#fff" opacity=".15"/>
+  <circle cx="128" cy="134" r="86" fill="#660939" opacity=".38"/>
+  <circle cx="128" cy="128" r="85" fill="url(#record)" stroke="#ffced0" stroke-opacity=".46" stroke-width="2"/>
+  <g fill="none" stroke="#fddcff" stroke-opacity=".13" stroke-width="2">
+    <circle cx="128" cy="128" r="76"/><circle cx="128" cy="128" r="68"/>
+    <circle cx="128" cy="128" r="60"/><circle cx="128" cy="128" r="52"/>
+  </g>
+  <path d="M128 128L48 105A83 83 0 0 1 101 49Z" fill="url(#light)"/>
+  <path d="M128 128L48 105A83 83 0 0 1 101 49Z" fill="url(#light)" transform="rotate(180 128 128)" opacity=".68"/>
+  <circle cx="128" cy="128" r="43" fill="url(#label)" stroke="#ffb395" stroke-width="2"/>
+  <path id="music" d="M131 106L149 101Q154 100 154 105V113L139 117V140C139 156 112 160 110 147C108 136 120 131 128 132V111Q128 107 131 106Z" fill="url(#note)"/>
+</svg>

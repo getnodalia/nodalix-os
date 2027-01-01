@@ -85,6 +85,11 @@ pub enum Snap {
     Maximized,
     Left,
     Right,
+    LeftThird,
+    MiddleThird,
+    RightThird,
+    LeftWide,
+    RightWide,
     TopLeft,
     TopRight,
     BottomLeft,
@@ -92,13 +97,21 @@ pub enum Snap {
 }
 
 impl Snap {
-    /// Move to the upper or lower corner of the current half. From a floating or
-    /// maximised window use the side on which its centre lies.
+    /// Keep a window on its anchored side even during a resize. Floating,
+    /// maximised and centred windows follow their current centre.
     pub fn corner(current: Option<Self>, usable: Area, center_x: i32, upper: bool) -> Self {
         let left = match current {
-            Some(Self::Left | Self::TopLeft | Self::BottomLeft) => true,
-            Some(Self::Right | Self::TopRight | Self::BottomRight) => false,
-            _ => center_x < usable.x + usable.width / 2,
+            Some(
+                Self::Left | Self::LeftThird | Self::LeftWide | Self::TopLeft | Self::BottomLeft,
+            ) => true,
+            Some(
+                Self::Right
+                | Self::RightThird
+                | Self::RightWide
+                | Self::TopRight
+                | Self::BottomRight,
+            ) => false,
+            _ => i64::from(center_x) < i64::from(usable.x) + i64::from(usable.width / 2),
         };
         match (left, upper) {
             (true, true) => Self::TopLeft,
@@ -132,11 +145,39 @@ pub fn edge(screen: Area, usable: Area, (x, y): (i32, i32)) -> Option<Snap> {
     }
 }
 
+/// Inclusive column indices. Derive single and double spans from the same
+/// edges so a wide tile also covers the gutter between its two columns.
+fn third_span(usable: Area, first: usize, last: usize) -> Area {
+    let w = usable.width.max(1);
+    let h = usable.height.max(1);
+    let gap = GAP.min((w - 3).max(0) / 4).min((h - 1) / 2);
+    let content = w - 4 * gap;
+    // Round one third to the nearest pixel without multiplying the screen
+    // width. Equal side columns put any rounding difference in the middle.
+    let side = (content / 3 + i32::from(content % 3 == 2)).max(1);
+    // In a transient one- or two-pixel area the middle must overlap.
+    let inset = (side + 2 * gap).min((w - 1) / 2);
+    let left = [gap, inset, w - gap - side][first];
+    let right = [gap + side, w - inset, w - gap][last];
+    Area {
+        x: usable.x.saturating_add(left),
+        y: usable.y.saturating_add(gap),
+        width: right - left,
+        height: h - 2 * gap,
+    }
+}
+
 /// The rectangle a snapped window takes inside the usable area of a screen.
-/// Maximised windows fill it; halves keep the same gap outside and between them.
+/// Maximised windows fill it. Tiles keep the same gap outside and between them.
 pub fn snapped(usable: Area, snap: Snap) -> Area {
-    if snap == Snap::Maximized {
-        return usable;
+    match snap {
+        Snap::Maximized => return usable,
+        Snap::LeftThird => return third_span(usable, 0, 0),
+        Snap::MiddleThird => return third_span(usable, 1, 1),
+        Snap::RightThird => return third_span(usable, 2, 2),
+        Snap::LeftWide => return third_span(usable, 0, 1),
+        Snap::RightWide => return third_span(usable, 1, 2),
+        _ => {}
     }
     // Compress the gutters before reducing a tile below a single pixel.
     let gap = GAP.min((usable.width.min(usable.height) - 2).max(0) / 3);
@@ -281,6 +322,67 @@ mod tests {
     }
 
     #[test]
+    fn third_and_wide_corners_follow_the_anchor_even_before_resize_commits() {
+        let screen = Area { x: -1920, ..SCREEN };
+        for side in [Snap::LeftThird, Snap::LeftWide] {
+            assert_eq!(
+                Snap::corner(Some(side), screen, -1, false),
+                Snap::BottomLeft
+            );
+        }
+        for side in [Snap::RightThird, Snap::RightWide] {
+            assert_eq!(
+                Snap::corner(Some(side), screen, -1920, true),
+                Snap::TopRight
+            );
+        }
+        let middle = Some(Snap::MiddleThird);
+        assert_eq!(Snap::corner(middle, screen, -961, true), Snap::TopLeft);
+        assert_eq!(Snap::corner(middle, screen, -960, false), Snap::BottomRight);
+    }
+
+    #[test]
+    fn thirds_are_symmetric_and_wide_tiles_cover_the_internal_gutter_exactly() {
+        for width in (3..=128).chain([1365, 1366, 1919, 1920, 1921, 3440, 5120, i32::MAX]) {
+            for height in [1, 2, 9, 16, 17, 1079, i32::MAX] {
+                for x in [i32::MIN, -1921, 0, i32::MAX - width] {
+                    let area = Area {
+                        x,
+                        y: -64,
+                        width,
+                        height,
+                    };
+                    let tile = |side| snapped(area, side);
+                    let a = tile(Snap::LeftThird);
+                    let b = tile(Snap::MiddleThird);
+                    let c = tile(Snap::RightThird);
+                    let ab = tile(Snap::LeftWide);
+                    let bc = tile(Snap::RightWide);
+                    let end = |r: Area| r.x + r.width;
+                    let gap = a.x - x;
+                    assert!((0..=GAP).contains(&gap));
+                    if width >= 3 + 4 * GAP && height > 2 * GAP {
+                        assert_eq!(gap, GAP);
+                    }
+                    assert_eq!(a.width, c.width);
+                    assert!(a.width.abs_diff(b.width) <= 1);
+                    assert_eq!(end(a) + gap, b.x);
+                    assert_eq!(end(b) + gap, c.x);
+                    assert_eq!(end(c) + gap, x + width);
+                    assert_eq!((ab.x, end(ab)), (a.x, end(b)));
+                    assert_eq!((bc.x, end(bc)), (b.x, end(c)));
+                    assert_eq!(ab.width, bc.width);
+                    for part in [a, b, c, ab, bc] {
+                        assert!(part.width > 0 && part.height > 0);
+                        assert_eq!(part.y, area.y + gap);
+                        assert_eq!(part.height, height - 2 * gap);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn targets_are_positive_and_inside_the_output_even_while_it_shrinks() {
         for width in [1, 2, 8, 24, 25, 30, 1365, 1920, 3840] {
             for height in [1, 2, 9, 17, 24, 25, 1080, 2160] {
@@ -293,6 +395,11 @@ mod tests {
                 for side in [
                     Snap::Left,
                     Snap::Right,
+                    Snap::LeftThird,
+                    Snap::MiddleThird,
+                    Snap::RightThird,
+                    Snap::LeftWide,
+                    Snap::RightWide,
                     Snap::TopLeft,
                     Snap::TopRight,
                     Snap::BottomLeft,

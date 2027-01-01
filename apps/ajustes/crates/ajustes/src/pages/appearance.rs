@@ -577,7 +577,7 @@ impl Page for Appearance {
         self.backgrounds.show(ui, cx);
 
         // The pieces the desktop is made of.
-        let cursor_size = interface.spin("cursor-size", tr("Cursor size"), (16.0, 64.0, 8.0));
+        let cursor_size = interface.cursor_size();
         kit::group(ui, look, tr("Desktop"), "", |rows| {
             theme_row(
                 rows,
@@ -596,7 +596,7 @@ impl Page for Appearance {
                 &self.cursor_themes,
             );
             if let Some(row) = cursor_size {
-                row.icon("zoom").draw(rows);
+                row.draw(rows);
             }
         });
 

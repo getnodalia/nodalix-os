@@ -9,12 +9,14 @@ use nodalix_icons::Icons;
 use nodalix_nui::dialogs::{heading, sheet};
 use nodalix_nui::theme::Look;
 use nodalix_nui::ui::{self, pos2, vec2, Id, Key, Modifiers, Rect, Ui, UiBuilder, ViewportCommand};
-use nodalix_nui::{accel, forms, widgets, window, Desktop, Reply, Screen, Shell};
+use nodalix_nui::{accel, appmenu, forms, widgets, window, Desktop, Reply, Screen, Shell};
 
 use crate::bg::Bg;
 use crate::i18n::tr;
 use crate::pages as views;
 
+/// The sidebar's search field.
+const SEARCH: &str = "settings search";
 /// Width of the sidebar.
 const SIDEBAR: f32 = 248.0;
 /// A page asked for by another launch travels as an address, so it is not read as a file.
@@ -158,6 +160,8 @@ pub struct Settings {
     toast: Option<(String, f64)>,
     /// Bring the chosen page's row into view.
     reveal: bool,
+    /// What the sidebar is searched for.
+    query: String,
 }
 
 impl Settings {
@@ -193,6 +197,7 @@ impl Settings {
             toasts,
             toast: None,
             reveal: true,
+            query: String::new(),
         }
     }
 
@@ -218,10 +223,61 @@ impl Settings {
         self.current = page;
     }
 
+    /// The field over the sidebar. Enter opens the first page found, Esc empties it.
+    fn search(&mut self, ui: &mut Ui, look: &Look) {
+        let id = Id::unique(SEARCH);
+        let typing = ui.memory(|m| m.has_focus(id));
+        // Read before the field sees them.
+        let enter = typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        if !self.query.is_empty()
+            && typing
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.query.clear();
+        }
+        widgets::search_field(
+            ui,
+            look,
+            id,
+            &mut self.query,
+            tr("Search"),
+            tr("Search settings"),
+        );
+        if enter {
+            if let Some(page) = pages::search(&self.query, tr).first() {
+                self.show_page(page.id);
+            }
+        }
+    }
+
     fn sidebar(&mut self, ui: &mut Ui, look: &Look) {
         ui.spacing_mut().item_spacing.y = 2.0;
         let reveal = std::mem::take(&mut self.reveal);
         let mut chosen = None;
+        if !self.query.trim().is_empty() {
+            let found = pages::search(&self.query, tr);
+            if found.is_empty() {
+                ui.add_space(8.0);
+                ui.add(
+                    ui::Label::new(
+                        ui::RichText::new(tr("Nothing found."))
+                            .font(look.regular(12.5))
+                            .color(look.quiet()),
+                    )
+                    .wrap(),
+                );
+            }
+            for page in found {
+                let selected = page.id == self.current;
+                if widgets::row(ui, look, icon(page.id), tr(page.title), "", selected).clicked() {
+                    chosen = Some(page.id);
+                }
+            }
+            if let Some(page) = chosen {
+                self.show_page(page);
+            }
+            return;
+        }
         for (section, list) in pages::SECTIONS {
             if !section.is_empty() {
                 ui.add_space(12.0);
@@ -332,6 +388,46 @@ fn kit_page(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 impl Screen for Settings {
+    fn app_menu(&self) -> Vec<appmenu::Item> {
+        // Use the very same page IDs and translations as the sidebar.
+        let mut menu = vec![(tr("Settings"), tr("Search settings"), "search")];
+        for &(heading, pages) in pages::SECTIONS {
+            let label = if heading.is_empty() {
+                tr("Settings")
+            } else {
+                tr(heading)
+            };
+            menu.extend(pages.iter().map(|page| (label, tr(page.title), page.id)));
+        }
+        menu.extend(appmenu::standard());
+        menu
+    }
+
+    fn app_menu_enabled(&self) -> bool {
+        self.parts.confirm.is_none()
+            && self.parts.asked.is_none()
+            && !self
+                .built
+                .get(self.current)
+                .is_some_and(|page| page.grabs_keys())
+    }
+
+    fn menu_action(&mut self, name: &str, shell: &mut Shell) {
+        if !self.app_menu_enabled() {
+            return;
+        }
+        if name == "search" {
+            shell
+                .ctx
+                .memory_mut(|m| m.request_focus(Id::unique(SEARCH)));
+        } else if let Some(page) = pages::find(name) {
+            self.query.clear();
+            self.go(page.id);
+        } else {
+            appmenu::perform(&shell.ctx, ui::ViewportId::ROOT, name);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, shell: &mut Shell) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
@@ -345,6 +441,9 @@ impl Screen for Settings {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
+        }
+        if !grabbed && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            ctx.memory_mut(|m| m.request_focus(Id::unique(SEARCH)));
         }
         if self.parts.confirm.is_some()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
@@ -387,6 +486,8 @@ impl Screen for Settings {
                 .max_rect(inner)
                 .layout(ui::Layout::top_down(ui::Align::Min)),
         );
+        self.search(&mut list, look);
+        list.add_space(6.0);
         ui::ScrollArea::vertical()
             .id_salt("sidebar")
             .auto_shrink(false)

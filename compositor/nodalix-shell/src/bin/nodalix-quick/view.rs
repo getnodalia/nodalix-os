@@ -28,6 +28,8 @@ const GAP: f32 = 8.0;
 const TILE: f32 = 52.0;
 /// The arrow at the end of a switch that has a list behind it.
 const ARROW: f32 = 40.0;
+/// Keep at least 104 px for the switch beside the settings arrow.
+const SPLIT_WIDTH: f32 = 104.0 + GAP / 2.0 + ARROW;
 const LINE: f32 = 34.0;
 /// The most networks listed; the rest are in Settings.
 const MOST: usize = 6;
@@ -36,6 +38,17 @@ const DARKEST: f32 = 0.05;
 
 /// What choosing one of a list asks for.
 type Choose = fn(u32) -> Action;
+
+enum TileIcon {
+    Symbol(signs::Symbol),
+    Mosaic,
+}
+
+impl From<signs::Symbol> for TileIcon {
+    fn from(icon: signs::Symbol) -> Self {
+        Self::Symbol(icon)
+    }
+}
 
 /// The things that can be pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +69,8 @@ pub enum Spot {
     Send,
     Dark,
     Quiet,
+    Mosaic,
+    Multitasking,
     Profile,
     Settings,
     Power,
@@ -80,6 +95,8 @@ pub enum Outcome {
 pub struct View {
     /// Painted menu and the full area that dismisses it on an outside click.
     pub card: Option<(Rect, Rect)>,
+    /// A nested compositor must not open the host session's multitasking settings.
+    native_multitasking: bool,
     /// The list of ways to stop is open.
     stopping: bool,
     /// Which of them has had its first press.
@@ -103,6 +120,7 @@ impl View {
     pub fn initial(sound: bool) -> Self {
         Self {
             open: sound.then_some(List::Sound),
+            native_multitasking: nodalix_shell::native_session(),
             ..Self::default()
         }
     }
@@ -187,12 +205,16 @@ impl View {
         spot: Spot,
         area: Rect,
         on: bool,
-        icon: signs::Symbol,
+        icon: impl Into<TileIcon>,
         title: &str,
         state: &str,
     ) -> bool {
         let response = self.spot(ui, spot, area, Sense::click());
-        let emphasis = theme::emphasis(ui.ctx(), response.id, response.hovered());
+        let focused = response.has_focus();
+        if response.gained_focus() {
+            ui.scroll_to_rect(area, None);
+        }
+        let emphasis = theme::emphasis(ui.ctx(), response.id, response.hovered() || focused);
         let (base, hover) = if on {
             (palette.accent_default, palette.accent_hover)
         } else {
@@ -205,10 +227,60 @@ impl View {
             (palette.text_primary, palette.text_secondary)
         };
         ui.painter().rect_filled(area, 14.0, fill);
+        if focused {
+            let ring = if on { ink } else { palette.accent_default };
+            ui.painter().rect_stroke(
+                area.shrink(2.0),
+                12.0,
+                Stroke::new(1.5, color(ring)),
+                egui::StrokeKind::Inside,
+            );
+        }
         let mark = Rect::from_center_size(area.left_center() + vec2(20.0, 0.0), vec2(18.0, 18.0));
-        icon.paint(ui, mark, ink);
         let mut text = area.shrink(8.0);
         text.min.x = area.left() + 36.0;
+        let response = match icon.into() {
+            TileIcon::Symbol(icon) => {
+                icon.paint(ui, mark, ink);
+                response
+            }
+            TileIcon::Mosaic => {
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, "Mosaico automático")
+                });
+                static SHORTCUT: std::sync::LazyLock<&str> = std::sync::LazyLock::new(|| {
+                    if std::env::var_os("NODALIX_SESSION").is_some() {
+                        "Super+T"
+                    } else {
+                        "Alt+T"
+                    }
+                });
+                let part = theme::emphasis(ui.ctx(), response.id.with("layout"), on);
+                mosaic_icon(ui, mark, color(ink), part);
+                if area.width() >= 158.0 {
+                    let key = Rect::from_center_size(
+                        area.right_center() - vec2(36.0, 0.0),
+                        vec2(54.0, 22.0),
+                    );
+                    text.max.x = key.left() - 3.0;
+                    ui.painter()
+                        .rect_filled(key, 7.0, color(ink).gamma_multiply(0.10));
+                    ui.painter().text(
+                        key.center(),
+                        Align2::CENTER_CENTER,
+                        *SHORTCUT,
+                        FontId::proportional(11.0),
+                        color(ink),
+                    );
+                }
+                response.on_hover_ui(|ui| {
+                    ui.label(format!(
+                        "Organizar automáticamente las ventanas · {}",
+                        *SHORTCUT
+                    ));
+                })
+            }
+        };
         if on && matches!(spot, Spot::Wifi | Spot::Bluetooth | Spot::Sharing) {
             // Long network names must not run underneath the disclosure button.
             text.max.x = area.right() - ARROW;
@@ -230,7 +302,11 @@ impl View {
             line,
             color(soft),
         );
-        response.clicked()
+        if spot == Spot::Mosaic {
+            clicked_inside(&response)
+        } else {
+            response.clicked()
+        }
     }
 
     /// What is typed goes into the password that is being written, if one is.
@@ -302,6 +378,35 @@ impl View {
         }
         self.open = Some(list);
         Some(Action::Look(list))
+    }
+
+    fn multitasking(&mut self, ui: &Ui, palette: &Palette, area: Rect) -> bool {
+        let response = self.spot(ui, Spot::Multitasking, area, Sense::click());
+        let label = "Ajustes de multitarea";
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        if response.gained_focus() {
+            ui.scroll_to_rect(area, None);
+        }
+        let active = response.hovered() || response.has_focus();
+        let emphasis = theme::emphasis(ui.ctx(), response.id, active);
+        let fill =
+            color(palette.control_bg).lerp_to_gamma(color(palette.control_bg_hover), emphasis);
+        ui.painter().rect_filled(area, 14.0, fill);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                area.shrink(2.0),
+                12.0,
+                Stroke::new(1.5, color(palette.accent_default)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        chevron(
+            ui,
+            area.center() + vec2(1.5 * emphasis, 0.0),
+            false,
+            palette.text_primary,
+        );
+        clicked_inside(&response.on_hover_text(label))
     }
 
     /// The arrow at the right end of a switch, pressed to see its list.
@@ -1106,6 +1211,9 @@ impl View {
         }
 
         let tile_width = (width - GAP) / 2.0;
+        // Leave room for both the label and an independent settings target.
+        let mosaic_row =
+            self.native_multitasking && status.mosaic.is_some() && tile_width < SPLIT_WIDTH;
         // Dark mode and notifications are always available. Let a final
         // unpaired tile span both columns, even on desktops without radios.
         let show_share = status.sharing.is_some();
@@ -1113,6 +1221,7 @@ impl View {
             + usize::from(show_share)
             + usize::from(status.wifi.is_some())
             + usize::from(status.bluetooth.is_some())
+            + usize::from(status.mosaic.is_some() && !mosaic_row)
             + usize::from(status.profile.is_some());
         let mut placed = 0;
         let mut next = || {
@@ -1260,7 +1369,50 @@ impl View {
                 }
             }
         }
-        let rows = placed.div_ceil(2) as f32;
+        if let Some(on) = status.mosaic {
+            let mut area = if mosaic_row {
+                Rect::from_min_size(
+                    pos2(left, top + count.div_ceil(2) as f32 * (TILE + GAP)),
+                    vec2(width, TILE),
+                )
+            } else {
+                next()
+            };
+            let settings = (self.native_multitasking && area.width() >= SPLIT_WIDTH).then(|| {
+                let button = Rect::from_min_max(pos2(area.right() - ARROW, area.top()), area.max);
+                area.max.x = button.left() - GAP / 2.0;
+                button
+            });
+            let wide = area.width() >= 248.0;
+            if self.tile(
+                ui,
+                palette,
+                Spot::Mosaic,
+                area,
+                on,
+                TileIcon::Mosaic,
+                if wide {
+                    "Mosaico automático"
+                } else {
+                    "Mosaico"
+                },
+                if wide {
+                    said(on)
+                } else if on {
+                    "Activo"
+                } else {
+                    "Inactivo"
+                },
+            ) {
+                outcome = act(Action::Mosaic(!on));
+            }
+            if let Some(button) = settings
+                && self.multitasking(ui, palette, button)
+            {
+                outcome = act(Action::Multitasking);
+            }
+        }
+        let rows = (placed.div_ceil(2) + usize::from(mosaic_row)) as f32;
         top += rows * (TILE + GAP);
         let listed = match self.open {
             Some(List::Networks) => self.networks(ui, palette, &mut top, left, width, status),
@@ -1275,8 +1427,33 @@ impl View {
     }
 }
 
+/// Three panes share one moving divider. The button's hit area stays fixed.
+fn mosaic_icon(ui: &Ui, mark: Rect, ink: egui::Color32, part: f32) {
+    let split = mark.left() + 6.5 + 2.5 * part;
+    let frame = mark.shrink2(vec2(0., 1.));
+    let right = split + 2.;
+    let middle = frame.center().y;
+    for pane in [
+        Rect::from_min_max(frame.min, pos2(split, frame.bottom())),
+        Rect::from_min_max(pos2(right, frame.top()), pos2(frame.right(), middle - 1.)),
+        Rect::from_min_max(pos2(right, middle + 1.), frame.max),
+    ] {
+        ui.painter()
+            .rect_stroke(pane, 2., Stroke::new(1.5, ink), egui::StrokeKind::Inside);
+    }
+}
+
 fn circle_at(x: f32, y: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(ROW, ROW))
+}
+
+/// Leave the gap between the mosaic controls inert even within egui's
+/// interaction radius. Keyboard activation has no pointer position.
+fn clicked_inside(response: &Response) -> bool {
+    response.clicked()
+        && response
+            .interact_pointer_pos()
+            .is_none_or(|at| response.rect.contains(at))
 }
 
 /// Points right when folded and down when open.
@@ -1425,6 +1602,146 @@ mod tests {
             screen.click(Spot::Sharing),
             Outcome::Act(Action::Sharing(false))
         );
+    }
+
+    #[test]
+    fn mosaic_uses_the_confirmed_target_and_disappears_without_protocol_support() {
+        let mut screen = Screen::new();
+        let offered = |s: &Screen| s.view.spots.iter().any(|(spot, _)| *spot == Spot::Mosaic);
+        assert!(!offered(&screen));
+        screen.status.mosaic = Some(false);
+        screen.frame(vec![]);
+        let compact = screen.at(Spot::Mosaic);
+        assert!(screen.at(Spot::Profile).right() < compact.left());
+        assert_eq!(
+            screen.click(Spot::Mosaic),
+            Outcome::Act(Action::Mosaic(true))
+        );
+        screen.status.sharing = Some(false);
+        screen.status.mosaic = Some(true);
+        screen.frame(vec![]);
+        let wide = screen.at(Spot::Mosaic);
+        assert!(wide.width() > compact.width());
+        assert_eq!(
+            screen.click_at(wide.right_center() - vec2(36., 0.)),
+            Outcome::Act(Action::Mosaic(false))
+        );
+        screen.status.mosaic = None;
+        screen.frame(vec![]);
+        assert!(!offered(&screen));
+    }
+
+    #[test]
+    fn mosaic_settings_require_both_a_native_session_and_the_protocol() {
+        let mut screen = Screen::new();
+        let offered = |s: &Screen| {
+            s.view
+                .spots
+                .iter()
+                .any(|(spot, _)| *spot == Spot::Multitasking)
+        };
+        screen.status.mosaic = Some(true);
+        screen.frame(vec![]);
+        assert!(!offered(&screen));
+        screen.view.native_multitasking = true;
+        screen.frame(vec![]);
+        assert!(offered(&screen));
+        screen.status.mosaic = None;
+        screen.frame(vec![]);
+        assert!(!offered(&screen));
+    }
+
+    #[test]
+    fn opening_multitasking_never_toggles_mosaic() {
+        let mut screen = Screen::new();
+        screen.view.native_multitasking = true;
+        for on in [false, true] {
+            screen.status.mosaic = Some(on);
+            screen.status.sharing = on.then_some(false);
+            screen.frame(vec![]);
+            let switch = screen.at(Spot::Mosaic);
+            let settings = screen.at(Spot::Multitasking);
+            assert!(switch.right() < settings.left());
+            assert_eq!(switch.center().y, settings.center().y);
+            let gap = switch.right_center() + vec2(GAP / 4.0, 0.0);
+            assert_eq!(screen.click_at(gap), Outcome::Stay);
+            assert_eq!(
+                screen.click_at(settings.left_center() + vec2(1.0, 0.0)),
+                Outcome::Act(Action::Multitasking)
+            );
+            assert_eq!(
+                screen.click_at(switch.right_center() - vec2(1.0, 0.0)),
+                Outcome::Act(Action::Mosaic(!on))
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_mosaic_row_keeps_the_settings_arrow_next_in_tab_order() {
+        let mut screen = Screen::new();
+        screen.view.native_multitasking = true;
+        screen.size = vec2(320., 225.);
+        screen.status.mosaic = Some(true);
+        screen.frame(vec![]);
+        assert!(screen.at(Spot::Mosaic).top() > screen.at(Spot::Profile).bottom());
+        assert!(screen.at(Spot::Mosaic).width() >= 158.);
+        let focused = |s: &Screen, spot| {
+            s.ctx
+                .memory(|m| m.focused())
+                .and_then(|id| s.ctx.read_response(id))
+                .is_some_and(|r| r.rect == s.at(spot))
+        };
+        for _ in 0..screen.view.spots.len() + 2 {
+            screen.frame(vec![key(Key::Tab)]);
+            screen.frame(vec![]);
+            // The scroll offset is applied on the next pass. Let read_response
+            // see the new rectangle before comparing it to the painted one.
+            screen.frame(vec![]);
+            if focused(&screen, Spot::Mosaic) {
+                let tile = screen.at(Spot::Mosaic);
+                assert!(tile.bottom() <= screen.size.y - MARGIN);
+                assert!(tile.top() > screen.at(Spot::Settings).bottom());
+                screen.frame(vec![key(Key::Tab)]);
+                screen.frame(vec![]);
+                assert!(focused(&screen, Spot::Multitasking));
+                let arrow = screen.at(Spot::Multitasking);
+                assert!(arrow.bottom() <= screen.size.y - MARGIN);
+                assert!(arrow.right() <= screen.size.x - MARGIN);
+                assert_eq!(
+                    screen.frame(vec![key(Key::Enter)]),
+                    Outcome::Act(Action::Multitasking)
+                );
+                return;
+            }
+        }
+        panic!("Tab never reached the mosaic switch");
+    }
+
+    #[test]
+    fn tab_reaches_mosaic_and_enter_toggles_it_on_a_short_screen() {
+        let mut screen = Screen::new();
+        screen.size = vec2(340., 225.);
+        screen.status.mosaic = Some(false);
+        screen.frame(vec![]);
+        let header = screen.at(Spot::Settings);
+        for _ in 0..screen.view.spots.len() + 2 {
+            screen.frame(vec![key(Key::Tab)]);
+            screen.frame(vec![]);
+            let focused = screen.ctx.memory(|m| m.focused());
+            if focused
+                .and_then(|id| screen.ctx.read_response(id))
+                .is_some_and(|r| r.rect == screen.at(Spot::Mosaic))
+            {
+                assert!(screen.at(Spot::Mosaic).bottom() <= screen.size.y - MARGIN);
+                assert_eq!(screen.at(Spot::Settings), header);
+                assert_eq!(
+                    screen.frame(vec![key(Key::Enter)]),
+                    Outcome::Act(Action::Mosaic(true))
+                );
+                return;
+            }
+        }
+        panic!("Tab never reached the mosaic switch");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import runpy
 import subprocess
@@ -171,6 +172,13 @@ class CursorMigrationTests(unittest.TestCase):
         SYNC(source, icons, state)
         self.assertTrue(target.is_symlink())
         self.assertEqual(external.read_text(), "custom")
+
+    def test_cursor_environment_leaves_the_size_to_user_settings(self) -> None:
+        conf = PKGBUILD.with_name("nodalix-cursor.conf")
+        self.assertNotRegex(conf.read_text(), r"(?m)^\s*XCURSOR_SIZE=")
+        self.assertIn(hashlib.sha256(conf.read_bytes()).hexdigest(), PKGBUILD.read_text())
+        override = (ROOT / "gnome/session/90-nodalix.gschema.override").read_text()
+        self.assertIn("cursor-size=28", override.splitlines())
 
     def test_package_does_not_claim_legacy_cursor_path(self) -> None:
         pkgbuild = PKGBUILD.read_text(encoding="utf-8")
