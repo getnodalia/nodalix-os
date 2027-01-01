@@ -8,5 +8,5 @@ license.workspace = true
 
 [dependencies]
 flate2 = "1"
-quick-xml = "0.41"
+quick-xml = "0.43"
 serde_json = "1"

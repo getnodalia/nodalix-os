@@ -48,16 +48,16 @@ tiempo-core = { path = "tiempo/crates/tiempo-core" }
 mapas-core = { path = "mapas/crates/mapas-core" }
 # Nodalia UI, the framework of the Nodalia suite: its engine keeps egui's crate names, so the
 # apps ask for egui 0.37 and the patch below hands them Nodalia's.
-egui = "0.37"
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
-egui_system_font_provider = "0.37"
+egui = "0.38"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+egui_system_font_provider = "0.38"
 # The same font file mapping used by NodUI’s system provider.
-fontique = "0.11.1"
+fontique = "0.14.0"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # Drives a window in tests, without a display. From the same commit as the patch below.
-egui_kittest = { git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
+egui_kittest = { git = "https://github.com/getnodalia/nodui", rev = "f9cd7bb8d6f46bb3f76a1aff75eb9dbf2adb7ae4" }
 # The Nodalia Design Language for Nodalia UI. This is the newest commit of its egui 0.37 line.
-nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "1c522c3b3e2ba539c4cb0862f4303141004a6c69", features = ["egui", "enterprise"] }
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "8a73124fb071dad5104d72cfd7806f88438901b2", features = ["egui", "enterprise"] }
 libc = "0.2"
 gio = "0.22"
 glib = "0.22"
