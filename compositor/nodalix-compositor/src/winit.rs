@@ -3,6 +3,7 @@
 
 use smithay::{
     backend::{
+        egl::EGLDevice,
         renderer::{ImportDma, damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent},
     },
@@ -13,7 +14,7 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::{State, binds::Modifier, render::BACKGROUND, state::Backend};
+use crate::{State, binds::Modifier, buffers, render::BACKGROUND, state::Backend};
 
 pub fn init(
     event_loop: &mut EventLoop<'static, State>,
@@ -48,10 +49,18 @@ pub fn init(
     state.space.map_output(&output, (0, 0));
 
     // Programs that draw with the graphics card hand their pictures over this way.
+    let card = EGLDevice::device_for_display(backend.renderer().egl_context().display())
+        .and_then(|device| device.try_get_render_node())
+        .inspect_err(|error| tracing::warn!(%error, "which card draws is not known"))
+        .ok()
+        .flatten();
     let formats = backend.renderer().dmabuf_formats();
-    state
-        .dmabuf_state
-        .create_global::<State>(&state.display_handle, formats);
+    buffers::announce::<State>(
+        &mut state.dmabuf_state,
+        &state.display_handle,
+        card.map(|node| node.dev_id()),
+        formats,
+    );
 
     state.modifier = Modifier::Alt;
     state.backend = Some(Backend::Nested(Box::new(backend)));
