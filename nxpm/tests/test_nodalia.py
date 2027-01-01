@@ -1,5 +1,6 @@
 import hashlib
 import json
+import threading
 import time
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
@@ -471,3 +472,26 @@ def test_checks_that_overlap_ask_for_each_release_once(home, catalog):
         for done in [pool.submit(backend.check_catalog) for _ in range(2)]:
             done.result()
     assert len(slow.calls) == len(alone.calls)
+
+
+def test_a_slow_check_answers_in_time_and_finishes_later(home, catalog, monkeypatch):
+    # The Store gives the daemon a deadline: the check must not outlast it.
+    monkeypatch.setattr(nodalia_module, "CHECK_SECONDS", 0.05, raising=False)
+    release = threading.Event()
+
+    class Held(NoRelease):
+        def open(self, request, timeout=30):
+            release.wait(5)
+            return super().open(request, timeout)
+
+    backend = NodaliaBackend(catalog, Held())
+    started = time.monotonic()
+    backend.check_catalog()
+    assert time.monotonic() - started < 2
+    assert not any(package.unpublished for package in backend.list_catalog())
+    # What was still being asked is kept for the next listing.
+    release.set()
+    deadline = time.monotonic() + 5
+    while not all(package.unpublished for package in backend.list_catalog()):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)

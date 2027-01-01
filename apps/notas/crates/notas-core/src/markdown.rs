@@ -169,14 +169,22 @@ fn find_links(chars: &[char], used: &mut [bool], out: &mut Vec<Span>) -> Vec<Lin
 
 /// The lines of the code blocks, their fences included: what is on them is only text.
 pub fn fenced(text: &str) -> HashSet<usize> {
-    let mut inside = false;
+    // The ticks that opened the block being read, if one is.
+    let mut open = None;
     let mut out = HashSet::new();
     for (number, line) in text.split('\n').enumerate() {
-        let fence = line.trim_start().starts_with("```");
-        if inside || fence {
+        let line = line.trim_start();
+        let rest = line.trim_start_matches('`');
+        let ticks = line.len() - rest.len();
+        if let Some(length) = open {
             out.insert(number);
+            if ticks >= length && rest.trim().is_empty() {
+                open = None;
+            }
+        } else if ticks >= 3 && !rest.contains('`') {
+            out.insert(number);
+            open = Some(ticks);
         }
-        inside ^= fence;
     }
     out
 }
@@ -444,6 +452,21 @@ mod tests {
         assert_eq!(enter("- [ ]"), Some(Enter::End));
         assert_eq!(enter("plain"), None);
         assert_eq!(enter("2027 was"), None);
+    }
+
+    #[test]
+    fn a_code_block_closes_only_on_a_fence_as_long_as_its_own() {
+        let lines = |text: &str| {
+            let mut out: Vec<usize> = fenced(text).into_iter().collect();
+            out.sort_unstable();
+            out
+        };
+        // A shorter fence inside, and one with words after it, are part of the code.
+        assert_eq!(lines("````\n```\nin\n````\nout"), [0, 1, 2, 3]);
+        assert_eq!(lines("```\n``` no\nin\n```\nout"), [0, 1, 2, 3]);
+        assert_eq!(lines("```rust\nin\n````  \nout"), [0, 1, 2]);
+        // Three ticks closed on their own line are words, not the start of a block.
+        assert!(lines("```code``` here\nout").is_empty());
     }
 
     #[test]

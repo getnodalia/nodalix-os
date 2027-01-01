@@ -569,7 +569,15 @@ fn link_under(
     if pos.y < here.top() || pos.y > here.bottom() || (pos.x - here.left()).abs() > 40.0 {
         return None;
     }
+    link_at(text, at)
+}
+
+/// The link at character `at` of the note, with its line. A code block has none.
+fn link_at(text: &str, at: usize) -> Option<(usize, Target)> {
     let line = edit::line_of(text, at);
+    if markdown::fenced(text).contains(&line) {
+        return None;
+    }
     let start: usize = text
         .split_inclusive('\n')
         .take(line)
@@ -697,6 +705,8 @@ impl Editor {
             .then(|| selection(ui, id))
             .flatten()
             .filter(|(a, b)| a == b)
+            // Code is written as it is: nothing is offered there.
+            .filter(|(_, cursor)| !markdown::fenced(text).contains(&edit::line_of(text, *cursor)))
             .and_then(|(_, cursor)| {
                 if let Some((start, typed)) = links::typing(text, cursor) {
                     let names = matching(names, &typed).into_iter().map(Choice::Note);
@@ -1260,6 +1270,13 @@ mod tests {
         assert!(bold.1 == BODY && bold.2);
         let rest = parts.iter().find(|p| p.0 == " tres").expect("the rest");
         assert!(!rest.2);
+    }
+
+    #[test]
+    fn a_link_written_in_a_code_block_is_not_followed() {
+        let text = "[[Out]]\n```\n[[In]]\n```";
+        assert!(link_at(text, 3).is_some());
+        assert_eq!(link_at(text, 15), None);
     }
 
     #[test]

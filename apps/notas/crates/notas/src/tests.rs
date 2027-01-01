@@ -301,6 +301,22 @@ fn a_slash_at_the_start_of_a_line_puts_a_block_there() {
 }
 
 #[test]
+fn nothing_is_offered_inside_a_code_block() {
+    let folder = Folder::new("code");
+    folder.write("Lisbon.md", "Lisbon\ntrip");
+    let mut harness = window(&folder);
+    press(&mut harness, ui::Modifiers::COMMAND, ui::Key::N);
+    type_text(&mut harness, "Plan");
+    press(&mut harness, ui::Modifiers::NONE, ui::Key::Enter);
+    type_text(&mut harness, "/code");
+    press(&mut harness, ui::Modifiers::NONE, ui::Key::Enter);
+    type_text(&mut harness, "[[Lis");
+    press(&mut harness, ui::Modifiers::NONE, ui::Key::Enter);
+    type_text(&mut harness, "x");
+    assert_eq!(harness.state().notes.text, "Plan\n```\n[[Lis\nx\n```");
+}
+
+#[test]
 fn a_clicked_link_opens_its_note_and_back_returns() {
     let folder = Folder::new("follow");
     folder.write("Start.md", "Start\n[[Ahead]]");

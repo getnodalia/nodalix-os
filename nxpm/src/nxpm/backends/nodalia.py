@@ -27,7 +27,7 @@ import re
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 from nxpm.applications import (
@@ -56,6 +56,8 @@ ICON_THEMES = "/usr/share/icons"
 CACHE_SECONDS = 3600
 # How long a catalogue check leaves alone what it could not ask about.
 RETRY_SECONDS = 300
+# How long a catalogue check waits: the Store gives up on the daemon after three minutes.
+CHECK_SECONDS = 60
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SUMS_LINE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+)$")
@@ -189,13 +191,17 @@ class NodaliaBackend:
 
     def check_catalog(self) -> None:
         """Ask for the release of every application not installed yet, so that the
-        catalogue can tell which of them have nothing to download."""
+        catalogue can tell which of them have nothing to download. After
+        ``CHECK_SECONDS`` it returns; what is still being asked is kept for the next listing."""
 
         missing = [entry for slug, entry in self._entries().items() if self._record(slug) is None]
         if not missing:
             return
-        with ThreadPoolExecutor(max_workers=min(len(missing), 8)) as pool:
-            list(pool.map(lambda entry: self._fetch_latest(entry, quiet=True, patient=True), missing))
+        pool = ThreadPoolExecutor(max_workers=min(len(missing), 8))
+        asked = [pool.submit(self._fetch_latest, entry, quiet=True, patient=True) for entry in missing]
+        pool.shutdown(wait=False)
+        for done in wait(asked, timeout=CHECK_SECONDS).done:
+            done.result()
 
     def list_installed(self) -> list[Package]:
         return [package for package in self.list_catalog() if package.installed]

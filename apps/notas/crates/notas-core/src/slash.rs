@@ -1,7 +1,7 @@
 //! What `/` offers at the start of a line, as Notion does: the kinds of block a note can hold.
 //! Positions count characters, as a cursor does.
 
-use crate::table;
+use crate::{markdown, table};
 
 /// A kind of block that can be put where `/` was typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,13 +53,9 @@ pub fn typing(text: &str, cursor: usize) -> Option<(usize, String)> {
     if *first != '/' || word.len() > LONGEST || !word.iter().all(|c| c.is_alphanumeric()) {
         return None;
     }
-    let fences = before[..line]
-        .iter()
-        .collect::<String>()
-        .lines()
-        .filter(|l| l.trim_start().starts_with("```"))
-        .count();
-    (fences % 2 == 0).then(|| (start, word.iter().collect()))
+    let number = before[..line].iter().filter(|c| **c == '\n').count();
+    let code = markdown::fenced(&before.iter().collect::<String>());
+    (!code.contains(&number)).then(|| (start, word.iter().collect()))
 }
 
 /// What is left to do once a block was chosen.
@@ -72,10 +68,20 @@ pub struct Applied {
 
 /// Puts `block` where `/word` was typed, from the `/` at `start` to `cursor`. A table is made
 /// with `headings`, and its first one is left selected, to be typed over. A picture and a drawing
-/// come from the app: here the `/word` only goes.
+/// come from the app: here the `/word` only goes. A title or a quote also loses the indentation.
 pub fn apply(text: &str, start: usize, cursor: usize, block: Block, headings: &[&str]) -> Applied {
     let byte = |at: usize| text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
-    let (from, to) = (byte(start), byte(cursor));
+    let (mut from, to) = (byte(start), byte(cursor));
+    // The signs of a title and of a quote only count at the very start of a line.
+    let mut start = start;
+    if matches!(
+        block,
+        Block::Title | Block::Heading | Block::Subheading | Block::Quote
+    ) {
+        let indent = text[..from].len() - text[..from].trim_end_matches([' ', '\t']).len();
+        from -= indent;
+        start -= indent;
+    }
     // What was on the line after the cursor stays on it.
     let (before, after, inside): (String, String, usize) = match block {
         Block::Title => ("# ".into(), String::new(), 2),
@@ -139,6 +145,30 @@ mod tests {
         assert_eq!(done.select, (8, 8));
         let done = apply("/t", 0, 2, Block::Title, &[]);
         assert_eq!((done.text.as_str(), done.select), ("# ", (2, 2)));
+    }
+
+    #[test]
+    fn a_slash_after_a_shorter_fence_is_still_in_the_code() {
+        assert_eq!(typing("````\n```\n/x", 11), None);
+    }
+
+    #[test]
+    fn an_indented_title_or_quote_loses_the_indentation() {
+        // Their signs only count at the very start of a line.
+        for (block, sign) in [
+            (Block::Title, "# "),
+            (Block::Heading, "## "),
+            (Block::Subheading, "### "),
+            (Block::Quote, "> "),
+        ] {
+            let done = apply("a\n  /t", 4, 6, block, &[]);
+            assert_eq!(done.text, format!("a\n{sign}"));
+            let end = 2 + sign.len();
+            assert_eq!(done.select, (end, end));
+        }
+        // A list keeps it: that is how it nests.
+        let done = apply("  /b", 2, 4, Block::Bullets, &[]);
+        assert_eq!((done.text.as_str(), done.select), ("  - ", (4, 4)));
     }
 
     #[test]
