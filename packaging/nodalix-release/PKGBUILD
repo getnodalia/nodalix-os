@@ -1,11 +1,16 @@
 pkgname=nodalix-release
 pkgver=0.8.0beta.3
-pkgrel=2
+pkgrel=3
 pkgdesc="Nodalix release identity and core component set"
 arch=("any")
 url="https://github.com/getnodalia/nodalix-os"
 license=("GPL-3.0-or-later")
-depends=("nodalix-session=$pkgver" "nodalix-apps" "nodalix-gnome" "nodalix-integrations" "nodalix-updater" "nodalix-nxpm" "nodalix-store" "nodalix-brujula" "nodalix-keyring" "nodalix-phone-link" "nodalix-emoji" "nodalix-fonts-world" "nodalix-wallpapers" "nodalix-cursor-theme")
+depends=("nodalix-session=$pkgver" "nodalix-apps" "nodalix-gnome" "nodalix-integrations" "nodalix-updater" "nodalix-nxpm" "nodalix-store" "nodalix-keyring" "nodalix-phone-link" "nodalix-emoji" "nodalix-fonts-world" "nodalix-wallpapers" "nodalix-cursor-theme")
+# Brújula is independently updated outside the Arch sync repositories. The
+# signed OS manifest and ISO still explicitly require/install it. Keeping a
+# hard dependency here would make old updaters try to sync an already newer
+# browser when its archive is correctly omitted from the OS transaction.
+optdepends=("nodalix-brujula: default web browser (managed independently)")
 # The ArtCraft launcher is no longer part of Nodalix OS: replacing it removes it on update.
 conflicts=("nodalix-artcraft-launcher")
 replaces=("nodalix-artcraft-launcher")
