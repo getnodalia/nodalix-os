@@ -73,7 +73,8 @@ impl Look {
 
     pub fn appearing(progress: f64) -> Look {
         Look {
-            opacity: progress as f32,
+            // Make the content legible before the last few pixels settle.
+            opacity: (progress * (1.4 - 0.4 * progress)) as f32,
             scale: APPEAR_FROM + (1.0 - APPEAR_FROM) * progress,
             shift: 0.0,
         }
@@ -152,11 +153,7 @@ impl Hint {
 
 /// How a window that has been closed is drawn as it leaves.
 pub fn leaving(done: f64) -> Look {
-    Look {
-        opacity: 1.0 - done as f32,
-        scale: 1.0 - (1.0 - APPEAR_FROM) * done,
-        shift: 0.0,
-    }
+    Look::appearing(1.0 - done)
 }
 
 /// A workspace on its way in.

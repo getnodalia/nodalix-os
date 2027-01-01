@@ -129,8 +129,8 @@ impl Layout {
 
 /// A high-resolution wheel can deliver a notch in many parts. A finger stop,
 /// a reversal or new input device must not inherit another gesture's remainder.
-#[derive(Default)]
-pub(super) struct Wheel {
+#[derive(Debug, Default)]
+pub(crate) struct Wheel {
     remainder: f64,
     discrete: bool,
 }

@@ -45,10 +45,11 @@ impl<T> Workspaces<T> {
 
     /// Workspace indices may change while a slide is in flight.
     pub fn by_key(&self, key: u64) -> &[T] {
-        self.keys
-            .iter()
-            .position(|&id| id == key)
-            .map_or(&[], |index| self.get(index))
+        self.index_for_key(key).map_or(&[], |index| self.get(index))
+    }
+
+    pub fn index_for_key(&self, key: u64) -> Option<usize> {
+        self.keys.iter().position(|&id| id == key)
     }
 
     fn add(&mut self) {
