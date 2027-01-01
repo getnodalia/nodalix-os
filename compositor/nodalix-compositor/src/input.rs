@@ -141,17 +141,36 @@ impl State {
                         FilterResult::Forward
                     };
                 }
+                if sym == Keysym::Escape
+                    && !state.lock.locked
+                    && !state.switcher_open()
+                    && !state.overview_open()
+                    && state.dismiss_snap()
+                {
+                    state.swallowed.insert(code);
+                    return FilterResult::Intercept(None);
+                }
                 // Ctrl+Alt+F1 and friends arrive as their own keys.
                 if let Some(word) = binds::media(sym) {
                     state.swallowed.insert(code);
                     return FilterResult::Intercept(Some(Action::Media(word)));
                 }
                 let action = binds::console(sym).or_else(|| {
-                    key.raw_latin_sym_or_raw_current_sym()
-                        .and_then(|sym| binds::action(state.modifier, mods, sym))
+                    let sym = key.raw_latin_sym_or_raw_current_sym()?;
+                    if state.mosaic.on
+                        && !state.overview_open()
+                        && let Some(action) = binds::neighbour(state.modifier, mods, sym)
+                    {
+                        return Some(action);
+                    }
+                    binds::action(state.modifier, mods, sym)
                 });
-                let action = action.filter(|a| {
-                    !matches!(a, Action::SendToScreen(_)) || state.space.outputs().nth(1).is_some()
+                let action = action.filter(|&action| match action {
+                    Action::SendToScreen(_) => state.space.outputs().nth(1).is_some(),
+                    Action::GoToWorkspace(to) | Action::SendToWorkspace(to) => {
+                        to < state.workspaces.count()
+                    }
+                    _ => true,
                 });
                 // While the switcher is up, the keys are its own.
                 let action = if state.switcher_open()
@@ -211,11 +230,25 @@ impl State {
                 | Action::Quit => {}
                 // The window marked, not the one that was being written to.
                 Action::SendToScreen(dir) => return self.overview_press(Press::SendToScreen(dir)),
+                // The overview already uses Shift+arrows to move between outputs.
+                Action::Third { left } => {
+                    use crate::overview::Direction;
+                    let dir = if left {
+                        Direction::Left
+                    } else {
+                        Direction::Right
+                    };
+                    return self.overview_press(Press::SendToScreen(dir));
+                }
                 Action::Close => return self.overview_press(Press::CloseWindow),
                 Action::PreviousWorkspace => return self.overview_press(Press::PreviousWorkspace),
                 Action::NextWorkspace => return self.overview_press(Press::NextWorkspace),
                 Action::MoveToPreviousWorkspace => return self.overview_press(Press::SendPrevious),
                 Action::MoveToNextWorkspace => return self.overview_press(Press::SendNext),
+                // Keep the overview's selection and any in-progress drag intact.
+                Action::GoToWorkspace(_) | Action::SendToWorkspace(_) | Action::LastWorkspace => {
+                    return;
+                }
                 _ => self.close_overview(),
             }
         }
@@ -257,6 +290,13 @@ impl State {
                 self.switch_workspace(self.workspaces.active().saturating_sub(1));
             }
             (Action::NextWorkspace, _) => self.switch_workspace(self.workspaces.active() + 1),
+            (Action::GoToWorkspace(to), _) => self.switch_workspace(to),
+            (Action::LastWorkspace, _) => {
+                if let Some(to) = self.workspaces.previous() {
+                    self.switch_workspace(to);
+                }
+            }
+            (Action::SendToWorkspace(to), Some(window)) => self.send_to_workspace(&window, to),
             (Action::MoveToPreviousWorkspace, Some(window)) => {
                 let to = self.workspaces.active().saturating_sub(1);
                 self.move_to_workspace(&window, to);
@@ -265,11 +305,25 @@ impl State {
                 self.move_to_workspace(&window, self.workspaces.active() + 1);
             }
             (Action::SendToScreen(dir), Some(window)) => self.send_window_to_screen(&window, dir),
+            (Action::Neighbour { direction, swap }, Some(window)) => {
+                self.mosaic_neighbour(&window, direction, swap);
+            }
             (Action::Minimize, Some(window)) => self.minimize(&window),
             (Action::Close, Some(window)) => self.close(&window),
             (Action::Maximize, Some(window)) => self.snap(&window, Snap::Maximized),
             (Action::SnapLeft, Some(window)) => self.snap(&window, Snap::Left),
             (Action::SnapRight, Some(window)) => self.snap(&window, Snap::Right),
+            (Action::Third { left }, Some(window)) => {
+                let Some(output) = self.output_of(&window) else {
+                    return;
+                };
+                let current = memory(&window, |m| if m.fullscreen { None } else { m.snap });
+                if let Some(snap) =
+                    binds::third(current, left, |snap| self.snap_fits(&window, snap, &output))
+                {
+                    self.snap(&window, snap);
+                }
+            }
             (Action::Corner { upper }, Some(window)) => {
                 if let Some(output) = self.output_of(&window) {
                     let center = self.place_of(&window).x + window.geometry().size.w / 2;

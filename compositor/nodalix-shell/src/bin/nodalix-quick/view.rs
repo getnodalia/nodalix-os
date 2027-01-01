@@ -37,6 +37,17 @@ const DARKEST: f32 = 0.05;
 /// What choosing one of a list asks for.
 type Choose = fn(u32) -> Action;
 
+enum TileIcon {
+    Symbol(signs::Symbol),
+    Mosaic,
+}
+
+impl From<signs::Symbol> for TileIcon {
+    fn from(icon: signs::Symbol) -> Self {
+        Self::Symbol(icon)
+    }
+}
+
 /// The things that can be pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
@@ -56,6 +67,7 @@ pub enum Spot {
     Send,
     Dark,
     Quiet,
+    Mosaic,
     Profile,
     Settings,
     Power,
@@ -187,12 +199,16 @@ impl View {
         spot: Spot,
         area: Rect,
         on: bool,
-        icon: signs::Symbol,
+        icon: impl Into<TileIcon>,
         title: &str,
         state: &str,
     ) -> bool {
         let response = self.spot(ui, spot, area, Sense::click());
-        let emphasis = theme::emphasis(ui.ctx(), response.id, response.hovered());
+        let focused = response.has_focus();
+        if response.gained_focus() {
+            ui.scroll_to_rect(area, None);
+        }
+        let emphasis = theme::emphasis(ui.ctx(), response.id, response.hovered() || focused);
         let (base, hover) = if on {
             (palette.accent_default, palette.accent_hover)
         } else {
@@ -205,10 +221,55 @@ impl View {
             (palette.text_primary, palette.text_secondary)
         };
         ui.painter().rect_filled(area, 14.0, fill);
+        if focused {
+            let ring = if on { ink } else { palette.accent_default };
+            ui.painter().rect_stroke(
+                area.shrink(2.0),
+                12.0,
+                Stroke::new(1.5, color(ring)),
+                egui::StrokeKind::Inside,
+            );
+        }
         let mark = Rect::from_center_size(area.left_center() + vec2(20.0, 0.0), vec2(18.0, 18.0));
-        icon.paint(ui, mark, ink);
         let mut text = area.shrink(8.0);
         text.min.x = area.left() + 36.0;
+        let response = match icon.into() {
+            TileIcon::Symbol(icon) => {
+                icon.paint(ui, mark, ink);
+                response
+            }
+            TileIcon::Mosaic => {
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, "Mosaico automático")
+                });
+                static SHORTCUT: std::sync::LazyLock<&str> = std::sync::LazyLock::new(|| {
+                    if std::env::var_os("NODALIX_SESSION").is_some() {
+                        "Super+T"
+                    } else {
+                        "Alt+T"
+                    }
+                });
+                let part = theme::emphasis(ui.ctx(), response.id.with("layout"), on);
+                mosaic_icon(ui, mark, color(ink), part);
+                if area.width() >= 158.0 {
+                    let key = Rect::from_center_size(
+                        area.right_center() - vec2(36.0, 0.0),
+                        vec2(54.0, 22.0),
+                    );
+                    text.max.x = key.left() - 3.0;
+                    ui.painter()
+                        .rect_filled(key, 7.0, color(ink).gamma_multiply(0.10));
+                    ui.painter().text(
+                        key.center(),
+                        Align2::CENTER_CENTER,
+                        *SHORTCUT,
+                        FontId::proportional(11.0),
+                        color(ink),
+                    );
+                }
+                response.on_hover_text("Organizar automáticamente las ventanas")
+            }
+        };
         if on && matches!(spot, Spot::Wifi | Spot::Bluetooth | Spot::Sharing) {
             // Long network names must not run underneath the disclosure button.
             text.max.x = area.right() - ARROW;
@@ -1113,6 +1174,7 @@ impl View {
             + usize::from(show_share)
             + usize::from(status.wifi.is_some())
             + usize::from(status.bluetooth.is_some())
+            + usize::from(status.mosaic.is_some())
             + usize::from(status.profile.is_some());
         let mut placed = 0;
         let mut next = || {
@@ -1260,6 +1322,32 @@ impl View {
                 }
             }
         }
+        if let Some(on) = status.mosaic {
+            let area = next();
+            let wide = area.width() >= 248.0;
+            if self.tile(
+                ui,
+                palette,
+                Spot::Mosaic,
+                area,
+                on,
+                TileIcon::Mosaic,
+                if wide {
+                    "Mosaico automático"
+                } else {
+                    "Mosaico"
+                },
+                if wide {
+                    said(on)
+                } else if on {
+                    "Activo"
+                } else {
+                    "Inactivo"
+                },
+            ) {
+                outcome = act(Action::Mosaic(!on));
+            }
+        }
         let rows = placed.div_ceil(2) as f32;
         top += rows * (TILE + GAP);
         let listed = match self.open {
@@ -1272,6 +1360,22 @@ impl View {
         }
         ui.set_min_height((top - start - GAP).max(0.0));
         outcome
+    }
+}
+
+/// Three panes share one moving divider. The button's hit area stays fixed.
+fn mosaic_icon(ui: &Ui, mark: Rect, ink: egui::Color32, part: f32) {
+    let split = mark.left() + 6.5 + 2.5 * part;
+    let frame = mark.shrink2(vec2(0., 1.));
+    let right = split + 2.;
+    let middle = frame.center().y;
+    for pane in [
+        Rect::from_min_max(frame.min, pos2(split, frame.bottom())),
+        Rect::from_min_max(pos2(right, frame.top()), pos2(frame.right(), middle - 1.)),
+        Rect::from_min_max(pos2(right, middle + 1.), frame.max),
+    ] {
+        ui.painter()
+            .rect_stroke(pane, 2., Stroke::new(1.5, ink), egui::StrokeKind::Inside);
     }
 }
 
@@ -1425,6 +1529,60 @@ mod tests {
             screen.click(Spot::Sharing),
             Outcome::Act(Action::Sharing(false))
         );
+    }
+
+    #[test]
+    fn mosaic_uses_the_confirmed_target_and_disappears_without_protocol_support() {
+        let mut screen = Screen::new();
+        let offered = |s: &Screen| s.view.spots.iter().any(|(spot, _)| *spot == Spot::Mosaic);
+        assert!(!offered(&screen));
+        screen.status.mosaic = Some(false);
+        screen.frame(vec![]);
+        let compact = screen.at(Spot::Mosaic);
+        assert!(screen.at(Spot::Profile).right() < compact.left());
+        assert_eq!(
+            screen.click(Spot::Mosaic),
+            Outcome::Act(Action::Mosaic(true))
+        );
+        screen.status.sharing = Some(false);
+        screen.status.mosaic = Some(true);
+        screen.frame(vec![]);
+        let wide = screen.at(Spot::Mosaic);
+        assert!(wide.width() > compact.width());
+        assert_eq!(
+            screen.click_at(wide.right_center() - vec2(36., 0.)),
+            Outcome::Act(Action::Mosaic(false))
+        );
+        screen.status.mosaic = None;
+        screen.frame(vec![]);
+        assert!(!offered(&screen));
+    }
+
+    #[test]
+    fn tab_reaches_mosaic_and_enter_toggles_it_on_a_short_screen() {
+        let mut screen = Screen::new();
+        screen.size = vec2(340., 225.);
+        screen.status.mosaic = Some(false);
+        screen.frame(vec![]);
+        let header = screen.at(Spot::Settings);
+        for _ in 0..screen.view.spots.len() + 2 {
+            screen.frame(vec![key(Key::Tab)]);
+            screen.frame(vec![]);
+            let focused = screen.ctx.memory(|m| m.focused());
+            if focused
+                .and_then(|id| screen.ctx.read_response(id))
+                .is_some_and(|r| r.rect == screen.at(Spot::Mosaic))
+            {
+                assert!(screen.at(Spot::Mosaic).bottom() <= screen.size.y - MARGIN);
+                assert_eq!(screen.at(Spot::Settings), header);
+                assert_eq!(
+                    screen.frame(vec![key(Key::Enter)]),
+                    Outcome::Act(Action::Mosaic(true))
+                );
+                return;
+            }
+        }
+        panic!("Tab never reached the mosaic switch");
     }
 
     #[test]

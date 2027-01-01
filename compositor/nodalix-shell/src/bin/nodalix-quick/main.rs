@@ -3,6 +3,7 @@
 //! the windows like the application view, does what is asked and leaves.
 
 mod mixer;
+mod mosaic;
 mod sound;
 mod system;
 mod view;
@@ -41,6 +42,7 @@ use crate::{
 type Host = host::Host<Quick>;
 
 struct Quick {
+    mosaic: mosaic::Mosaic,
     status: Status,
     view: View,
     doer: mpsc::Sender<(Action, Revision)>,
@@ -394,6 +396,10 @@ impl App for Quick {
         match self.view.show(ui, palette, &self.status) {
             Outcome::Stay => true,
             Outcome::Close => false,
+            Outcome::Act(Action::Mosaic(enabled)) => {
+                self.mosaic.set(enabled);
+                true
+            }
             Outcome::Act(action) => {
                 if action == Action::Look(List::Sound) {
                     self.follow_input();
@@ -468,7 +474,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = first.send(News::Status(Box::new(read())));
     });
     let (doer, working) = doer(told);
-    let app = Quick {
+    let mut app = Quick {
+        mosaic: mosaic::Mosaic::default(),
         // What is quick to know is there from the first frame.
         status: Status {
             battery: system::battery(Path::new(battery::SUPPLIES)),
@@ -493,7 +500,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exclusive_zone: 0,
         keyboard: KeyboardInteractivity::Exclusive,
     };
-    host::run(surface, |_, _| app)?;
+    host::run(surface, |globals, queue| {
+        app.mosaic = mosaic::Mosaic::bind(globals, queue);
+        app
+    })?;
     // The sender went with the view; what was still waiting is done before leaving.
     if working.join().is_err() {
         tracing::warn!("something asked was not done");

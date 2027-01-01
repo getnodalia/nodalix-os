@@ -47,6 +47,8 @@ pub struct Status {
     pub profile: Option<String>,
     pub dark: bool,
     pub quiet: bool,
+    /// Confirmed by the compositor. Hide the control until the protocol answers.
+    pub mosaic: Option<bool>,
     /// Leaving only makes sense when the engine is the session.
     pub session: bool,
     /// Where the sound can go and come from.
@@ -124,6 +126,8 @@ pub enum Action {
     Send,
     Dark(bool),
     Quiet(bool),
+    /// Request an explicit target over Wayland, never a blind toggle.
+    Mosaic(bool),
     Profile(String),
     Look(List),
     Output(u32),
@@ -153,7 +157,12 @@ impl Status {
                 self.share_error = failed;
                 self.share_pending = false;
             }
-            News::Status(status) => *self = *status,
+            News::Status(mut status) => {
+                // The device worker can finish after the compositor has
+                // announced its state or withdrawn the capability.
+                status.mosaic = self.mosaic;
+                *self = *status;
+            }
             News::KeyboardFailed {
                 device,
                 value,
@@ -267,7 +276,7 @@ impl Status {
                 }
             }
             Action::Sharing(_) => self.share_pending = true,
-            Action::Send => {}
+            Action::Send | Action::Mosaic(_) => {}
             Action::Bluetooth(on) => self.bluetooth = Some(*on),
             Action::Dark(on) => self.dark = *on,
             Action::Quiet(on) => self.quiet = *on,
@@ -437,6 +446,7 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
         Action::Mix(..)
         | Action::Route(..)
         | Action::RefreshMixer
+        | Action::Mosaic(_)
         | Action::Sharing(_)
         | Action::Send
         | Action::Brightness(..)
@@ -600,6 +610,25 @@ mod tests {
             mic_failed: false,
         });
         assert_eq!(status.volume, Some((0.5, false)));
+    }
+
+    #[test]
+    fn only_the_compositor_confirms_mosaic_even_if_the_machine_reply_is_late() {
+        let mut status = Status::default();
+        for confirmed in [Some(false), Some(true), None] {
+            status.mosaic = confirmed;
+            let request = Action::Mosaic(confirmed != Some(true));
+            assert_eq!(command(&request, Some("7")), None);
+            status.take(&request);
+            assert_eq!(status.mosaic, confirmed);
+            status.hear(News::Status(Box::new(Status {
+                mosaic: Some(confirmed != Some(true)),
+                volume: Some((0.8, false)),
+                ..Status::default()
+            })));
+            assert_eq!(status.mosaic, confirmed);
+            assert_eq!(status.volume, Some((0.8, false)));
+        }
     }
 
     #[test]

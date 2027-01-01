@@ -335,6 +335,7 @@ impl PointerGrab<State> for DragGrab {
             | Drag::Mosaic { window, .. } => data.refresh_window_scale(window),
         }
         data.carried = None;
+        data.mosaic.picker = Default::default();
         data.preview = None;
         data.cursor = CursorImageStatus::default_named();
         data.queue_redraw();

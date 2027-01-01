@@ -50,7 +50,11 @@ const USAGE: &str = "nodalix-compositor [--nested | --session] [--spawn PROGRAM]
   --spawn PROGRAM  start a program inside it (may be repeated)\n\n\
   Shortcuts use Super on the real screens and Alt in a window:\n\
   Return terminal, Space applications, Q close, Left/Right half, Up maximise,\n\
-  Down restore, Shift+Up/Down quarter, F full screen, Tab next window, Shift+E leave.\n\
+  Down restore, Shift+Up/Down quarter, Shift+Left/Right cycle thirds, F full screen,\n\
+  Tab next window, T automatic tiling, Shift+Space float a tile, Shift+E leave.\n\
+  In a session use Super+1 to 9 for desktops, add Ctrl to send a window, Super+0 to return.\n\
+  Super+Alt+arrow focuses a neighbouring tile, add Shift to exchange positions.\n\
+  Drag to the top, then down to choose a layout.\n\
   Dragging with the key held moves a window, with the right button it resizes it.";
 
 /// The parts of the shell that are always there.

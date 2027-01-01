@@ -1186,7 +1186,7 @@ fn facing(from: Area, to: Area, direction: Direction) -> Option<(f64, f64)> {
     (near >= edge && overlap > 0.0).then_some((near - edge, overlap))
 }
 
-fn adjacent_screen(places: &[Area], from: usize, direction: Direction) -> Option<usize> {
+pub(crate) fn adjacent_screen(places: &[Area], from: usize, direction: Direction) -> Option<usize> {
     let origin = *places.get(from)?;
     places
         .iter()
