@@ -195,6 +195,58 @@ pub fn data_dirs(variable: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
         .collect()
 }
 
+const VINILO: &str = "dev.danielmiguelt.Vinilo";
+
+/// A previous icon sync could pin the system's Colloid or hicolor file
+/// before the user's first native login. Resolve only that app's known paths
+/// by name so changing themes works even before the next sync.
+fn vinilo_packaged(icon: &str) -> bool {
+    if icon == "vinilo" {
+        return true;
+    }
+    let Some(path) = icon
+        .strip_prefix("/usr/share/icons/")
+        .or_else(|| icon.strip_prefix("/usr/local/share/icons/"))
+    else {
+        return false;
+    };
+    let Some((folder, file)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let Some(stem) = file
+        .strip_suffix(".svg")
+        .or_else(|| file.strip_suffix(".png"))
+    else {
+        return false;
+    };
+    matches!(stem, VINILO | "vinilo")
+        && (matches!(
+            folder.strip_suffix("/apps/scalable"),
+            Some(
+                "Nodalix-Icons"
+                    | "Nodalix-Icons-Flat"
+                    | "Colloid"
+                    | "Colloid-Teal"
+                    | "Colloid-Teal-Dark"
+                    | "Colloid-Teal-Light"
+            )
+        ) || matches!(
+            folder
+                .strip_prefix("hicolor/")
+                .and_then(|path| path.strip_suffix("/apps")),
+            Some(
+                "scalable"
+                    | "16x16"
+                    | "32x32"
+                    | "48x48"
+                    | "64x64"
+                    | "128x128"
+                    | "256x256"
+                    | "512x512"
+            )
+        ))
+}
+
 /// Every application, by name. A file earlier in `dirs` hides a later one of the same name,
 /// also when what it says is not to show it.
 pub fn scan(dirs: &[PathBuf], language: &str) -> Vec<Entry> {
@@ -219,6 +271,11 @@ pub fn scan_with<T>(dirs: &[PathBuf], language: &str, map: impl Fn(Entry, &str) 
             {
                 if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {
                     id.clone_into(&mut entry.id);
+                    if matches!(id, VINILO | "vinilo")
+                        && entry.icon.as_deref().is_some_and(vinilo_packaged)
+                    {
+                        entry.icon = Some(VINILO.to_owned());
+                    }
                 }
                 found.push((plain(&entry.name), map(entry, &text)));
             }
@@ -316,6 +373,42 @@ mod tests {
         assert_eq!(entry.exec, ["nodalix-notes"]);
         assert_eq!(entry.icon.as_deref(), Some("os.nodalix.Notas"));
         assert_eq!(parse(NOTES, "en_GB").map(|e| e.name), Some("Notes".into()));
+    }
+
+    #[test]
+    fn vinilo_uses_the_theme_before_sync_but_keeps_personal_icons() {
+        let root = std::env::temp_dir().join(format!("nodalix-vinilo-{}", std::process::id()));
+        let folder = root.join("applications");
+        std::fs::create_dir_all(&folder).unwrap();
+        let stale = "/usr/share/icons/Nodalix-Icons/apps/scalable/dev.danielmiguelt.Vinilo.svg";
+        let personal = "/home/user/art/dev.danielmiguelt.Vinilo.svg";
+        for (id, icon, expected) in [
+            (VINILO, stale, VINILO),
+            (
+                VINILO,
+                "/usr/share/icons/Colloid-Teal/apps/scalable/vinilo.svg",
+                VINILO,
+            ),
+            (
+                VINILO,
+                "/usr/share/icons/hicolor/512x512/apps/dev.danielmiguelt.Vinilo.png",
+                VINILO,
+            ),
+            ("vinilo", "vinilo", VINILO),
+            (VINILO, personal, personal),
+            (VINILO, "my-record", "my-record"),
+            ("other", stale, stale),
+        ] {
+            let path = folder.join(format!("{id}.desktop"));
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName=Vinilo\nExec=vinilo %U\nIcon={icon}\n"
+            );
+            std::fs::write(&path, text).unwrap();
+            let entries = scan(std::slice::from_ref(&root), "es");
+            assert_eq!(entries[0].icon.as_deref(), Some(expected));
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

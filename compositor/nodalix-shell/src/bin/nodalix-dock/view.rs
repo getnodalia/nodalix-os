@@ -79,6 +79,8 @@ pub struct View {
     wave: crate::wave::Wave,
     /// The application whose menu is open.
     menu: Option<Menu>,
+    /// Horizontal fraction within the selected icon, retained while pointing into its menu.
+    menu_offset: f32,
     panel: Option<crate::menu::Panel>,
     pub trash_full: bool,
     system: HashMap<&'static str, Option<TextureHandle>>,
@@ -155,6 +157,21 @@ impl Layout {
     fn room(self) -> f32 {
         self.configured_room
             .unwrap_or_else(|| self.popup.map_or(LABEL_ROOM, Popup::room))
+    }
+
+    /// The same EGL buffer fits every menu and page on this output. Only
+    /// reserve the space needed by currently visible icons. The first page is
+    /// the tallest. Transparent pixels above the pill never receive input.
+    pub fn surface(self, items: &[Item]) -> Self {
+        let width = self.size().0 as f32;
+        let mut room = LABEL_ROOM;
+        if self.trash {
+            room = room.max(Popup::trash(self.count + 1, 0., width).room());
+        }
+        for item in &items[self.first..self.last] {
+            room = room.max(Popup::new(item, 0, 0, 0., width).room());
+        }
+        self.configured(self.height + room)
     }
 
     /// The compositor may deliver more frame callbacks before acknowledging
@@ -363,10 +380,19 @@ impl View {
         } else {
             0.0
         };
-        let (now, pointer) = ui.input(|input| (input.time, input.pointer.hover_pos()));
-        let focus = pointer
-            .filter(|pos| pill.contains(*pos) && self.menu.is_none())
-            .map(|pos| pos.x);
+        let (now, pointer, primary) = ui.input(|input| {
+            (
+                input.time,
+                input.pointer.hover_pos(),
+                input.pointer.primary_down(),
+            )
+        });
+        // Keep the wave under the menu owner even when the pointer leaves
+        // the pill. A secondary press must not play the launch animation.
+        let owner = wanted.popup.map(|popup| popup.index);
+        let focus = owner
+            .map(|index| layout.cell(index).center().x + self.menu_offset * layout.step)
+            .or_else(|| pointer.filter(|pos| pill.contains(*pos)).map(|pos| pos.x));
         if self.wave.follow(
             now,
             focus,
@@ -405,7 +431,10 @@ impl View {
             let lit = nodalix_shell::theme::emphasis(
                 ui.ctx(),
                 response.id,
-                response.hovered() || response.dragged(),
+                owner.map_or_else(
+                    || response.hovered() || response.dragged(),
+                    |at| at == index,
+                ),
             );
             if pinned
                 && (response.dragged_by(PointerButton::Primary)
@@ -458,7 +487,7 @@ impl View {
                 let press = nodalix_shell::theme::emphasis(
                     ui.ctx(),
                     response.id.with("press"),
-                    response.is_pointer_button_down_on(),
+                    primary && response.is_pointer_button_down_on(),
                 );
                 lifted(area, lift, press)
             } else {
@@ -495,6 +524,7 @@ impl View {
                     && response.secondary_clicked()
                     && !matches!(self.menu, Some(Menu::Trash))
                 {
+                    self.menu_offset = menu_offset(area, pointer);
                     self.menu = Some(Menu::Trash);
                     away = false;
                 }
@@ -524,6 +554,7 @@ impl View {
                 || (response.clicked() && choose)
             {
                 if !matches!(&self.menu,Some(Menu::App(id)) if *id==item.id) {
+                    self.menu_offset = menu_offset(area, pointer);
                     self.menu = Some(Menu::App(item.id.clone()));
                     self.page = 0;
                     away = false;
@@ -570,7 +601,9 @@ impl View {
                 clicked = Some(action);
                 away = true;
             }
-        } else if let Some((index, area)) = hovered {
+        } else if self.menu.is_none()
+            && let Some((index, area)) = hovered
+        {
             let name = if index > items.len() {
                 if self.trash_full {
                     "Papelera"
@@ -582,7 +615,7 @@ impl View {
                     .get(index)
                     .map_or("Aplicaciones", |item| item.name.as_str())
             };
-            label(ui, palette, area.center().x, name);
+            label(ui, palette, area, name);
         }
         if away {
             self.panel = None;
@@ -657,8 +690,14 @@ fn fallback(ui: &Ui, palette: &Palette, area: Rect, trash: bool, full: bool) {
     }
 }
 
-/// A short text over the pill, centred on `middle`. Returns where it was drawn.
-fn label(ui: &Ui, palette: &Palette, middle: f32, text: &str) -> Rect {
+fn menu_offset(area: Rect, pointer: Option<egui::Pos2>) -> f32 {
+    pointer.map_or(0.0, |at| {
+        ((at.x - area.center().x) / area.width().max(1.0)).clamp(-0.5, 0.5)
+    })
+}
+
+/// A short text over the pill, anchored to the icon in this frame.
+fn label(ui: &Ui, palette: &Palette, area: Rect, text: &str) -> Rect {
     let mut job = egui::text::LayoutJob::simple_singleline(
         text.to_owned(),
         FontId::proportional(13.0),
@@ -669,7 +708,7 @@ fn label(ui: &Ui, palette: &Palette, middle: f32, text: &str) -> Rect {
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
     let chip = Rect::from_center_size(
-        pos2(middle, LABEL_ROOM / 2.0 - 3.0),
+        pos2(area.center().x, area.top() - LABEL_ROOM / 2.0 - 3.0),
         galley.size() + vec2(20.0, 10.0),
     );
     // Near an end it is pushed back inside the surface.
@@ -794,6 +833,8 @@ mod tests {
         view: View,
         items: Vec<Item>,
         windows: Vec<Window>,
+        reserved: bool,
+        first_icon: Option<Rect>,
     }
 
     impl Screen {
@@ -802,6 +843,8 @@ mod tests {
                 ctx: egui::Context::default(),
                 view: View::default(),
                 windows: Vec::new(),
+                reserved: false,
+                first_icon: None,
                 items: vec![item("a", true), item("b", false)],
             };
             screen.frame(Vec::new());
@@ -810,7 +853,7 @@ mod tests {
 
         fn frame(&mut self, events: Vec<Event>) -> Option<Click> {
             let palette = Mode::Light.palette_with(Accent::Nodalix);
-            let (width, height) = self.view.layout(&self.items).size();
+            let (width, height) = self.layout().size();
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
@@ -824,6 +867,14 @@ mod tests {
                 clicked = self
                     .view
                     .show(ui, &palette, &self.items, &self.windows, &mut |_, _| None);
+            });
+            // The mock has no icon files. Inspect the actual fallback tile,
+            // including the lift and press transforms applied by the painter.
+            self.first_icon = frame.shapes.iter().find_map(|drawn| match &drawn.shape {
+                egui::Shape::Rect(tile) if tile.fill == color(palette.accent_subtle) => {
+                    Some(tile.rect)
+                }
+                _ => None,
             });
             frame.textures_delta.clear();
             clicked
@@ -860,7 +911,12 @@ mod tests {
         }
 
         fn layout(&self) -> Layout {
-            self.view.layout(&self.items)
+            let content = self.view.layout(&self.items);
+            if self.reserved {
+                content.surface(&self.items)
+            } else {
+                content
+            }
         }
     }
 
@@ -1060,6 +1116,77 @@ mod tests {
         screen.windows.remove(0);
         screen.frame(vec![]);
         assert_eq!(screen.frame(vec![press(false)]), None);
+    }
+
+    #[test]
+    fn opening_switching_paging_and_dismissing_never_resize_the_dock_surface() {
+        for width in [320, 800, 1920] {
+            for count in [0, 1, 4, 6, 12] {
+                let mut screen = Screen::new();
+                screen.reserved = true;
+                screen.view.width = Some(width);
+                screen.running(count);
+                let closed = screen.layout();
+                let check = |screen: &Screen| {
+                    let painted = screen.view.painted().unwrap();
+                    assert_eq!(painted.size(), closed.size());
+                    assert_eq!(painted.pill(), closed.pill());
+                    assert_eq!(painted.cell(0), closed.cell(0));
+                    let [_, y, _, h] = painted.menu_input().unwrap();
+                    assert!(y >= 0);
+                    assert_eq!((y + h) as f32, closed.pill().top());
+                };
+                screen.click(closed.cell(0).center(), PointerButton::Secondary);
+                check(&screen);
+                if count > 5 {
+                    let more = screen.layout().popup.unwrap().row(5).right_center() - vec2(18., 0.);
+                    screen.click(more, PointerButton::Primary);
+                    assert_eq!(screen.layout().popup.unwrap().page, 1);
+                    check(&screen);
+                }
+                for target in [1, screen.items.len() + 1] {
+                    screen.click(closed.cell(target).center(), PointerButton::Secondary);
+                    assert_eq!(screen.layout().popup.unwrap().index, target);
+                    check(&screen);
+                }
+                screen.frame(vec![Event::PointerGone]);
+                screen.frame(vec![]);
+                assert_eq!(screen.layout().size(), closed.size());
+                assert!(screen.view.painted().unwrap().menu_input().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn right_click_and_entering_the_menu_keep_the_hovered_icon_still() {
+        let mut screen = Screen::new();
+        screen.reserved = true;
+        screen.running(3);
+        let pos = screen.layout().cell(0).center() + vec2(12., 0.);
+        screen.frame(vec![Event::PointerMoved(pos)]);
+        for _ in 0..40 {
+            screen.frame(vec![]);
+        }
+        let icon = screen.first_icon.expect("hovered icon");
+        assert!(icon.width() > f32::from(DEFAULT_ICON));
+        for pressed in [true, false] {
+            screen.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+            for _ in 0..20 {
+                screen.frame(vec![]);
+                assert_eq!(screen.first_icon, Some(icon));
+            }
+        }
+        let row = screen.layout().popup.unwrap().row(0).center();
+        screen.frame(vec![Event::PointerMoved(row)]);
+        for _ in 0..40 {
+            screen.frame(vec![]);
+            assert_eq!(screen.first_icon, Some(icon));
+        }
     }
 
     #[test]

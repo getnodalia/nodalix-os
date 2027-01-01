@@ -212,6 +212,11 @@ class NxpmObject:
                 later(reply, fail, lambda: variant_list(_package_rows(self.engine.list_catalog(text))))
 
             @dbus.service.method(IFACE, in_signature="s", out_signature="aa{sv}", async_callbacks=("reply", "fail"))
+            def CheckCatalog(self, source, reply, fail):
+                text = str(source)
+                later(reply, fail, lambda: variant_list(_package_rows(self.engine.check_catalog(text))))
+
+            @dbus.service.method(IFACE, in_signature="s", out_signature="aa{sv}", async_callbacks=("reply", "fail"))
             def Search(self, query, reply, fail):
                 text = str(query)
                 later(reply, fail, lambda: variant_list(_package_rows(self.engine.search(text))))

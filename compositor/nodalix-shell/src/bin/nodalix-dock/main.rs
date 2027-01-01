@@ -100,14 +100,13 @@ impl HasWindows for Dock {
 
 impl App for Dock {
     const LASTS: bool = true;
+    const APP_ICONS: bool = true;
 
     fn icons_changed(&mut self) {
         let themes = icons::themes(theme::icon_theme(), &self.data_dirs);
-        if self.themes != themes {
-            self.themes = themes;
-            for view in self.views.values_mut() {
-                view.refresh_icons();
-            }
+        self.themes = themes;
+        for view in self.views.values_mut() {
+            view.refresh_icons();
         }
     }
 
@@ -206,7 +205,7 @@ impl App for Dock {
             Some(Click::Apps) => nodalix_shell::open_view_with("nodalix-launcher", &["--grid"]),
             None => {}
         }
-        // The area that answers grows with the menu, which takes another frame to be told.
+        // Commit the menu and its hit region together on the next painted frame.
         if was_open != open {
             ui.ctx().request_repaint();
         }
@@ -215,18 +214,22 @@ impl App for Dock {
 
     fn shape(&self) -> Option<Shape> {
         let items = self.items();
-        let layout = self.views.get(&self.screen).map_or_else(
-            || {
-                view::Layout::new(
-                    &items,
-                    800,
-                    0,
-                    self.preferences.icon_size,
-                    self.preferences.trash,
-                )
-            },
-            |view| view.layout(&items),
-        );
+        let layout = self
+            .views
+            .get(&self.screen)
+            .map_or_else(
+                || {
+                    view::Layout::new(
+                        &items,
+                        800,
+                        0,
+                        self.preferences.icon_size,
+                        self.preferences.trash,
+                    )
+                },
+                |view| view.layout(&items),
+            )
+            .surface(&items);
         let painted = self
             .views
             .get(&self.screen)

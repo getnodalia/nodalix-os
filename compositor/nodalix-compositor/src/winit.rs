@@ -83,6 +83,7 @@ pub fn init(
                 output.set_preferred(mode);
                 layer_map_for_output(&output).arrange();
                 state.fit_snapped(&output);
+                state.refresh_output_scales();
                 state.wallpaper_source.resize(state.largest_screen());
                 state.queue_redraw();
             }
@@ -110,6 +111,7 @@ impl State {
             .get_pointer()
             .map(|p| p.current_location())
             .unwrap_or_default();
+        self.update_video_visibility(std::iter::once(output));
         self.prepare_scene();
         self.view_shown(output);
         // Taken out while drawing, which also needs the rest of the engine.
@@ -151,7 +153,7 @@ impl State {
         drawn?;
         self.lock_drawn();
         self.send_frames(output);
-        if self.animations.moving() {
+        if self.animations.moving() || self.edge_animating() {
             self.queue_redraw();
         }
         Ok(())

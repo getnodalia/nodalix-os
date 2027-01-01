@@ -3,6 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// The packaged Nodalix Cristal theme. Plano is a separate, opt-in overlay.
+const GLASS: &str = "Nodalix-Icons";
+
 /// One folder a theme lists in its `index.theme`.
 #[derive(Debug, Clone, PartialEq)]
 struct Folder {
@@ -120,6 +123,9 @@ impl Lookup {
                     }
                 }
                 themes.push((name, theme.folders));
+            } else if name.starts_with("Nodalix-Icons-") && !wanted.iter().any(|id| id == GLASS) {
+                // A missing overlay must not hide the rest of the system artwork.
+                wanted.push(GLASS.to_owned());
             }
             if at == wanted.len() && !wanted.iter().any(|w| w == "hicolor") {
                 wanted.push("hicolor".to_string());
@@ -173,17 +179,27 @@ pub(crate) fn settings() -> Option<gio::Settings> {
         .map(|_| gio::Settings::new(SCHEMA))
 }
 
-pub(crate) fn name(settings: Option<&gio::Settings>) -> String {
+pub(crate) fn name(settings: Option<&gio::Settings>, roots: &[PathBuf]) -> String {
     use gio::prelude::SettingsExt;
-    settings
-        .map(|s| s.string("icon-theme").to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "hicolor".to_string())
+    if let Some(chosen) = settings
+        .map(|s| s.string("icon-theme"))
+        .filter(|id| !id.trim().is_empty())
+    {
+        return chosen.to_string();
+    }
+    if roots
+        .iter()
+        .any(|root| root.join(GLASS).join("index.theme").is_file())
+    {
+        GLASS.to_owned()
+    } else {
+        "hicolor".to_owned()
+    }
 }
 
-/// The icon theme chosen for the desktop. Without the schema it is hicolor.
+/// Honour the desktop selection. Without settings prefer the OS theme where installed.
 pub fn chosen() -> String {
-    name(settings().as_ref())
+    name(settings().as_ref(), &roots())
 }
 
 /// `true` for a name that is a file of its own, as desktop entries may give.
@@ -206,6 +222,36 @@ mod tests {
         let theme = parse("[Icon Theme]\nDirectories=apps\n[apps]\nSize=65536\nScale=65537\n");
         assert_eq!(theme.folders[0].size, u32::MAX);
         assert_eq!(theme.folders[0].max, u32::MAX);
+    }
+
+    #[test]
+    fn absent_settings_use_glass_but_an_explicit_flat_overlay_still_wins() {
+        let root = std::env::temp_dir().join(format!("nodalix-glass-apps-{}", std::process::id()));
+        let roots = vec![root.clone()];
+        let app = "apps/scalable/os.nodalix.Editor.svg";
+        let flat = "Nodalix-Icons-Flat";
+        for (style, parents) in [
+            (GLASS, "Adwaita,hicolor"),
+            (flat, "Nodalix-Icons,Adwaita,hicolor"),
+        ] {
+            write(
+                &root,
+                &format!("{style}/index.theme"),
+                &format!(
+                    "[Icon Theme]\nInherits={parents}\nDirectories=apps/scalable\n[apps/scalable]\nSize=64\n"
+                ),
+            );
+            write(&root, &format!("{style}/{app}"), style);
+        }
+        let icon = |style: &str| Lookup::new(style, roots.clone()).find("os.nodalix.Editor", 64);
+        assert_eq!(name(None, &roots), GLASS);
+        assert_eq!(icon(&name(None, &roots)), Some(root.join(GLASS).join(app)));
+        assert_eq!(icon(flat), Some(root.join(flat).join(app)));
+        assert_eq!(
+            icon("Nodalix-Icons-Missing"),
+            Some(root.join(GLASS).join(app))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{self, Write},
     os::{
-        fd::{AsFd, AsRawFd},
+        fd::AsRawFd,
         linux::net::SocketAddrExt,
         unix::{
             fs::{DirBuilderExt, MetadataExt},
@@ -22,7 +22,9 @@ use std::{
 
 use smithay::reexports::{
     calloop::{
-        Interest, LoopHandle, Mode, PostAction, RegistrationToken, channel, generic::Generic,
+        Interest, LoopHandle, Mode, PostAction, RegistrationToken, channel,
+        generic::Generic,
+        timer::{TimeoutAction, Timer},
     },
     rustix::io::{FdFlags, fcntl_setfd},
 };
@@ -132,7 +134,7 @@ impl X11 {
                     Generic::new(socket, Interest::READ, Mode::Level),
                     |_, _, state: &mut State| {
                         if let Some(x11) = &mut state.x11 {
-                            x11.start(&state.socket_name);
+                            x11.start(&state.socket_name, state.backend.as_ref());
                         }
                         Ok(PostAction::Continue)
                     },
@@ -146,7 +148,7 @@ impl X11 {
         }
     }
 
-    fn start(&mut self, wayland: &std::ffi::OsStr) {
+    fn start(&mut self, wayland: &std::ffi::OsStr, backend: Option<&crate::state::Backend>) {
         if self.watching.is_empty() {
             return;
         }
@@ -154,19 +156,17 @@ impl X11 {
             self.handle.remove(token);
         }
         let mut command = Command::new(&self.program);
+        if let Some(crate::state::Backend::Session(session)) = backend {
+            session.configure_cursor(&mut command);
+        }
         command
             .arg(self.name())
             .env("WAYLAND_DISPLAY", wayland)
             .env_remove("DISPLAY");
-        let mut passed = Vec::new();
-        for socket in &self.display.sockets {
-            command.args(["-listenfd", &socket.as_fd().as_raw_fd().to_string()]);
-            match socket.try_clone() {
-                Ok(socket) => passed.push(socket),
-                Err(error) => tracing::warn!(%error, "could not hand over a socket"),
-            }
+        let keep = self.display.sockets.each_ref().map(AsRawFd::as_raw_fd);
+        for fd in keep {
+            command.args(["-listenfd", &fd.to_string()]);
         }
-        let keep: Vec<_> = self.display.sockets.iter().map(|s| s.as_raw_fd()).collect();
         // SAFETY: between fork and exec this only changes a flag of descriptors that the
         // engine holds open, which is safe to do there.
         unsafe {
@@ -179,40 +179,72 @@ impl X11 {
             });
         }
         self.started = Instant::now();
-        match command.spawn() {
-            Ok(mut child) => {
-                tracing::info!(display = self.name(), "starting X11 support");
-                let ended = self.ended.clone();
-                std::thread::spawn(move || {
-                    let status = child.wait();
-                    tracing::warn!(?status, "X11 support ended");
-                    // Nobody left to tell when the engine is closing.
-                    let _ = ended.send(());
-                });
-            }
-            Err(error) => tracing::warn!(%error, "could not start X11 support"),
-        }
+        launch(command, self.ended.clone());
     }
 
-    /// It ended: wait for the next program, unless it cannot stay up.
+    /// Keep a pending connection queued without spinning on a broken executable.
     fn ended(&mut self) {
-        self.failures = if self.started.elapsed() < SETTLED {
-            self.failures + 1
-        } else {
-            0
-        };
-        if self.failures < TRIES {
-            self.watch();
-        } else {
+        let Some(delay) = retry_delay(&mut self.failures, self.started.elapsed()) else {
             tracing::error!("X11 support keeps failing; it stays off");
+            return;
+        };
+        if delay.is_zero() {
+            self.watch();
+            return;
+        }
+        let timer = self
+            .handle
+            .insert_source(Timer::from_duration(delay), |_, _, state| {
+                if let Some(x11) = &mut state.x11 {
+                    x11.watch();
+                }
+                TimeoutAction::Drop
+            });
+        if let Err(error) = timer {
+            tracing::warn!(%error, "could not delay X11 retry");
+            self.watch();
         }
     }
 }
 
+fn retry_delay(failures: &mut u32, uptime: Duration) -> Option<Duration> {
+    if uptime >= SETTLED {
+        *failures = 0;
+        return Some(Duration::ZERO);
+    }
+    *failures += 1;
+    (*failures < TRIES).then(|| Duration::from_millis(250 * u64::from(*failures)))
+}
+
+fn launch(mut command: Command, ended: channel::Sender<()>) {
+    match command.spawn() {
+        Ok(mut child) => {
+            tracing::info!("starting X11 support");
+            std::thread::spawn(move || {
+                let status = child.wait();
+                tracing::warn!(?status, "X11 support ended");
+                let _ = ended.send(());
+            });
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not start X11 support");
+            // No child to reap. Notify the same supervisor that handles early exits
+            // so it can re-arm both sockets outside the current dispatch callback.
+            let _ = ended.send(());
+        }
+    }
+}
+
+fn executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|info| info.is_file() && info.mode() & 0o111 != 0)
+}
 fn installed(program: &str) -> bool {
-    program.contains('/') && Path::new(program).is_file()
-        || std::env::var_os("PATH")
-            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    if program.contains('/') {
+        return executable(Path::new(program));
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| executable(&dir.join(program))))
 }
 
 /// Keeps a display for X11 programs, if there is what it takes to serve them.
@@ -255,6 +287,25 @@ pub fn init(state: &mut State, handle: &LoopHandle<'static, State>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_exec_notifies_the_supervisor_once() {
+        let (sender, receiver) = channel::channel();
+        launch(Command::new("/dev/null/nodalix-missing-bridge"), sender);
+        receiver.try_recv().expect("failed spawn must re-arm X11");
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn retries_are_delayed_bounded_and_reset_after_a_stable_run() {
+        let mut failures = 0;
+        let first = retry_delay(&mut failures, Duration::ZERO).unwrap();
+        let second = retry_delay(&mut failures, Duration::from_millis(20)).unwrap();
+        assert!(first > Duration::ZERO && second > first);
+        assert!(retry_delay(&mut failures, Duration::ZERO).is_none());
+        assert_eq!(retry_delay(&mut failures, SETTLED), Some(Duration::ZERO));
+        assert_eq!(retry_delay(&mut failures, Duration::ZERO), Some(first));
+    }
 
     #[test]
     fn socket_directory_is_private_and_never_follows_a_link() {

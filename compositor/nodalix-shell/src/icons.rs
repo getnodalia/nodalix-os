@@ -19,8 +19,17 @@ const FOLDERS: [&str; 10] = [
     "48x48/apps",
 ];
 
+/// Nodalix Cristal is the base theme. Nodalix Plano is an explicit overlay.
+const GLASS: &str = "Nodalix-Icons";
+
 /// A theme, what it says it inherits from, and `hicolor`, in the order they are searched.
 pub fn themes(chosen: Option<String>, data_dirs: &[PathBuf]) -> Vec<String> {
+    let chosen = chosen.filter(|id| !id.trim().is_empty()).or_else(|| {
+        data_dirs
+            .iter()
+            .any(|dir| dir.join("icons").join(GLASS).join("index.theme").is_file())
+            .then(|| GLASS.to_owned())
+    });
     let mut all: Vec<String> = chosen.into_iter().collect();
     let mut index = 0;
     while let Some(theme) = all.get(index).cloned() {
@@ -32,9 +41,15 @@ pub fn themes(chosen: Option<String>, data_dirs: &[PathBuf]) -> Vec<String> {
                 .find_map(|line| line.strip_prefix("Inherits="))
                 .map(str::to_owned)
         });
-        for parent in inherited.iter().flat_map(|list| list.split(',')) {
+        let fallback = if theme.starts_with("Nodalix-Icons-") {
+            GLASS
+        } else {
+            ""
+        };
+        for parent in inherited.as_deref().unwrap_or(fallback).split(',') {
             let parent = parent.trim();
-            if !parent.is_empty() && !all.iter().any(|known| known == parent) {
+            if !parent.is_empty() && parent != "hicolor" && !all.iter().any(|known| known == parent)
+            {
                 all.push(parent.to_owned());
             }
         }
@@ -101,7 +116,13 @@ fn find_in(
 
 /// The icon drawn into a square of `side` pixels, with its colours multiplied by its alpha.
 pub fn render(path: &Path, side: u32) -> Option<Vec<u8>> {
-    let data = std::fs::read(path).ok()?;
+    render_with(path, side, crate::theme::icon_style())
+}
+
+/// Render with an explicit appearance, including previews for another style.
+pub fn render_with(path: &Path, side: u32, style: nodalix_accent::icons::Style) -> Option<Vec<u8>> {
+    let mut data = std::fs::read(path).ok()?;
+    nodalix_accent::icons::apply(path, &mut data, style);
     let mut square = tiny_skia::Pixmap::new(side, side)?;
     let fit = |width: f32, height: f32| {
         let scale = side as f32 / width.max(height);
@@ -159,6 +180,39 @@ mod tests {
         assert_eq!(found, ["Dark", "Base", "hicolor"]);
         assert_eq!(themes(None, &[]), ["hicolor"]);
         std::fs::remove_dir_all(root).expect("cleaned up");
+    }
+
+    #[test]
+    fn the_shell_prefers_cristal_until_another_theme_is_selected() {
+        let root = std::env::temp_dir().join(format!("nodalix-glass-shell-{}", std::process::id()));
+        let dirs = std::slice::from_ref(&root);
+        let flat = "Nodalix-Icons-Flat";
+        for (style, parents) in [
+            (GLASS, "Adwaita,hicolor"),
+            (flat, "Nodalix-Icons,Adwaita,hicolor"),
+        ] {
+            let dir = root.join("icons").join(style);
+            std::fs::create_dir_all(dir.join("apps/scalable")).unwrap();
+            std::fs::write(
+                dir.join("index.theme"),
+                format!("[Icon Theme]\nInherits={parents}\n"),
+            )
+            .unwrap();
+            std::fs::write(dir.join("apps/scalable/os.nodalix.Editor.svg"), style).unwrap();
+        }
+        for (selected, expected) in [
+            (None, GLASS),
+            (Some(" "), GLASS),
+            (Some(flat), flat),
+            (Some("Nodalix-Icons-Missing"), GLASS),
+        ] {
+            let order = themes(selected.map(str::to_owned), dirs);
+            let path = find("os.nodalix.Editor", dirs, &order).unwrap();
+            assert!(path.starts_with(root.join("icons").join(expected)));
+            assert_eq!(order.last().unwrap(), "hicolor");
+        }
+        assert_eq!(themes(Some("Custom".into()), dirs), ["Custom", "hicolor"]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

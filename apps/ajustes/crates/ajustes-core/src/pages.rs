@@ -95,6 +95,89 @@ pub fn find(id: &str) -> Option<&'static Page> {
     all().find(|p| p.id == id)
 }
 
+/// What a person may look for that is not the page's name, in English and in Spanish. Written
+/// without accents: [`fold`] takes them from what is typed.
+fn keywords(id: &str) -> &'static str {
+    match id {
+        "appearance" => "wallpaper background theme dark light style accent icons fondo pantalla tema oscuro claro estilo iconos",
+        "desktop" => "dock panel bar widgets tiling launcher escritorio barra lanzador mosaico reloj clock",
+        "updates" => "upgrade version software actualizar version sistema",
+        "network" => "ethernet cable vpn proxy ip dns internet red",
+        "wifi" => "wireless wlan hotspot inalambrica contrasena password internet",
+        "bluetooth" => "headphones pair device auriculares emparejar dispositivo",
+        "sharing" => "remote desktop rdp ssh hostname files compartir escritorio remoto nombre del equipo",
+        "localsend" => "airdrop send receive files enviar recibir archivos",
+        "online-accounts" => "google microsoft nextcloud account mail calendar cuentas correo calendario",
+        "cloud" => "drive dropbox onedrive rclone webdav nube almacenamiento",
+        "display" => "monitor resolution scale refresh night light brightness pantalla resolucion escala brillo luz nocturna hz",
+        "sound" => "audio volume speaker microphone output input sonido volumen altavoz microfono salida entrada",
+        "power" => "battery suspend sleep profile energy bateria suspender apagar rendimiento ahorro",
+        "keyboard" => "shortcuts layout language input teclado atajos distribucion idioma",
+        "mouse" => "touchpad pointer cursor scroll tap raton puntero desplazamiento",
+        "printers" => "print scanner impresora imprimir",
+        "color" => "profile calibration icc perfil calibracion",
+        "notifications" => "alerts do not disturb banners avisos no molestar notificaciones",
+        "multitasking" => "workspaces windows hot corner snap ventanas espacios de trabajo esquina",
+        "storage" => "disk space clean trash disco espacio limpiar papelera",
+        "applications" => "default programs permissions autostart predeterminadas programas permisos inicio",
+        "privacy" => "lock location camera history security bloqueo ubicacion camara historial seguridad",
+        "accessibility" => "zoom large text contrast screen reader texto grande contraste lector",
+        "datetime" => "time zone clock calendar hora zona horaria fecha",
+        "region" => "language formats locale idioma formatos pais",
+        "users" => "account password login administrator avatar usuario contrasena sesion administrador",
+        "about" => "system information hardware version name equipo informacion memoria procesador",
+        _ => "",
+    }
+}
+
+/// `text` without case or the accents of Spanish, so that "raton" finds "Ratón".
+pub fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'ä' => 'a',
+            'é' | 'è' | 'ë' => 'e',
+            'í' | 'ì' | 'ï' => 'i',
+            'ó' | 'ò' | 'ö' => 'o',
+            'ú' | 'ù' | 'ü' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+/// The pages that `query` finds, the likeliest first: those whose name starts with it, then
+/// those whose name holds every word, then those a keyword answers for. `title` gives a page's
+/// name in the language shown.
+pub fn search(query: &str, title: impl Fn(&'static str) -> &'static str) -> Vec<&'static Page> {
+    let query = fold(query.trim());
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(u8, &Page)> = all()
+        .filter_map(|page| {
+            let shown = fold(title(page.title));
+            let names = format!("{shown} {}", fold(page.title));
+            let rank = if shown.starts_with(&query) {
+                0
+            } else if words.iter().all(|w| names.contains(w)) {
+                1
+            } else {
+                let all = format!("{names} {}", keywords(page.id));
+                if !words.iter().all(|w| all.contains(w)) {
+                    return None;
+                }
+                2
+            };
+            Some((rank, page))
+        })
+        .collect();
+    // A stable sort keeps the sidebar's order among equals.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, page)| page).collect()
+}
+
 /// The page a name from the command line opens. It takes the page ids and the names of the
 /// GNOME Control Center panels (`gnome-control-center wifi`, `org.gnome.Settings` links), so the
 /// Shell, the notifications and the network indicator keep working when this app takes over.
@@ -245,6 +328,36 @@ mod tests {
             "ubuntu",
         ] {
             assert!(resolve(name).is_some(), "{name} opens nothing");
+        }
+    }
+
+    #[test]
+    fn search_finds_pages_by_name_and_by_what_they_hold() {
+        let es = |title: &'static str| match title {
+            "Mouse and touchpad" => "Ratón y panel táctil",
+            "Appearance" => "Apariencia",
+            "Displays" => "Pantallas",
+            "Sound" => "Sonido",
+            other => other,
+        };
+        let ids = |query| search(query, es).iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids("raton"), ["mouse"]);
+        assert_eq!(ids("Ratón"), ["mouse"]);
+        assert_eq!(ids("pantall").first(), Some(&"display"));
+        assert!(ids("pantall").contains(&"appearance"));
+        assert_eq!(ids("fondo"), ["appearance"]);
+        assert_eq!(ids("volumen"), ["sound"]);
+        assert_eq!(ids("sound"), ["sound"]);
+        assert!(ids("   ").is_empty());
+        assert!(ids("zzzz").is_empty());
+    }
+
+    #[test]
+    fn every_page_has_keywords_written_without_accents() {
+        for page in all() {
+            let words = keywords(page.id);
+            assert!(!words.is_empty(), "{} has no keywords", page.id);
+            assert_eq!(fold(words), words, "{}", page.id);
         }
     }
 

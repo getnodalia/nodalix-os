@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256">
+  <title>Vinilo · Cristal</title>
+  <defs>
+    <!-- Base, contact shadow and rim shared with the system's Cristal icons. -->
+    <path id="plate" d="M160.51 16.00C183.40 16.00 194.84 16.00 205.16 19.41C220.92 24.61 231.39 35.08 236.59 50.84C240.00 61.16 240.00 72.60 240.00 95.49L240.00 160.51C240.00 183.40 240.00 194.84 236.59 205.16C231.39 220.92 220.92 231.39 205.16 236.59C194.84 240.00 183.40 240.00 160.51 240.00L95.49 240.00C72.60 240.00 61.16 240.00 50.84 236.59C35.08 231.39 24.61 220.92 19.41 205.16C16.00 194.84 16.00 183.40 16.00 160.51L16.00 95.49C16.00 72.60 16.00 61.16 19.41 50.84C24.61 35.08 35.08 24.61 50.84 19.41C61.16 16.00 72.60 16.00 95.49 16.00Z"/>
+    <linearGradient id="ceramic" x2="0" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".5" stop-color="#F4F5F8"/>
+      <stop offset="1" stop-color="#E3E6ED"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".5" stop-color="#1B2033" stop-opacity=".05"/>
+      <stop offset="1" stop-color="#1B2033" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="lacquer" x2="0" y2="1">
+      <stop stop-color="#FF7586"/>
+      <stop offset=".5" stop-color="#F73963"/>
+      <stop offset="1" stop-color="#D91350"/>
+    </linearGradient>
+    <linearGradient id="light" x2="0" y2="1">
+      <stop stop-color="#FFFFFF" stop-opacity=".55"/>
+      <stop offset=".5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="pearl" x2="0" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFE7EF"/>
+    </linearGradient>
+    <path id="music" d="M124 99 Q124 92 131 90 L153 84 C158 83 161 85 161 90 V102 Q161 106 156 107 L139 112 V142 C139 156 129 166 113 166 C100 166 93 159 93 150 C93 138 104 131 118 129 L124 128 Z"/>
+  </defs>
+  <use xlink:href="#plate" y="4" fill="#1B2033" opacity=".13"/>
+  <use xlink:href="#plate" fill="url(#ceramic)"/>
+  <g fill="#A90B40">
+    <circle cx="128" cy="137" r="89" opacity=".04"/>
+    <circle cx="128" cy="137" r="86" opacity=".07"/>
+    <circle cx="128" cy="137" r="83" opacity=".18"/>
+    <circle cx="128" cy="131" r="82"/>
+  </g>
+  <circle cx="128" cy="124" r="82" fill="url(#lacquer)" stroke="url(#light)" stroke-width="1.6"/>
+  <g fill="none" stroke="#A5083B" opacity=".29" stroke-width="2">
+    <circle cx="128" cy="124" r="72"/>
+    <circle cx="128" cy="124" r="64"/>
+    <circle cx="128" cy="124" r="56"/>
+  </g>
+  <path d="M53.8 100A78 78 0 0 1 77.9 64.2L96.5 86.4A49 49 0 0 0 81.4 109Z
+           M202.2 148A78 78 0 0 1 178.1 183.8L159.5 161.6A49 49 0 0 0 174.6 139Z"
+        fill="#FFFFFF" opacity=".20"/>
+  <circle cx="128" cy="124" r="49" fill="#BC003F" opacity=".18"/>
+  <circle cx="128" cy="125" r="48" fill="url(#lacquer)"/>
+  <g transform="translate(128 124) scale(.85) translate(-126 -125)">
+    <use xlink:href="#music" y="4" fill="#980331" opacity=".44"/>
+    <use xlink:href="#music" fill="url(#pearl)"/>
+  </g>
+  <path d="M160.37 16.75C183.08 16.75 194.44 16.75 204.68 20.13C220.31 25.29 230.71 35.69 235.87 51.32C239.25 61.56 239.25 72.92 239.25 95.63L239.25 160.37C239.25 183.08 239.25 194.44 235.87 204.68C230.71 220.31 220.31 230.71 204.68 235.87C194.44 239.25 183.08 239.25 160.37 239.25L95.63 239.25C72.92 239.25 61.56 239.25 51.32 235.87C35.69 230.71 25.29 220.31 20.13 204.68C16.75 194.44 16.75 183.08 16.75 160.37L16.75 95.63C16.75 72.92 16.75 61.56 20.13 51.32C25.29 35.69 35.69 25.29 51.32 20.13C61.56 16.75 72.92 16.75 95.63 16.75Z" stroke="url(#rim)" stroke-width="1.5" fill="none"/>
+</svg>

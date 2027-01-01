@@ -1,5 +1,5 @@
 pkgname=nodalix-release
-pkgver=0.8.0beta.3
+pkgver=0.8.0beta.4
 pkgrel=3
 pkgdesc="Nodalix release identity and core component set"
 arch=("any")

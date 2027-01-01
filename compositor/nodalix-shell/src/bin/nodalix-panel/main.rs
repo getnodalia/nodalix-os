@@ -2,6 +2,8 @@
 //! Nodalix's top bar. A program of its own on the layer-shell protocol, so that if it fails the
 //! session and its windows stay.
 
+mod appearance;
+mod appmenu;
 mod bar;
 mod clock;
 mod desktop;
@@ -48,6 +50,7 @@ struct Panel {
     /// Kept so that they are stopped with the bar.
     watching: Vec<Watch>,
     windows: Windows,
+    menus: appmenu::Menus,
     workspaces: WorkspaceList,
 }
 
@@ -55,6 +58,7 @@ impl Panel {
     fn bind(globals: &GlobalList, queue: &QueueHandle<Host>) -> Self {
         Self {
             strip: None,
+            menus: appmenu::Menus::default(),
             spanish: clock::spanish(|name| std::env::var(name).ok()),
             status: Status::default(),
             sources: Vec::new(),
@@ -77,22 +81,19 @@ impl HasWindows for Panel {
 impl App for Panel {
     const LASTS: bool = true;
 
-    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
+    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
         let time = clock::label(chrono::Local::now().naive_local(), self.spanish);
-        let windows: Vec<bar::Entry> = self
+        let application = self
             .windows
-            .list()
-            .into_iter()
-            .map(|window| bar::Entry {
-                id: window.id,
-                name: window.name(),
-                active: window.active,
-            })
-            .collect();
+            .visible()
+            .find(|(_, w, minimized)| w.active && !minimized)
+            .map(|(_, w, _)| appmenu::app_name(&w.app_id))
+            .unwrap_or_default();
         let contents = bar::Contents {
             strip: self.strip.as_mut().map(|strip| strip.fit(ui.max_rect())),
             workspaces: &self.workspaces.active(),
-            windows: &windows,
+            application,
+            menus: &self.menus.sections,
             time: &time,
             status: &self.status,
             unread: self.status.newest > self.seen,
@@ -136,11 +137,7 @@ impl App for Panel {
                 nodalix_shell::open_view("nodalix-clock");
                 ui.ctx().request_repaint();
             }
-            Some(Click::Window(id)) => {
-                if let Some(seat) = seat {
-                    self.windows.activate(id, seat);
-                }
-            }
+            Some(Click::Menu(index, x)) => self.menus.open(index, x),
             Some(Click::Workspace(position)) => self.workspaces.activate(position),
             None => {}
         }
@@ -155,6 +152,10 @@ impl App for Panel {
         match std::env::var("NODALIX_PANEL_STRIP").as_deref() {
             Ok("1") => follow_wallpaper(handle, false),
             Ok("2") => follow_wallpaper(handle, true),
+            Ok("3") => {
+                self.menus.listen(handle);
+                follow_wallpaper(handle, true);
+            }
             _ => {}
         }
         let (publish, updates) = channel::channel();
@@ -235,11 +236,14 @@ impl App for Panel {
 /// A complete range map fits in one datagram. The original, always-readable
 /// fallback remains available when this panel runs on another compositor.
 fn follow_wallpaper(handle: &LoopHandle<'static, Host>, colors: bool) {
-    use std::io::Read;
+    use std::os::{fd::AsFd, unix::net::UnixDatagram};
     let (sender, changes) = channel::channel();
     let added = handle.insert_source(changes, |event, (), host: &mut Host| {
-        if let Event::Msg(strip) = event {
-            host.app.strip = Some(bar::Backdrop::new(strip));
+        if let Event::Msg(packet) = event {
+            match packet {
+                Packet::Backdrop(strip) => host.app.strip = Some(bar::Backdrop::new(strip)),
+                Packet::Focus(pid) => host.app.menus.focus(pid),
+            }
             host.redraw();
         }
     });
@@ -248,18 +252,55 @@ fn follow_wallpaper(handle: &LoopHandle<'static, Host>, colors: bool) {
         return;
     }
     std::thread::spawn(move || {
-        let mut input = std::io::stdin().lock();
-        let mut packet = [0; 160];
-        let len = if colors { 160 } else { 64 };
-        while input.read_exact(&mut packet[..len]).is_ok() {
-            let Some(strip) = bar::Samples::decode(&packet[..len]) else {
-                break;
-            };
-            if sender.send(strip).is_err() {
+        let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else {
+            return;
+        };
+        let input = UnixDatagram::from(fd);
+        let mut bytes = [0; 161];
+        while let Ok(n) = input.recv(&mut bytes) {
+            if let Some(packet) = decode_packet(&bytes[..n], colors)
+                && sender.send(packet).is_err()
+            {
                 break;
             }
         }
     });
+}
+
+enum Packet {
+    Backdrop(bar::Samples),
+    Focus(u32),
+}
+
+fn decode_packet(bytes: &[u8], colors: bool) -> Option<Packet> {
+    if bytes.len() == 8 && &bytes[..4] == b"PID\0" {
+        return Some(Packet::Focus(u32::from_le_bytes(
+            bytes[4..].try_into().ok()?,
+        )));
+    }
+    if bytes.len() != if colors { 160 } else { 64 } {
+        return None;
+    }
+    bar::Samples::decode(bytes).map(Packet::Backdrop)
+}
+
+#[test]
+fn focus_datagrams_cannot_be_confused_with_a_wallpaper() {
+    assert!(matches!(
+        decode_packet(b"PID\0\x34\x12\0\0", true),
+        Some(Packet::Focus(0x1234))
+    ));
+    assert!(matches!(
+        decode_packet(&[0; 160], true),
+        Some(Packet::Backdrop(_))
+    ));
+    assert!(matches!(
+        decode_packet(&[0; 64], false),
+        Some(Packet::Backdrop(_))
+    ));
+    for bytes in [&b"PID\0"[..], &[0; 8], &[0; 159], &[0; 161]] {
+        assert!(decode_packet(bytes, true).is_none());
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -267,6 +308,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    if std::env::args().nth(1).as_deref() == Some("--settings-portal") {
+        return appearance::serve();
+    }
     if std::env::args().nth(1).as_deref() == Some("--widgets") {
         return desktop::run();
     }

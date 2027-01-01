@@ -29,6 +29,11 @@ _SHA256 = re.compile(r"sha256:([0-9a-fA-F]{64})")
 # A page of files is a few kilobytes; a hundred times that is not one.
 _PAGE_LIMIT = 2 * 1024 * 1024
 _MAX_ASSETS = 200
+_NO_RELEASE = "There is no published release to download yet."
+
+
+class _NothingListed(Exception):
+    """GitHub's page for the latest release showed that there is none."""
 
 
 def release_payload(repo: str, release: str, opener, *, assets: bool = True) -> dict:
@@ -40,13 +45,22 @@ def release_payload(repo: str, release: str, opener, *, assets: bool = True) -> 
 
     if not _REPO.match(repo):
         raise NxpmError("invalid-input", "That GitHub repository name is not valid.")
+    nothing_listed = False
     try:
         found = _from_pages(repo, release, opener, assets)
+    except _NothingListed:
+        found, nothing_listed = None, True
     except (OSError, ValueError, AttributeError, UnicodeError):
         found = None
     if found is not None:
         return found
-    return _from_api(repo, release, opener)
+    try:
+        return _from_api(repo, release, opener)
+    except NxpmError as exc:
+        # The API has a limit per hour: when it cannot answer, the page already did.
+        if nothing_listed:
+            raise NxpmError("not-found", _NO_RELEASE) from exc
+        raise
 
 
 def _tag_of(repo: str, url: str) -> str | None:
@@ -68,7 +82,11 @@ def _from_pages(repo: str, release: str, opener, assets: bool) -> dict | None:
     if release == "latest":
         request = urllib.request.Request(f"{_SITE}/{repo}/releases/latest", headers={"User-Agent": "NXPM/0.1"})
         with opener.open(request, timeout=30) as response:
-            tag = _tag_of(repo, str(response.geturl()))
+            landed = str(response.geturl())
+        # With nothing published, "latest" leads back to the empty list of releases.
+        if urlparse(landed).path.rstrip("/").lower() == f"/{repo}/releases".lower():
+            raise _NothingListed
+        tag = _tag_of(repo, landed)
         if tag is None:
             return None
     elif _TAG.match(release):
@@ -139,6 +157,8 @@ def _from_api(repo: str, release: str, opener) -> dict:
         with opener.open(request, timeout=30) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeError) as exc:
+        if getattr(exc, "code", None) == 404:
+            raise NxpmError("not-found", _NO_RELEASE) from exc
         raise NxpmError("failed", "The GitHub release could not be read.") from exc
     if not isinstance(payload, dict):
         raise NxpmError("failed", "GitHub answered with something NXPM does not understand.")

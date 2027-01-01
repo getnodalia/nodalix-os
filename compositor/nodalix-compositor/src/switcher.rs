@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use nodalia_theme::{Accent, Mode, Transition, motion};
+use nodalia_theme::{Mode, Transition, motion};
 use smithay::{
     backend::renderer::gles::GlesRenderer,
     desktop::Window,
@@ -13,10 +13,12 @@ use smithay::{
     utils::{IsAlive, Logical, Point, Rectangle},
 };
 
-use crate::{State, binds::Modifier, render::Frame};
+use crate::{State, binds::Modifier, render::Frame, windows::memory};
 
+mod bring;
 mod layout;
-use layout::{Layout, Wheel, after_removal};
+pub(crate) use layout::Wheel;
+use layout::{Layout, after_removal};
 
 type Area = Rectangle<f64, Logical>;
 
@@ -50,6 +52,7 @@ pub enum Press {
     PageUp,
     PageDown,
     Pick,
+    BringHere,
     Cancel,
     CloseWindow,
 }
@@ -66,6 +69,7 @@ impl Press {
             Keysym::Page_Down => Some(Press::PageDown),
             Keysym::Home => Some(Press::First),
             Keysym::End => Some(Press::Last),
+            Keysym::Return | Keysym::KP_Enter if shift => Some(Press::BringHere),
             Keysym::Return | Keysym::KP_Enter | Keysym::space => Some(Press::Pick),
             Keysym::Escape => Some(Press::Cancel),
             Keysym::q | Keysym::Q => Some(Press::CloseWindow),
@@ -77,6 +81,9 @@ impl Press {
 struct Open {
     windows: Vec<Window>,
     selected: usize,
+    /// Resolve the selected window only once during the fade. A transfer
+    /// always checks live state again, independently of this hint.
+    caption: std::cell::OnceCell<String>,
     output: Output,
     layout: Layout,
     wheel: Wheel,
@@ -84,6 +91,13 @@ struct Open {
     held: Modifier,
     since: Instant,
     animated: bool,
+}
+
+impl Open {
+    fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.caption.take();
+    }
 }
 
 #[derive(Default)]
@@ -108,6 +122,16 @@ fn order<T: Eq + std::hash::Hash + Clone>(recent: &[T], there: &[T]) -> Vec<T> {
         .filter(|item| available.remove(*item))
         .cloned()
         .collect()
+}
+
+/// Restrict just the switcher. A minimised window whose desktop has gone
+/// remains reachable through the dock and the global switcher.
+fn local_windows<'a, T: 'a>(
+    active: u64,
+    shown: impl Iterator<Item = &'a T>,
+    minimized: impl Iterator<Item = (&'a T, Option<u64>)>,
+) -> impl Iterator<Item = &'a T> {
+    shown.chain(minimized.filter_map(move |(w, key)| (key == Some(active)).then_some(w)))
 }
 
 /// The next or the previous of `count`, going round.
@@ -191,6 +215,10 @@ impl State {
 
     /// Notes that a window has just been used.
     pub fn used(&mut self, window: &Window) {
+        // A client appearing during selection may be a dialog of the marked window.
+        if let Some(open) = &mut self.switcher.open {
+            open.caption.take();
+        }
         self.switcher.recent.retain(IsAlive::alive);
         touch(&mut self.switcher.recent, window.clone());
     }
@@ -211,11 +239,24 @@ impl State {
     /// A press of the switching key: brings the switcher up, or moves along it.
     pub fn switch_windows(&mut self, forward: bool, held: Modifier) {
         if let Some(open) = &mut self.switcher.open {
-            open.selected = step(open.selected, open.windows.len(), forward);
+            open.select(step(open.selected, open.windows.len(), forward));
             self.queue_redraw();
             return;
         }
-        let there = self.all_windows();
+        let there = if self.multitasking.prefs.current_workspace_only {
+            local_windows(
+                self.workspaces.key(),
+                self.space.elements().rev(),
+                self.minimized
+                    .iter()
+                    .map(|(w, _)| (w, memory(w, |m| m.minimized_on))),
+            )
+            .filter(|window| window.alive())
+            .cloned()
+            .collect()
+        } else {
+            self.all_windows()
+        };
         let windows = order(&self.switcher.recent, &there);
         let output = self
             .focused_window()
@@ -253,6 +294,7 @@ impl State {
         self.switcher.open = Some(Open {
             windows,
             selected,
+            caption: Default::default(),
             output,
             layout,
             wheel: Wheel::default(),
@@ -274,7 +316,7 @@ impl State {
             return;
         };
         open.windows.remove(at);
-        open.selected = after_removal(open.selected, at, open.windows.len());
+        open.select(after_removal(open.selected, at, open.windows.len()));
         if let Some(layout) = layout_for(open.layout.screen, &open.windows) {
             open.layout = layout;
             self.queue_redraw();
@@ -297,6 +339,7 @@ impl State {
         }
         if let Some(layout) = screen.and_then(|area| layout_for(area, &open.windows)) {
             open.layout = layout;
+            open.caption.take();
             self.queue_redraw();
         } else {
             self.close_switcher();
@@ -316,6 +359,7 @@ impl State {
         };
         match press {
             Press::Pick => self.switcher_pick(),
+            Press::BringHere => self.switcher_bring(),
             Press::Cancel => self.close_switcher(),
             Press::CloseWindow => {
                 if let Some(window) = open.windows.get(open.selected).cloned() {
@@ -326,7 +370,7 @@ impl State {
             _ => {
                 let next = open.layout.navigate(open.selected, press);
                 if next != open.selected {
-                    open.selected = next;
+                    open.select(next);
                     self.queue_redraw();
                 }
             }
@@ -342,7 +386,7 @@ impl State {
             let count = open.windows.len() as isize;
             let next = (open.selected as isize + steps).rem_euclid(count) as usize;
             if next != open.selected {
-                open.selected = next;
+                open.select(next);
                 self.queue_redraw();
             }
         }
@@ -382,7 +426,7 @@ impl State {
             && let Some(open) = &mut self.switcher.open
             && open.selected != index
         {
-            open.selected = index;
+            open.select(index);
             self.queue_redraw();
         }
     }
@@ -391,7 +435,7 @@ impl State {
     pub fn switcher_click(&mut self, at: Point<f64, Logical>) {
         if let Some(index) = self.switcher_window_at(at) {
             if let Some(open) = &mut self.switcher.open {
-                open.selected = index;
+                open.select(index);
             }
             self.switcher_pick();
         } else if self
@@ -426,16 +470,19 @@ impl State {
         let layout = &open.layout;
         let card = layout.card;
         let start = layout.start(open.selected);
-        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let palette = Mode::Dark.palette_with(self.accent);
         let mut names = Vec::new();
         let mut windows = Vec::new();
         let mut marks = Vec::new();
-        if let Some(area) = layout.footer {
-            let caption = format!("{} / {}", open.selected + 1, open.windows.len());
+        if let Some(window) = open.windows.get(open.selected) {
+            let area = layout.footer;
+            let caption = open.caption.get_or_init(|| {
+                self.switcher_caption(window, layout.position(open.selected), area.size.w)
+            });
             names.extend(self.name_picture(
                 renderer,
                 output,
-                &caption,
+                caption,
                 area,
                 palette.text_secondary,
                 opacity,
@@ -504,6 +551,19 @@ mod tests {
     }
 
     #[test]
+    fn local_switcher_includes_only_its_own_minimized_windows_and_preserves_recency() {
+        let minimized = [(&3, Some(21)), (&4, Some(7)), (&5, None)];
+        let there: Vec<_> = local_windows(21, [1, 2].iter(), minimized.into_iter())
+            .copied()
+            .collect();
+        assert_eq!(order(&[4, 8, 3, 5, 1], &there), [3, 1, 2]);
+        assert_eq!(
+            local_windows(55, [].iter(), minimized.into_iter()).count(),
+            0
+        );
+    }
+
+    #[test]
     fn ordering_ignores_stale_and_duplicate_entries() {
         assert_eq!(order(&[9, 3, 3, 1, 25], &[1, 2, 1, 3, 4]), [3, 1, 2, 4]);
         let there: Vec<_> = (0..10_000).collect();
@@ -549,6 +609,17 @@ mod tests {
         assert!(small.size.w <= 210.0 + 0.001 && small.size.h <= THUMB + 0.001);
         // A window smaller than its place is not blown up.
         assert_eq!(thumbnail(place, (60.0, 40.0)).size, (60.0, 40.0).into());
+    }
+
+    #[test]
+    fn only_shift_enter_brings_the_window_here() {
+        for enter in [Keysym::Return, Keysym::KP_Enter] {
+            assert_eq!(Press::of(enter, false), Some(Press::Pick));
+            assert_eq!(Press::of(enter, true), Some(Press::BringHere));
+        }
+        assert_eq!(Press::of(Keysym::space, true), Some(Press::Pick));
+        assert_eq!(Press::of(Keysym::ISO_Left_Tab, true), Some(Press::Previous));
+        assert_eq!(Press::of(Keysym::Escape, true), Some(Press::Cancel));
     }
 
     #[test]

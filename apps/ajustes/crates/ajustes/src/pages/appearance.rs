@@ -4,6 +4,7 @@
 use ajustes_core::themes::{self, Theme};
 use gio::prelude::*;
 use nodalix_icons::{roots, Icons, Lookup};
+use nodalix_nui::accent::{icons, Tone, ACCENTS};
 use nodalix_nui::dialogs::{heading, sheet};
 use nodalix_nui::theme::{focus_ring, Look};
 use nodalix_nui::ui::{self, pos2, vec2, CornerRadius, Id, Rect, Sense, Stroke, Ui, WidgetInfo};
@@ -25,19 +26,6 @@ const SCHEMES: [(&str, &str); 2] = [("Light", "prefer-light"), ("Dark", "prefer-
 /// The bar and the rest of each style's preview, which look light or dark whatever the window's
 /// own theme is.
 const PREVIEWS: [(&str, &str); 2] = [("#ffffff", "#f2f2f2"), ("#3a3a3e", "#242428")];
-/// `(label, gsettings value, colour)`: the accent palette GNOME uses, so a swatch matches what
-/// the desktop shows.
-const ACCENTS: [(&str, &str, &str); 9] = [
-    ("Blue", "blue", "#3584e4"),
-    ("Teal", "teal", "#2190a4"),
-    ("Green", "green", "#3a944a"),
-    ("Yellow", "yellow", "#c88800"),
-    ("Orange", "orange", "#ed5b00"),
-    ("Red", "red", "#e62d42"),
-    ("Pink", "pink", "#d56199"),
-    ("Purple", "purple", "#9141ac"),
-    ("Slate", "slate", "#6f8396"),
-];
 const FONTS: [(&str, &str, &str); 3] = [
     ("font-name", "Interface font", "text"),
     ("document-font-name", "Document font", "file"),
@@ -463,30 +451,144 @@ fn icon_cards(
     });
 }
 
-/// The accent colours as round swatches; the one in use shows a check.
-fn accent_swatches(ui: &mut Ui, look: &Look, interface: &gio::Settings) {
-    let current = interface.string("accent-color");
-    let selected = index_of(ACCENTS.iter().map(|(_, value, _)| *value), &current);
-    kit::group(ui, look, tr("Accent color"), "", |rows| {
-        let ui = rows.next();
-        ui.add_space(10.0);
-        ui.add_enabled_ui(interface.is_writable("accent-color"), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let used = ACCENTS.len() as f32 * 40.0 - 8.0;
-                ui.add_space(((ui.available_width() - used) / 2.0).max(0.0));
-                for (at, (label, value, color)) in ACCENTS.into_iter().enumerate() {
-                    let chosen = at == selected;
-                    if kit::swatch(ui, look, widgets::hex(color), chosen, tr(label)).clicked()
-                        && !chosen
-                    {
-                        let _ = interface.set_string("accent-color", value);
+/// Keep the two preferences independent from the selected icon theme.
+/// The same controls work for both the glass and flat bundles.
+fn app_icon_options(ui: &mut Ui, look: &Look, settings: &gio::Settings, failed: &mut bool) {
+    let colors = [
+        (tr("Original colors"), "original"),
+        (tr("System accent"), "accent"),
+    ];
+    let modes = [
+        (tr("Automatic"), "auto"),
+        (tr("Light"), "light"),
+        (tr("Dark"), "dark"),
+    ];
+    kit::group(ui, look, "", "", |rows| {
+        for (key, title, choices) in [
+            (icons::COLOR, tr("Icon colors"), colors.as_slice()),
+            (icons::MODE, tr("Icon mode"), modes.as_slice()),
+        ] {
+            let current = settings.string(key);
+            let mut selected = choices
+                .iter()
+                .position(|&(_, value)| current == value)
+                .unwrap_or(0);
+            let names: Vec<_> = choices.iter().map(|&(name, _)| name).collect();
+            let available = rows.next();
+            ui::Frame::NONE
+                .inner_margin(ui::Margin::symmetric(14, 8))
+                .show(available, |ui| {
+                    let width = ui.available_width();
+                    let control = look.size(292.).min(width);
+                    let mut select = |ui: &mut Ui| {
+                        ui.add_enabled_ui(settings.is_writable(key), |ui| {
+                            ui.push_id(key, |ui| {
+                                let next = if control < look.size(255.) {
+                                    kit::pick(ui, look, key, title, &names, Some(selected), control)
+                                } else {
+                                    widgets::segmented(
+                                        ui,
+                                        look,
+                                        vec2(control, look.size(34.)),
+                                        &names,
+                                        &mut selected,
+                                    )
+                                    .then_some(selected)
+                                };
+                                if let Some(at) = next {
+                                    *failed = settings.set_string(key, choices[at].1).is_err();
+                                    ui.ctx().request_repaint();
+                                }
+                            });
+                        });
+                    };
+                    if width >= control + look.size(105.) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                ui::RichText::new(title)
+                                    .font(look.medium(14.))
+                                    .color(look.ink()),
+                            );
+                            ui.with_layout(ui::Layout::right_to_left(ui::Align::Center), select);
+                        });
+                    } else {
+                        ui.vertical(|ui| {
+                            kit::quiet(ui, look, title);
+                            ui.add_space(5.);
+                            select(ui);
+                        });
                     }
+                });
+        }
+    });
+    if *failed {
+        kit::banner(ui, look, tr("Could not save icon settings."));
+    }
+}
+
+/// Keep complete rows centred even in the narrow pane of a tiled window.
+fn accent_columns(width: f32) -> usize {
+    let fits = ((width - 12.0) / 44.).floor() as usize;
+    [9, 5, 3, 2, 1]
+        .into_iter()
+        .find(|&n| n <= fits)
+        .unwrap_or(1)
+}
+
+fn accent_swatches(ui: &mut Ui, look: &Look, interface: &gio::Settings, failed: &mut bool) {
+    let current = interface.string("accent-color");
+    let selected = Tone::from_key(&current);
+    let writable = interface.is_writable("accent-color");
+    kit::group(
+        ui,
+        look,
+        tr("Accent color"),
+        tr("Applies to controls, system icons and compatible apps."),
+        |rows| {
+            let ui = rows.next();
+            ui.add_space(12.);
+            ui.add_enabled_ui(writable, |ui| {
+                let columns = accent_columns(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 12.;
+                for row in ACCENTS.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.;
+                        let used = row.len() as f32 * 44. - 12.;
+                        ui.add_space(((ui.available_width() - used) / 2.).max(0.));
+                        for &(label, key, hex) in row {
+                            let chosen = current == key;
+                            let response = ui
+                                .push_id(key, |ui| {
+                                    kit::swatch(ui, look, widgets::hex(hex), chosen, tr(label))
+                                })
+                                .inner;
+                            if response.clicked() && !chosen {
+                                *failed = interface.set_string("accent-color", key).is_err();
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    });
                 }
             });
-        });
-        ui.add_space(10.0);
-    });
+            ui.add_space(12.);
+            let name = selected
+                .map(|tone| tr(tone.label()))
+                .unwrap_or(tr("Default"));
+            rows.row("", name, "", |ui| {
+                let overridden = interface.user_value("accent-color").is_some();
+                ui.add_enabled_ui(writable && overridden, |ui| {
+                    if kit::button(ui, look, tr("Reset color")).clicked() {
+                        interface.reset("accent-color");
+                        *failed = false;
+                        ui.ctx().request_repaint();
+                    }
+                });
+            });
+        },
+    );
+    if *failed {
+        kit::banner(ui, look, tr("Could not save the accent color."));
+    }
 }
 
 /// A list of installed themes for a key that stores a theme's folder name.
@@ -524,6 +626,9 @@ fn theme_row(
 }
 
 pub struct Appearance {
+    accent_failed: bool,
+    icons_failed: bool,
+    app_icons: Option<Gs>,
     interface: Option<Gs>,
     icon_themes: Vec<Theme>,
     cursor_themes: Vec<Theme>,
@@ -536,6 +641,10 @@ impl Appearance {
     pub fn new(bg: &Bg) -> Self {
         let all = installed_themes();
         Self {
+            accent_failed: false,
+            icons_failed: false,
+            app_icons: gs::open(icons::SCHEMA)
+                .filter(|s| s.has(icons::COLOR) && s.has(icons::MODE)),
             interface: gs::open(SCHEMA),
             icon_styles: icon_styles(&all),
             icon_themes: themes::sorted(all.clone(), false),
@@ -563,13 +672,19 @@ impl Page for Appearance {
             });
         }
         if interface.has("accent-color") {
-            accent_swatches(ui, look, settings);
+            accent_swatches(ui, look, settings, &mut self.accent_failed);
         }
 
-        if !self.icon_styles.is_empty() && interface.has("icon-theme") {
+        if (self.app_icons.is_some() || !self.icon_styles.is_empty()) && interface.has("icon-theme")
+        {
             ui.vertical(|ui| {
                 kit::title(ui, look, tr("App icons"));
-                icon_cards(ui, look, settings, &mut cx.parts.icons, &self.icon_styles);
+                if !self.icon_styles.is_empty() {
+                    icon_cards(ui, look, settings, &mut cx.parts.icons, &self.icon_styles);
+                }
+                if let Some(prefs) = &self.app_icons {
+                    app_icon_options(ui, look, prefs.settings(), &mut self.icons_failed);
+                }
             });
         }
 
@@ -577,7 +692,7 @@ impl Page for Appearance {
         self.backgrounds.show(ui, cx);
 
         // The pieces the desktop is made of.
-        let cursor_size = interface.spin("cursor-size", tr("Cursor size"), (16.0, 64.0, 8.0));
+        let cursor_size = interface.cursor_size();
         kit::group(ui, look, tr("Desktop"), "", |rows| {
             theme_row(
                 rows,
@@ -596,7 +711,7 @@ impl Page for Appearance {
                 &self.cursor_themes,
             );
             if let Some(row) = cursor_size {
-                row.icon("zoom").draw(rows);
+                row.draw(rows);
             }
         });
 
@@ -689,6 +804,97 @@ mod tests {
         assert_eq!(index_of(schemes, "nonsense"), 0);
         let accents = ACCENTS.iter().map(|(_, value, _)| *value);
         assert_eq!(index_of(accents, "purple"), 7);
+    }
+
+    #[test]
+    fn original_icons_and_scheme_are_independent_even_in_a_narrow_pane() {
+        use egui_kittest::{kittest::Queryable, Harness};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../compositor/data/os.nodalix.appearance.gschema.xml");
+        let dir = std::env::temp_dir().join(format!("nodalix-app-icons-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .args(["--strict", "--schema-file"])
+            .arg(path)
+            .arg("--targetdir")
+            .arg(&dir)
+            .status()
+            .unwrap()
+            .success());
+        let schema = gio::SettingsSchemaSource::from_directory(&dir, None, false)
+            .unwrap()
+            .lookup(icons::SCHEMA, false)
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for width in [320., 590.] {
+            let backend = gio::memory_settings_backend_new();
+            let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+            assert_eq!(settings.string(icons::COLOR), "original");
+            assert_eq!(settings.string(icons::MODE), "auto");
+            let mut shell = None;
+            let mut failed = false;
+            let mut harness = Harness::builder().with_size([width, 300.]).build_ui(|ui| {
+                let shell =
+                    shell.get_or_insert_with(|| nodalix_nui::Shell::detached(ui.ctx().clone()));
+                app_icon_options(ui, &shell.look, &settings, &mut failed);
+            });
+            harness.run_steps(3);
+            for (label, color, mode) in [
+                ("System accent", "accent", "auto"),
+                ("Dark", "accent", "dark"),
+                ("Original colors", "original", "dark"),
+                ("Light", "original", "light"),
+                ("Automatic", "original", "auto"),
+            ] {
+                harness.get_by_label(tr(label)).click();
+                harness.run_steps(3);
+                assert_eq!(settings.string(icons::COLOR), color);
+                assert_eq!(settings.string(icons::MODE), mode);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_windows_wrap_the_swatches_without_cutting_the_last_one() {
+        for width in 64..=1600 {
+            let count = accent_columns(width as f32);
+            assert!(count * 44 - 12 <= width);
+        }
+        assert_eq!(accent_columns(240.), 5);
+        assert_eq!(accent_columns(500.), 9);
+    }
+
+    #[test]
+    fn choosing_and_resetting_the_accent_uses_the_desktop_key() {
+        use egui_kittest::{kittest::Queryable, Harness};
+        let Some(schema) = gio::SettingsSchemaSource::default()
+            .and_then(|s| s.lookup(SCHEMA, true))
+            .filter(|s| s.has_key("accent-color"))
+        else {
+            return;
+        };
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        let initial = settings.string("accent-color");
+        let (name, value) = if initial == "purple" {
+            ("Red", "red")
+        } else {
+            ("Purple", "purple")
+        };
+        let mut shell = None;
+        let mut failed = false;
+        let mut harness = Harness::builder().with_size([320., 340.]).build_ui(|ui| {
+            let shell = shell.get_or_insert_with(|| nodalix_nui::Shell::detached(ui.ctx().clone()));
+            accent_swatches(ui, &shell.look, &settings, &mut failed);
+        });
+        harness.run_steps(3);
+        harness.get_by_label(tr(name)).click();
+        harness.run_steps(3);
+        assert_eq!(settings.string("accent-color"), value);
+        harness.get_by_label(tr("Reset color")).click();
+        harness.run_steps(3);
+        assert_eq!(settings.string("accent-color"), initial);
+        assert!(settings.user_value("accent-color").is_none());
     }
 
     #[test]

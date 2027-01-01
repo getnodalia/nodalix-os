@@ -41,4 +41,36 @@
       <summary>Show the home trash beside the application view</summary>
     </key>
   </schema>
+  <!-- The native session installs both schemas in the same manifest entry. -->
+  <schema id="os.nodalix.multitasking" path="/os/nodalix/multitasking/">
+    <key name="auto-tiling" type="b">
+      <default>false</default>
+      <summary>Arrange new windows in an automatic mosaic</summary>
+    </key>
+    <key name="overflow-workspace" type="b">
+      <default>true</default>
+      <summary>Open a window on a free desktop when it cannot fit here</summary>
+    </key>
+    <key name="edge-transfer" type="b">
+      <default>true</default>
+      <summary>Offer to move a window when held at an outside edge</summary>
+    </key>
+    <key name="edge-delay" type="i">
+      <range min="260" max="650"/>
+      <default>420</default>
+      <summary>Time in milliseconds to hold before moving between desktops</summary>
+    </key>
+    <key name="workspace-gestures" type="b">
+      <default>true</default>
+      <summary>Navigate desktops and overview with three fingers</summary>
+    </key>
+    <key name="reverse-swipe" type="b">
+      <default>false</default>
+      <summary>Reverse horizontal desktop swipes</summary>
+    </key>
+    <key name="current-workspace-only" type="b">
+      <default>false</default>
+      <summary>Limit the window switcher to the current desktop</summary>
+    </key>
+  </schema>
 </schemalist>

@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+nodalix-accent = { path = "../../apps/crates/nodalix-accent" }
 # The polkit agent waits on its window without holding up the bus.
 async-io = "2"
 # The calculator's own arithmetic, for the sums typed in the application view.
@@ -34,6 +35,7 @@ smithay-client-toolkit = { version = "0.21", default-features = false, features 
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-scanner = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # The notification service on D-Bus.

@@ -26,6 +26,8 @@ pub struct Meter {
     ink: Signal<Color>,
     bar: Signal<Bar>,
     host: Host,
+    glide: crate::motion::Glide<f32>,
+    displayed: Option<(bool, u8)>,
 }
 
 impl Default for Meter {
@@ -69,6 +71,8 @@ impl Default for Meter {
             ink,
             bar,
             host,
+            glide: Default::default(),
+            displayed: None,
         }
     }
 }
@@ -92,12 +96,22 @@ impl Meter {
         } else {
             level.clamp(0.0, 1.0)
         };
+        let target = (muted, crate::signs::percent(amount));
+        if self.displayed != Some(target) {
+            self.value.set(if muted {
+                "Silenciado".to_owned()
+            } else {
+                format!("{} %", target.1)
+            });
+            self.displayed = Some(target);
+        }
+        // Never glide from a different device, or show an old level
+        // after muting. Keep the exact numerical readout instantaneous.
+        if self.label.get() != label || muted || !level.is_finite() {
+            self.glide = Default::default();
+        }
         self.label.set(label);
-        self.value.set(if muted {
-            "Silenciado".to_owned()
-        } else {
-            format!("{} %", crate::signs::percent(amount))
-        });
+        let amount = self.glide.at(ui, amount);
         self.ink.set(color(palette.text_primary));
         self.bar.set(Bar {
             amount,
@@ -163,6 +177,25 @@ mod tests {
         frame(&mut meter, &ctx, Mode::Dark, "Micrófono", 0.8, true);
         let work = meter.host.work();
         assert_eq!((work.built, work.laid_out, work.painted), (0, 0, 0));
+    }
+
+    #[test]
+    fn the_number_leads_the_gauge_but_changing_device_and_muting_are_immediate() {
+        let mut meter = Meter::default();
+        let ctx = Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.16);
+        frame(&mut meter, &ctx, Mode::Dark, "Volumen", 0.2, false);
+        frame(&mut meter, &ctx, Mode::Dark, "Volumen", 0.8, false);
+        frame(&mut meter, &ctx, Mode::Dark, "Volumen", 0.8, false);
+        assert_eq!(meter.value.get(), "80 %");
+        assert!((0.2..0.8).contains(&meter.bar.get().amount));
+        frame(&mut meter, &ctx, Mode::Dark, "Volumen", 0.8, true);
+        assert_eq!(meter.bar.get().amount, 0.);
+        frame(&mut meter, &ctx, Mode::Dark, "Brillo", 0.6, false);
+        assert_eq!(meter.bar.get().amount, 0.6);
+        ctx.global_style_mut(|s| s.animation_time = 0.);
+        frame(&mut meter, &ctx, Mode::Dark, "Brillo", 1., false);
+        assert_eq!(meter.bar.get().amount, 1.);
     }
 
     #[test]

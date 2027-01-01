@@ -15,6 +15,15 @@ pub use pages::page_breaks;
 pub use settings::Settings;
 pub use time::{format_time, parse_time, COLORS};
 
+/// `number`, formatted with a point, with the decimal mark of the language: `1,5` in Spanish.
+pub fn decimals(number: String, comma: bool) -> String {
+    if comma {
+        number.replace('.', ",")
+    } else {
+        number
+    }
+}
+
 /// An app's translation function.
 pub type Tr = fn(&'static str) -> &'static str;
 
@@ -94,6 +103,12 @@ mod tests {
         assert!(!language_is_spanish(Some("es"), Some("C")));
         assert!(!language_is_spanish(Some("es"), Some("POSIX")));
         assert!(!language_is_spanish(Some("es"), None));
+    }
+
+    #[test]
+    fn decimals_follow_the_language() {
+        assert_eq!(decimals("804.4".into(), true), "804,4");
+        assert_eq!(decimals("804.4".into(), false), "804.4");
     }
 
     #[test]

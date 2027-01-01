@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nodalia_theme::{Accent, Mode, Rgba, motion};
+use nodalia_theme::{Mode, Rgba, motion};
 
 use smithay::{
     backend::renderer::{
@@ -63,8 +63,22 @@ pub mod paint {
     pub const SCRIM: usize = 4;
     /// Stands in for the blurred wallpaper where there is none.
     pub const COVER: usize = 5;
+    /// Four edges around the landing area of a dragged window.
+    pub const OUTLINE: usize = 6;
     /// The first of as many as there are workspaces.
-    pub const SPACES: usize = 6;
+    pub const SPACES: usize = OUTLINE + 4;
+}
+
+/// Keep startup callbacks until we know the surface geometry. After that,
+/// a window spanning two monitors can receive a frame on either one.
+fn intersects_output(
+    area: Option<Rectangle<i32, Logical>>,
+    bounds: Option<Rectangle<i32, Logical>>,
+) -> bool {
+    match (area, bounds) {
+        (Some(screen), Some(window)) => window.is_empty() || window.overlaps(screen),
+        _ => true,
+    }
 }
 
 fn coverage(alpha: f32, done: f32) -> (f32, f32) {
@@ -165,7 +179,7 @@ impl State {
     ) -> Vec<Frame> {
         let scale = output.current_scale().fractional_scale();
         let pixels = |length: f64| (length * scale).round() as i32;
-        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let palette = Mode::Dark.palette_with(self.accent);
         let Some((_, size)) = self.pictures.name(
             text,
             pixels(NAME_HEIGHT),
@@ -181,8 +195,12 @@ impl State {
         );
         let mut back = palette.surface_panel;
         back.a = 235;
+        // Centre the measured line with the original layout width so that
+        // drawing uses the same cache entry and the same truncation.
+        let line = room - CHIP_SIDE * 2.0;
+        let label = Area::new((at.x - line / 2., area.loc.y).into(), (line, CHIP).into());
         [
-            self.name_picture(renderer, output, text, area, palette.text_primary, alpha),
+            self.name_picture(renderer, output, text, label, palette.text_primary, alpha),
             self.card_picture(renderer, output, area, CHIP / 2.0, back, alpha),
         ]
         .into_iter()
@@ -281,13 +299,20 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         let area = self.space.output_geometry(output).unwrap_or_default();
         let at = self.space.element_location(window).unwrap_or_default() - area.loc;
-        let look = self.animations.frame.window(memory(window, |m| m.appeared));
-        let now = Rectangle::new(at + area.loc, window.geometry().size);
-        let pose = self.drawn(window, now, self.animations.frame.at);
+        let look = self.animations.frame.window(None);
+        let geometry = window.geometry();
+        let now = Rectangle::new(at + area.loc, geometry.size);
+        let pose = self.visible_pose(window, now);
         let drawn = pose.rect;
+        if look == Look::STILL
+            && !area.overlaps(drawn)
+            && !area.overlaps(pose.bounds(geometry, window.bbox_with_popups()))
+        {
+            return Vec::new();
+        }
         let surfaces = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
-            (at - window.geometry().loc).to_physical_precise_round(scale),
+            (at - geometry.loc).to_physical_precise_round(scale),
             scale.into(),
             look.opacity * pose.opacity,
         );
@@ -300,36 +325,7 @@ impl State {
             round && surface.geometry(scale.into()).contains_rect(body)
         };
         let radius = (14.0 * scale).round() as i32;
-        if drawn != now && now.size.w > 0 && now.size.h > 0 {
-            // Its picture is stretched into where it is on its way.
-            let corner = at.to_physical_precise_round(scale);
-            let scaled = Scale {
-                x: f64::from(drawn.size.w) / f64::from(now.size.w),
-                y: f64::from(drawn.size.h) / f64::from(now.size.h),
-            };
-            let mut moved: Point<i32, _> = (drawn.loc - now.loc).to_physical_precise_round(scale);
-            // A window can be snapping while its workspace is arriving.
-            moved.x += (look.shift * f64::from(area.size.w) * scale).round() as i32;
-            return surfaces
-                .into_iter()
-                .map(|surface| {
-                    let clip = covers(&surface);
-                    let sized = RescaleRenderElement::from_element(surface, corner, scaled);
-                    let item =
-                        RelocateRenderElement::from_element(sized, moved, Relocate::Relative);
-                    if !clip {
-                        return Frame::Moving(item);
-                    }
-                    let rect = Rectangle::new(
-                        body.loc + moved,
-                        drawn.size.to_physical_precise_round(scale),
-                    );
-                    let bounds = item.geometry(scale.into());
-                    Frame::RoundMoving(Rounded::new(item, rect, bounds, radius))
-                })
-                .collect();
-        }
-        if look == Look::STILL {
+        if (drawn == now && look == Look::STILL) || now.size.is_empty() {
             return surfaces
                 .into_iter()
                 .map(|item| {
@@ -341,25 +337,26 @@ impl State {
                 })
                 .collect();
         }
-        // It grows from its middle.
-        let middle =
-            (at + window.geometry().size.downscale(2).to_point()).to_physical_precise_round(scale);
-        let aside = (look.shift * f64::from(area.size.w) * scale).round() as i32;
-        let lift = (look.lift() * scale).round() as i32;
+        // One transform covers opening, snapping and an incoming workspace.
+        let corner = at.to_physical_precise_round(scale);
+        let scaled = Scale {
+            x: f64::from(drawn.size.w) / f64::from(now.size.w),
+            y: f64::from(drawn.size.h) / f64::from(now.size.h),
+        };
+        let mut moved: Point<i32, _> = (drawn.loc - now.loc).to_physical_precise_round(scale);
+        moved.x += (look.shift * f64::from(area.size.w) * scale).round() as i32;
         surfaces
             .into_iter()
             .map(|surface| {
                 let clip = covers(&surface);
-                let grown = RescaleRenderElement::from_element(surface, middle, look.scale);
-                let item =
-                    RelocateRenderElement::from_element(grown, (aside, lift), Relocate::Relative);
+                let sized = RescaleRenderElement::from_element(surface, corner, scaled);
+                let item = RelocateRenderElement::from_element(sized, moved, Relocate::Relative);
                 if !clip {
                     return Frame::Moving(item);
                 }
-                let size = now.size.to_physical_precise_round(scale * look.scale);
                 let rect = Rectangle::new(
-                    middle - size.downscale(2).to_point() + Point::from((aside, lift)),
-                    size,
+                    body.loc + moved,
+                    drawn.size.to_physical_precise_round(scale),
                 );
                 let bounds = item.geometry(scale.into());
                 Frame::RoundMoving(Rounded::new(item, rect, bounds, radius))
@@ -485,36 +482,84 @@ impl State {
         elements
     }
 
-    /// Where the carried window would go, shown with a translucent fill.
-    fn preview_elements(&self, output: &Output) -> Vec<Frame> {
+    /// Draw the picker above the moving client. The outline stays visible
+    /// even if the client entirely covers the proposed landing area.
+    fn preview_elements(&self, renderer: &mut GlesRenderer, output: &Output) -> Vec<Frame> {
         let Some(preview) = &self.preview else {
             return Vec::new();
         };
         let now = self.animations.frame.at;
-        let shown = preview
+        let progress = preview
             .since
             .and_then(|since| anim::progress(since, now, motion::STATE))
             .unwrap_or(1.0);
-        let accent = Mode::Dark.palette_with(Accent::Nodalix).accent_default;
+        let accent = Mode::Dark.palette_with(self.accent).accent_default;
         let area = preview.hint.at(now).to_f64();
-        vec![self.solid(output, paint::PREVIEW, area, accent, shown * 0.26)]
+        let shown = preview.opacity_at(progress);
+        let picker = self.mosaic.picker.guide.as_ref();
+        let mut frames = Vec::new();
+        if let Some(guide) = picker.filter(|g| g.usable == self.usable_area(output)) {
+            guide.paint(now, accent, |area, radius, color, alpha, name| {
+                let area = crate::windows::rectangle(area).to_f64();
+                frames.extend(match name {
+                    Some(text) => self.name_picture(renderer, output, text, area, color, alpha),
+                    None => {
+                        self.card_picture(renderer, output, area, f64::from(radius), color, alpha)
+                    }
+                });
+            });
+        }
+        if shown > 0.0
+            && self
+                .space
+                .output_geometry(output)
+                .is_some_and(|s| s.overlaps(preview.hint.target))
+        {
+            let (x, y) = (area.loc.x, area.loc.y);
+            let (w, h) = (area.size.w, area.size.h);
+            // Solid strips keep the cache independent of window size. A full
+            // screen bitmap for every intermediate size would be expensive.
+            if w > 4.0 && h > 4.0 {
+                let lines = [
+                    (x, y, w, 2.0),
+                    (x, y + h - 2.0, w, 2.0),
+                    (x, y + 2.0, 2.0, h - 4.0),
+                    (x + w - 2.0, y + 2.0, 2.0, h - 4.0),
+                ];
+                for (i, (x, y, w, h)) in lines.into_iter().enumerate() {
+                    let line = Area::new((x, y).into(), (w, h).into());
+                    frames.push(self.solid(output, paint::OUTLINE + i, line, accent, shown * 0.88));
+                }
+            }
+            frames.push(self.solid(output, paint::PREVIEW, area, accent, shown * 0.14));
+        }
+        frames
+    }
+
+    pub(crate) fn wallpaper_visible_on(&self, output: &Output) -> bool {
+        !self.lock.locked && (self.overview_open() || self.fullscreen_on(output).is_none())
+    }
+
+    /// The DRM backend is temporarily taken out of State while drawing.
+    /// Use the outputs actually active in that session, not a second lookup.
+    pub(crate) fn update_video_visibility<'a>(&self, mut active: impl Iterator<Item = &'a Output>) {
+        let visible = active.any(|output| self.wallpaper_visible_on(output));
+        self.wallpaper_source
+            .paused
+            .store(!visible, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Sample once before drawing any monitor. This is also the time of
     /// any captures made while presenting these frames.
     pub fn prepare_scene(&mut self) {
-        let outputs: Vec<_> = self.space.outputs().cloned().collect();
-        let hidden = self.lock.locked
-            || outputs.iter().all(|out| {
-                self.screen_is_on(out) == Some(false)
-                    || (!self.overview_open() && self.fullscreen_on(out).is_some())
-            });
-        self.wallpaper_source
-            .paused
-            .store(hidden, std::sync::atomic::Ordering::Relaxed);
         let wallpaper = self.previous_wallpaper.as_ref().map(|(_, since)| *since);
         self.animations.sample(Instant::now(), wallpaper);
+        if !self.overview_open() {
+            self.animations.frame = self.animations.frame.for_desktop();
+        }
+        self.refresh_edge();
         self.update_ghosts();
+        self.prepare_overview();
         if self.lock.locked || self.animations.frame.wallpaper.is_none() {
             self.previous_wallpaper = None;
         }
@@ -600,6 +645,11 @@ impl State {
             return elements;
         }
         let mut desktop = self.switcher_elements(renderer, output);
+        if !self.switcher_open() && !self.overview_open() && self.launcher_opacity(output).is_none()
+        {
+            desktop.extend(self.edge_preview_elements(renderer, output));
+            desktop.extend(self.workspace_indicator_elements(renderer, output));
+        }
         desktop.extend(self.desktop_elements(renderer, output));
         let mut elements = self.layer_elements(renderer, output, Layer::Overlay, &desktop);
         elements.extend(desktop);
@@ -616,26 +666,44 @@ impl State {
             // Only overlays remain above a settled fullscreen window.
             return self.window_elements(renderer, &window, output);
         } else {
-            let mut windows = Vec::new();
+            let mut windows = self.preview_elements(renderer, output);
             if let Some(shown) = self.launcher_opacity(output) {
                 windows.extend(self.blurred(renderer, output, shown));
             }
             let area = self.space.output_geometry(output).unwrap_or_default();
+            // The transferred surface travels from the actual release point
+            // to its tile independently of the two sliding desktop planes.
+            let flying = self.edge_flight();
+            if let Some((window, to)) = flying
+                && area.overlaps(to)
+                && let Some(real) = self.space.element_geometry(window)
+            {
+                windows.extend(
+                    self.placed(renderer, output, window, real.to_f64(), to.to_f64(), 1.)
+                        .into_iter()
+                        .map(Frame::Moving),
+                );
+            }
+            let live_start = windows.len();
             windows.extend(self.ghost_elements(output));
             for window in self.space.elements().rev() {
+                // Input already belongs to the destination. Until arrival,
+                // the image can still be on the previous monitor.
                 if self
                     .space
                     .element_bbox(window)
                     .is_some_and(|bbox| bbox.overlaps(area))
+                    || memory(window, |m| m.morph.is_some())
                 {
-                    windows.extend(self.window_elements(renderer, window, output));
-                    if self.carried.as_ref() == Some(window) {
-                        windows.extend(self.preview_elements(output));
+                    if flying.is_some_and(|(carried, _)| carried == window) {
+                        continue;
                     }
+                    windows.extend(self.window_elements(renderer, window, output));
                 }
             }
             // Reuse parked surfaces for the outgoing half, without another screen texture.
             if let Some((key, look)) = self.animations.frame.departing {
+                let parked_start = windows.len();
                 for (window, at) in self.workspaces.by_key(key).iter().rev() {
                     let real = Rectangle::new(*at, window.geometry().size);
                     if !area.overlaps(real) {
@@ -649,6 +717,11 @@ impl State {
                             .into_iter()
                             .map(Frame::Moving),
                     );
+                }
+                // Keep the destination in front across release, even while
+                // its surfaces still belong to a parked workspace.
+                if self.animations.frame.parked_in_front() {
+                    windows[live_start..].rotate_left(parked_start - live_start);
                 }
             }
             windows
@@ -815,15 +888,30 @@ impl State {
                 Some(output.clone())
             });
         }
-        for window in self.space.elements() {
-            window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
-                Some(output.clone())
-            });
-        }
-        for layer in layer_map_for_output(output).layers() {
-            layer.send_frame(output, time, Some(Duration::ZERO), |_, _| {
-                Some(output.clone())
-            });
+        if !self.lock.locked {
+            // A second monitor (or its wallpaper) must not drive clients that
+            // only appear on the first one. Keep callbacks for windows that
+            // span outputs, and while overview or workspace transitions run.
+            let restrict = !self.overview_open() && self.animations.frame.departing.is_none();
+            let area = self.space.output_geometry(output);
+            let fullscreen = self
+                .fullscreen_on(output)
+                .filter(|window| restrict && memory(window, |m| m.morph).is_none());
+            for window in self.space.elements() {
+                if fullscreen.as_ref().is_some_and(|top| top != window)
+                    || (restrict && !intersects_output(area, self.space.element_bbox(window)))
+                {
+                    continue;
+                }
+                window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
+                    Some(output.clone())
+                });
+            }
+            for layer in layer_map_for_output(output).layers() {
+                layer.send_frame(output, time, Some(Duration::ZERO), |_, _| {
+                    Some(output.clone())
+                });
+            }
         }
         if let CursorImageStatus::Surface(surface) = &self.cursor {
             send_frames_surface_tree(surface, output, time, Some(Duration::ZERO), |_, _| {
@@ -835,6 +923,19 @@ impl State {
 
 #[cfg(test)]
 mod wallpaper_tests {
+    #[test]
+    fn frame_callbacks_follow_the_output_without_starving_new_windows() {
+        use super::{Rectangle, intersects_output};
+        let screen = Some(Rectangle::new((0, 0).into(), (1920, 1080).into()));
+        let window = |x| Some(Rectangle::new((x, 0).into(), (640, 480).into()));
+        assert!(intersects_output(screen, None));
+        assert!(intersects_output(screen, Some(Rectangle::default())));
+        assert!(intersects_output(screen, window(-100)));
+        assert!(intersects_output(screen, window(1600)));
+        assert!(!intersects_output(screen, window(-1000)));
+        assert!(!intersects_output(screen, window(2000)));
+    }
+
     #[test]
     fn transitions_preserve_the_opacity_of_each_blur_strip() {
         for alpha in [0.0, 0.1, 0.56, 1.0] {

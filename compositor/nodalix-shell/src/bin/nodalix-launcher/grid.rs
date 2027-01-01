@@ -12,8 +12,9 @@ use nodalia_theme::{Palette, for_egui::color};
 use crate::search::Editor;
 use calculadora_core::{Angle, evaluate, format_number};
 use nodalix_shell::apps::{self, Entry};
+use nodalix_shell::motion::Glide;
 
-const CELL: egui::Vec2 = vec2(128.0, 120.0);
+pub(super) const CELL: egui::Vec2 = vec2(128.0, 120.0);
 const ICON: f32 = 64.0;
 
 /// What the person decided on this frame.
@@ -23,6 +24,8 @@ pub enum Outcome {
     Close,
     /// The position of the application in the list.
     Launch(usize),
+    /// Change one favourite without launching it or dismissing the grid.
+    Pin(usize, bool),
     /// The result of the sum that was typed, to the clipboard.
     Copy(String),
     /// Look on the web for what was typed.
@@ -30,6 +33,8 @@ pub enum Outcome {
     Open(std::path::PathBuf),
     Reveal(std::path::PathBuf),
     Send(std::path::PathBuf),
+    Multitasking,
+    Activate(u64),
 }
 
 /// Draws an application's icon to the given side, in pixels.
@@ -44,6 +49,15 @@ pub fn answer(query: &str, comma: bool) -> Option<String> {
     }
     let value = evaluate(query, Angle::Degrees, 0.0).ok()?;
     Some(format_number(value, comma))
+}
+
+// Defer tessellation to the shared painter. Creating a Mesh here would
+// allocate separate vertex and index buffers for every icon in every frame.
+fn paint_icon(ui: &Ui, area: Rect, texture: &TextureHandle) {
+    let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
+    let image = egui::epaint::RectShape::filled(area, 0, Color32::WHITE);
+    ui.painter()
+        .add(egui::Shape::Rect(image.with_texture(texture.id(), uv)));
 }
 
 /// A row across the view, for what is not an application.
@@ -113,9 +127,95 @@ pub struct Grid {
     folder: Option<usize>,
     folders: Vec<Folder>,
     preference: Option<std::path::PathBuf>,
-    icons: HashMap<usize, Option<TextureHandle>>,
+    dock: bool,
+    pins: Vec<usize>,
+    ready: bool,
+    saving: bool,
+    failed: bool,
+    results: Results,
+    focus: Glide<egui::Vec2>,
+    down: Option<Target>,
+    lifts: Vec<Lift>,
+    tab: Glide<egui::Vec2>,
+    icons: HashMap<usize, (u64, Option<TextureHandle>)>,
+    swept: u64,
     scale: u32,
     opened: Option<f64>,
+}
+
+/// A held click belongs to one app (or folder) and one action, even if a
+/// reply, a key or a scroll changes the contents under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    Open(usize),
+    Folder(usize),
+    Pin(usize),
+}
+
+fn pin_rect(cell: Rect) -> Rect {
+    Rect::from_center_size(cell.right_top() + vec2(-15., 15.), vec2(27., 27.))
+}
+
+// Only the selected, hovered and recently released icons need a timeline.
+// Drop finished lifts rather than retaining animation state per catalogue entry.
+type Lift = (usize, Glide<f32>);
+
+fn lift(lifts: &mut Vec<Lift>, place: usize, active: bool, now: f64, duration: f32) -> (f32, bool) {
+    if duration <= 0. {
+        return (f32::from(active), false);
+    }
+    let index = if let Some(i) = lifts.iter().position(|(id, _)| *id == place) {
+        i
+    } else if active {
+        let mut glide = Glide::default();
+        glide.sample(0., now, 0.);
+        lifts.push((place, glide));
+        lifts.len() - 1
+    } else {
+        return (0., false);
+    };
+    let point = lifts[index].1.sample(f32::from(active), now, duration);
+    if !active && !point.1 {
+        lifts.swap_remove(index);
+    }
+    point
+}
+
+// The catalogue is immutable for the lifetime of a launcher. Retain only
+// the current query. Never assemble an index vector for the unfiltered grid.
+#[derive(Default)]
+struct Results {
+    query: String,
+    matches: Vec<usize>,
+    sum: Option<String>,
+    comma: bool,
+    count: usize,
+}
+
+impl Results {
+    fn update(&mut self, list: &[Entry], text: &str, comma: bool) -> bool {
+        if self.query == text && self.count == list.len() && self.comma == comma {
+            return false;
+        }
+        self.count = list.len();
+        self.comma = comma;
+        self.query.clear();
+        self.query.push_str(text);
+        if text.is_empty() {
+            self.matches.clear();
+            self.sum = None;
+        } else {
+            self.matches = apps::matching(list, text);
+            self.sum = answer(text, comma);
+        }
+        true
+    }
+}
+
+fn visible(grid: Rect, clip: Rect, columns: usize, total: usize) -> std::ops::Range<usize> {
+    let first = ((clip.top() - grid.top()) / CELL.y).floor().max(0.) as usize;
+    let end = ((clip.bottom() - grid.top()) / CELL.y).ceil().max(0.) as usize;
+    first.saturating_mul(columns).min(total)..end.saturating_mul(columns).min(total)
 }
 
 /// A short stagger across the first rows, bounded even for very large app lists.
@@ -171,7 +271,47 @@ impl Grid {
         self.preference = Some(path);
     }
 
+    pub fn set_pins(&mut self, list: &[Entry], pins: Option<Vec<String>>) {
+        self.ready = true;
+        self.saving = false;
+        self.failed = pins.is_none();
+        if let Some(ids) = pins {
+            self.pins.clear();
+            for id in ids {
+                if let Some(position) = list.iter().position(|app| app.id == id)
+                    && !self.pins.contains(&position)
+                {
+                    self.pins.push(position);
+                }
+            }
+        }
+    }
+
+    fn pin(&mut self, position: usize) -> Outcome {
+        if !self.ready || self.saving {
+            return Outcome::Stay;
+        }
+        self.saving = true;
+        self.failed = false;
+        Outcome::Pin(position, !self.pins.contains(&position))
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        self.query.clear();
+        if index == 2 {
+            self.dock = true;
+            self.selected = 0;
+            self.folder = None;
+            self.opened = None;
+            self.focus = Glide::default();
+        } else {
+            self.switch(index == 1, None);
+        }
+    }
+
     fn switch(&mut self, grouped: bool, folder: Option<usize>) {
+        self.dock = false;
+        self.focus = Glide::default();
         if self.grouped != grouped
             && let Some(path) = &self.preference
             && let Some(dir) = path.parent()
@@ -215,19 +355,29 @@ impl Grid {
             }
             return;
         }
-        let track = bar.shrink(2.0);
-        let half = vec2(track.width() * 0.5, track.height());
-        painter.rect_filled(bar, 16.0, color(palette.control_bg));
-        let id = ui.scope_id().with("folders");
-        let slide = nodalix_shell::theme::emphasis(ui.ctx(), id, self.grouped);
-        let start = track.min + vec2(half.x * slide, 0.0);
-        let thumb = Rect::from_min_size(start, half);
-        painter.rect_filled(thumb, 14.0, color(palette.accent_subtle));
-        for (grouped, label) in [(false, "Cuadrícula"), (true, "Carpetas")] {
-            let offset = if grouped { half.x } else { 0.0 };
-            let rect = Rect::from_min_size(track.min + vec2(offset, 0.0), half);
-            let button = ui.interact(rect, id.with(grouped), Sense::click());
-            let ink = if self.grouped == grouped {
+        let track = bar.shrink(3.);
+        let width = track.width() / 3.;
+        let size = vec2(width, track.height());
+        painter.rect_filled(bar, 18., color(palette.control_bg));
+        let id = ui.scope_id().with("view");
+        let active = if self.dock {
+            2
+        } else {
+            usize::from(self.grouped)
+        };
+        let x = self.tab.at(ui, vec2(active as f32, 0.)).x * width;
+        let thumb = Rect::from_min_size(track.min + vec2(x, 0.), size);
+        let raised = color(palette.surface_raised);
+        let fill = if raised.r() < 128 {
+            raised.lerp_to_gamma(Color32::WHITE, 0.13)
+        } else {
+            raised
+        };
+        painter.rect_filled(thumb, 15., fill);
+        for (index, label) in ["Todas", "Carpetas", "Dock"].iter().enumerate() {
+            let rect = Rect::from_min_size(track.min + vec2(width * index as f32, 0.), size);
+            let button = ui.interact(rect, id.with(index), Sense::click());
+            let ink = if active == index {
                 palette.accent_text
             } else if button.hovered() {
                 palette.text_primary
@@ -237,14 +387,58 @@ impl Grid {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(13.0),
+                *label,
+                FontId::proportional(13.),
                 color(ink),
             );
-            if button.clicked() {
-                self.switch(grouped, None);
+            if button.clicked() && active != index {
+                self.select_tab(index);
                 ui.ctx().request_repaint();
             }
+        }
+    }
+
+    fn pin_control(
+        &self,
+        ui: &Ui,
+        palette: &Palette,
+        cell: Rect,
+        position: usize,
+        over: bool,
+        hot: bool,
+    ) {
+        if !self.ready {
+            return;
+        }
+        let pinned = self.pins.contains(&position);
+        if !over {
+            if pinned && (!self.dock || !self.query.trim().is_empty()) {
+                ui.painter().circle_filled(
+                    cell.center_bottom() - vec2(0., 7.),
+                    2.4,
+                    color(palette.accent_default),
+                );
+            }
+            return;
+        }
+        let at = pin_rect(cell).center();
+        let ink = if hot {
+            palette.accent_text
+        } else {
+            palette.text_secondary
+        };
+        let fill = if hot {
+            palette.accent_subtle
+        } else {
+            palette.control_bg
+        };
+        ui.painter().circle_filled(at, 10.5, color(fill));
+        let stroke = Stroke::new(1.6, color(ink));
+        for d in [vec2(4.5, 0.), vec2(0., 4.5)]
+            .into_iter()
+            .take(if pinned { 1 } else { 2 })
+        {
+            ui.painter().line_segment([at - d, at + d], stroke);
         }
     }
 
@@ -271,7 +465,7 @@ impl Grid {
             let tile = Rect::from_center_size(area.center() + offset, vec2(side, side));
             let entry = &list[position];
             if let Some(texture) = self.icon(ui, position, entry, draw) {
-                egui::Image::new(texture).paint_at(ui, tile);
+                paint_icon(ui, tile, texture);
             } else {
                 let initial = entry.name.chars().next().unwrap_or('?');
                 ui.painter().text(
@@ -292,19 +486,28 @@ impl Grid {
         entry: &Entry,
         draw: &mut Draw<'_>,
     ) -> Option<&TextureHandle> {
-        self.icons
-            .entry(position)
-            .or_insert_with(|| {
-                let side = (ICON * 1.06 * ui.ctx().pixels_per_point()).ceil() as u32;
-                let pixels = draw(entry, side)?;
+        let frame = ui.ctx().cumulative_frame_nr();
+        let side = (ICON * 1.06 * ui.ctx().pixels_per_point()).ceil() as u32;
+        // A 4 MiB target for cached RGBA icons. Keep the whole live viewport
+        // even at high DPI. Sweep once per frame at most, never mid-scroll
+        // between two uses of the same icon.
+        let budget = (1024 * 1024 / (side.max(1) as usize).pow(2)).clamp(32, 192);
+        if self.icons.len() > budget && self.swept != frame {
+            self.icons
+                .retain(|_, (used, _)| *used >= frame.saturating_sub(1));
+            self.swept = frame;
+        }
+        let (used, icon) = self.icons.entry(position).or_insert_with(|| {
+            let texture = draw(entry, side).map(|pixels| {
                 let size = [side as usize, side as usize];
                 let image = egui::ColorImage::from_rgba_premultiplied(size, &pixels);
-                Some(
-                    ui.ctx()
-                        .load_texture(&entry.name, image, TextureOptions::LINEAR),
-                )
-            })
-            .as_ref()
+                ui.ctx()
+                    .load_texture(&entry.name, image, TextureOptions::LINEAR)
+            });
+            (frame, texture)
+        });
+        *used = frame;
+        icon.as_ref()
     }
 
     pub fn show(
@@ -330,21 +533,46 @@ impl Grid {
         ));
         let background = ui.interact(whole, ui.scope_id().with("background"), Sense::click());
 
-        let room = (whole.width() - 64.0).clamp(CELL.x, CELL.x * 8.0);
+        let room = (whole.width() - 32.0).clamp(CELL.x, CELL.x * 8.0);
         let columns = (room / CELL.x).floor() as usize;
         // Keys are read before the search field, which would otherwise keep them.
         let shortcut = ui.input_mut(|input| {
             if input.consume_key(Modifiers::CTRL, Key::Num1) {
-                Some(false)
+                Some(0)
             } else if input.consume_key(Modifiers::CTRL, Key::Num2) {
-                Some(true)
+                Some(1)
+            } else if input.consume_key(Modifiers::CTRL, Key::Num3) {
+                Some(2)
             } else {
                 None
             }
         });
-        if let Some(grouped) = shortcut {
-            self.switch(grouped, None);
+        if let Some(tab) = shortcut {
+            self.select_tab(tab);
         }
+        let pin_key = ui.input_mut(|input| {
+            let held = input.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: Key::D,
+                        repeat: true,
+                        ..
+                    }
+                )
+            });
+            input.consume_key(Modifiers::CTRL, Key::D) && !held
+        });
+        let (first, last) = if self.query.is_empty() {
+            ui.input_mut(|input| {
+                (
+                    input.consume_key(Modifiers::NONE, Key::Home),
+                    input.consume_key(Modifiers::NONE, Key::End),
+                )
+            })
+        } else {
+            (false, false)
+        };
         let mut step = arrows(ui, columns);
         let page = ((whole.height() - 112.0) / CELL.y).floor().max(1.0) as isize * columns as isize;
         ui.input_mut(|input| {
@@ -364,17 +592,49 @@ impl Grid {
         });
 
         let search = Rect::from_center_size(
-            pos2(whole.center().x, whole.top() + 35.0),
-            vec2((whole.width() - 32.0).clamp(1.0, 440.0), 40.0),
+            pos2(whole.center().x, whole.top() + 42.0),
+            vec2((whole.width() - 32.0).clamp(1.0, 452.0), 44.0),
         );
-        ui.painter()
-            .rect_filled(search, 20.0, color(palette.control_bg));
-        let input = Rect::from_min_max(search.min + vec2(40.0, 4.0), search.max - vec2(16.0, 4.0));
+        ui.painter().rect_filled(
+            search,
+            22.0,
+            color(palette.surface_panel).gamma_multiply(0.91),
+        );
+        let mut cleared = false;
+        if !self.query.is_empty() {
+            let at = search.right_center() - vec2(22., 0.);
+            let button = ui.interact(
+                Rect::from_center_size(at, vec2(34., 34.)),
+                ui.scope_id().with("clear-query"),
+                Sense::click(),
+            );
+            let ink = color(if button.hovered() {
+                palette.text_primary
+            } else {
+                palette.text_secondary
+            });
+            ui.painter()
+                .circle_filled(at, 9., color(palette.control_bg_pressed));
+            for d in [vec2(3.2, 3.2), vec2(3.2, -3.2)] {
+                ui.painter()
+                    .line_segment([at - d, at + d], Stroke::new(1.4, ink));
+            }
+            if button.clicked() {
+                self.query.clear();
+                cleared = true;
+            }
+        }
+        let input = Rect::from_min_max(search.min + vec2(42.0, 6.0), search.max - vec2(42.0, 6.0));
         let editor = self
             .editor
             .get_or_insert_with(|| Editor::new(&self.query, "Buscar aplicaciones", 14.0));
-        let edited = editor.show(ui, input, palette, &mut self.query, "Buscar aplicaciones");
+        let edited =
+            editor.show(ui, input, palette, &mut self.query, "Buscar aplicaciones") || cleared;
+        if edited || step != 0 || first || last || shortcut.is_some() {
+            self.failed = false;
+        }
         if edited {
+            self.focus = Glide::default();
             self.selected = 0;
         }
         let lens = pos2(search.left() + 21.0, search.center().y - 1.0);
@@ -383,42 +643,70 @@ impl Grid {
         ui.painter()
             .line_segment([lens + vec2(3.75, 3.75), lens + vec2(7.5, 7.5)], stroke);
 
-        if self.folders.is_empty() && !list.is_empty() {
-            self.folders = organize(list);
+        if self.results.count != list.len() {
+            self.pins.retain(|i| *i < list.len());
+            self.folders.clear();
+            self.folder = None;
+            self.refresh_icons();
         }
+        let changed = self.results.update(list, self.query.trim(), self.comma);
         let browsing = self.query.trim().is_empty();
         let selector = Rect::from_center_size(
-            pos2(whole.center().x, search.bottom() + 27.0),
-            vec2(search.width().min(272.0), 32.0),
+            pos2(whole.center().x, search.bottom() + 30.0),
+            vec2(search.width().min(324.0), 36.0),
         );
         if browsing {
             self.selector(ui, palette, selector);
         }
-        let folders = self.grouped && self.folder.is_none() && browsing;
+        let dock = self.dock && browsing;
+        let folders = !dock && self.grouped && self.folder.is_none() && browsing;
+        if folders && self.folders.is_empty() && !list.is_empty() {
+            self.folders = organize(list);
+        }
         let now = ui.input(|input| input.time);
         let elapsed = (now - *self.opened.get_or_insert(now)) as f32;
         let duration = ui.ctx().global_style().animation_time;
-        let found = if !browsing {
-            apps::matching(list, &self.query)
+        let count = if !browsing {
+            self.results.matches.len()
+        } else if dock {
+            self.pins.len()
         } else if folders {
-            (0..self.folders.len()).collect()
+            self.folders.len()
         } else if let Some(index) = self.folder {
-            self.folders[index].entries.clone()
+            self.folders[index].entries.len()
         } else {
-            (0..list.len()).collect()
+            list.len()
         };
-        self.selected = self.selected.min(found.len().saturating_sub(1));
-        if step != 0 && !found.is_empty() {
-            let last = found.len() as isize - 1;
-            self.selected = (self.selected as isize + step).clamp(0, last) as usize;
+        let position_at = |grid: &Self, slot: usize| {
+            if !browsing {
+                grid.results.matches[slot]
+            } else if dock {
+                grid.pins[slot]
+            } else if let Some(index) = grid.folder {
+                grid.folders[index].entries[slot]
+            } else {
+                slot
+            }
+        };
+        let end = count.saturating_sub(1);
+        self.selected = self.selected.min(end).saturating_add_signed(step).min(end);
+        if first {
+            self.selected = 0;
         }
-
-        let columns = columns.min(found.len().max(1));
+        if last {
+            self.selected = end;
+        }
+        let columns = columns.min(count.max(1));
         let width = columns as f32 * CELL.x;
         let mut outcome = Outcome::Stay;
-        // What was typed may be a sum, and may be looked for on the web.
-        let typed = self.query.trim().to_owned();
-        let result = answer(&typed, self.comma);
+        let typed = self.query.trim();
+        let result = &self.results.sum;
+        let selection =
+            (count > 0 && !folders && result.is_none()).then(|| position_at(self, self.selected));
+        let can_pin = self.ready && !self.saving && selection.is_some();
+        let footer = whole.height() >= 410.
+            && whole.width() >= 325.
+            && (can_pin || self.failed || self.saving);
         let mut top = if browsing {
             selector.bottom() + 3.0
         } else {
@@ -432,7 +720,7 @@ impl Grid {
             top += height + 8.0;
             area
         };
-        if let Some(result) = &result {
+        if let Some(result) = result {
             let words = format!("= {result}");
             if row(ui, palette, under(40.0), true, &words, "Intro copia") {
                 outcome = Outcome::Copy(result.clone());
@@ -440,67 +728,211 @@ impl Grid {
         }
         if self.web && !typed.is_empty() {
             let words = format!("Buscar «{typed}» en la web");
-            let next = found.is_empty() && result.is_none();
+            let next = count == 0 && result.is_none();
             let hint = if next { "Intro" } else { "Ctrl+Intro" };
             if row(ui, palette, under(36.0), next, &words, hint) {
-                outcome = Outcome::Search(typed.clone());
+                outcome = Outcome::Search(typed.to_owned());
             }
         }
         let area = Rect::from_min_max(
             pos2(whole.center().x - width / 2.0, top + 12.0),
-            pos2(whole.center().x + width / 2.0, whole.bottom() - 16.0),
+            pos2(
+                whole.center().x + width / 2.0,
+                whole.bottom() - if footer { 60. } else { 16. },
+            ),
         );
-        if found.is_empty() && result.is_none() {
+        if count == 0 && result.is_none() {
             ui.painter().text(
                 pos2(area.center().x, area.top() + 48.0),
                 Align2::CENTER_CENTER,
-                "Ninguna aplicación se llama así",
+                if dock && !self.ready {
+                    "Cargando el dock…"
+                } else if dock {
+                    "Fija aplicaciones desde Todas con Ctrl+D"
+                } else {
+                    "Ninguna aplicación se llama así"
+                },
                 FontId::proportional(14.0),
                 color(palette.text_secondary),
             );
         }
-        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-            let scope = (self.grouped, self.folder, browsing);
+        let mut toggle = pin_key && can_pin;
+        if footer {
+            let rect = Rect::from_center_size(
+                pos2(whole.center().x, whole.bottom() - 31.),
+                vec2(228., 36.),
+            );
+            let hit = ui.interact(
+                rect,
+                ui.scope_id().with(("dock-action", selection)),
+                Sense::click(),
+            );
+            let hot = hit.hovered() && can_pin;
+            let title = if self.saving {
+                "Guardando…"
+            } else if self.failed {
+                "No se pudo actualizar el dock"
+            } else if selection.is_some_and(|i| self.pins.contains(&i)) {
+                "Quitar del dock"
+            } else {
+                "Fijar en el dock"
+            };
+            ui.painter().rect_filled(
+                rect,
+                18.,
+                color(if hot {
+                    palette.control_bg_hover
+                } else {
+                    palette.control_bg
+                }),
+            );
+            toggle |= hit.clicked() && can_pin;
+            if can_pin && !self.failed {
+                ui.painter().text(
+                    rect.center() - vec2(29., 0.),
+                    Align2::CENTER_CENTER,
+                    title,
+                    FontId::proportional(13.),
+                    color(palette.text_primary),
+                );
+                let key =
+                    Rect::from_center_size(rect.right_center() - vec2(41., 0.), vec2(60., 22.));
+                ui.painter()
+                    .rect_filled(key, 7., color(palette.surface_raised));
+                ui.painter().text(
+                    key.center(),
+                    Align2::CENTER_CENTER,
+                    "Ctrl + D",
+                    FontId::proportional(12.),
+                    color(palette.text_secondary),
+                );
+            } else {
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    title,
+                    FontId::proportional(13.),
+                    color(palette.text_secondary),
+                );
+            }
+        }
+        let mut pin_clicked = None;
+        if duration <= 0. || changed || elapsed == 0. {
+            self.lifts.clear();
+        }
+        let mut clicked = None;
+        let has_sum = result.is_some();
+        let moved = step != 0 || first || last || edited || changed || elapsed == 0.;
+        if first || last || step.unsigned_abs() > columns {
+            self.focus = Glide::default();
+        }
+        let scope = (self.grouped, self.folder, browsing, self.dock);
+        // Editor focus passes change auto-ids. The pointer target has a
+        // stable identity across presses, releases and asynchronous replies.
+        let hit_id = ui.scope_id().with(("launcher-grid", scope));
+        ui.scope_builder(UiBuilder::new().id_salt("catalogue").max_rect(area), |ui| {
             let scroll = ScrollArea::vertical().id_salt(scope);
             scroll.show(ui, |ui| {
-                let rows = found.len().div_ceil(columns);
+                let rows = count.div_ceil(columns);
                 let (grid, _) =
                     ui.allocate_exact_size(vec2(width, rows as f32 * CELL.y), Sense::hover());
-                for (place, &position) in found.iter().enumerate() {
-                    let corner = vec2(
+                let response = ui.interact(grid, hit_id, Sense::click());
+                let (pointer, press) =
+                    ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed()));
+                let pointer = pointer.filter(|_| response.contains_pointer());
+                if press {
+                    self.down = None;
+                }
+                let origin = |place: usize| {
+                    vec2(
                         (place % columns) as f32 * CELL.x,
                         (place / columns) as f32 * CELL.y,
-                    );
-                    let cell = Rect::from_min_size(grid.min + corner, CELL).shrink(4.0);
-                    if place == self.selected && (step != 0 || edited) {
-                        ui.scroll_to_rect(cell, None);
+                    )
+                };
+                let highlight = |corner| Rect::from_min_size(grid.min + corner, CELL).shrink(4.);
+                let target = origin(self.selected);
+                if moved && count > 0 {
+                    if duration <= 0. || first || last || changed {
+                        ui.scroll_to_rect_animation(
+                            highlight(target),
+                            None,
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    } else {
+                        ui.scroll_to_rect(highlight(target), None);
                     }
+                }
+                if !has_sum && count > 0 {
+                    let at = self.focus.at(ui, target);
+                    let rect = highlight(at);
+                    if ui.is_rect_visible(rect) {
+                        ui.painter().rect_filled(
+                            rect,
+                            20.,
+                            nodalix_shell::theme::glass(palette.accent_subtle, 0.72),
+                        );
+                        ui.painter().rect_stroke(
+                            rect,
+                            20.,
+                            Stroke::new(1., color(palette.accent_default).gamma_multiply(0.38)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+                let range = visible(grid, ui.clip_rect(), columns, count);
+                if !range.is_empty() && arrival(elapsed, (range.end - 1) / columns, duration) > 0. {
+                    ui.ctx().request_repaint();
+                }
+                self.lifts.retain(|(n, _)| range.contains(n));
+                let mut animating = false;
+                for place in range {
+                    let position = position_at(self, place);
+                    let cell = highlight(origin(place));
                     if !ui.is_rect_visible(cell) {
                         continue;
                     }
-                    let id = ui.scope_id().with((scope, position));
-                    let response = ui.interact(cell, id, Sense::click());
-                    let selected = place == self.selected && result.is_none();
-                    let lit = nodalix_shell::theme::emphasis(
-                        ui.ctx(),
-                        response.id,
-                        selected || response.hovered(),
-                    );
-                    if lit > 0.0 {
-                        let fill = if selected {
-                            palette.accent_subtle
+                    let over = pointer.is_some_and(|p| cell.contains(p));
+                    let pin = over
+                        && !folders
+                        && self.ready
+                        && pointer.is_some_and(|p| pin_rect(cell).contains(p));
+                    if over {
+                        let target = if folders {
+                            Target::Folder(position)
+                        } else if pin {
+                            Target::Pin(position)
                         } else {
-                            palette.control_bg_hover
+                            Target::Open(position)
                         };
-                        ui.painter()
-                            .rect_filled(cell, 18.0, color(fill).gamma_multiply(lit));
+                        if press {
+                            self.down = Some(target);
+                        }
+                        if response.clicked() && self.down == Some(target) {
+                            if pin {
+                                pin_clicked = Some(position);
+                            } else {
+                                clicked = Some(position);
+                            }
+                        }
+                    }
+                    let selected = place == self.selected && !has_sum;
+                    let (lit, moving) =
+                        lift(&mut self.lifts, place, selected || over, now, duration);
+                    animating |= moving;
+                    if !selected && lit > 0. {
+                        ui.painter().rect_filled(
+                            cell,
+                            20.,
+                            color(palette.control_bg_hover).gamma_multiply(lit),
+                        );
                     }
                     let offset = arrival(elapsed, place / columns, duration);
-                    if offset > 0.0 {
-                        ui.ctx().request_repaint();
-                    }
+
                     let rise = if duration > 0.0 { lit } else { 0.0 };
-                    let side = ICON * (1.0 + 0.06 * rise - offset * 0.008);
+                    let pressed =
+                        duration > 0. && over && !pin && response.is_pointer_button_down_on();
+                    let side = ICON
+                        * (1.0 + 0.06 * rise - offset * 0.008 - if pressed { 0.07 } else { 0. });
                     let picture = Rect::from_center_size(
                         pos2(
                             cell.center().x,
@@ -541,7 +973,7 @@ impl Grid {
                     } else {
                         let entry = &list[position];
                         if let Some(texture) = self.icon(ui, position, entry, draw) {
-                            egui::Image::new(texture).paint_at(ui, picture);
+                            paint_icon(ui, picture, texture);
                         } else {
                             let ink = color(palette.accent_subtle);
                             ui.painter().rect_filled(picture, 16.0, ink);
@@ -569,13 +1001,23 @@ impl Grid {
                         cell.top() + ICON + 16.0 + offset,
                     );
                     ui.painter().galley(at, name, Color32::PLACEHOLDER);
-                    if response.clicked() {
-                        outcome = Outcome::Launch(position);
+                    if !folders {
+                        self.pin_control(ui, palette, cell, position, over, pin);
                     }
+                }
+                if animating {
+                    ui.ctx().request_repaint();
                 }
             });
         });
 
+        if let Some(position) = pin_clicked.or_else(|| selection.filter(|_| toggle)) {
+            ui.ctx().request_repaint();
+            return self.pin(position);
+        }
+        if let Some(position) = clicked {
+            outcome = Outcome::Launch(position);
+        }
         if let Outcome::Launch(index) = outcome
             && folders
         {
@@ -586,14 +1028,17 @@ impl Grid {
         if outcome != Outcome::Stay {
             return outcome;
         }
+        let typed = self.query.trim();
+        let result = &self.results.sum;
         if to_web && self.web && !typed.is_empty() {
-            return Outcome::Search(typed);
+            return Outcome::Search(typed.to_owned());
         }
         if enter {
             if let Some(result) = result {
-                return Outcome::Copy(result);
+                return Outcome::Copy(result.clone());
             }
-            if let Some(&position) = found.get(self.selected) {
+            if count > 0 {
+                let position = position_at(self, self.selected);
                 if folders {
                     self.switch(true, Some(position));
                     ui.ctx().request_repaint();
@@ -602,11 +1047,16 @@ impl Grid {
                 return Outcome::Launch(position);
             }
             if self.web && !typed.is_empty() {
-                return Outcome::Search(typed);
+                return Outcome::Search(typed.to_owned());
             }
         }
         if escape {
             if self.query.is_empty() {
+                if self.dock {
+                    self.switch(self.grouped, None);
+                    ui.ctx().request_repaint();
+                    return Outcome::Stay;
+                }
                 if self.folder.is_some() {
                     self.switch(true, None);
                     ui.ctx().request_repaint();
@@ -862,5 +1312,165 @@ mod tests {
         screen.frame(vec![Event::PointerMoved(at)]);
         screen.frame(vec![button(true)]);
         assert_eq!(screen.frame(vec![button(false)]), Outcome::Close);
+    }
+    impl Screen {
+        fn dock(&mut self, ids: &[&str]) {
+            for app in &mut self.list {
+                app.id.clone_from(&app.name);
+            }
+            self.grid.set_pins(
+                &self.list,
+                Some(ids.iter().map(|s| s.to_string()).collect()),
+            );
+            self.frame(vec![]);
+        }
+
+        fn control(&mut self, key: Key, repeat: bool) -> Outcome {
+            let event = |pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers: Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Modifiers::NONE
+                },
+            };
+            self.frame(vec![event(true), event(false)])
+        }
+
+        fn click(&mut self, at: Pos2) -> Outcome {
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(at), button(true)]);
+            self.frame(vec![button(false)])
+        }
+    }
+
+    #[test]
+    fn favourites_keep_dock_order_and_global_search_restores_the_tab() {
+        let mut screen = Screen::new();
+        screen.dock(&["Terminal", "unavailable", "Notas", "Terminal"]);
+        assert_eq!(screen.grid.pins, [2, 1]);
+        assert_eq!(screen.control(Key::Num3, false), Outcome::Stay);
+        assert!(screen.grid.dock);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(2));
+        screen.frame(vec![Event::Text("calc".into())]);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(0));
+        assert_eq!(screen.control(Key::D, false), Outcome::Pin(0, true));
+        assert_eq!(screen.control(Key::D, false), Outcome::Stay);
+        screen.dock(&["Terminal", "Notas", "Calculadora"]);
+        assert_eq!(screen.click(pos2(844., 42.)), Outcome::Stay);
+        assert!(screen.grid.query.is_empty() && screen.grid.dock);
+        screen.press(Key::End);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(0));
+        screen.press(Key::Home);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(2));
+        screen.press(Key::Escape);
+        assert!(!screen.grid.dock);
+    }
+
+    #[test]
+    fn holding_the_shortcut_and_failed_writes_do_not_toggle_existing_pins() {
+        let mut screen = Screen::new();
+        screen.dock(&["Notas"]);
+        screen.control(Key::Num3, false);
+        assert_eq!(screen.control(Key::D, true), Outcome::Stay);
+        assert_eq!(screen.control(Key::D, false), Outcome::Pin(1, false));
+        screen.grid.set_pins(&screen.list, None);
+        assert!(screen.grid.failed && !screen.grid.saving);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(1));
+        assert_eq!(screen.control(Key::D, false), Outcome::Pin(1, false));
+        screen.dock(&[]);
+        assert_eq!(screen.press(Key::Enter), Outcome::Stay);
+        assert_eq!(screen.control(Key::D, false), Outcome::Stay);
+    }
+
+    #[test]
+    fn pointer_pin_does_not_launch_and_footer_always_acts_on_the_selection() {
+        let mut screen = Screen::new();
+        screen.dock(&[]);
+        assert_eq!(screen.click(pos2(685., 146.)), Outcome::Pin(1, true));
+        screen.dock(&["Notas"]);
+        assert_eq!(screen.click(pos2(640., 689.)), Outcome::Pin(0, true));
+        screen.dock(&["Notas", "Calculadora"]);
+        assert_eq!(screen.click(pos2(640., 185.)), Outcome::Launch(1));
+    }
+
+    #[test]
+    fn a_held_click_cannot_be_redirected_to_a_replacement_favourite() {
+        let mut screen = Screen::new();
+        screen.dock(&["Notas"]);
+        screen.control(Key::Num3, false);
+        screen.frame(vec![]);
+        let at = pos2(640., 183.);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        screen.frame(vec![Event::PointerMoved(at), button(true)]);
+        assert_eq!(screen.grid.down, Some(Target::Open(1)));
+        screen.dock(&["Calculadora"]);
+        assert_eq!(screen.frame(vec![button(false)]), Outcome::Stay);
+    }
+
+    #[test]
+    fn unchanged_queries_never_rescan_and_browse_has_no_index_vector() {
+        let mut cache = Results::default();
+        let list = list();
+        assert!(cache.update(&list, "", true));
+        assert_eq!(cache.matches.capacity(), 0);
+        assert!(cache.update(&list, "ter", true));
+        assert_eq!(cache.matches, [2]);
+        assert!(!cache.update(&list, "ter", true));
+        assert!(cache.update(&list, "10/4", true));
+        assert_eq!(cache.sum.as_deref(), Some("2,5"));
+        assert!(cache.update(&list, "10/4", false));
+        assert_eq!(cache.sum.as_deref(), Some("2.5"));
+        assert!(cache.update(&list, "", false));
+        assert!(cache.sum.is_none() && cache.matches.is_empty());
+    }
+
+    #[test]
+    fn large_catalogues_paint_only_the_rows_intersecting_the_viewport() {
+        let grid = Rect::from_min_size(pos2(0., -120000.), vec2(1024., 150000.));
+        let clip = Rect::from_min_size(Pos2::ZERO, vec2(1024., 480.));
+        assert_eq!(visible(grid, clip, 8, 10000), 8000..8032);
+        assert_eq!(visible(grid, clip.expand(0.5), 8, 10000), 7992..8040);
+        assert_eq!(visible(grid, clip, 8, 8002), 8000..8002);
+        let mut screen = Screen::new();
+        screen.list = (0..1000).flat_map(|_| list()).collect();
+        screen.frame(vec![]);
+        assert!(screen.grid.icons.len() <= 48);
+        assert!(screen.grid.folders.is_empty());
+        screen.press(Key::End);
+        assert_eq!(screen.press(Key::Enter), Outcome::Launch(2999));
+    }
+
+    #[test]
+    fn icon_cache_preserves_the_working_set_instead_of_the_entire_catalogue() {
+        let mut screen = Screen::new();
+        screen.grid.refresh_icons();
+        let mut requests = 0;
+        for page in 0..50 {
+            let mut output = screen.ctx.run_ui(RawInput::default(), |ui| {
+                for n in page * 16..page * 16 + 32 {
+                    screen.grid.icon(ui, n, &screen.list[0], &mut |_, _| {
+                        requests += 1;
+                        None
+                    });
+                }
+            });
+            output.textures_delta.clear();
+            assert!(screen.grid.icons.len() <= 224);
+        }
+        assert_eq!(requests, 51 * 16);
     }
 }

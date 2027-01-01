@@ -1,5 +1,8 @@
 //! A date or a date and time as iCalendar writes it, and what it means here.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use glib::TimeZone;
 
 use crate::date::Date;
@@ -24,6 +27,22 @@ pub struct When {
 /// The system's time zone database entry for an iCalendar TZID. Some programs prefix the name
 /// with a path of their own (`/freeassociation.sourceforge.net/Europe/Madrid`).
 pub fn zone_by_id(id: &str) -> Option<TimeZone> {
+    // GLib reads the zone's file again every time nothing else holds it, and a calendar asks
+    // for the same few zones thousands of times.
+    thread_local! {
+        static KNOWN: RefCell<HashMap<String, Option<TimeZone>>> = RefCell::default();
+    }
+    KNOWN.with(|known| {
+        if let Some(zone) = known.borrow().get(id) {
+            return zone.clone();
+        }
+        let zone = read_zone(id);
+        known.borrow_mut().insert(id.to_owned(), zone.clone());
+        zone
+    })
+}
+
+fn read_zone(id: &str) -> Option<TimeZone> {
     let parts: Vec<&str> = id.split('/').filter(|p| !p.is_empty()).collect();
     (1..=parts.len().min(3)).rev().find_map(|n| {
         let tail = parts[parts.len() - n..].join("/");
@@ -178,6 +197,16 @@ mod tests {
 
     fn madrid() -> TimeZone {
         zone_by_id("Europe/Madrid").expect("tzdata")
+    }
+
+    #[test]
+    fn a_zone_asked_for_again_is_not_read_again() {
+        let started = std::time::Instant::now();
+        for _ in 0..20_000 {
+            assert!(zone_by_id("Europe/Madrid").is_some());
+        }
+        // Reading the zone's file each time takes seconds; a zone that is kept, milliseconds.
+        assert!(started.elapsed().as_secs_f64() < 1.0);
     }
 
     #[test]

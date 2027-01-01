@@ -25,8 +25,9 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 from nxpm.applications import (
@@ -53,6 +54,10 @@ SYSTEM_CATALOG = "/usr/share/nodalix/nodalia-apps.json"
 STORE_ICONS = "/usr/share/nodalix/store-icons"
 ICON_THEMES = "/usr/share/icons"
 CACHE_SECONDS = 3600
+# How long a catalogue check leaves alone what it could not ask about.
+RETRY_SECONDS = 300
+# How long a catalogue check waits: the Store gives up on the daemon after three minutes.
+CHECK_SECONDS = 60
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SUMS_LINE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+)$")
@@ -152,6 +157,10 @@ class NodaliaBackend:
         self._opener = opener
         self._clock = clock
         self._latest_cache: dict[str, tuple[float, dict | None]] = {}
+        # One lookup at a time for each application, whoever asks.
+        self._asking: dict[str, threading.Lock] = {}
+        self._asking_guard = threading.Lock()
+        self._missed: dict[str, float] = {}
 
     # -- listing -----------------------------------------------------------
 
@@ -179,6 +188,20 @@ class NodaliaBackend:
                 and self._record("brujula") is None
             )
         ]
+
+    def check_catalog(self) -> None:
+        """Ask for the release of every application not installed yet, so that the
+        catalogue can tell which of them have nothing to download. After
+        ``CHECK_SECONDS`` it returns; what is still being asked is kept for the next listing."""
+
+        missing = [entry for slug, entry in self._entries().items() if self._record(slug) is None]
+        if not missing:
+            return
+        pool = ThreadPoolExecutor(max_workers=min(len(missing), 8))
+        asked = [pool.submit(self._fetch_latest, entry, quiet=True, patient=True) for entry in missing]
+        pool.shutdown(wait=False)
+        for done in wait(asked, timeout=CHECK_SECONDS).done:
+            done.result()
 
     def list_installed(self) -> list[Package]:
         return [package for package in self.list_catalog() if package.installed]
@@ -357,19 +380,32 @@ class NodaliaBackend:
         cached = self._latest_cache.get(entry["id"])
         return cached[1] if cached is not None else None
 
-    def _fetch_latest(self, entry: dict, quiet: bool) -> dict | None:
-        cached = self._latest_cache.get(entry["id"])
-        if cached is not None and self._clock() - cached[0] < CACHE_SECONDS:
-            return cached[1]
-        try:
-            latest = _latest_release(entry, self._opener or _opener())
-        except NxpmError:
-            if quiet:
-                # Offline or rate limited: keep what is known, ask again later.
-                return cached[1] if cached is not None else None
-            raise
-        self._latest_cache[entry["id"]] = (self._clock(), latest)
-        return latest
+    def _fetch_latest(self, entry: dict, quiet: bool, patient: bool = False) -> dict | None:
+        """The latest release. ``patient`` does not insist on one that just failed."""
+
+        slug = entry["id"]
+        with self._asking_guard:
+            asking = self._asking.setdefault(slug, threading.Lock())
+        with asking:
+            cached = self._latest_cache.get(slug)
+            if cached is not None and self._clock() - cached[0] < CACHE_SECONDS:
+                return cached[1]
+            known = cached[1] if cached is not None else None
+            if patient and self._clock() - self._missed.get(slug, float("-inf")) < RETRY_SECONDS:
+                return known
+            try:
+                latest = _latest_release(entry, self._opener or _opener())
+            except NxpmError as exc:
+                # "not-found" is an answer: nothing is published.
+                if exc.code != "not-found":
+                    if quiet:
+                        # Offline or rate limited: keep what is known, ask again later.
+                        self._missed[slug] = self._clock()
+                        return known
+                    raise
+                latest = None
+            self._latest_cache[slug] = (self._clock(), latest)
+            return latest
 
     def _package(self, entry: dict, latest: dict | None) -> Package:
         record = self._record(entry["id"])
@@ -390,6 +426,7 @@ class NodaliaBackend:
             size=int(latest["size"]) if latest else 0,
             risk="low",
             preferred=True,
+            unpublished=not installed and self._latest_cache.get(entry["id"], (0, ()))[1] is None,
         )
 
 

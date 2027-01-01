@@ -50,11 +50,11 @@ pub fn accent(app: &App) -> Accent {
         .unwrap_or(Accent::Nodalix)
 }
 
-/// The app up front: the one chosen, or else the first of the suite still to be installed.
+/// The app up front: the one chosen, or else the first of the suite that can be installed.
 fn featured<'a>(suite: &[&'a App], chosen: Option<&str>) -> Option<&'a App> {
     chosen
         .and_then(|id| suite.iter().find(|a| a.id == id))
-        .or_else(|| suite.iter().find(|a| !a.installed))
+        .or_else(|| suite.iter().find(|a| !a.installed && !a.unpublished))
         .or_else(|| suite.first())
         .copied()
 }

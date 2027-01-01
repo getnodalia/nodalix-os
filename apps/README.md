@@ -55,6 +55,14 @@ face after the text family. NodUI can otherwise discover a monochrome last-resor
 its generic emoji query. A shared file mapping keeps the colour font outside the binaries. `crates/nodalix-nui/src/theme.rs` follows the system text size. Every
 colour comes from an NDL token; apps never name one.
 
+The top bar reads each native app's GMenu and GActionGroup from the session bus at
+`os.nodalix.Menu.p<PID>`, object path `/os/nodalix/Menu`. Nodalia UI supplies View and Window
+commands. Settings mirrors its sidebar and search, including the mouse and display pages.
+The editor also offers File and Editing commands for its active window and disables
+them while a dialog or file operation is pending. To add commands, implement `Screen::app_menu`
+and `Screen::menu_action` with the app's existing command handlers. Use `Screen::app_menu_enabled`
+to protect modal states. The installer and dedicated setup windows never export menus.
+
 Strings are English in the source with a Spanish table in each app's `i18n.rs`; a test fails for a
 string without a translation.
 

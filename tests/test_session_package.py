@@ -23,11 +23,21 @@ class NativeSessionPackageTests(unittest.TestCase):
         assets = self.payload / "packages"
         assets.mkdir(parents=True)
         self.manifest = assets / "nodalix-manifest.json"
-        self.archive = assets / f"nodalix-session-{VERSION.replace('-', '')}-1-x86_64.pkg.tar.zst"
+        self.archive = assets / f"nodalix-session-{VERSION.replace('-', '')}-2-x86_64.pkg.tar.zst"
         self.stage = self.work / "stage"
         self.row = dict(id="native-session", package="nodalix-session", version=VERSION,
                         asset=self.archive.name, required=True, restart="system")
         self.info = dict(version=VERSION, channel=POLICY["iso_channel"](VERSION), components=[self.row])
+
+    def test_installed_and_preview_sessions_require_the_x11_bridge_and_menu_runtime(self):
+        for recipe in ("packaging/nodalix-session/PKGBUILD", "compositor/packaging/PKGBUILD"):
+            with self.subTest(recipe=recipe):
+                dependencies = subprocess.check_output(
+                    ["bash", "-eu", "-c", 'source "$1"; printf "%s\n" "${depends[@]}"',
+                     "dependencies", ROOT / recipe], text=True,
+                ).splitlines()
+                for package in ("xwayland-satellite", "xorg-xwayland", "python-gobject"):
+                    self.assertIn(package, dependencies)
 
     def test_packaged_desktop_is_the_one_used_by_the_iso(self):
         root = self.work / "pkg"
@@ -51,7 +61,10 @@ class NativeSessionPackageTests(unittest.TestCase):
         BUILD["unpack_session"](self.profile, self.stage)
         BUILD["stage_native_session"](self.profile, self.stage)
         actual = json.loads((self.payload / "native-session.json").read_text())
-        self.assertEqual(len(actual), 21)
+        self.assertEqual(len(actual), 25)
+        menu = "usr/lib/nodalix/shell/nodalix-appmenu"
+        self.assertIn(menu, actual)
+        self.assertEqual((root/menu).read_bytes(), (ROOT/"compositor/data/nodalix-appmenu").read_bytes())
         for name, digest in actual.items():
             self.assertEqual(digest, hashlib.sha256((root / name).read_bytes()).hexdigest())
         entry = root / "usr/share/wayland-sessions/nodalix-native.desktop"
@@ -81,6 +94,12 @@ class NativeSessionPackageTests(unittest.TestCase):
         entry = self.work / "usr/share/wayland-sessions/nodalix-native.desktop"
         entry.parent.mkdir(parents=True)
         entry.write_bytes((ROOT / "compositor/data/nodalix-native.desktop").read_bytes())
+        bridge = self.work / "usr/bin"
+        bridge.mkdir(parents=True)
+        for tool in ("xwayland-satellite", "Xwayland"):
+            program = bridge / tool
+            program.touch()
+            program.chmod(0o755)
         with patch("subprocess.run") as check, patch("subprocess.check_output", return_value="") as ldd:
             verify(self.work)
             check.assert_called_once_with(["pacman", "-Qk", "nodalix-session"], check=True)
@@ -91,6 +110,9 @@ class NativeSessionPackageTests(unittest.TestCase):
             ldd.return_value = ""
             (binaries / "nodalix-lock").chmod(0o644)
             with self.assertRaisesRegex(RuntimeError, "nodalix-lock"):
+                verify(self.work)
+            (bridge / "xwayland-satellite").unlink()
+            with self.assertRaisesRegex(RuntimeError, "Missing X11 bridge"):
                 verify(self.work)
             entry.write_text("Exec=gnome-shell\n")
             with self.assertRaisesRegex(RuntimeError, "compositor"):

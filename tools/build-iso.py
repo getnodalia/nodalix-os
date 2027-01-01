@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SESSION_PARTS = (
     "compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
-    "capture", "clock", "notifications", "idle", "osd",
+    "capture", "clock", "notifications", "idle", "osd", "appmenu",
 )
 
 
@@ -313,6 +313,7 @@ def prepare(assets: Path, work: Path) -> tuple[Path, str]:
     ]
 
     base += [
+        "xwayland-satellite", "xorg-xwayland", "python-gobject",
         "python-systemd", "seatd", "libinput", "libxkbcommon", "wayland", "libglvnd",
         "xdg-desktop-portal-wlr", "polkit", "dconf", "gsettings-desktop-schemas",
         # gresource: the live verification reads the module registry built

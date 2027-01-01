@@ -35,6 +35,8 @@ class Package:
     risk: str = "low"
     preferred: bool = False
     group_id: str = ""
+    # Offered by a curated catalogue, but its maker has not published anything to install yet.
+    unpublished: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)

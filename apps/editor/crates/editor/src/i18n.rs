@@ -4,6 +4,7 @@ use nodalix_base::Section;
 
 pub const ES: &[(&str, &str)] = &[
     ("Text Editor", "Editor de texto"),
+    ("Text", "Texto"),
     ("Open…", "Abrir…"),
     ("New tab", "Pestaña nueva"),
     ("Close tab", "Cerrar pestaña"),
@@ -27,7 +28,7 @@ pub const ES: &[(&str, &str)] = &[
     ("Untitled", "Sin título"),
     ("Plain text", "Texto sin formato"),
     ("Language…", "Lenguaje…"),
-    ("Search", "Buscar"),
+    ("Search languages…", "Buscar lenguajes…"),
     ("Opening…", "Abriendo…"),
     ("Overwrite", "Sobrescribir"),
     ("Menu", "Menú"),

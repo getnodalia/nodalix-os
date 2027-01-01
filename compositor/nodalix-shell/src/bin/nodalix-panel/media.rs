@@ -78,7 +78,8 @@ fn player(owner: String, name: String, mut props: Fields) -> Option<Source> {
             .unwrap_or(false)
     };
     let control = yes("CanControl");
-    if !(playing || control && yes("CanPlay")) {
+    let toggle = control && yes(if playing { "CanPause" } else { "CanPlay" });
+    if !(playing || toggle) {
         return None;
     }
     Some(Source {
@@ -87,7 +88,7 @@ fn player(owner: String, name: String, mut props: Fields) -> Option<Source> {
         title: label(&title),
         playing,
         previous: control && yes("CanGoPrevious"),
-        toggle: control && yes(if playing { "CanPause" } else { "CanPlay" }),
+        toggle,
         next: control && yes("CanGoNext"),
     })
 }
@@ -383,6 +384,11 @@ mod tests {
         assert!(live.playing && live.next && !live.toggle && !live.previous);
         let paused = read("Paused", false).unwrap();
         assert!(!paused.playing && paused.toggle);
+        for key in ["CanControl", "CanPlay"] {
+            let mut denied = props("Paused", true);
+            denied.insert(key.into(), false.into());
+            assert!(player(":1.2".into(), "Vinilo".into(), denied).is_none());
+        }
         assert!(player(String::new(), String::new(), Fields::new()).is_none());
         assert_eq!(label(" A\nB "), "AB");
     }

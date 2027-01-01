@@ -9,6 +9,10 @@ use smithay::{
 
 use crate::State;
 
+mod group;
+mod indicator;
+pub use indicator::Indicator;
+
 /// A window that is not on screen, and where it was.
 pub type Parked = (Window, Point<i32, Logical>);
 
@@ -20,6 +24,10 @@ pub struct Workspaces<T> {
     keys: Vec<u64>,
     named: u64,
     active: usize,
+    /// Stable key, never a slot that another workspace can inherit.
+    previous: Option<u64>,
+    /// Moving the last window must still leave a desktop to return to.
+    keep_previous: bool,
 }
 
 impl<T> Default for Workspaces<T> {
@@ -29,6 +37,8 @@ impl<T> Default for Workspaces<T> {
             keys: vec![0],
             named: 0,
             active: 0,
+            previous: None,
+            keep_previous: false,
         }
     }
 }
@@ -38,6 +48,14 @@ impl<T> Workspaces<T> {
         self.active
     }
 
+    pub fn key_at(&self, index: usize) -> Option<u64> {
+        self.keys.get(index).copied()
+    }
+
+    pub fn previous(&self) -> Option<usize> {
+        self.previous.and_then(|key| self.index_for_key(key))
+    }
+
     /// The name of the one on screen.
     pub fn key(&self) -> u64 {
         self.keys[self.active]
@@ -45,10 +63,11 @@ impl<T> Workspaces<T> {
 
     /// Workspace indices may change while a slide is in flight.
     pub fn by_key(&self, key: u64) -> &[T] {
-        self.keys
-            .iter()
-            .position(|&id| id == key)
-            .map_or(&[], |index| self.get(index))
+        self.index_for_key(key).map_or(&[], |index| self.get(index))
+    }
+
+    pub fn index_for_key(&self, key: u64) -> Option<usize> {
+        self.keys.iter().position(|&id| id == key)
     }
 
     fn add(&mut self) {
@@ -92,6 +111,13 @@ impl<T> Workspaces<T> {
             .position(|workspace| workspace.iter().any(&wanted))
     }
 
+    /// Take one item without switching desktops or disturbing its neighbours.
+    pub fn take_parked(&mut self, from: usize, wanted: impl Fn(&T) -> bool) -> Option<T> {
+        let parked = self.list.get_mut(from)?;
+        let slot = parked.iter().position(wanted)?;
+        Some(parked.remove(slot))
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
         for workspace in &mut self.list {
             workspace.retain(&mut keep);
@@ -104,9 +130,30 @@ impl<T> Workspaces<T> {
         if to == self.active || to >= self.list.len() {
             return shown;
         }
+        self.keep_previous = false;
+        self.previous = Some(self.key());
         self.list[self.active] = shown;
         self.active = to;
         std::mem::take(&mut self.list[to])
+    }
+
+    /// Keep a return path even when moving the only window into the empty
+    /// desktop. The next ordinary switch releases the old, vacant slot.
+    fn transfer(&mut self, to: usize, shown: Vec<T>) -> Vec<T> {
+        let keep = shown.is_empty() && to != self.active && to < self.count();
+        let other = self.switch(to, shown);
+        self.keep_previous = keep;
+        other
+    }
+
+    /// The number that will be displayed after a previous temporary blank
+    /// before the destination is collected during this switch.
+    pub fn destination_number(&self, index: usize) -> usize {
+        let collapses = self.keep_previous
+            && self
+                .previous()
+                .is_some_and(|i| i < index && self.list[i].is_empty());
+        index + 1 - usize::from(collapses)
     }
 
     /// Drops the empty workspaces in between and keeps one empty at the end. `shown` says
@@ -114,7 +161,8 @@ impl<T> Workspaces<T> {
     pub fn tidy(&mut self, shown: bool) {
         let mut index = 0;
         while index + 1 < self.list.len() {
-            if index != self.active && self.list[index].is_empty() {
+            let returning = self.keep_previous && self.previous == Some(self.keys[index]);
+            if index != self.active && self.list[index].is_empty() && !returning {
                 self.list.remove(index);
                 self.keys.remove(index);
                 if index < self.active {
@@ -160,16 +208,25 @@ impl State {
         shown
     }
 
-    /// Shows another workspace, taking `carried` there on top if there is one.
-    fn show_workspace(&mut self, to: usize, carried: Option<Parked>) {
-        // A drag in progress would put its window back on the workspace it left.
+    /// A drag in progress would put its window back on the workspace it left.
+    fn release_workspace_grab(&mut self) {
         if let Some(pointer) = self.seat.get_pointer()
             && pointer.is_grabbed()
         {
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
         }
+    }
+
+    /// Shows another workspace, taking `carried` there on top if there is one.
+    fn show_workspace(&mut self, to: usize, carried: Option<Parked>) {
+        self.interrupt_swipe();
+        self.release_workspace_grab();
         let shown = self.take_shown();
-        let next = self.workspaces.switch(to, shown);
+        let next = if carried.is_some() {
+            self.workspaces.transfer(to, shown)
+        } else {
+            self.workspaces.switch(to, shown)
+        };
         for (window, at) in next.into_iter().chain(carried) {
             self.space.map_element(window, at, false);
         }
@@ -181,6 +238,7 @@ impl State {
             self.refresh_window_scale(window);
         }
         self.focus_topmost();
+        self.indicate_workspace(false);
         self.sync_overview_workspace();
         self.queue_redraw();
     }
@@ -230,6 +288,7 @@ impl State {
         let Some(at) = self.space.element_location(window) else {
             return;
         };
+        self.release_workspace_grab();
         window.set_activated(false);
         if let Some(toplevel) = window.toplevel() {
             toplevel.send_pending_configure();
@@ -245,6 +304,9 @@ impl State {
     pub fn tidy_workspaces(&mut self) {
         let shown = self.space.elements().next().is_some();
         self.workspaces.tidy(shown);
+        if !self.swipe.valid(&self.workspaces) {
+            self.interrupt_swipe();
+        }
     }
 }
 
@@ -276,6 +338,29 @@ mod tests {
         assert_eq!(spaces.by_key(first), &[11, 12]);
         assert_eq!(spaces.by_key(second), &[13]);
         assert_eq!(spaces.active(), 2);
+    }
+
+    #[test]
+    fn bringing_a_window_preserves_the_active_desktop_and_the_remaining_stack() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1, 2, 3]);
+        spaces.tidy(true);
+        spaces.switch(2, vec![4]);
+        let current = spaces.key();
+        assert_eq!(spaces.take_parked(0, |w| *w == 2), Some(2));
+        assert_eq!(spaces.take_parked(0, |w| *w == 2), None);
+        assert_eq!(spaces.take_parked(0, |w| *w == 4), None);
+        assert_eq!(spaces.take_parked(2, |_| true), None);
+        assert_eq!(spaces.take_parked(99, |_| true), None);
+        assert_eq!(spaces.previous(), Some(1));
+        assert_eq!(spaces.take_parked(1, |w| *w == 4), Some(4));
+        spaces.tidy(true);
+        assert_eq!(spaces.key(), current);
+        assert_eq!((spaces.active(), spaces.count()), (1, 3));
+        assert_eq!(spaces.previous(), None);
+        assert_eq!(spaces.get(0), &[1, 3]);
+        assert!(spaces.get(2).is_empty());
     }
 
     #[test]
@@ -350,5 +435,95 @@ mod tests {
         let mut spaces = Workspaces::default();
         assert_eq!(spaces.switch(5, vec![1]), [1]);
         assert_eq!(spaces.active(), 0);
+    }
+
+    #[test]
+    fn going_back_toggles_with_the_empty_workspace_and_ignores_no_ops() {
+        let mut spaces = Workspaces::default();
+        assert_eq!(spaces.previous(), None);
+        spaces.tidy(true);
+        assert!(spaces.switch(1, vec![1]).is_empty());
+        spaces.tidy(false);
+        assert_eq!(spaces.previous(), Some(0));
+        spaces.switch(1, vec![]);
+        spaces.switch(8, vec![]);
+        assert_eq!(spaces.count(), 2);
+        assert_eq!(spaces.switch(spaces.previous().unwrap(), vec![]), [1]);
+        spaces.tidy(true);
+        assert_eq!(spaces.previous(), Some(1));
+        assert!(
+            spaces
+                .switch(spaces.previous().unwrap(), vec![1])
+                .is_empty()
+        );
+        assert_eq!(spaces.active(), 1);
+    }
+
+    #[test]
+    fn previous_tracks_the_same_workspace_after_renumbering_and_expires_on_removal() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1]);
+        spaces.tidy(true);
+        spaces.switch(2, vec![2]);
+        spaces.tidy(true);
+        assert_eq!(spaces.previous(), Some(1));
+        spaces.retain(|&item| item != 1);
+        spaces.tidy(true);
+        assert_eq!(spaces.previous(), Some(0));
+        assert_eq!(spaces.get(spaces.previous().unwrap()), [2]);
+        // The vacant slot now belongs to another workspace.
+        spaces.retain(|&item| item != 2);
+        spaces.tidy(true);
+        assert_eq!(spaces.active(), 0);
+        assert_eq!(spaces.previous(), None);
+    }
+
+    #[test]
+    fn sending_to_a_number_never_switches_or_changes_history() {
+        let mut spaces = Workspaces::default();
+        spaces.tidy(true);
+        spaces.switch(1, vec![1]);
+        spaces.tidy(true);
+        let key = spaces.key();
+        spaces.put(8, 8);
+        spaces.put(1, 1);
+        assert_eq!(spaces.parked().copied().collect::<Vec<_>>(), [1]);
+        spaces.put(2, 2);
+        spaces.tidy(true);
+        assert_eq!(spaces.count(), 4);
+        assert_eq!(spaces.key(), key);
+        assert_eq!(spaces.previous(), Some(0));
+        assert_eq!(spaces.get(2), [2]);
+    }
+
+    #[test]
+    fn transferring_the_last_window_keeps_a_real_return_path_until_navigation() {
+        let mut desks = Workspaces::<u32>::default();
+        desks.tidy(true);
+        let home = desks.key();
+        let first = desks.key_at(1).unwrap();
+        desks.transfer(1, vec![]);
+        desks.tidy(true);
+        assert_eq!(desks.previous(), Some(0));
+        assert_eq!(desks.count(), 3);
+        assert_eq!(desks.key_at(0), Some(home));
+        assert_eq!(desks.key(), first);
+        assert_eq!(desks.destination_number(0), 1);
+        assert_eq!(desks.destination_number(2), 2);
+        // Another transfer must not leave a trail of empty workspaces.
+        desks.transfer(2, vec![]);
+        desks.tidy(true);
+        assert_eq!(desks.count(), 3);
+        assert_eq!(desks.active(), 1);
+        assert_eq!(desks.key_at(0), Some(first));
+        desks.switch(desks.previous().unwrap(), vec![12]);
+        desks.tidy(false);
+        assert_eq!(desks.key(), first);
+        assert_eq!(desks.get(1), &[12]);
+        desks.switch(1, vec![]);
+        desks.tidy(true);
+        assert_eq!(desks.count(), 2);
+        assert_eq!(desks.active(), 0);
     }
 }

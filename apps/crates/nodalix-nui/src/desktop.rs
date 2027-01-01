@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use gio::prelude::*;
@@ -49,6 +49,7 @@ pub enum Failed {
 pub(crate) enum Event {
     Appearance(System),
     Activate(Vec<String>),
+    AppMenu(&'static str),
     Reply(Reply),
 }
 
@@ -226,6 +227,33 @@ pub fn tell_running(app_id: &str, arguments: &[String]) -> bool {
     running
 }
 
+/// The native key is authoritative when available. A settings portal
+/// may not export accents, or may round a named colour to a different RGB.
+fn native_accent(current: &Rc<Cell<System>>, changes: &Sender) -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(NAMESPACES[1], true)?;
+    if !schema.has_key("accent-color") {
+        return None;
+    }
+    let settings = gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None);
+    let value = current.clone();
+    let changes = changes.clone();
+    settings.connect_changed(Some("accent-color"), move |settings, key| {
+        let mut next = value.get();
+        if next.take(NAMESPACES[1], key, &settings.value(key)) {
+            value.set(next);
+            changes.send(Event::Appearance(next));
+        }
+    });
+    let mut system = current.get();
+    system.take(
+        NAMESPACES[1],
+        "accent-color",
+        &settings.value("accent-color"),
+    );
+    current.set(system);
+    Some(settings)
+}
+
 fn read_system(bus: &gio::DBusConnection) -> System {
     let mut system = System::default();
     let answer = bus.call_sync(
@@ -255,8 +283,40 @@ fn read_system(bus: &gio::DBusConnection) -> System {
     system
 }
 
+/// Let the native window and the portal start in parallel. There is only one
+/// handoff: a fast answer is used for the first frame and a slow one wakes the
+/// already drawn window. Never block the UI waiting for the portal's timeout.
+#[derive(Clone)]
+pub(crate) struct InitialLook(Arc<Mutex<Option<System>>>);
+
+impl InitialLook {
+    pub(crate) fn take(self) -> System {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .unwrap_or_default()
+    }
+
+    fn publish(&self, system: System, sender: &Sender) {
+        if let Ok(mut slot) = self.0.lock() {
+            if slot.is_some() {
+                *slot = Some(system);
+                return;
+            }
+        }
+        if system != System::default() {
+            sender.send(Event::Appearance(system));
+        }
+    }
+
+    fn pending() -> Self {
+        Self(Arc::new(Mutex::new(Some(System::default()))))
+    }
+}
+
 impl Desktop {
-    /// Starts the desktop thread and returns how the desktop looks now. `None` when the app is
+    /// Starts the desktop thread after single-instance arbitration. `None` when the app is
     /// already running: it has been handed `arguments` and this process has nothing to do. With
     /// `apart` there is no handing over, and the name is taken when it is free or becomes so.
     pub(crate) fn start(
@@ -264,7 +324,7 @@ impl Desktop {
         arguments: &[String],
         apart: bool,
         wake: impl Fn() + Send + Sync + 'static,
-    ) -> Option<(Self, System)> {
+    ) -> Option<(Self, InitialLook)> {
         let (events, received) = mpsc::channel();
         let send = Sender {
             events,
@@ -273,7 +333,9 @@ impl Desktop {
         let context = glib::MainContext::new();
         let (started, start) = mpsc::channel();
         let arguments = arguments.to_vec();
+        let initial = InitialLook::pending();
         let thread = {
+            let initial = initial.clone();
             let context = context.clone();
             let send = send.clone();
             std::thread::Builder::new()
@@ -287,7 +349,10 @@ impl Desktop {
                         let Ok(bus) =
                             gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
                         else {
-                            let _ = started.send(Some(System::default()));
+                            let _ = started.send(true);
+                            let current = Rc::new(Cell::new(System::default()));
+                            let _native = native_accent(&current, &send);
+                            initial.publish(current.get(), &send);
                             main.run();
                             return;
                         };
@@ -296,13 +361,17 @@ impl Desktop {
                             Ok(false) if apart => {}
                             Ok(false) => {
                                 hand_over(&bus, app_id, &arguments);
-                                let _ = started.send(None);
+                                let _ = started.send(false);
                                 return;
                             }
                             Err(error) => eprintln!("{app_id}: {error}"),
                         }
-                        let system = read_system(&bus);
-                        let current = Cell::new(system);
+                        // Only the single-instance decision belongs on the startup path.
+                        let _ = started.send(true);
+                        let current = Rc::new(Cell::new(System::default()));
+                        let changed = current.clone();
+                        let native = native_accent(&current, &send);
+                        let local = native.is_some();
                         let changes = send.clone();
                         let _subscription = bus.subscribe_to_signal(
                             Some(PORTAL),
@@ -319,14 +388,24 @@ impl Desktop {
                                 ) else {
                                     return;
                                 };
-                                let mut system = current.get();
+                                if local && key == "accent-color" {
+                                    return;
+                                }
+                                let mut system = changed.get();
                                 if system.take(&namespace, &key, &p.child_value(2)) {
-                                    current.set(system);
+                                    changed.set(system);
                                     changes.send(Event::Appearance(system));
                                 }
                             },
                         );
-                        let _ = started.send(Some(system));
+                        // Subscribe first so changes during ReadAll are queued on this
+                        // context and applied after the initial snapshot.
+                        let mut system = read_system(&bus);
+                        if local {
+                            system.accent = current.get().accent;
+                        }
+                        current.set(system);
+                        initial.publish(system, &send);
                         main.run();
                     });
                     if let Err(error) = result {
@@ -334,26 +413,21 @@ impl Desktop {
                     }
                 })
         };
-        let system = match thread {
-            Ok(_) => start.recv_timeout(Duration::from_secs(10)),
-            Err(error) => {
-                eprintln!("{app_id}: {error}");
-                Ok(Some(System::default()))
+        match thread {
+            Ok(_) if matches!(start.recv_timeout(Duration::from_secs(10)), Ok(false)) => {
+                return None
             }
-        };
-        let system = match system {
-            Ok(Some(system)) => system,
-            Ok(None) => return None,
             // A desktop that does not answer is not a reason not to open.
-            Err(_) => System::default(),
-        };
+            Ok(_) => {}
+            Err(error) => eprintln!("{app_id}: {error}"),
+        }
         Some((
             Self {
                 context,
                 events: received,
                 send,
             },
-            system,
+            initial,
         ))
     }
 
@@ -364,6 +438,21 @@ impl Desktop {
     fn on_thread(&self, work: impl FnOnce(&Sender) + Send + 'static) {
         let send = self.send.clone();
         self.context.invoke(move || work(&send));
+    }
+
+    pub(crate) fn app_menu(&self, items: Vec<crate::appmenu::Item>, enabled: bool) {
+        self.on_thread(move |sender| {
+            let sender = sender.clone();
+            if let Err(error) = crate::appmenu::export(&items, enabled, move |name| {
+                sender.send(Event::AppMenu(name));
+            }) {
+                eprintln!("Cannot export the app menu: {error}");
+            }
+        });
+    }
+
+    pub(crate) fn enable_app_menu(&self, enabled: bool) {
+        self.on_thread(move |_| crate::appmenu::enable(enabled));
     }
 
     /// Asks for a folder, starting in `current`. Answered with [`Reply::Folder`].
@@ -664,6 +753,26 @@ fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_frame_takes_a_fast_reply_or_receives_a_late_one_once() {
+        let desktop = Desktop::detached();
+        let dark = System {
+            dark: true,
+            text_scale: 1.25,
+            ..System::default()
+        };
+        let initial = InitialLook::pending();
+        initial.publish(dark, &desktop.send);
+        assert_eq!(initial.take(), dark);
+        assert!(desktop.poll().is_none());
+
+        let late = InitialLook::pending();
+        assert_eq!(late.clone().take(), System::default());
+        late.publish(dark, &desktop.send);
+        assert!(matches!(desktop.poll(), Some(Event::Appearance(system)) if system == dark));
+        assert!(desktop.poll().is_none());
+    }
 
     #[test]
     fn an_id_becomes_the_object_path_the_desktop_expects() {

@@ -152,6 +152,8 @@ pub struct App {
     pub alias: Option<String>,
     /// One of the well-known apps the Store offers by name.
     pub popular: bool,
+    /// Its maker has not published anything to install yet.
+    pub unpublished: bool,
     pub info: Option<Arc<Info>>,
 }
 

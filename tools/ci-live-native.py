@@ -5,6 +5,7 @@ import pwd
 import secrets
 import socket
 import subprocess
+import sys
 import time
 
 
@@ -50,6 +51,79 @@ def check_plan():
             raise RuntimeError('Preflight modified the virtual disk')
 
 
+def desktop_client():
+    """Run as the disposable live user, outside the compositor and the panel."""
+    import ctypes
+    from gi.repository import Gio, GLib
+
+    if not Path('/run/archiso/bootmnt').is_dir() or os.getuid() != pwd.getpwnam('nodalix').pw_uid:
+        raise RuntimeError('The desktop probe requires the disposable live session')
+    # Open a real connection through the on-demand bridge, as X11 apps do.
+    xlib = ctypes.CDLL('libX11.so.6')
+    xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    xlib.XOpenDisplay.restype = ctypes.c_void_p
+    xlib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    display = xlib.XOpenDisplay(os.environ['DISPLAY'].encode())
+    if not display:
+        raise RuntimeError('An X11 client could not connect to the native desktop')
+    xlib.XCloseDisplay(display)
+    print('Native XWayland connection passed', flush=True)
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def read(key):
+        answer = bus.call_sync(
+            'org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+            'org.freedesktop.portal.Settings', 'ReadOne',
+            GLib.Variant('(ss)', ('org.freedesktop.appearance', key)),
+            GLib.VariantType.new('(v)'), Gio.DBusCallFlags.NONE, 30000, None)
+        return answer.unpack()[0]
+
+    settings = Gio.Settings.new('org.gnome.desktop.interface')
+    key = 'accent-color'
+    original = settings.get_user_value(key)
+    scheme = read('color-scheme')
+    if scheme not in (0, 1, 2):
+        raise RuntimeError('Invalid public color scheme')
+    before = read(key)
+    choice = 'blue' if settings.get_string(key) == 'red' else 'red'
+    expected = (53, 132, 228) if choice == 'blue' else (230, 45, 66)
+    try:
+        if not settings.set_string(key, choice):
+            raise RuntimeError('The live desktop refused the accent change')
+        Gio.Settings.sync()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            rgb = read(key)
+            if rgb != before and tuple(round(channel * 255) for channel in rgb) == expected:
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError('An external client did not receive the new accent')
+        if read('color-scheme') != scheme:
+            raise RuntimeError('The accent change affected the color scheme')
+    finally:
+        if original is None:
+            settings.reset(key)
+        else:
+            settings.set_value(key, original)
+        Gio.Settings.sync()
+    print('Native appearance portal passed', flush=True)
+
+
+def check_desktop(uid, env):
+    user = pwd.getpwuid(uid)
+    runtime = f'/run/user/{uid}'
+    child_env = dict(HOME=user.pw_dir, USER=user.pw_name, PATH='/usr/bin',
+                     XDG_RUNTIME_DIR=runtime, XDG_CURRENT_DESKTOP='Nodalix',
+                     DBUS_SESSION_BUS_ADDRESS=f'unix:path={runtime}/bus',
+                     DISPLAY=os.fsdecode(env[b'DISPLAY']),
+                     WAYLAND_DISPLAY=os.fsdecode(env[b'WAYLAND_DISPLAY']))
+    subprocess.run(['/usr/bin/python', '-I', '-', '--desktop-client'],
+                   input=Path(__file__).read_bytes(), user=uid, group=user.pw_gid,
+                   extra_groups=(), cwd=user.pw_dir, env=child_env, timeout=120, check=True)
+
+
 def main():
     uid = pwd.getpwnam('nodalix').pw_uid
     expected = {'nodalix-compositor', 'nodalix-panel', 'nodalix-dock',
@@ -71,6 +145,7 @@ def main():
             time.sleep(4)
             if all(found[name] == processes(uid).get(name) for name in expected):
                 check_plan()
+                check_desktop(uid, env)
                 print('NODALIX_NATIVE_LIVE_PASS', flush=True)
                 return
         time.sleep(2)
@@ -79,4 +154,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['--desktop-client']:
+        desktop_client()
+    else:
+        main()
