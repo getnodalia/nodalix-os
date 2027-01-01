@@ -19,12 +19,14 @@ pub enum Provider {
     Onedrive,
     Dropbox,
     Iclouddrive,
+    Nodalia,
 }
 
 impl Provider {
     /// The name of the icon the service is known by.
     pub fn icon(self) -> &'static str {
         match self {
+            Provider::Nodalia => GENERIC_ICON,
             Provider::Drive => "nodalix-cloud-drive-symbolic",
             Provider::Onedrive => "nodalix-cloud-onedrive-symbolic",
             Provider::Dropbox => "nodalix-cloud-dropbox-symbolic",
@@ -34,6 +36,7 @@ impl Provider {
 
     pub fn title(self) -> &'static str {
         match self {
+            Provider::Nodalia => "Nodalia Cloud",
             Provider::Drive => "Google Drive",
             Provider::Onedrive => "OneDrive",
             Provider::Dropbox => "Dropbox",
@@ -138,6 +141,7 @@ pub fn provider_of(accounts: &[Account], home: &Path, path: &Path) -> Option<Pro
         Provider::Onedrive,
         Provider::Dropbox,
         Provider::Iclouddrive,
+        Provider::Nodalia,
     ]
     .into_iter()
     .find(|p| name == p.title().to_lowercase())
@@ -254,6 +258,16 @@ fn unescape(text: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+fn nodalia_workspace_in_sidebar() {
+    let accounts = parse(r#"[{"id":"lab","provider":"nodalia","name":"Aula"}]"#);
+    let path = Path::new("/home/u/Nube/Aula/informe.docx");
+    assert_eq!(
+        provider_of(&accounts, Path::new("/home/u"), path),
+        Some(Provider::Nodalia)
+    );
 }
 
 #[cfg(test)]
