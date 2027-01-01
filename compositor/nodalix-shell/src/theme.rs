@@ -268,9 +268,9 @@ pub fn appearance_key(line: &str) -> bool {
     )
 }
 
-/// Keep explicit user choices. A plain session without a desktop schema uses the OS artwork.
+/// Preserve explicit user choices. The icon resolver knows which fallback themes are installed.
 pub fn icon_theme() -> Option<String> {
-    Some(setting("icon-theme").unwrap_or_else(|| "Nodalix-Icons".into()))
+    setting("icon-theme")
 }
 
 /// Same override as the window engine. Read at theme setup, never in the render loop.

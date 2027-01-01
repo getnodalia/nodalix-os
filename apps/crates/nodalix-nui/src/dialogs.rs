@@ -434,7 +434,12 @@ pub fn question(
 
 fn shortcut_row(ui: &mut Ui, look: &Look, name: &str, keys: &str) {
     let height = look.size(26.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let pressed = accel::label(keys, nodalix_base::spanish());
+    // Painted text says nothing to a screen reader: the row says it.
+    let spoken = format!("{name}: {pressed}");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, &spoken));
     ui.painter().text(
         rect.left_center(),
         egui::Align2::LEFT_CENTER,
@@ -445,7 +450,7 @@ fn shortcut_row(ui: &mut Ui, look: &Look, name: &str, keys: &str) {
     ui.painter().text(
         rect.right_center(),
         egui::Align2::RIGHT_CENTER,
-        accel::label(keys, nodalix_base::spanish()),
+        pressed,
         look.regular(12.5),
         look.quiet(),
     );

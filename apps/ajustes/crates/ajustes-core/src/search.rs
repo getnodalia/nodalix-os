@@ -25,7 +25,7 @@ display | Displays Pantallas | screen monitor resolution refresh rate night ligh
 sound | Sound Sonido | audio volume output input speakers microphone alerts volumen salida entrada altavoces microfono alertas
 power | Power Energia | battery saving suspend blank profile performance bateria ahorro suspension rendimiento perfil
 keyboard | Keyboard Teclado | layout shortcuts compose key input distribucion atajos tecla
-mouse | Mouse and touchpad Raton y panel tactil | pointer speed tap click scroll natural puntero velocidad
+mouse | Mouse and touchpad Raton y panel tactil | pointer speed tap click scroll natural puntero velocidad cursor size tamano del
 printers | Printers Impresoras | printing printer impresion impresora
 color | Color | profiles calibration icc perfiles calibracion
 notifications | Notifications Notificaciones | do not disturb lock screen no molestar
@@ -162,6 +162,8 @@ mod tests {
         assert!(has(&["night", "light"], "nodalix-display"));
         assert!(has(&["contraseña"], "nodalix-users"));
         assert!(has(&["WIFI"], "nodalix-wifi"));
+        assert!(has(&["tamaño del cursor"], "nodalix-mouse"));
+        assert!(has(&["cursor size"], "nodalix-mouse"));
     }
 
     #[test]

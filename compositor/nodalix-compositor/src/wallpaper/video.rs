@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native, muted playback. Keep the poster for blur, lock and decode failure.
-use super::{Update, setting};
-use image::RgbaImage;
-use smithay::reexports::calloop::channel::SyncSender;
+use super::{Picture, Update, setting};
+use smithay::{
+    backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
+    reexports::calloop::channel::SyncSender,
+    utils::{Rectangle, Transform},
+};
 use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::TrySendError,
     },
     thread,
     time::Duration,
@@ -79,9 +83,81 @@ impl Drop for Player {
     }
 }
 
-fn decoder(path: &Path, (w, h): (u32, u32)) -> std::io::Result<Child> {
-    let filter =
-        format!("fps=24,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1");
+/// Keep the source cadence (including fractional NTSC rates) up to 60 Hz.
+/// Upsampling 24 Hz footage would only send duplicate full-screen buffers.
+fn filter((w, h): (u32, u32)) -> String {
+    format!(
+        "fps=fps='if(gt(source_fps,0),min(source_fps,60),30)',scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1"
+    )
+}
+
+/// The decoder owns the buffer until all its pixels are ready. In particular
+/// the render thread never waits for a pipe read or copies a full RGBA image.
+fn read_frame(
+    stream: &mut impl Read,
+    (w, h): (u32, u32),
+    spare: Option<Picture>,
+) -> std::io::Result<Picture> {
+    let size = (f64::from(w), f64::from(h));
+    let pixels = (w as i32, h as i32);
+    let whole = Rectangle::from_size(pixels.into());
+    let mut picture = spare.filter(|p| p.size == size).unwrap_or_else(|| Picture {
+        size,
+        buffer: MemoryRenderBuffer::new(
+            Fourcc::Abgr8888,
+            pixels,
+            1,
+            Transform::Normal,
+            Some(vec![whole]),
+        ),
+    });
+    picture.buffer.render().draw(|bytes| {
+        stream.read_exact(bytes)?;
+        Ok::<_, std::io::Error>(vec![whole])
+    })?;
+    Ok(picture)
+}
+
+/// One slot per decoder, with one event outstanding. Replace an unconsumed
+/// frame instead of letting stale frames accumulate behind input events.
+#[derive(Default)]
+pub(super) struct Frames {
+    next: Mutex<Option<Picture>>,
+    recycled: Mutex<Option<Picture>>,
+}
+
+impl Frames {
+    fn publish(
+        self: &Arc<Self>,
+        picture: Picture,
+        ready: &SyncSender<Update>,
+    ) -> Result<Option<Picture>, ()> {
+        if let Some(old) = self.next.lock().unwrap().replace(picture) {
+            return Ok(Some(old));
+        }
+        match ready.try_send(Update::Frame(self.clone())) {
+            Ok(()) => Ok(None),
+            // The poster has priority when switching wallpaper.
+            Err(TrySendError::Full(_)) => Ok(self.next.lock().unwrap().take()),
+            Err(TrySendError::Disconnected(_)) => Err(()),
+        }
+    }
+
+    pub(super) fn present(&self, destination: Option<&mut Picture>) -> bool {
+        let Some(mut picture) = self.next.lock().unwrap().take() else {
+            return false;
+        };
+        let draw = destination.is_some();
+        if let Some(current) = destination {
+            std::mem::swap(current, &mut picture);
+        }
+        *self.recycled.lock().unwrap() = Some(picture);
+        draw
+    }
+}
+
+fn decoder(path: &Path, size: (u32, u32)) -> std::io::Result<Child> {
+    let filter = filter(size);
     Command::new("setpriv")
         .args([
             "--pdeathsig",
@@ -145,21 +221,23 @@ pub fn play(
         thread::Builder::new()
             .name("wallpaper-video".into())
             .spawn(move || {
+                let frames = Arc::new(Frames::default());
+                let mut spare = None;
                 while !stopping.load(Ordering::Relaxed) {
                     if paused.load(Ordering::Relaxed) {
                         thread::sleep(Duration::from_millis(100));
                         continue;
                     }
-                    let mut image = RgbaImage::new(w, h);
-                    if stream.read_exact(image.as_mut()).is_err() {
+                    let reusable = spare
+                        .take()
+                        .or_else(|| frames.recycled.lock().unwrap().take());
+                    let Ok(image) = read_frame(&mut stream, (w, h), reusable) else {
                         break;
-                    }
-                    // One outstanding frame at most, never queue seconds of stale images.
-                    if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) =
-                        ready.try_send(Update::Frame(image))
-                    {
+                    };
+                    let Ok(old) = frames.publish(image, &ready) else {
                         break;
-                    }
+                    };
+                    spare = old;
                 }
             })?,
     );
@@ -168,6 +246,48 @@ pub fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn sample(value: u8) -> Picture {
+        read_frame(&mut &[value; 16][..], (2, 2), None).unwrap()
+    }
+
+    #[test]
+    fn only_a_complete_frame_can_replace_the_current_picture() {
+        let result = read_frame(&mut &[7; 15][..], (2, 2), Some(sample(1)));
+        assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof));
+        let next = read_frame(&mut &[9; 32][..], (4, 2), Some(sample(1))).unwrap();
+        assert_eq!(next.size, (4.0, 2.0));
+    }
+
+    #[test]
+    fn delayed_compositor_takes_the_latest_frame_and_recycles_the_previous_one() {
+        let (ready, _receiver) = smithay::reexports::calloop::channel::sync_channel(1);
+        let frames = Arc::new(Frames::default());
+        let mut current = sample(0);
+        assert!(frames.publish(sample(1), &ready).unwrap().is_none());
+        let spare = frames.publish(sample(2), &ready).unwrap();
+        assert!(spare.is_some());
+        assert!(frames.present(Some(&mut current)));
+        assert!(!frames.present(Some(&mut current)));
+        assert!(frames.recycled.lock().unwrap().is_some());
+        current
+            .buffer
+            .render()
+            .draw(|bytes| {
+                assert_eq!(bytes, &[2; 16]);
+                Ok::<_, ()>(Vec::new())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_queued_poster_cannot_be_overtaken_by_video() {
+        let (ready, _receiver) = smithay::reexports::calloop::channel::sync_channel(1);
+        assert!(ready.try_send(Update::Poster(None)).is_ok());
+        let frames = Arc::new(Frames::default());
+        assert!(frames.publish(sample(1), &ready).unwrap().is_some());
+        assert!(!frames.present(Some(&mut sample(0))));
+    }
+
     #[test]
     fn bounded_landscape_portrait_and_odd_sizes() {
         assert_eq!(dimensions((3840, 2160)), (1920, 1080));

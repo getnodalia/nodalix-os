@@ -3,6 +3,7 @@
 //! only when something has changed, so an idle shell uses no processor.
 
 mod keys;
+mod scale;
 use keys::Keys;
 
 use std::{
@@ -35,7 +36,8 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as Held, RawModifiers},
         pointer::{
-            BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerEvent, PointerEventKind, PointerHandler,
+            AxisScroll, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerEvent, PointerEventKind,
+            PointerHandler,
         },
     },
     shell::{
@@ -60,6 +62,11 @@ pub type Screen = u32;
 pub trait App: Sized + 'static {
     /// Whether it stays on long enough to have to change with the desktop's light or dark.
     const LASTS: bool = false;
+
+    /// Logical points per mouse-wheel notch, for views with an explicit row size.
+    fn wheel_step(&self) -> Option<f32> {
+        None
+    }
 
     /// Drop only derived artwork when the desktop switches theme.
     fn icons_changed(&mut self) {}
@@ -160,6 +167,7 @@ struct View {
     output: Option<wl_output::WlOutput>,
     // Declared before the surface, so that it goes first.
     gl: Option<Gl>,
+    fractional: Option<scale::SurfaceScale>,
     layer: LayerSurface,
     /// What the compositor was last told of the part's shape.
     shape: Option<Shape>,
@@ -167,7 +175,7 @@ struct View {
     ui: egui::Context,
     events: Vec<Event>,
     size: [u32; 2],
-    scale: u32,
+    scale: scale::Scale,
     /// Something has changed since the last frame.
     dirty: bool,
     /// The compositor has a frame of ours it has not shown yet.
@@ -192,6 +200,7 @@ pub struct Host<A: App> {
     connection: Connection,
     compositor: CompositorState,
     shell: LayerShell,
+    scaling: Option<scale::Managers>,
 
     surface: Surface,
     /// Whether every screen gets a surface of its own.
@@ -219,11 +228,13 @@ fn key(keysym: Keysym, ctrl: bool) -> Option<Key> {
         Keysym::_1 | Keysym::KP_1 if ctrl => Key::Num1,
         Keysym::_2 | Keysym::KP_2 if ctrl => Key::Num2,
         Keysym::_3 | Keysym::KP_3 if ctrl => Key::Num3,
+        Keysym::_4 | Keysym::KP_4 if ctrl => Key::Num4,
         Keysym::Page_Up => Key::PageUp,
         Keysym::Page_Down => Key::PageDown,
         Keysym::Home => Key::Home,
         Keysym::End => Key::End,
         Keysym::F5 => Key::F5,
+        Keysym::d | Keysym::D if ctrl => Key::D,
         Keysym::n | Keysym::N if ctrl => Key::N,
         Keysym::f | Keysym::F if ctrl => Key::F,
         Keysym::a | Keysym::A if ctrl => Key::A,
@@ -242,7 +253,17 @@ pub fn text(utf8: Option<String>, modifiers: Modifiers) -> Option<String> {
 
 impl View {
     fn pixels(&self) -> [u32; 2] {
-        [self.size[0] * self.scale, self.size[1] * self.scale]
+        self.scale.pixels(self.size)
+    }
+
+    fn set_scale(&mut self, scale: scale::Scale) {
+        if self.scale != scale {
+            self.scale = scale;
+            if let Some(gl) = &self.gl {
+                gl.resize(self.pixels());
+            }
+            self.dirty = true;
+        }
     }
 
     /// Whether there is a frame to draw and the compositor will take it.
@@ -327,6 +348,10 @@ impl<A: App> Host<A> {
             Some(self.surface.namespace),
             output,
         );
+        let fractional = self
+            .scaling
+            .as_ref()
+            .map(|managers| managers.create(layer.wl_surface(), queue, screen));
         layer.set_anchor(self.surface.anchor);
         self.app.turn_to(screen);
         if let Some(name) = output.and_then(|output| self.outputs.info(output)?.name) {
@@ -353,13 +378,14 @@ impl<A: App> Host<A> {
             screen,
             output: output.cloned(),
             gl: None,
+            fractional,
             layer,
             shape: None,
             islands: Vec::new(),
             ui,
             events: Vec::new(),
             size: [0, 0],
-            scale: 1,
+            scale: scale::Scale::integer(1),
             dirty: true,
             waiting: false,
             repaint_at: None,
@@ -459,11 +485,13 @@ impl<A: App> Host<A> {
             .viewports
             .entry(ViewportId::ROOT)
             .or_default()
-            .native_pixels_per_point = Some(view.scale as f32);
+            .native_pixels_per_point = Some(view.scale.factor());
 
         let mut open = true;
         self.app.turn_to(view.screen);
-        let (app, palette, seat) = (&mut self.app, &self.palette, self.seat.as_ref());
+        // Keyboard-only seats can also activate a selected window.
+        let seat = self.seat.as_ref().or(self.keyboard_seat.as_ref());
+        let (app, palette) = (&mut self.app, &self.palette);
         let frame = view.ui.run_ui(input, |ui| {
             open = app.ui(ui, palette, seat);
         });
@@ -560,6 +588,7 @@ fn serve<A: App>(
         connection: connection.clone(),
         compositor,
         shell,
+        scaling: scale::Managers::bind(&globals, &handle),
         surface,
         everywhere,
         palette,
@@ -618,12 +647,10 @@ impl<A: App> CompositorHandler for Host<A> {
         let Some(view) = self.view_of(surface).map(|index| &mut self.views[index]) else {
             return;
         };
-        view.scale = u32::try_from(factor).unwrap_or(1).max(1);
-        surface.set_buffer_scale(factor.max(1));
-        if let Some(gl) = &view.gl {
-            gl.resize(view.pixels());
+        if view.fractional.is_none() {
+            surface.set_buffer_scale(factor.max(1));
+            view.set_scale(scale::Scale::integer(factor));
         }
-        view.dirty = true;
     }
 
     fn transform_changed(
@@ -687,6 +714,9 @@ impl<A: App> LayerShellHandler for Host<A> {
         };
         let view = &mut self.views[index];
         view.size = [configure.new_size.0, configure.new_size.1];
+        if let Some(fractional) = &view.fractional {
+            fractional.destination(view.size);
+        }
         view.dirty = true;
         if let Some(gl) = &view.gl {
             gl.resize(view.pixels());
@@ -876,6 +906,63 @@ impl<A: App> KeyboardHandler for Host<A> {
     }
 }
 
+/// Wayland may deliver all three measures for a single physical turn. Use
+/// one measure only. Fractional notches retain their sign and precision.
+fn vertical_scroll(
+    scroll: AxisScroll,
+    source: Option<wl_pointer::AxisSource>,
+    step: Option<f32>,
+) -> f32 {
+    let raw = -scroll.absolute as f32;
+    let Some(points) = step else { return raw };
+    if matches!(
+        source,
+        Some(wl_pointer::AxisSource::Finger | wl_pointer::AxisSource::Continuous)
+    ) {
+        return raw;
+    }
+    if scroll.value120 != 0 {
+        return -(scroll.value120 as f32) * points / 120.;
+    }
+    if scroll.discrete != 0 {
+        return -(scroll.discrete as f32) * points;
+    }
+    if matches!(
+        source,
+        Some(wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt)
+    ) {
+        return raw * (points / 15.);
+    }
+    raw
+}
+
+#[test]
+fn wheel_notches_are_not_pixels_and_fingers_are_not_notches() {
+    use wl_pointer::AxisSource::*;
+    let mut axis = AxisScroll {
+        absolute: 15.,
+        discrete: 1,
+        value120: 120,
+        ..Default::default()
+    };
+    assert_eq!(vertical_scroll(axis, Some(Wheel), Some(120.)), -120.);
+    assert_eq!(vertical_scroll(axis, None, Some(120.)), -120.);
+    assert_eq!(vertical_scroll(axis, Some(Wheel), None), -15.);
+    assert_eq!(vertical_scroll(axis, Some(Finger), Some(120.)), -15.);
+    axis.value120 = -30;
+    assert_eq!(vertical_scroll(axis, Some(Wheel), Some(120.)), 30.);
+    axis.value120 = 0;
+    axis.discrete = 2;
+    assert_eq!(vertical_scroll(axis, Some(Wheel), Some(120.)), -240.);
+    axis.discrete = 0;
+    assert_eq!(vertical_scroll(axis, Some(Wheel), Some(120.)), -120.);
+    assert_eq!(vertical_scroll(axis, None, Some(120.)), -15.);
+    assert_eq!(
+        vertical_scroll(AxisScroll::default(), Some(Wheel), Some(120.)),
+        0.
+    );
+}
+
 impl<A: App> PointerHandler for Host<A> {
     fn pointer_frame(
         &mut self,
@@ -922,10 +1009,22 @@ impl<A: App> PointerHandler for Host<A> {
                 PointerEventKind::Axis {
                     horizontal,
                     vertical,
+                    source,
                     ..
                 } => view.events.push(Event::MouseWheel {
                     unit: MouseWheelUnit::Point,
-                    delta: vec2(-horizontal.absolute as f32, -vertical.absolute as f32),
+                    delta: vec2(
+                        -horizontal.absolute as f32,
+                        vertical_scroll(
+                            vertical,
+                            source,
+                            if self.keys.modifiers.is_none() {
+                                self.app.wheel_step()
+                            } else {
+                                None
+                            },
+                        ),
+                    ),
                     modifiers: self.keys.modifiers,
                     phase: TouchPhase::Move,
                     source: MouseWheelSource::Unknown,
@@ -1007,11 +1106,17 @@ mod tests {
     #[test]
     fn layout_shortcuts_reach_the_launcher_over_wayland() {
         assert_eq!(key(Keysym::ISO_Left_Tab, false), Some(Key::Tab));
+        assert_eq!(key(Keysym::D, true), Some(Key::D));
+        assert_eq!(key(Keysym::d, false), None);
         assert_eq!(key(Keysym::_1, false), None);
         assert_eq!(key(Keysym::_2, false), None);
         assert_eq!(key(Keysym::_1, true), Some(Key::Num1));
         assert_eq!(key(Keysym::_2, true), Some(Key::Num2));
         assert_eq!(key(Keysym::KP_2, true), Some(Key::Num2));
+        for four in [Keysym::_4, Keysym::KP_4] {
+            assert_eq!(key(four, true), Some(Key::Num4));
+            assert_eq!(key(four, false), None);
+        }
         for three in [Keysym::_3, Keysym::KP_3] {
             assert_eq!(key(three, true), Some(Key::Num3));
             assert_eq!(key(three, false), None);

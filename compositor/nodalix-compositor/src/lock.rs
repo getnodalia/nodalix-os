@@ -190,6 +190,8 @@ impl SessionLockHandler for State {
         self.lock.surfaces.clear();
         self.lock.locked = true;
         self.ghosts.clear();
+        self.interrupt_swipe();
+        self.hide_workspace_indicator();
         self.lock.confirm = Some(confirmation);
 
         self.close_launcher();

@@ -6,6 +6,8 @@ use nodalix_nui::theme::{row_fill, Look};
 use nodalix_nui::ui::{self, pos2, vec2, Align2, CornerRadius, Rect, Sense, Ui, UiBuilder};
 use nodalix_nui::{widgets, window, Shell};
 
+use notas_core::slash::Block;
+
 use crate::app::{Command, Notes, Row, Shelf};
 use crate::editor::Around;
 use crate::i18n::tr;
@@ -49,7 +51,8 @@ impl Notes {
                 ),
                 vec2(side, content.height()),
             );
-            let mut child = pane(ui, "folders", rect.intersect(content));
+            let inner = window::sidebar(ui, &shell.look, rect);
+            let mut child = pane(ui, "folders", inner.intersect(content));
             self.folders(&mut child, shell);
         }
         let list_width = LIST.min(content.width() * 0.4);
@@ -90,7 +93,7 @@ impl Notes {
                 if widgets::icon_button(ui, look, "sidebar", tr("Sidebar")).clicked() {
                     start = Some(Command::Sidebar);
                 }
-                if widgets::icon_button(ui, look, "new-item", tr("New note")).clicked() {
+                if widgets::icon_button(ui, look, "plus", tr("New note")).clicked() {
                     start = Some(Command::New);
                 }
                 if can_go_back
@@ -158,7 +161,14 @@ impl Notes {
         let look = &shell.look;
         let search = ui::Id::unique("search");
         let before = self.query.clone();
-        search_field(ui, look, search, &mut self.query);
+        widgets::search_field(
+            ui,
+            look,
+            search,
+            &mut self.query,
+            tr("Search notes"),
+            tr("Search notes"),
+        );
         if std::mem::take(&mut self.focus_search) {
             ui.memory_mut(|m| m.request_focus(search));
         }
@@ -330,6 +340,11 @@ impl Notes {
             if let Some(image) = edited.pasted {
                 self.paste_picture(ui.ctx(), &image);
             }
+            match edited.wanted {
+                Some(Block::Picture) => self.run(shell, ui, Command::Picture),
+                Some(Block::Drawing) => self.run(shell, ui, Command::Drawing),
+                _ => {}
+            }
             if let Some(target) = edited.follow {
                 self.follow(shell, &target);
             }
@@ -361,28 +376,6 @@ fn backlinks(ui: &mut Ui, look: &Look, from: &[(PathBuf, String)]) -> Option<Pat
     }
     ui.add_space(16.0);
     clicked
-}
-
-fn search_field(ui: &mut Ui, look: &Look, id: ui::Id, query: &mut String) {
-    nodalix_nui::ndl::creator::field_frame(&look.shared())
-        .inner_margin(ui::Margin::symmetric(9, 6))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (glyph, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
-                let glyph = Rect::from_center_size(glyph.center(), vec2(14.0, 14.0));
-                widgets::icon(ui, glyph, "search", look.quiet());
-                ui.add(
-                    ui::TextEdit::singleline(query)
-                        .id(id)
-                        .frame(ui::Frame::NONE)
-                        .margin(ui::Margin::ZERO)
-                        .min_size(vec2(0.0, 18.0))
-                        .align(ui::Align2::LEFT_CENTER)
-                        .hint_text(tr("Search notes"))
-                        .desired_width(f32::INFINITY),
-                );
-            });
-        });
 }
 
 /// One note of the list: its title, when it changed and its first words.

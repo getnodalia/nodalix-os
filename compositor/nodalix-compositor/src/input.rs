@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys and pointer: shortcuts first, then whatever is under them.
 
+mod overview;
+mod swipe;
+pub(crate) use swipe::Swipe;
+
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, GestureBeginEvent,
+        GestureEndEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, InputTime, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     desktop::{WindowSurfaceType, layer_map_for_output},
     input::{
@@ -33,6 +37,9 @@ use crate::{
     switcher,
     windows::memory,
 };
+
+mod workspace_scroll;
+pub(crate) use workspace_scroll::WorkspaceScroll;
 
 const BUTTON_LEFT: u32 = 0x110;
 const BUTTON_RIGHT: u32 = 0x111;
@@ -99,8 +106,40 @@ impl State {
             self.idle_notifier.notify_activity(&self.seat);
             self.wake_screens();
         }
+        // A competing input takes effect against the real workspace, even if
+        // the touchpad never sends its final event (unplug or seat suspend).
+        if matches!(
+            event,
+            InputEvent::Keyboard { .. }
+                | InputEvent::PointerButton { .. }
+                | InputEvent::PointerAxis { .. }
+                | InputEvent::DeviceRemoved { .. }
+                | InputEvent::TouchDown { .. }
+                | InputEvent::GesturePinchBegin { .. }
+                | InputEvent::GestureHoldBegin { .. }
+        ) {
+            self.interrupt_swipe();
+        }
         match event {
+            InputEvent::DeviceRemoved { .. } => {
+                self.dismiss_edge();
+            }
             InputEvent::Keyboard { event } => self.key::<B>(&event),
+            InputEvent::GestureSwipeBegin { event } => {
+                self.swipe_begin(event.device().id(), event.time().micros(), event.fingers());
+            }
+            InputEvent::GestureSwipeUpdate { event } => self.swipe_update(
+                &event.device().id(),
+                event.time().micros(),
+                [event.delta_x(), event.delta_y()],
+            ),
+            InputEvent::GestureSwipeEnd { event } => {
+                self.swipe_end(
+                    &event.device().id(),
+                    event.time().micros(),
+                    event.cancelled(),
+                );
+            }
             InputEvent::PointerMotionAbsolute { event } => {
                 let Some(screen) = self
                     .space
@@ -183,25 +222,44 @@ impl State {
                     state.swallowed.insert(code);
                     return FilterResult::Intercept(None);
                 }
+                if sym == Keysym::Escape
+                    && !state.lock.locked
+                    && !state.switcher_open()
+                    && !state.overview_open()
+                    && (state.dismiss_edge() || state.dismiss_snap())
+                {
+                    state.swallowed.insert(code);
+                    return FilterResult::Intercept(None);
+                }
                 // Ctrl+Alt+F1 and friends arrive as their own keys.
                 if let Some(word) = binds::media(sym) {
                     state.swallowed.insert(code);
                     return FilterResult::Intercept(Some(Action::Media(word)));
                 }
+                let raw = key.raw_latin_sym_or_raw_current_sym();
                 let action = binds::console(sym).or_else(|| {
-                    key.raw_latin_sym_or_raw_current_sym()
-                        .and_then(|sym| binds::action(state.modifier, mods, sym))
+                    let sym = raw?;
+                    if state.mosaic.on
+                        && !state.overview_open()
+                        && let Some(action) = binds::neighbour(state.modifier, mods, sym)
+                    {
+                        return Some(action);
+                    }
+                    binds::action(state.modifier, mods, sym)
                 });
-                let action = action.filter(|a| {
-                    !matches!(a, Action::SendToScreen(_)) || state.space.outputs().nth(1).is_some()
+                let action = action.filter(|&action| match action {
+                    Action::SendToScreen(_) => state.space.outputs().nth(1).is_some(),
+                    Action::GoToWorkspace(to) | Action::SendToWorkspace(to) => {
+                        to < state.workspaces.count()
+                    }
+                    _ => true,
                 });
                 // While the switcher is up, the keys are its own.
                 let action = if state.switcher_open()
                     && !sym.is_modifier_key()
                     && !matches!(action, Some(Action::Lock | Action::Console(_)))
                 {
-                    key.raw_latin_sym_or_raw_current_sym()
-                        .and_then(|sym| switcher::Press::of(sym, mods.shift))
+                    raw.and_then(|sym| switcher::Press::of(sym, mods.shift))
                         .map(Action::InSwitcher)
                 } else {
                     action
@@ -215,13 +273,18 @@ impl State {
                 if !taken {
                     return FilterResult::Forward;
                 }
-                state.swallowed.insert(code);
-                FilterResult::Intercept(action.or_else(|| {
-                    if !state.overview_open() {
-                        return None;
-                    }
-                    Press::of(sym, mods.shift).map(Action::InOverview)
-                }))
+                let first = state.swallowed.insert(code);
+                if state.overview_open() && !state.lock.locked && !state.switcher_open() {
+                    FilterResult::Intercept(overview::action(
+                        action,
+                        raw.unwrap_or(sym),
+                        sym,
+                        mods,
+                        first,
+                    ))
+                } else {
+                    FilterResult::Intercept(action)
+                }
             },
         );
         if clipboard {
@@ -276,11 +339,24 @@ impl State {
                 | Action::Quit => {}
                 // The window marked, not the one that was being written to.
                 Action::SendToScreen(dir) => return self.overview_press(Press::SendToScreen(dir)),
+                // The overview already uses Shift+arrows to move between outputs.
+                Action::Third { left } => {
+                    use crate::overview::Direction;
+                    let dir = if left {
+                        Direction::Left
+                    } else {
+                        Direction::Right
+                    };
+                    return self.overview_press(Press::SendToScreen(dir));
+                }
                 Action::Close => return self.overview_press(Press::CloseWindow),
                 Action::PreviousWorkspace => return self.overview_press(Press::PreviousWorkspace),
                 Action::NextWorkspace => return self.overview_press(Press::NextWorkspace),
                 Action::MoveToPreviousWorkspace => return self.overview_press(Press::SendPrevious),
                 Action::MoveToNextWorkspace => return self.overview_press(Press::SendNext),
+                Action::GoToWorkspace(to) => return self.overview_press(Press::Visit(to)),
+                Action::SendToWorkspace(to) => return self.overview_press(Press::SendMarked(to)),
+                Action::LastWorkspace => return self.overview_press(Press::Back),
                 _ => self.close_overview(),
             }
         }
@@ -322,6 +398,13 @@ impl State {
                 self.switch_workspace(self.workspaces.active().saturating_sub(1));
             }
             (Action::NextWorkspace, _) => self.switch_workspace(self.workspaces.active() + 1),
+            (Action::GoToWorkspace(to), _) => self.switch_workspace(to),
+            (Action::LastWorkspace, _) => {
+                if let Some(to) = self.workspaces.previous() {
+                    self.switch_workspace(to);
+                }
+            }
+            (Action::SendToWorkspace(to), Some(window)) => self.send_to_workspace(&window, to),
             (Action::MoveToPreviousWorkspace, Some(window)) => {
                 let to = self.workspaces.active().saturating_sub(1);
                 self.move_to_workspace(&window, to);
@@ -330,11 +413,25 @@ impl State {
                 self.move_to_workspace(&window, self.workspaces.active() + 1);
             }
             (Action::SendToScreen(dir), Some(window)) => self.send_window_to_screen(&window, dir),
+            (Action::Neighbour { direction, swap }, Some(window)) => {
+                self.mosaic_neighbour(&window, direction, swap);
+            }
             (Action::Minimize, Some(window)) => self.minimize(&window),
             (Action::Close, Some(window)) => self.close(&window),
             (Action::Maximize, Some(window)) => self.snap(&window, Snap::Maximized),
             (Action::SnapLeft, Some(window)) => self.snap(&window, Snap::Left),
             (Action::SnapRight, Some(window)) => self.snap(&window, Snap::Right),
+            (Action::Third { left }, Some(window)) => {
+                let Some(output) = self.output_of(&window) else {
+                    return;
+                };
+                let current = memory(&window, |m| if m.fullscreen { None } else { m.snap });
+                if let Some(snap) =
+                    binds::third(current, left, |snap| self.snap_fits(&window, snap, &output))
+                {
+                    self.snap(&window, snap);
+                }
+            }
             (Action::Corner { upper }, Some(window)) => {
                 if let Some(output) = self.output_of(&window) {
                     let center = self.place_of(&window).x + window.geometry().size.w / 2;
@@ -550,6 +647,7 @@ impl State {
                     return;
                 }
                 self.taken_button = Some(button);
+                self.overview.scroll = WorkspaceScroll::default();
                 self.overview_down(at, button == BUTTON_LEFT);
                 return;
             }
@@ -613,7 +711,12 @@ impl State {
                 time,
             },
         );
-        pointer.frame(self);
+        // Smithay has now released the pointer mutex and unset the move grab.
+        if self.finish_edge_drop() {
+            self.refresh_pointer();
+        } else {
+            pointer.frame(self);
+        }
         self.queue_redraw();
     }
 
@@ -663,12 +766,15 @@ impl State {
             return;
         }
         if self.overview_open() {
-            // The wheel walks the workspaces.
-            let steps = event.amount_v120(Axis::Vertical).unwrap_or(0.0);
-            if steps > 0.0 {
-                self.overview_press(Press::NextWorkspace);
-            } else if steps < 0.0 {
-                self.overview_press(Press::PreviousWorkspace);
+            let axes = [Axis::Vertical, Axis::Horizontal];
+            let press = self.overview.scroll.advance(
+                event.time().micros(),
+                axes.map(|axis| event.amount_v120(axis).unwrap_or_default()),
+                axes.map(|axis| event.amount(axis).unwrap_or_default()),
+                self.taken_button.is_some() || pointer.is_grabbed(),
+            );
+            if let Some(press) = press {
+                self.overview_press(press);
             }
             return;
         }

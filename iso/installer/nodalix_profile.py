@@ -138,7 +138,7 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
     }
     allowed.update("usr/lib/nodalix/shell/nodalix-" + part for part in (
         "compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
-        "capture", "clock", "notifications", "idle", "osd"))
+        "capture", "clock", "notifications", "idle", "osd", "appmenu"))
     if not isinstance(records, dict) or set(records) != allowed:
         raise ValueError("Invalid native session manifest")
     files = []
@@ -198,7 +198,8 @@ class NodalixProfile(Profile):
         # Let nodalix-gnome request these dependencies during pacman -U,
         # when both Nodalix providers participate in the same transaction.
         deferred = {"gdm", "gnome-session", "xdg-desktop-portal-gnome"}
-        runtime = ["seatd", "xdg-desktop-portal-wlr", "libinput", "libxkbcommon",
+        runtime = ["xwayland-satellite", "xorg-xwayland", "python-gobject",
+                   "seatd", "xdg-desktop-portal-wlr", "libinput", "libxkbcommon",
                    "gsettings-desktop-schemas", "wayland", "libglvnd"]
         return sorted(set(runtime) | {
             p for p in packages if p not in deferred

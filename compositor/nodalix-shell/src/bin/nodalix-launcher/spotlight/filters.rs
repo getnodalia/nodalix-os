@@ -323,3 +323,137 @@ fn file_search_and_send_respect_hidden_names_and_unreadable_lists() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path, root.join("Público/Prueba.txt"));
 }
+
+fn windows(s: &mut Screen, revision: u64, rows: &[(u64, &str, bool)]) {
+    let list: Vec<_> = rows
+        .iter()
+        .map(|(token, title, minimized)| {
+            (
+                *token,
+                nodalix_shell::windows::Window {
+                    title: (*title).into(),
+                    app_id: "os.nodalix.Torno".into(),
+                    ..Default::default()
+                },
+                *minimized,
+            )
+        })
+        .collect();
+    s.view.windows.update(
+        revision,
+        true,
+        list.iter().map(|(t, w, m)| (*t, w, *m)),
+        &s.list,
+    );
+}
+
+#[test]
+fn windows_are_local_and_searchable_by_title_and_program_on_small_screens() {
+    let mut s = Screen::default();
+    s.grid.web = true;
+    s.frame(vec![ctrl(Key::Num4)]);
+    assert_eq!(s.view.scope, Scope::All);
+    windows(
+        &mut s,
+        1,
+        &[
+            (7, "Álabe", true),
+            (9, "Estátor", false),
+            (10, "? pregunta", false),
+        ],
+    );
+    s.frame(vec![ctrl(Key::Num4)]);
+    assert_eq!(s.view.scope, Scope::Windows);
+    assert_eq!(
+        s.view.hits,
+        [Hit::Window(9), Hit::Window(10), Hit::Window(7)]
+    );
+    s.frame(vec![Event::Text("torno alabe".into())]);
+    assert_eq!(s.view.hits, [Hit::Window(7)]);
+    assert!(s.view.scanning.is_none() && s.view.files.is_none());
+    assert_eq!(s.frame(vec![ctrl(Key::Enter)]), Outcome::Stay);
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Activate(7)
+    );
+    s.grid.query = "?".into();
+    s.frame(vec![]);
+    assert_eq!(s.view.hits, [Hit::Window(10)]);
+    s.view.windows.update(2, false, std::iter::empty(), &s.list);
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Stay
+    );
+    assert_eq!(s.view.scope, Scope::Windows);
+    assert!(s.view.hits.is_empty() && s.view.waiting.is_none());
+}
+
+#[test]
+fn live_results_keep_identity_across_reorder_and_do_not_retarget_after_close() {
+    let mut s = Screen::default();
+    windows(&mut s, 1, &[(1, "Uno", false), (2, "Dos", false)]);
+    s.frame(vec![ctrl(Key::Num4)]);
+    s.frame(vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    windows(&mut s, 2, &[(1, "Uno", true), (2, "Dos cambiado", false)]);
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Activate(2)
+    );
+    assert_eq!(s.view.selected, 0);
+    // A replacement may have the very same title and application.
+    windows(&mut s, 3, &[(3, "Dos cambiado", false)]);
+    for _ in 0..2 {
+        assert_eq!(
+            s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+            Outcome::Stay
+        );
+    }
+    s.frame(vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    assert_eq!(
+        s.frame(vec![key(Key::Enter, Modifiers::NONE)]),
+        Outcome::Activate(3)
+    );
+}
+
+#[test]
+fn closing_the_last_window_never_opens_a_file_or_submits_the_query() {
+    let mut s = Screen::default();
+    s.grid.web = true;
+    s.view.files = Some(vec![file("Proyecto.md")]);
+    windows(&mut s, 1, &[(1, "Proyecto", false)]);
+    s.frame(vec![Event::Text("proyecto".into())]);
+    assert_eq!(
+        s.view.hits,
+        [Hit::Window(1), Hit::File(0), Hit::Web, Hit::Ask]
+    );
+    windows(&mut s, 2, &[]);
+    for modifiers in [Modifiers::NONE, Modifiers::NONE, Modifiers::SHIFT] {
+        assert_eq!(s.frame(vec![key(Key::Enter, modifiers)]), Outcome::Stay);
+    }
+    assert!(s.view.waiting.is_none());
+    s.frame(vec![ctrl(Key::Num3)]);
+    assert_eq!(s.view.hits, [Hit::File(0)]);
+    assert!(!s.view.lost_window);
+}
+
+#[test]
+fn window_filter_pointer_and_click_follow_the_same_lifetime_only() {
+    let mut s = Screen::default();
+    windows(&mut s, 1, &[(4, "Boceto", false)]);
+    s.frame(vec![]);
+    s.click(vec2(247., 73.));
+    assert_eq!(s.view.scope, Scope::Windows);
+    let pos = s.view.card.unwrap().0.min + vec2(98., 130.);
+    let press = |pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    s.frame(vec![Event::PointerMoved(pos)]);
+    s.frame(vec![press(true)]);
+    windows(&mut s, 2, &[(9, "Boceto", false)]);
+    assert_eq!(s.frame(vec![press(false)]), Outcome::Stay);
+    s.frame(vec![press(true)]);
+    assert_eq!(s.frame(vec![press(false)]), Outcome::Activate(9));
+}

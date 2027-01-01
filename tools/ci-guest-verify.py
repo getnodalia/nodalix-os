@@ -170,7 +170,7 @@ assert Gio.Settings.new('org.gnome.desktop.interface').get_string('clock-format'
 assert Gio.Settings.new('org.gnome.desktop.input-sources').get_value('sources').unpack()
 interface=Gio.Settings.new('org.gnome.desktop.interface')
 assert interface.get_default_value('cursor-theme').unpack()=='Nodalix'
-assert interface.get_default_value('cursor-size').unpack()==30
+assert interface.get_default_value('cursor-size').unpack()==28
 cursor=Path('/usr/share/icons/Nodalix')
 assert 'Name=Nodalix' in (cursor/'index.theme').read_text().splitlines()
 for shape in ('default','pointer','grab','grabbing'):
@@ -178,7 +178,7 @@ for shape in ('default','pointer','grab','grabbing'):
     frames=json.loads((scalable/'metadata.json').read_text())
     assert frames and all((scalable/frame['filename']).is_file() for frame in frames)
     assert (cursor/'cursors'/shape).read_bytes()[:4]==b'Xcur'
-preferences=[('org.gnome.desktop.input-sources','sources'),('org.gnome.desktop.wm.preferences','focus-mode'),('org.gnome.settings-daemon.plugins.media-keys','custom-keybindings')]
+preferences=[('org.gnome.desktop.interface','cursor-size'),('org.gnome.desktop.input-sources','sources'),('org.gnome.desktop.wm.preferences','focus-mode'),('org.gnome.settings-daemon.plugins.media-keys','custom-keybindings')]
 before=[Gio.Settings.new(schema).get_value(key).unpack() for schema,key in preferences]
 import subprocess
 subprocess.run(['/usr/lib/nodalix/nodalix-gnome-user-migrate'],check=True)

@@ -348,6 +348,12 @@ impl Gs {
         self.item(key, title, subtitle, Kind::Switch { inverted: true })
     }
 
+    /// Keep Mouse and Appearance in sync, including custom accessibility sizes.
+    pub fn cursor_size(&self) -> Option<Item> {
+        self.spin("cursor-size", tr("Cursor size"), (8.0, 256.0, 2.0))
+            .map(|row| row.icon("select"))
+    }
+
     /// A number box for a numeric key.
     pub fn spin(
         &self,

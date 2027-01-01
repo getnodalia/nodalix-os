@@ -20,6 +20,7 @@ for part in "${parts[@]}"; do
 done
 
 data=$here/data
+install -Dm755 "$data/nodalix-appmenu" "$root/usr/lib/nodalix/shell/nodalix-appmenu"
 install -Dm644 "$data/nodalix-share.service" "$root/usr/lib/systemd/user/nodalix-share.service"
 share=$root/usr/share
 install -Dm644 "$data/nodalix-lock.pam" "$root/etc/pam.d/nodalix-lock"

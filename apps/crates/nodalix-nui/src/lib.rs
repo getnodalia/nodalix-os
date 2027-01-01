@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, Once};
 use eframe::egui;
 
 pub mod accel;
+pub mod appmenu;
 pub mod calendar;
 pub mod desktop;
 pub mod dialogs;
@@ -68,6 +69,20 @@ pub trait Screen {
     /// An answer from the desktop to something the screen asked.
     fn reply(&mut self, _reply: Reply, _shell: &mut Shell) {}
 
+    /// The app's global menu is built once, after opening its initial files.
+    fn app_menu(&self) -> Vec<appmenu::Item> {
+        appmenu::standard()
+    }
+
+    /// A modal screen can block the menu, including activations already queued.
+    fn app_menu_enabled(&self) -> bool {
+        true
+    }
+
+    fn menu_action(&mut self, name: &str, shell: &mut Shell) {
+        appmenu::perform(&shell.ctx, egui::ViewportId::ROOT, name);
+    }
+
     /// Saves what is pending before the window closes. `false` keeps it open.
     fn close(&mut self, _shell: &mut Shell) -> bool {
         true
@@ -80,6 +95,7 @@ pub trait Screen {
 struct Host<S> {
     screen: S,
     shell: Shell,
+    menu_enabled: Option<bool>,
     title: String,
 }
 
@@ -97,6 +113,12 @@ impl<S: Screen> eframe::App for Host<S> {
                         self.screen.open(&arguments, &mut self.shell);
                     }
                 }
+                desktop::Event::AppMenu(name) => {
+                    // A dialog could have opened since the action was sent.
+                    if self.menu_enabled.is_some() && self.screen.app_menu_enabled() {
+                        self.screen.menu_action(name, &mut self.shell);
+                    }
+                }
                 desktop::Event::Reply(reply) => self.screen.reply(reply, &mut self.shell),
             }
         }
@@ -112,6 +134,13 @@ impl<S: Screen> eframe::App for Host<S> {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.screen.ui(ui, &mut self.shell);
+        if let Some(previous) = &mut self.menu_enabled {
+            let enabled = self.screen.app_menu_enabled();
+            if *previous != enabled {
+                self.shell.desktop.enable_app_menu(enabled);
+                *previous = enabled;
+            }
+        }
     }
 
     /// The window draws its own round corners over nothing.
@@ -195,7 +224,8 @@ fn run_native<S: Screen + 'static>(
             }
         }
     };
-    let Some((desktop, system)) = Desktop::start(spec.app_id, &arguments, start.apart, wake) else {
+    let Some((desktop, initial)) = Desktop::start(spec.app_id, &arguments, start.apart, wake)
+    else {
         return ExitCode::SUCCESS;
     };
     let viewport = egui::ViewportBuilder::default()
@@ -229,15 +259,21 @@ fn run_native<S: Screen + 'static>(
             if let Ok(mut slot) = waker.lock() {
                 *slot = Some(ctx.clone());
             }
-            let look = theme::Look::install(&ctx, system);
+            let look = theme::Look::install(&ctx, initial.take());
             let mut shell = Shell { ctx, desktop, look };
             let mut screen = new(&mut shell);
             screen.created(cc, &mut shell);
             if !arguments.is_empty() {
                 screen.open(&arguments, &mut shell);
             }
+            let menu_enabled = appmenu::allowed(spec.app_id, setup).then(|| {
+                let enabled = screen.app_menu_enabled();
+                shell.desktop.app_menu(screen.app_menu(), enabled);
+                enabled
+            });
             Ok(Box::new(Host {
                 screen,
+                menu_enabled,
                 shell,
                 title,
             }))

@@ -26,6 +26,7 @@ const CLICK_METHOD: [(&str, gs::Val); 3] = [
 ];
 
 pub struct Pointing {
+    interface: Option<Gs>,
     mouse: Option<Gs>,
     touchpad: Option<Gs>,
 }
@@ -33,6 +34,7 @@ pub struct Pointing {
 impl Pointing {
     pub fn new() -> Self {
         Self {
+            interface: gs::open("org.gnome.desktop.interface"),
             mouse: gs::open("org.gnome.desktop.peripherals.mouse"),
             touchpad: gs::open("org.gnome.desktop.peripherals.touchpad"),
         }
@@ -48,6 +50,7 @@ impl Page for Pointing {
                 look,
                 tr("Mouse"),
                 vec![
+                    self.interface.as_ref().and_then(Gs::cursor_size),
                     g.switch(
                         "left-handed",
                         tr("Left-handed"),

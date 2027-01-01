@@ -284,6 +284,23 @@ fn a_link_is_completed_from_the_names_of_the_other_notes() {
 }
 
 #[test]
+fn a_slash_at_the_start_of_a_line_puts_a_block_there() {
+    let folder = Folder::new("slash");
+    let mut harness = window(&folder);
+    press(&mut harness, ui::Modifiers::COMMAND, ui::Key::N);
+    type_text(&mut harness, "Plan");
+    press(&mut harness, ui::Modifiers::NONE, ui::Key::Enter);
+    // Found by its name in either language.
+    type_text(&mut harness, "/checkl");
+    press(&mut harness, ui::Modifiers::NONE, ui::Key::Enter);
+    type_text(&mut harness, "milk");
+    assert_eq!(harness.state().notes.text, "Plan\n- [ ] milk");
+    // In the middle of a line it is only a slash.
+    type_text(&mut harness, " and/or");
+    assert_eq!(harness.state().notes.text, "Plan\n- [ ] milk and/or");
+}
+
+#[test]
 fn a_clicked_link_opens_its_note_and_back_returns() {
     let folder = Folder::new("follow");
     folder.write("Start.md", "Start\n[[Ahead]]");

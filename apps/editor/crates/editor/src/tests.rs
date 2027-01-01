@@ -273,7 +273,9 @@ fn the_language_follows_the_file_and_can_be_changed() {
     open(&mut harness, &[path.to_str().expect("utf-8")]);
     harness.get_by_label("Rust");
     click(&mut harness, "Rust");
-    harness.get_by_label(tr("Search")).type_text("pytho");
+    harness
+        .get_by_label(tr("Search languages…"))
+        .type_text("pytho");
     settle(&mut harness);
     key(&mut harness, NONE, ui::Key::Enter);
     assert_eq!(
@@ -287,7 +289,9 @@ fn the_palette_runs_a_command_and_zoom_stays_in_range() {
     let folder = folder("palette");
     let mut harness = window(&folder);
     key(&mut harness, CTRL | ui::Modifiers::SHIFT, ui::Key::P);
-    harness.get_by_label(tr("Search")).type_text(tr("New tab"));
+    harness
+        .get_by_label(tr("Search actions…"))
+        .type_text(tr("New tab"));
     settle(&mut harness);
     key(&mut harness, NONE, ui::Key::Enter);
     assert_eq!(harness.state().editor.windows[0].docs.len(), 2);
@@ -344,4 +348,30 @@ fn a_shortcut_with_alt_types_nothing() {
     assert_eq!(harness.state().editor.windows[0].active, 0);
     let docs = &harness.state().editor.windows[0].docs;
     assert!(docs.iter().all(|d| d.buffer.is_empty()));
+}
+
+#[test]
+fn the_app_menu_reuses_commands_and_respects_the_unsaved_prompt() {
+    let dir = folder("app-menu");
+    let mut harness = window(&dir);
+    let menu = harness.state().editor.app_menu();
+    assert!(menu.contains(&(tr("File"), tr("New tab"), "new-tab")));
+    assert!(menu.contains(&(tr("Editing"), tr("Find"), "find")));
+    assert!(menu.contains(&(tr("View"), tr("Zoom in"), "zoom-in")));
+    let action = |harness: &mut Window, name| {
+        let state = harness.state_mut();
+        let shell = state.shell.as_mut().expect("shown once");
+        state.editor.menu_action(name, shell);
+        settle(harness);
+    };
+    action(&mut harness, "new-tab");
+    assert_eq!(harness.state().editor.windows[0].docs.len(), 2);
+    type_text(&mut harness, "keep this");
+    action(&mut harness, "close-tab");
+    assert!(!harness.state().editor.app_menu_enabled());
+    action(&mut harness, "new-tab");
+    assert_eq!(harness.state().editor.windows[0].docs.len(), 2);
+    assert_eq!(text(&mut harness), "keep this");
+    click(&mut harness, tr("Cancel"));
+    assert!(harness.state().editor.app_menu_enabled());
 }

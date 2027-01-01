@@ -14,6 +14,8 @@ pub mod host;
 pub mod icons;
 pub mod level;
 pub mod locking;
+pub mod motion;
+pub mod pins;
 pub mod secret;
 pub mod share;
 pub mod shot;
@@ -66,4 +68,15 @@ pub fn launch(exec: &[String]) {
         }
         Err(error) => tracing::warn!(program, %error, "could not start"),
     }
+}
+
+/// The compositor sets this marker only in the session that owns the displays.
+pub fn native_session() -> bool {
+    std::env::var_os("NODALIX_SESSION").is_some()
+        && std::env::var("XDG_CURRENT_DESKTOP").as_deref() == Ok("Nodalix")
+}
+
+/// Shared by Spotlight and Quick Settings. No part of a query becomes an argument.
+pub fn multitasking_command() -> [String; 3] {
+    ["nodalix-settings", "--page", "multitasking"].map(String::from)
 }

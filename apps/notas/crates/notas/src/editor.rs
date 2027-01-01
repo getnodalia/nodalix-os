@@ -16,6 +16,7 @@ use nodalix_nui::ui::{
 use nodalix_nui::widgets;
 use notas_core::links::{self, Target};
 use notas_core::markdown::{self, Style};
+use notas_core::slash::{self, Block};
 use notas_core::{attach, edit, ink, table};
 
 use crate::drawing::{self, Board};
@@ -443,17 +444,94 @@ pub struct Edited {
     pub follow: Option<Target>,
     /// A picture pasted from the clipboard.
     pub pasted: Option<Arc<ui::ColorImage>>,
+    /// A block chosen with `/` that the app makes: a picture or a drawing.
+    pub wanted: Option<Block>,
 }
 
-/// The list of names to draw under a link being typed, from character `start` to `cursor`.
+/// What can be chosen in the list under what is being typed.
+#[derive(Clone, Copy)]
+enum Choice<'a> {
+    /// A note, for a `[[` link.
+    Note(&'a str),
+    /// A kind of block, for `/`.
+    Block(Block),
+}
+
+impl<'a> Choice<'a> {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Note(_) => "note",
+            Self::Block(block) => match block {
+                Block::Title | Block::Heading | Block::Subheading => "heading",
+                Block::Bullets => "list",
+                Block::Numbered => "list-numbers",
+                Block::Checklist => "check-square",
+                Block::Quote => "quote",
+                Block::Code => "code",
+                Block::Table => "table",
+                Block::Picture => "image",
+                Block::Drawing => "pen",
+                Block::Link => "link",
+            },
+        }
+    }
+
+    fn label(self) -> &'a str {
+        match self {
+            Self::Note(name) => name,
+            Self::Block(block) => block_name(block).0,
+        }
+    }
+}
+
+/// A block's name in the language shown, and in English: what is typed may be either.
+fn block_name(block: Block) -> (&'static str, &'static str) {
+    let english = slash::BLOCKS
+        .iter()
+        .find(|(b, _)| *b == block)
+        .map_or("", |(_, name)| name);
+    (crate::i18n::tr(english), english)
+}
+
+/// The list to draw under what is being typed, from character `start` to `cursor`.
 struct Offered<'a> {
     start: usize,
     cursor: usize,
-    names: Vec<&'a str>,
+    rows: Vec<Choice<'a>>,
 }
 
 /// The names offered while a link is typed, at most.
 const OFFERED: usize = 6;
+
+/// The blocks whose name, in either language, holds what was typed after `/`, those that start
+/// with it first.
+fn blocks(typed: &str) -> Vec<Choice<'static>> {
+    let fold = |text: &str| {
+        text.to_lowercase()
+            .replace('á', "a")
+            .replace('é', "e")
+            .replace('í', "i")
+            .replace('ó', "o")
+            .replace('ú', "u")
+    };
+    let typed = fold(typed);
+    let mut found: Vec<(bool, Block)> = slash::BLOCKS
+        .iter()
+        .filter_map(|(block, _)| {
+            let (shown, english) = block_name(*block);
+            let (shown, english) = (fold(shown), fold(english));
+            (shown.contains(&typed) || english.contains(&typed)).then(|| {
+                let starts = shown.starts_with(&typed) || english.starts_with(&typed);
+                (!starts, *block)
+            })
+        })
+        .collect();
+    found.sort_by_key(|(later, _)| *later);
+    found
+        .into_iter()
+        .map(|(_, block)| Choice::Block(block))
+        .collect()
+}
 
 /// The names that hold what has been typed, those that start with it first.
 fn matching<'a>(names: &'a [String], typed: &str) -> Vec<&'a str> {
@@ -542,6 +620,41 @@ pub enum Command {
     Italic,
 }
 
+/// What choosing from the list did: the text changed, and maybe the app has a block to make.
+struct Chosen {
+    wanted: Option<Block>,
+}
+
+/// Writes the choice where `[[` or `/` was typed, and leaves the cursor where writing goes on.
+fn choose(
+    ui: &Ui,
+    id: Id,
+    text: &mut String,
+    start: usize,
+    cursor: usize,
+    choice: Choice,
+) -> Chosen {
+    let mut wanted = None;
+    let (a, b) = match choice {
+        Choice::Note(name) => {
+            let (new, at) = links::complete(text, start, cursor, name);
+            *text = new;
+            (at, at)
+        }
+        Choice::Block(block) => {
+            let headings = [crate::i18n::tr("Column 1"), crate::i18n::tr("Column 2")];
+            let done = slash::apply(text, start, cursor, block, &headings);
+            *text = done.text;
+            if matches!(block, Block::Picture | Block::Drawing) {
+                wanted = Some(block);
+            }
+            done.select
+        }
+    };
+    select(ui, id, a, b);
+    Chosen { wanted }
+}
+
 /// Does `command` at the cursor of the editor `id`.
 pub fn apply(ui: &Ui, id: Id, text: &mut String, command: Command) {
     let (a, b) = selection(ui, id).unwrap_or_else(|| {
@@ -561,15 +674,16 @@ pub fn apply(ui: &Ui, id: Id, text: &mut String, command: Command) {
 }
 
 impl Editor {
-    /// The names to offer for the link being typed, and where it starts. Takes the keys that
-    /// move through the list and choose from it.
+    /// The list to offer for what is being typed (a `[[` link or a `/` block) and where it
+    /// starts. Takes the keys that move through the list and choose from it. The second value is
+    /// what choosing did to the text.
     fn completion<'a>(
         &mut self,
         ui: &Ui,
         id: Id,
         text: &mut String,
         names: &'a [String],
-    ) -> (Option<Offered<'a>>, bool) {
+    ) -> (Option<Offered<'a>>, Option<Chosen>) {
         let pointed = self
             .list
             .zip(ui.input(|i| i.pointer.interact_pos()))
@@ -578,23 +692,29 @@ impl Editor {
             .then(|| selection(ui, id))
             .flatten()
             .filter(|(a, b)| a == b)
-            .and_then(|(_, cursor)| Some((cursor, links::typing(text, cursor)?)));
-        let Some((cursor, (start, typed))) = typing else {
+            .and_then(|(_, cursor)| {
+                if let Some((start, typed)) = links::typing(text, cursor) {
+                    let names = matching(names, &typed).into_iter().map(Choice::Note);
+                    return Some((cursor, start, names.collect::<Vec<_>>()));
+                }
+                let (start, typed) = slash::typing(text, cursor)?;
+                Some((cursor, start, blocks(&typed)))
+            });
+        let Some((cursor, start, rows)) = typing else {
             self.dismissed = None;
-            return (None, false);
+            return (None, None);
         };
-        let found = matching(names, &typed);
-        if found.is_empty() || self.dismissed == Some(start) {
-            return (None, false);
+        if rows.is_empty() || self.dismissed == Some(start) {
+            return (None, None);
         }
-        self.pick = self.pick.min(found.len() - 1);
+        self.pick = self.pick.min(rows.len() - 1);
         let mut chosen = false;
         ui.input_mut(|i| {
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                self.pick = (self.pick + 1) % found.len();
+                self.pick = (self.pick + 1) % rows.len();
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                self.pick = (self.pick + found.len() - 1) % found.len();
+                self.pick = (self.pick + rows.len() - 1) % rows.len();
             }
             chosen = i.consume_key(Modifiers::NONE, Key::Enter)
                 || i.consume_key(Modifiers::NONE, Key::Tab);
@@ -603,23 +723,22 @@ impl Editor {
             }
         });
         if self.dismissed == Some(start) {
-            return (None, false);
+            return (None, None);
         }
         if chosen {
-            let (new, at) = links::complete(text, start, cursor, found[self.pick]);
-            *text = new;
-            select(ui, id, at, at);
-            return (None, true);
+            let done = choose(ui, id, text, start, cursor, rows[self.pick]);
+            self.pick = 0;
+            return (None, Some(done));
         }
         let offered = Offered {
             start,
             cursor,
-            names: found,
+            rows,
         };
-        (Some(offered), false)
+        (Some(offered), None)
     }
 
-    /// Draws the list of names under the link being typed.
+    /// Draws the list under what is being typed.
     fn offer(
         &mut self,
         ui: &Ui,
@@ -628,11 +747,11 @@ impl Editor {
         text: &mut String,
         at: ui::Pos2,
         offered: Offered,
-    ) -> bool {
+    ) -> Option<Chosen> {
         let Offered {
             start,
             cursor,
-            names,
+            rows,
         } = offered;
         let mut chosen = None;
         let area = ui::Area::new(id.with("links"))
@@ -643,22 +762,19 @@ impl Editor {
                 ui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(look.size(240.0));
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for (row, name) in names.iter().enumerate() {
+                    for (row, choice) in rows.iter().enumerate() {
                         let picked = row == self.pick;
-                        if widgets::row(ui, look, "note", name, "", picked).clicked() {
+                        let shown =
+                            widgets::row(ui, look, choice.icon(), choice.label(), "", picked);
+                        if shown.clicked() {
                             chosen = Some(row);
                         }
                     }
                 });
             });
         self.list = Some(area.response.rect);
-        let Some(name) = chosen.and_then(|row| names.get(row)) else {
-            return false;
-        };
-        let (new, at) = links::complete(text, start, cursor, name);
-        *text = new;
-        select(ui, id, at, at);
-        true
+        let choice = *chosen.and_then(|row| rows.get(row))?;
+        Some(choose(ui, id, text, start, cursor, choice))
     }
 
     /// The pictures of `text`, a note in `dir`.
@@ -788,8 +904,11 @@ impl Editor {
         }
         self.board.keys(ui);
         // The list of names takes its keys before anything else sees them.
-        let (offered, completed) = self.completion(ui, id, text, names);
-        edited.changed |= completed;
+        let (offered, done) = self.completion(ui, id, text, names);
+        if let Some(done) = done {
+            edited.changed = true;
+            edited.wanted = done.wanted;
+        }
         // Enter at the end of a list item is read before the field sees it.
         let focused = ui.memory(|m| m.has_focus(id));
         let mut scroll_to_cursor = false;
@@ -868,6 +987,7 @@ impl Editor {
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let output = ui::TextEdit::multiline(text)
+            .hint_text(crate::i18n::tr("Write, or type / to add a block"))
             .id(id)
             .frame(ui::Frame::NONE)
             .margin(ui::Margin::ZERO)
@@ -927,14 +1047,11 @@ impl Editor {
                     .galley
                     .pos_from_cursor(CCursor::new(offered.start))
                     .translate(output.galley_pos.to_vec2());
-                edited.changed |= self.offer(
-                    ui,
-                    look,
-                    id,
-                    text,
-                    below.left_bottom() + ui::vec2(-8.0, 4.0),
-                    offered,
-                );
+                let at = below.left_bottom() + ui::vec2(-8.0, 4.0);
+                if let Some(done) = self.offer(ui, look, id, text, at, offered) {
+                    edited.changed = true;
+                    edited.wanted = done.wanted;
+                }
             }
             None => self.list = None,
         }

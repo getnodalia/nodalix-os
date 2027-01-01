@@ -43,6 +43,20 @@ def verify_migration(root, packages):
             raise RuntimeError(f"Legacy desktop path remains after migration: {path}")
 
 
+def verify_vinilo_icons(root):
+    artwork = []
+    for theme in ("Nodalix-Icons", "Nodalix-Icons-Flat"):
+        apps = root / "usr/share/icons" / theme / "apps/scalable"
+        icon = apps / "dev.danielmiguelt.Vinilo.svg"
+        if icon.is_symlink() or not icon.is_file() or not icon.stat().st_size:
+            raise RuntimeError(f"Missing native Vinilo artwork in {theme}")
+        if (apps / "vinilo.svg").resolve() != icon.resolve():
+            raise RuntimeError(f"Invalid Vinilo alias in {theme}")
+        artwork.append(icon.read_bytes())
+    if artwork[0] == artwork[1]:
+        raise RuntimeError("Vinilo must have distinct Cristal and Plano icons")
+
+
 def verify_native_session(root):
     # The fallback desktop boots independently. A passing GDM smoke test
     # alone cannot prove that the updater actually installed the native one.
@@ -51,6 +65,13 @@ def verify_native_session(root):
     entry = root / "usr/share/wayland-sessions/nodalix-native.desktop"
     if "Exec=/usr/lib/nodalix/shell/nodalix-compositor --session" not in entry.read_text().splitlines():
         raise RuntimeError("The native desktop does not launch the Nodalix compositor")
+    helper = shell / "nodalix-appmenu"
+    if helper.is_symlink() or not helper.is_file() or not os.access(helper, os.X_OK):
+        raise RuntimeError(f"Missing native menu helper: {helper}")
+    for tool in ("xwayland-satellite", "Xwayland"):
+        program = root / "usr/bin" / tool
+        if not program.is_file() or not os.access(program, os.X_OK):
+            raise RuntimeError(f"Missing X11 bridge executable: {program}")
     for part in ("compositor", "panel", "dock", "launcher", "quick", "lock",
                  "polkit", "capture", "clock", "notifications", "idle", "osd"):
         binary = shell / ("nodalix-" + part)
@@ -81,6 +102,7 @@ def main():
         verify_migration(Path("/"), packages)
         print("Legacy desktop packages and configuration absent after migration")
     verify_native_session(Path("/"))
+    verify_vinilo_icons(Path("/"))
     print("Nodalix repository key verified in the installed pacman keyring")
 
 
