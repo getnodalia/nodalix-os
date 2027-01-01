@@ -49,6 +49,7 @@ use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use crate::{
     State,
     binds::Modifier,
+    buffers,
     cursor::Cursors,
     dock,
     pace::Pace,
@@ -376,10 +377,17 @@ pub fn init(
             (node, by_format(formats))
         });
     state.capture.card = card;
-    let formats = renderer.dmabuf_formats();
-    state
-        .dmabuf_state
-        .create_global::<State>(&state.display_handle, formats);
+    // The node programs draw on; the card's own where it has no such node.
+    let drawing = node
+        .node_with_type(NodeType::Render)
+        .and_then(Result::ok)
+        .unwrap_or(node);
+    buffers::announce::<State>(
+        &mut state.dmabuf_state,
+        &state.display_handle,
+        Some(drawing.dev_id()),
+        renderer.dmabuf_formats(),
+    );
     state.modifier = Modifier::Super;
     let mut flags = FrameFlags::DEFAULT;
     // For virtual machines and odd hardware whose pointer plane misbehaves.

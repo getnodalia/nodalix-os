@@ -646,6 +646,61 @@ class PacmanTransactionTests(unittest.TestCase):
         UPDATER.PACMAN_LOCK_PATH = self.old_lock
         self.temporary.cleanup()
 
+    def _prepare_desktop(self, browser_dependency, *, browser_in_candidate=False,
+                         installed_result=0, sync_result=0):
+        rows = [
+            {"pkgname": ["nodalix-gnome"], "depend": ["mutter"]},
+            {"pkgname": ["nodalix-release"], "depend": [browser_dependency, "mutter"]},
+        ]
+        if browser_in_candidate:
+            rows.append({"pkgname": ["nodalix-brujula"], "depend": ["webkitgtk-6.0"]})
+        archives = [str(i) for i in range(len(rows))]
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            if argv[:2] == ["pacman", "-T"]:
+                return mock.Mock(returncode=installed_result)
+            self.assertEqual(argv[:2], ["pacman", "-Syu"])
+            return mock.Mock(returncode=sync_result, stdout="dependency log")
+
+        with mock.patch.object(UPDATER, "package_metadata", side_effect=rows), \
+                mock.patch.object(UPDATER, "set_status"), \
+                mock.patch.object(UPDATER, "current_version", return_value="0.8.0-beta.2"), \
+                mock.patch.object(UPDATER.subprocess, "run", side_effect=run):
+            UPDATER.prepare_gnome_dependencies(archives, "0.8.0-beta.3")
+        return calls
+
+    def test_independently_updated_browser_is_not_a_sync_target(self):
+        calls = self._prepare_desktop("nodalix-brujula>=0.12.1")
+        self.assertEqual(calls, [
+            ["pacman", "-T", "--", "nodalix-brujula>=0.12.1"],
+            ["pacman", "-Syu", "--needed", "--noconfirm", "--ignore", "linux-nodalix", "mutter"],
+        ])
+        self.assertEqual((UPDATER.STATE_DIR / "last-dependencies.log").read_text(), "dependency log")
+
+    def test_missing_or_insufficient_browser_is_not_ignored(self):
+        for result in (127, 1):
+            with self.subTest(result=result):
+                calls = self._prepare_desktop("nodalix-brujula>=0.13.0", installed_result=result)
+                self.assertEqual(calls[0], ["pacman", "-T", "--", "nodalix-brujula>=0.13.0"])
+                self.assertIn("nodalix-brujula>=0.13.0", calls[-1])
+
+    def test_browser_in_candidate_only_requires_its_external_dependencies(self):
+        calls = self._prepare_desktop("nodalix-brujula", browser_in_candidate=True)
+        self.assertEqual(calls, [
+            ["pacman", "-Syu", "--needed", "--noconfirm", "--ignore", "linux-nodalix",
+             "mutter", "webkitgtk-6.0"],
+        ])
+
+    def test_dependency_sync_failure_remains_fatal_and_names_log(self):
+        with self.assertRaises(UPDATER.PackageTransactionError) as ctx:
+            self._prepare_desktop("nodalix-brujula", sync_result=1)
+        log = UPDATER.STATE_DIR / "last-dependencies.log"
+        self.assertIn(str(log), str(ctx.exception))
+        self.assertEqual(ctx.exception.returncode, 1)
+        self.assertEqual(log.read_text(), "dependency log")
+
     def test_pacman_failure_persists_full_output(self) -> None:
         output = 'error: failed to commit transaction (conflicting files)\nnodalix-cursor-theme: /usr/share/icons/Nodalix/index.theme exists in filesystem\n'
         result = mock.Mock(returncode=1, stdout=output)

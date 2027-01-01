@@ -7,8 +7,11 @@ between OS releases.
 ## Distribution policy
 
 - The installed application is the native `nodalix-brujula` pacman package.
-  `nodalix-release` depends on this name. Never remove it to install a second
-  copy, and never use `pacman -Rdd` to bypass the dependency.
+  The signed OS manifest and the ISO explicitly include it as a required
+  component. The release identity package lists it as an optional dependency
+  so older updaters can retain an independently upgraded browser instead of
+  trying to fetch it from the Arch sync repositories. Never remove it to
+  install a second copy, and never use `pacman -Rdd` to bypass dependencies.
 - The package compiles the exact **Git commit** of a stable
   `getnodalia/brujula` release. The Git object id secures the VCS checkout;
   a moving tag or branch must not be used. The resulting binary package and

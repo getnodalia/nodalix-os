@@ -1,6 +1,6 @@
 pkgname=nodalix-updater
 pkgver=0.8.0beta.3
-pkgrel=1
+pkgrel=2
 pkgdesc="Nodalix GitHub Releases update service"
 arch=('any')
 url="https://github.com/getnodalia/nodalix-os"
