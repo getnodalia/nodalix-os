@@ -15,14 +15,14 @@ calculadora-core = { path = "../../apps/calculadora/crates/calculadora-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # NodUI 0.4.0 still ships its retained tree and host under the original package names.
 # Keep these on the exact revision used by the workspace's egui patches.
-nodui-core = { package = "nodalia-ui-core", git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-nodui-egui = { package = "nodalia-ui-egui", git = "https://github.com/getnodalia/nodui", rev = "02193731079413d40f6d30da37961c13a64a3afb" }
-egui = "0.37"
-egui_glow = "0.37"
-glow = "0.17"
+nodui-core = { package = "nodalia-ui-core", git = "https://github.com/getnodalia/nodui", rev = "f9cd7bb8d6f46bb3f76a1aff75eb9dbf2adb7ae4" }
+nodui-egui = { package = "nodalia-ui-egui", git = "https://github.com/getnodalia/nodui", rev = "f9cd7bb8d6f46bb3f76a1aff75eb9dbf2adb7ae4" }
+egui = "0.38"
+egui_glow = "0.38"
+glow = "0.18"
 glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
 # The Nodalia Design Language for Nodalia UI, at the commit the apps use.
-nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "1c522c3b3e2ba539c4cb0862f4303141004a6c69", features = ["egui", "enterprise"] }
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "8a73124fb071dad5104d72cfd7806f88438901b2", features = ["egui", "enterprise"] }
 # The lock asks the system whether a password is right.
 nonstick = "0.1.2"
 png = "0.18"

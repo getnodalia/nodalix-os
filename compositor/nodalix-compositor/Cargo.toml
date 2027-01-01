@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 nodalix-accent = { path = "../../apps/crates/nodalix-accent" }
 # Only the tokens: how long movements take and with which curves.
-nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "1c522c3b3e2ba539c4cb0862f4303141004a6c69" }
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "8a73124fb071dad5104d72cfd7806f88438901b2" }
 # The wallpaper: the formats desktops ship theirs in, and nothing else.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # The same GSettings API used by Ajustes. GLib ships with the session.
@@ -27,7 +27,7 @@ ab_glyph = "0.2"
 # main branch, so it is pinned by revision.
 [dependencies.smithay]
 git = "https://github.com/Smithay/smithay"
-rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
+rev = "0bb29c0e6719d72b8f77dfdd95d79cf0b6e78497"
 default-features = false
 features = [
     "backend_drm",
@@ -44,7 +44,7 @@ features = [
 # Which screens are plugged in. Without its monitor descriptions, which need one more library.
 [dependencies.smithay-drm-extras]
 git = "https://github.com/Smithay/smithay"
-rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
+rev = "0bb29c0e6719d72b8f77dfdd95d79cf0b6e78497"
 default-features = false
 
 # A program's side of the protocols, to check what programs are offered.
