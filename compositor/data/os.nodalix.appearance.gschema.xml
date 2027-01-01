@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="os.nodalix.appearance" path="/os/nodalix/appearance/">
+    <key name="app-icon-color" type="s">
+      <choices>
+        <choice value="original"/>
+        <choice value="accent"/>
+      </choices>
+      <default>'original'</default>
+      <summary>Keep application colours or use the system accent</summary>
+    </key>
+    <key name="app-icon-mode" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="light"/>
+        <choice value="dark"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Follow the desktop or pin a light or dark version of application icons</summary>
+    </key>
+  </schema>
+</schemalist>

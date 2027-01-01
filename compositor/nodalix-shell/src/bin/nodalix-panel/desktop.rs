@@ -110,6 +110,7 @@ struct Desktop {
 
 impl App for Desktop {
     const LASTS: bool = true;
+    const APP_ICONS: bool = true;
     fn icons_changed(&mut self) {
         self.board.art.refresh();
         self.due[Feed::Catalog as usize] = 0;

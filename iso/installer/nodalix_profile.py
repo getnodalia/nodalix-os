@@ -129,10 +129,13 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
     allowed = {
         "usr/lib/systemd/user/nodalix-share.service", "etc/pam.d/nodalix-lock",
         "usr/share/xdg-desktop-portal/portals/nodalix-capture.portal",
+        "usr/share/xdg-desktop-portal/portals/nodalix-appearance.portal",
+        "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.appearance.service",
         "usr/share/xdg-desktop-portal/nodalix-portals.conf",
         "usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.nodalix.capture.service",
         "etc/xdg/xdg-desktop-portal-wlr/Nodalix",
         "usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml",
+        "usr/share/glib-2.0/schemas/os.nodalix.appearance.gschema.xml",
         "usr/share/glib-2.0/schemas/30-nodalix-native.gschema.override",
         "usr/share/wayland-sessions/nodalix-native.desktop",
     }
@@ -168,15 +171,19 @@ class NodalixProfile(Profile):
             raise ValueError("incomplete")
         # A successful glib-compile-schemas can still omit a schema. Restrict
         # lookup to the target, with no inherited live schema or user settings.
-        keys = subprocess.check_output(
-            [GSETTINGS, "list-keys", "os.nodalix.dock"],
-            env={"XDG_DATA_DIRS": str(share), "XDG_DATA_HOME": str(share),
-                 "GSETTINGS_BACKEND": "memory", "LC_ALL": "C"},
-            text=True, timeout=10,
-        )
-        expected = {"click-action", "magnify", "max-icon-size", "show-indicators", "show-labels"}
-        if not expected.issubset(keys.splitlines()):
-            raise ValueError("incomplete")
+        required = {
+            "os.nodalix.dock": {"click-action", "magnify", "max-icon-size", "show-indicators", "show-labels"},
+            "os.nodalix.appearance": {"app-icon-color", "app-icon-mode"},
+        }
+        for schema, expected in required.items():
+            result = subprocess.run(
+                [GSETTINGS, "list-keys", schema],
+                env={"XDG_DATA_DIRS": str(share), "XDG_DATA_HOME": str(share),
+                     "GSETTINGS_BACKEND": "memory", "LC_ALL": "C"},
+                text=True, capture_output=True, timeout=10,
+            )
+            if result.returncode or not expected.issubset(result.stdout.splitlines()):
+                raise ValueError("incomplete")
 
     def __init__(self):
         super().__init__(

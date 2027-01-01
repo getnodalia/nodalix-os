@@ -615,6 +615,38 @@ The filter alternates between two working textures, leaving earlier frames
 untouched. The soft picture is the fallback. Set
 `NODALIX_BLUR=0` for opaque controls and no live filter.
 
+## System accent
+
+Choose a colour in **Settings → Appearance → Accent color**. Reset restores
+the distribution default. The nine choices use the existing
+`org.gnome.desktop.interface accent-color` preference. The shell, window
+manager and native apps follow it while running, including when an app
+has its own light or dark preference.
+
+In **Settings → Appearance → App icons**, both Nodalix Glass and Nodalix
+Flat start with **Original colors** and **Automatic**. Select **System
+accent** to tint the application artwork. Switch back to **Original colors**
+to keep each app recognisable while controls and folders follow the accent.
+Automatic follows the desktop. **Light** or **Dark** pins the icon variant
+independently of windows. Both choices survive a switch between bundles.
+
+The session stores these choices in `os.nodalix.appearance` as
+`app-icon-color` and `app-icon-mode`. The two native renderers apply them
+when loading icons. They keep the light originals unchanged on disk, use
+separate dark palettes for the two styles and leave third-party logos alone.
+
+The Nodalix session also supplies `org.freedesktop.appearance` →
+`accent-color` through the settings portal. Apps that follow the portal
+can read the sRGB triple and watch for `SettingChanged`. The GTK backend
+still provides the other settings. To check a running session, run this
+command before and after changing the colour.
+
+```sh
+gdbus call --session --dest org.freedesktop.portal.Desktop \
+  --object-path /org/freedesktop/portal/desktop \
+  --method org.freedesktop.portal.Settings.ReadOne org.freedesktop.appearance accent-color
+```
+
 ## Snapping and automatic tiling
 
 Drag a window to a side of the screen for half of it, to the top to maximise, or

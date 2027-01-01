@@ -183,12 +183,15 @@ class SetupTests(unittest.TestCase):
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
             BUILDER['stage_native_session'](profile, stage)
-            self.assertEqual(len(native_files(payload, root)), 21)
+            self.assertEqual(len(native_files(payload, root)), 24)
             dock_schema = root/'usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml'
             self.assertTrue(dock_schema.is_file())
+            app_schema = dock_schema.with_name('os.nodalix.appearance.gschema.xml')
+            self.assertTrue(app_schema.is_file())
             with tempfile.TemporaryDirectory() as output:
                 subprocess.run(['glib-compile-schemas', '--strict', '--dry-run',
-                                '--schema-file', str(dock_schema), '--targetdir', output], check=True)
+                                '--schema-file', str(dock_schema), '--schema-file', str(app_schema),
+                                '--targetdir', output], check=True)
             # pacman installs Archivador after archiso populated airootfs.
             # Both D-Bus activations and their portal filenames must coexist.
             share = root/'usr/share'
@@ -199,6 +202,15 @@ class SetupTests(unittest.TestCase):
                     dest.write((chooser/name).read_bytes())
             portal = share/'xdg-desktop-portal'
             prefs = (portal/'nodalix-portals.conf').read_text().splitlines()
+            self.assertIn("org.freedesktop.impl.portal.Settings=nodalix-appearance;gtk", prefs)
+            appearance = (portal / "portals/nodalix-appearance.portal").read_text().splitlines()
+            name = "org.freedesktop.impl.portal.desktop.nodalix.appearance"
+            self.assertIn("DBusName=" + name, appearance)
+            self.assertIn("Interfaces=org.freedesktop.impl.portal.Settings", appearance)
+            self.assertIn("UseIn=Nodalix", appearance)
+            activation = (share / "dbus-1/services" / (name + ".service")).read_text().splitlines()
+            self.assertIn("Name=" + name, activation)
+            self.assertIn("Exec=/usr/lib/nodalix/shell/nodalix-panel --settings-portal", activation)
             for backend, interface, executable in [
                     ('nodalix', 'FileChooser', '/usr/bin/nodalix-archivador'),
                     ('nodalix-capture', 'Screenshot', '/usr/lib/nodalix/shell/nodalix-capture')]:
@@ -209,7 +221,7 @@ class SetupTests(unittest.TestCase):
                 service = (share/'dbus-1/services'/f'{bus}.service').read_text().splitlines()
                 self.assertIn('Name='+bus, service)
                 self.assertIn(f'Exec={executable} --portal', service)
-            self.assertEqual(len(native_files(payload, root)), 21)
+            self.assertEqual(len(native_files(payload, root)), 24)
             (root/'usr/lib/nodalix/shell/nodalix-panel').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 native_files(payload, root)
@@ -280,12 +292,13 @@ done'''
             shutil.copytree(stage, target)
             schemas = target / 'usr/share/glib-2.0/schemas'
             schema = schemas / 'os.nodalix.dock.gschema.xml'
+            appearance = schemas / 'os.nodalix.appearance.gschema.xml'
             alternate = folder / 'other-schemas'
             alternate.mkdir()
             # A working live schema must never mask a missing or stale target database.
             for dest in (alternate, schemas):
                 subprocess.run(['glib-compile-schemas', '--strict', '--schema-file', str(schema),
-                                '--targetdir', str(dest)], check=True)
+                                '--schema-file', str(appearance), '--targetdir', str(dest)], check=True)
             with mock.patch.dict(cls.verify_installed_session.__globals__, PAYLOAD=payload,
                                  GSETTINGS=shutil.which('gsettings')), \
                     mock.patch.dict(os.environ, GSETTINGS_SCHEMA_DIR=str(alternate)):
@@ -308,10 +321,15 @@ done'''
                 (schemas / 'gschemas.compiled').unlink()
                 with self.assertRaisesRegex(ValueError, 'incomplete'):
                     profile.verify_installed_session(target)
+                # An up-to-date dock alone cannot stand in for the appearance schema.
+                subprocess.run(['glib-compile-schemas', '--strict', '--schema-file', str(schema),
+                                '--targetdir', str(schemas)], check=True)
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    profile.verify_installed_session(target)
                 stale = folder / 'old.gschema.xml'
                 stale.write_text(schema.read_text().replace('click-action', 'old-action'))
                 subprocess.run(['glib-compile-schemas', '--strict', '--schema-file', str(stale),
-                                '--targetdir', str(schemas)], check=True)
+                                '--schema-file', str(appearance), '--targetdir', str(schemas)], check=True)
                 with self.assertRaisesRegex(ValueError, 'incomplete'):
                     profile.verify_installed_session(target)
 

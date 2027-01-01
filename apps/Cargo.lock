@@ -2507,6 +2507,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nodalix-accent"
+version = "0.8.0-beta.2"
+dependencies = [
+ "nodalia-theme",
+]
+
+[[package]]
 name = "nodalix-archivador"
 version = "0.8.0-beta.2"
 dependencies = [
@@ -2587,6 +2594,7 @@ dependencies = [
  "gdk-pixbuf",
  "gio",
  "glib",
+ "nodalix-accent",
 ]
 
 [[package]]
@@ -2641,6 +2649,7 @@ dependencies = [
  "glib",
  "libc",
  "nodalia-theme",
+ "nodalix-accent",
  "nodalix-base",
  "pango",
  "pangocairo",

@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+nodalix-accent = { path = "../../apps/crates/nodalix-accent" }
 # Only the tokens: how long movements take and with which curves.
 nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "1c522c3b3e2ba539c4cb0862f4303141004a6c69" }
 # The wallpaper: the formats desktops ship theirs in, and nothing else.

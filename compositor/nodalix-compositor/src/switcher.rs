@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use nodalia_theme::{Accent, Mode, Transition, motion};
+use nodalia_theme::{Mode, Transition, motion};
 use smithay::{
     backend::renderer::gles::GlesRenderer,
     desktop::Window,
@@ -427,7 +427,7 @@ impl State {
         let layout = &open.layout;
         let card = layout.card;
         let start = layout.start(open.selected);
-        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let palette = Mode::Dark.palette_with(self.accent);
         let mut names = Vec::new();
         let mut windows = Vec::new();
         let mut marks = Vec::new();

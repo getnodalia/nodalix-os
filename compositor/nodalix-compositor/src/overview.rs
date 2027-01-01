@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc, time::Instant};
 mod transition;
 use transition::{Ramp, Reflow, Zoom};
 
-use nodalia_theme::{Accent, Mode, Rgba, motion};
+use nodalia_theme::{Mode, Rgba, motion};
 use smithay::{
     backend::renderer::{
         element::{
@@ -880,7 +880,7 @@ impl State {
         let layout = self.overview_layout(output)?;
         let screen = layout.screen;
         let scale = output.current_scale().fractional_scale();
-        let palette = Mode::Dark.palette_with(Accent::Nodalix);
+        let palette = Mode::Dark.palette_with(self.accent);
         let selected = self.selected_window();
         let carried = self.overview.carried.as_ref().filter(|c| c.moved);
         let onto = carried.and_then(|c| layout.spaces.iter().position(|s| s.contains(c.at)));
