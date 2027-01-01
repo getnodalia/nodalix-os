@@ -130,7 +130,7 @@ cp "$root/packaging/nodalix-emoji/"{PKGBUILD,44-nodalix-emoji.conf,76-nodalix-em
 cp "$root/packaging/nodalix-fonts/PKGBUILD" "$fonts_dir/"
 cp "$root/packaging/nodalix-fonts-world/"{PKGBUILD,*.ttf,*.conf,*.txt} "$world_dir/"
 
-cp "$root/packaging/nodalix-colloid-icons/PKGBUILD" "$colloid_dir/"
+cp "$root/packaging/nodalix-colloid-icons/"{PKGBUILD,vinilo-glass.svg,vinilo-flat.svg} "$colloid_dir/"
 find "$root/packaging/nodalix-cursor-theme" -maxdepth 1 -type f \
   -exec cp {} "$cursor_dir/" \;
 cp "$root/packaging/nodalix-wallpapers/PKGBUILD" \

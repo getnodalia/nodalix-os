@@ -533,15 +533,28 @@ pub fn spinner(ui: &mut Ui, look: &Look) {
 /// A square of one colour that is chosen when pressed.
 pub fn swatch(ui: &mut Ui, look: &Look, color: Color32, chosen: bool, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(ui::Role::RadioButton, true, chosen, label));
-    ui.painter().circle_filled(rect.center(), 14.0, color);
+    response.widget_info(|| {
+        WidgetInfo::selected(ui::Role::RadioButton, response.enabled(), chosen, label)
+    });
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("swatch"), response.hovered());
+    ui.painter()
+        .circle_filled(rect.center(), 13.0 + hover, color);
+    if chosen {
+        ui.painter()
+            .circle_stroke(rect.center(), 16.0, Stroke::new(1.7, color));
+        let mark = Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
+        let ink = if ui::Rgba::from(color).intensity() > 0.18 {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        widgets::icon(ui, mark, "check", ink);
+    }
     if response.has_focus() {
         ui.painter()
-            .circle_stroke(rect.center(), 16.0, focus_ring(look));
-    }
-    if chosen {
-        let mark = Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
-        widgets::icon(ui, mark, "check", Color32::WHITE);
+            .circle_stroke(rect.center(), 19.0, focus_ring(look));
     }
     response.on_hover_text(label)
 }

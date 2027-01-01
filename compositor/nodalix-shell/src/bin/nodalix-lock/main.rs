@@ -194,6 +194,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .with_writer(std::io::stderr)
         .init();
 
+    theme::load_accent();
     let (account, name) = auth::person().ok_or("could not tell who this is")?;
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Locker>(&connection)?;
@@ -238,7 +239,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         connection: connection.clone(),
         lock,
         screens: Vec::new(),
-        palette: theme::mode().palette_with(nodalia_theme::Accent::Nodalix),
+        palette: theme::mode().palette_with(theme::accent().token()),
         name,
         entry: Entry::default(),
         caps: false,

@@ -8,7 +8,7 @@
       "id": "nodalix-release",
       "name": "Nodalix system identity",
       "package": "nodalix-release",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -16,7 +16,7 @@
       "id": "updater",
       "name": "Nodalix Updater",
       "package": "nodalix-updater",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -24,7 +24,7 @@
       "id": "nxpm",
       "name": "Nodalix Package Manager",
       "package": "nodalix-nxpm",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -40,7 +40,7 @@
       "id": "store",
       "name": "Nodalix Store",
       "package": "nodalix-store",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -48,7 +48,7 @@
       "id": "apps",
       "name": "Nodalix Apps",
       "package": "nodalix-apps",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -62,7 +62,7 @@
     },
     {
       "id": "phone-link",
-      "name": "Enlace \\u00f3vil",
+      "name": "Enlace móvil",
       "package": "nodalix-phone-link",
       "version": "0.2.5",
       "required": true,
@@ -112,7 +112,7 @@
       "id": "integrations",
       "name": "Nodalix Integrations",
       "package": "nodalix-integrations",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -120,7 +120,7 @@
       "id": "gnome",
       "name": "Nodalix GNOME Shell",
       "package": "nodalix-gnome",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "system"
     },
@@ -128,7 +128,7 @@
       "id": "native-session",
       "name": "Nodalix Shell (Wayland)",
       "package": "nodalix-session",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "system"
     },
@@ -136,7 +136,7 @@
       "id": "gnome-shell",
       "name": "Nodalix compatibility session (GNOME Shell)",
       "package": "nodalix-gnome-shell",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "system"
     },
@@ -144,7 +144,7 @@
       "id": "settings",
       "name": "Nodalix Settings service",
       "package": "nodalix-settings",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -152,7 +152,7 @@
       "id": "ajustes",
       "name": "Nodalix Settings",
       "package": "nodalix-ajustes",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -160,7 +160,7 @@
       "id": "monitor",
       "name": "Nodalix System Monitor",
       "package": "nodalix-monitor",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -168,7 +168,7 @@
       "id": "archivador",
       "name": "Nodalix Files (Archivador)",
       "package": "nodalix-archivador",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -176,7 +176,7 @@
       "id": "terminal",
       "name": "Nodalix Terminal",
       "package": "nodalix-terminal",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -184,7 +184,7 @@
       "id": "vista",
       "name": "Nodalix Preview (Vista)",
       "package": "nodalix-vista",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -192,7 +192,7 @@
       "id": "calculator",
       "name": "Nodalix Calculator",
       "package": "nodalix-calculator",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -200,7 +200,7 @@
       "id": "editor",
       "name": "Nodalix Text Editor",
       "package": "nodalix-editor",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -208,7 +208,7 @@
       "id": "screenshot",
       "name": "Nodalix Screenshot",
       "package": "nodalix-screenshot",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -216,7 +216,7 @@
       "id": "calendar",
       "name": "Nodalix Calendar",
       "package": "nodalix-calendar",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -224,7 +224,7 @@
       "id": "reminders",
       "name": "Nodalix Reminders",
       "package": "nodalix-reminders",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -232,7 +232,7 @@
       "id": "notes",
       "name": "Nodalix Notes",
       "package": "nodalix-notes",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -240,7 +240,7 @@
       "id": "weather",
       "name": "Nodalix Weather",
       "package": "nodalix-weather",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -248,7 +248,7 @@
       "id": "maps",
       "name": "Nodalix Maps",
       "package": "nodalix-maps",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "none"
     },
@@ -264,7 +264,7 @@
       "id": "video-wallpapers",
       "name": "Nodalix animated wallpaper collection",
       "package": "nodalix-video-wallpapers",
-      "version": "0.8.0-beta.3",
+      "version": "0.8.0-beta.4",
       "required": true,
       "restart": "system"
     },

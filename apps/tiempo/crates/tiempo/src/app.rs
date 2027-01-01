@@ -377,7 +377,8 @@ impl Weather {
     fn sidebar(&mut self, ui: &mut Ui, look: &Look, area: Rect) {
         let now = self.now();
         let mut chosen = None;
-        let mut list = ui.new_child(UiBuilder::new().id_salt("places").max_rect(area));
+        let inner = window::sidebar(ui, look, area);
+        let mut list = ui.new_child(UiBuilder::new().id_salt("places").max_rect(inner));
         ui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(&mut list, |ui| {
@@ -620,15 +621,25 @@ impl PlaceRow<'_> {
             );
             right -= 30.0;
         }
-        let clip = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
-        painter.with_clip_rect(clip.intersect(ui.clip_rect())).text(
-            pos2(left, rect.center().y),
-            Align2::LEFT_CENTER,
-            self.name,
+        // A long name ends in an ellipsis before the sky and the degrees.
+        let mut job = ui::text::LayoutJob::simple_singleline(
+            self.name.to_owned(),
             look.medium(13.5),
             look.ink(),
         );
-        response.clicked()
+        job.wrap = ui::text::TextWrapping::truncate_at_width((right - left).max(20.0));
+        let name = painter.layout_job(job);
+        let cut = name.elided;
+        painter.galley(
+            pos2(left, rect.center().y - name.size().y / 2.0),
+            name,
+            look.ink(),
+        );
+        let clicked = response.clicked();
+        if cut {
+            response.on_hover_text(self.name);
+        }
+        clicked
     }
 }
 

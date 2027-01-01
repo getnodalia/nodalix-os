@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the bar looks like: the open windows on the left, the date and time in the middle.
+//! What the bar looks like: the active application and its menus on the left, the date and time in the middle.
 
 use crate::scroll::Scroll;
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
@@ -12,7 +12,7 @@ use nodalix_shell::{
 /// The height of the bar, in logical pixels.
 pub const HEIGHT: u32 = 32;
 
-const WINDOW_WIDTH: f32 = 180.0;
+const MORE: f32 = 34.0;
 const GAP: f32 = 4.0;
 const MARK: f32 = 8.0;
 const MARK_GAP: f32 = 8.0;
@@ -24,20 +24,12 @@ const MIN_TITLE: f32 = 72.0;
 const SIGN: f32 = 26.0;
 const PERCENT: f32 = 40.0;
 
-/// One open window, as the bar shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entry {
-    pub id: u32,
-    pub name: String,
-    pub active: bool,
-}
-
 /// What the person clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
     /// The button of the application view.
     Apps,
-    Window(u32),
+    Menu(Option<usize>, i32),
     Workspace(usize),
     /// The sound, the battery and the rest, at the right end.
     Quick,
@@ -172,13 +164,9 @@ fn marks(
     (left + range.len() as f32 * STRIDE, clicked)
 }
 
-/// How wide each window's button is when `count` of them share `room`.
-fn button_width(room: f32, count: usize) -> f32 {
-    if count == 0 {
-        return 0.0;
-    }
-    let count = count as f32;
-    ((room - GAP * (count - 1.0)) / count).clamp(0.0, WINDOW_WIDTH)
+/// Keep complete menu labels or a single overflow button, never clipped actions.
+fn menu_fits(room: f32, widths: &[f32]) -> bool {
+    widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32 <= room
 }
 
 /// v1 provides contrast bounds. In v2 the compositor also sends the
@@ -258,7 +246,8 @@ pub struct Contents<'a> {
     pub strip: Option<&'a Fade>,
     /// For each workspace in order, whether it is the one on screen.
     pub workspaces: &'a [bool],
-    pub windows: &'a [Entry],
+    pub application: &'a str,
+    pub menus: &'a [crate::appmenu::Section],
     pub time: &'a str,
     pub status: &'a Status,
     /// A notification has come that has not been looked at.
@@ -371,7 +360,8 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     let &Contents {
         strip,
         workspaces,
-        windows,
+        application,
+        menus,
         time,
         status,
         unread,
@@ -407,14 +397,20 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         clock,
         color(palette.text_primary),
     );
+    // The wallpaper determines the ink independently of the desktop mode.
+    // Choose the matching accent ramp even when the backdrop is cached.
+    let mark_mode = if palette.text_primary.r > 128 {
+        Mode::Dark
+    } else {
+        Mode::Light
+    };
+    let mark = mark_mode
+        .palette_with(nodalix_shell::theme::accent().token())
+        .accent_default;
     // Something has come that has not been looked at.
     let has_bell = whole.right() - date.right() >= 92.;
     if unread && !has_bell {
-        painter.circle_filled(
-            pos2(clock_right + 7.0, whole.center().y),
-            3.0,
-            color(palette.accent_default),
-        );
+        painter.circle_filled(pos2(clock_right + 7.0, whole.center().y), 3.0, color(mark));
     }
 
     let search_width = if whole.width() < 320.0 {
@@ -426,7 +422,9 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     let after = whole.left() + 8.0 + search_width + 12.0;
     let right = date.left() - GAP;
     let room = (right - after).max(0.0);
-    let reserve = if !windows.is_empty() && room >= 3.0 * STRIDE + 12.0 + MIN_TITLE {
+    let reserve = if (!application.is_empty() || !menus.is_empty())
+        && room >= 3.0 * STRIDE + 12.0 + MIN_TITLE
+    {
         MIN_TITLE + 12.0
     } else {
         0.0
@@ -435,40 +433,54 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
     if left > after {
         left += 12.0;
     }
-    let count = ((right - left + GAP) / (MIN_TITLE + GAP)).floor() as usize;
-    let selected = windows.iter().position(|window| window.active);
-    let shown = &windows[visible(windows.len(), selected, count)];
-    let width = button_width(right - left, shown.len());
     let mut clicked = workspace.map(Click::Workspace);
     if apps {
         clicked = Some(Click::Apps);
     }
-    for window in shown {
-        let area = Rect::from_min_size(pos2(left, whole.top() + 4.0), vec2(width, 24.0));
-        left += width + GAP;
-        let response = ui.interact(area, ui.scope_id().with(window.id), Sense::click());
-        let fill = if window.active {
-            color(palette.control_bg_pressed)
-        } else {
-            let t = nodalix_shell::theme::emphasis(ui.ctx(), response.id, response.hovered());
-            color(palette.control_bg_hover).gamma_multiply(t)
-        };
-        painter.rect_filled(area, 6.0, fill);
-        let ink = if window.active {
-            color(palette.text_primary)
-        } else {
-            color(palette.text_secondary)
-        };
-        painter.with_clip_rect(area.shrink2(vec2(8.0, 0.0))).text(
-            pos2(area.left() + 8.0, area.center().y),
-            Align2::LEFT_CENTER,
-            &window.name,
-            font.clone(),
+    let ink = color(palette.text_primary);
+    let remaining = (right - left - if menus.is_empty() { 0. } else { MORE + GAP }).max(0.);
+    if !application.is_empty() && remaining >= MIN_TITLE {
+        let name = painter.layout_no_wrap(
+            application.chars().take(48).collect(),
+            FontId::proportional(14.),
             ink,
         );
+        let width = (name.size().x + 16.).min(150.).min(remaining);
+        let area = Rect::from_min_size(pos2(left, whole.top() + 4.), vec2(width, 24.));
+        painter.with_clip_rect(area.shrink2(vec2(6., 0.))).galley(
+            pos2(left + 8., area.center().y - name.size().y / 2.),
+            name,
+            ink,
+        );
+        left += width + GAP;
+    }
+    let labels: Vec<_> = menus
+        .iter()
+        .map(|(label, _)| painter.layout_no_wrap(label.clone(), font.clone(), ink))
+        .collect();
+    let widths: Vec<_> = labels.iter().map(|label| label.size().x + 18.).collect();
+    let fits = menu_fits(right - left, &widths);
+    let can_overflow = right - left >= MORE;
+    let mut draw_menu = |index: Option<usize>, label: std::sync::Arc<egui::Galley>, width: f32| {
+        let area = Rect::from_min_size(pos2(left, whole.top() + 4.), vec2(width, 24.));
+        let response = ui.interact(area, ui.scope_id().with(("appmenu", index)), Sense::click());
+        highlight(ui, &response, palette);
+        painter.galley(area.center() - label.size() / 2., label, ink);
         if response.clicked() {
-            clicked = Some(Click::Window(window.id));
+            clicked = Some(Click::Menu(index, left.round() as i32));
         }
+        left += width + GAP;
+    };
+    if fits {
+        for (i, (label, width)) in labels.into_iter().zip(widths).enumerate() {
+            draw_menu(Some(i), label, width);
+        }
+    } else if !menus.is_empty() && can_overflow {
+        draw_menu(
+            None,
+            painter.layout_no_wrap("…".into(), font.clone(), ink),
+            MORE,
+        );
     }
     if date_pressed.clicked() {
         clicked = Some(Click::Clock);
@@ -491,7 +503,7 @@ pub fn draw(ui: &mut Ui, palette: &Palette, contents: &Contents<'_>) -> Option<C
         if unread {
             let at = bell.right_top() + vec2(-7., 6.);
             painter.circle_filled(at, 3.5, color(palette.surface_panel));
-            painter.circle_filled(at, 2.4, color(palette.accent_default));
+            painter.circle_filled(at, 2.4, color(mark));
         }
         if hit.secondary_clicked() {
             clicked = Some(Click::ToggleQuiet);
@@ -766,18 +778,7 @@ mod tests {
 
     fn frame(ctx: &egui::Context, events: Vec<Event>) -> Option<Click> {
         let palette = Mode::Dark.palette_with(Accent::Nodalix);
-        let windows = [
-            Entry {
-                id: 7,
-                name: "Archivador".into(),
-                active: true,
-            },
-            Entry {
-                id: 9,
-                name: "Terminal".into(),
-                active: false,
-            },
-        ];
+        let menus = vec![("Archivo".into(), vec![]), ("Editar".into(), vec![])];
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, HEIGHT as f32))),
             events,
@@ -791,7 +792,8 @@ mod tests {
                 &Contents {
                     strip: None,
                     workspaces: &[true, false],
-                    windows: &windows,
+                    application: "Archivador",
+                    menus: &menus,
                     time: "jue 24 dic  07:05",
                     status: &Status {
                         battery: Some((80, false)),
@@ -825,9 +827,9 @@ mod tests {
         frame(&ctx, vec![button(false)])
     }
 
-    /// Where the windows start, after two workspace marks.
+    /// Where the app label starts, after two workspace marks.
     const FIRST_MARK: f32 = 8.0 + APPS_WIDTH + 12.0;
-    const FIRST_WINDOW: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
+    const FIRST_APP: f32 = FIRST_MARK + ACTIVE_MARK + MARK_GAP + MARK + MARK_GAP + 12.0;
 
     #[test]
     fn wheel_actions_are_local_and_one_swipe_does_not_repeat() {
@@ -920,10 +922,10 @@ mod tests {
     }
 
     #[test]
-    fn a_click_picks_the_window_under_the_pointer() {
-        // The second button starts after the first one and its gap.
-        let at = pos2(FIRST_WINDOW + WINDOW_WIDTH + GAP + 20.0, 16.0);
-        assert_eq!(click(at), Some(Click::Window(9)));
+    fn a_click_opens_the_corresponding_application_menu() {
+        let at = pos2(FIRST_APP + 130., 16.);
+        assert!(matches!(click(at), Some(Click::Menu(Some(0), _))));
+        assert_eq!(click(pos2(FIRST_APP + 16., 16.)), None);
     }
 
     #[test]
@@ -956,13 +958,7 @@ mod tests {
 
     #[test]
     fn crowded_panels_preserve_clock_search_and_status_hits() {
-        let windows: Vec<_> = (0..120)
-            .map(|id| Entry {
-                id,
-                name: "Terminal".into(),
-                active: id == 100,
-            })
-            .collect();
+        let menus: Vec<_> = (0..120).map(|id| (format!("Menú {id}"), vec![])).collect();
         let mut workspaces = [false; 96];
         workspaces[85] = true;
         let status = Status {
@@ -989,7 +985,8 @@ mod tests {
                         &Contents {
                             strip: None,
                             workspaces: &workspaces,
-                            windows: &windows,
+                            application: "Archivador",
+                            menus: &menus,
                             status: &status,
                             time: "mié 30 sept  23:59",
                             unread: true,
@@ -1020,10 +1017,10 @@ mod tests {
     }
 
     #[test]
-    fn many_windows_share_the_room_left_of_the_clock() {
-        assert_eq!(button_width(1000.0, 0), 0.0);
-        assert_eq!(button_width(1000.0, 2), WINDOW_WIDTH);
-        let narrow = button_width(400.0, 8);
-        assert!(narrow > 0.0 && narrow * 8.0 + GAP * 7.0 <= 400.0);
+    fn menu_width_reserves_all_gaps_and_keeps_actions_whole() {
+        assert!(menu_fits(0., &[]));
+        assert!(menu_fits(104., &[50., 50.]));
+        assert!(!menu_fits(103., &[50., 50.]));
+        assert!(!menu_fits(400., &[60.; 8]));
     }
 }

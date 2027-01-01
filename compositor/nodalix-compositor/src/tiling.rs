@@ -6,12 +6,48 @@ use std::collections::HashMap;
 
 use crate::geometry::Area;
 
+#[path = "tiling/pack.rs"]
+mod pack;
+
 pub type Id = u64;
 
 /// The smallest each window can be, where it says so.
 pub type Sizes = HashMap<Id, (i32, i32)>;
 
 const LEAST: i32 = 64;
+pub const MAX_TILES: usize = 8;
+const SMALL_TILES: usize = 4;
+
+// Clients report signed 32-bit sizes. A sum of valid minima can exceed
+// i32::MAX and must still compare larger than even the widest output.
+#[derive(Clone, Copy)]
+struct Minimum(i64, i64);
+
+impl Minimum {
+    fn leaf(id: Id, sizes: &Sizes) -> Self {
+        let (w, h) = sizes.get(&id).copied().unwrap_or_default();
+        Self(i64::from(w.max(LEAST)), i64::from(h.max(LEAST)))
+    }
+
+    fn join(self, next: Self, row: bool, gap: i32) -> Self {
+        let gap = i64::from(gap.max(0));
+        if row {
+            Self(self.0 + gap + next.0, self.1.max(next.1))
+        } else {
+            Self(self.0.max(next.0), self.1 + gap + next.1)
+        }
+    }
+
+    fn fits(self, area: Area) -> bool {
+        self.0 <= i64::from(area.width) && self.1 <= i64::from(area.height)
+    }
+
+    /// Minimise the larger fraction of the display needed by a fitting
+    /// layout, without division.
+    fn score(self, area: Area) -> i64 {
+        (self.0 * i64::from(area.height)).max(self.1 * i64::from(area.width))
+    }
+}
 
 /// Where something goes next to a window, or in its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,21 +171,14 @@ impl Node {
         }
     }
 
-    fn minimum(&self, gap: i32, sizes: &Sizes) -> (i32, i32) {
+    fn minimum(&self, gap: i32, sizes: &Sizes) -> Minimum {
         match self {
-            Node::Leaf(id) => sizes
-                .get(id)
-                .map_or((LEAST, LEAST), |&(w, h)| (w.max(LEAST), h.max(LEAST))),
+            Node::Leaf(id) => Minimum::leaf(*id, sizes),
             Node::Split {
                 row, first, second, ..
-            } => {
-                let (a, b) = (first.minimum(gap, sizes), second.minimum(gap, sizes));
-                if *row {
-                    (a.0 + gap + b.0, a.1.max(b.1))
-                } else {
-                    (a.0.max(b.0), a.1 + gap + b.1)
-                }
-            }
+            } => first
+                .minimum(gap, sizes)
+                .join(second.minimum(gap, sizes), *row, gap),
         }
     }
 
@@ -166,9 +195,12 @@ impl Node {
             } => {
                 let row = *row;
                 let length = if row { area.width } else { area.height };
-                let available = (length - gap).max(2);
-                let along = |size: (i32, i32)| if row { size.0 } else { size.1 };
-                let low = along(first.minimum(gap, sizes)).min(available - 1);
+                let available = length.saturating_sub(gap).max(2);
+                let along = |size: Minimum| {
+                    let length = if row { size.0 } else { size.1 };
+                    length.min(i64::from(available - 1)) as i32
+                };
+                let low = along(first.minimum(gap, sizes));
                 let high = (available - along(second.minimum(gap, sizes))).max(low);
                 let wanted = (f64::from(available) * *ratio).round() as i32;
                 let own = wanted.clamp(low, high).clamp(1, available - 1);
@@ -177,11 +209,11 @@ impl Node {
                 if row {
                     a.width = own;
                     b.width = available - own;
-                    b.x += own + gap;
+                    b.x = b.x.saturating_add(own).saturating_add(gap);
                 } else {
                     a.height = own;
                     b.height = available - own;
-                    b.y += own + gap;
+                    b.y = b.y.saturating_add(own).saturating_add(gap);
                 }
                 first.lay(a, gap, sizes, into);
                 second.lay(b, gap, sizes, into);
@@ -203,17 +235,18 @@ impl Node {
             return false;
         };
         let row = *row;
-        let available = (if row { area.width } else { area.height } - gap).max(2);
+        let length = if row { area.width } else { area.height };
+        let available = length.saturating_sub(gap).max(2);
         let own = (f64::from(available) * *ratio).round() as i32;
         let (mut a, mut b) = (area, area);
         if row {
             a.width = own;
             b.width = available - own;
-            b.x += own + gap;
+            b.x = b.x.saturating_add(own).saturating_add(gap);
         } else {
             a.height = own;
             b.height = available - own;
-            b.y += own + gap;
+            b.y = b.y.saturating_add(own).saturating_add(gap);
         }
         let in_first = first.holds(id);
         // The split nearest to the window wins, so look further down first.
@@ -226,8 +259,8 @@ impl Node {
         }
         let start = if row { area.x } else { area.y };
         // Before the split the edge is where it starts, after it past the gap.
-        let at = if ahead { edge } else { edge - gap };
-        *ratio = (f64::from(at - start) / f64::from(available)).clamp(0.0, 1.0);
+        let at = f64::from(edge) - if ahead { 0.0 } else { f64::from(gap) };
+        *ratio = ((at - f64::from(start)) / f64::from(available)).clamp(0.0, 1.0);
         true
     }
 }
@@ -239,6 +272,99 @@ pub struct Pulled {
     pub right: bool,
     pub top: bool,
     pub bottom: bool,
+}
+
+/// One operation in a bottom-up layout. A joined pair occupies the
+/// first slot. The second slot becomes empty.
+#[derive(Clone, Copy, Default)]
+struct Join {
+    first: usize,
+    second: usize,
+    row: bool,
+}
+
+type Steps = [Join; SMALL_TILES - 1];
+
+/// Search only after the current tree and local insertions fail. With
+/// four leaves there are at most three joins. Test only sizes on the
+/// stack and allocate nodes once, for the winning arrangement.
+struct Search {
+    area: Area,
+    gap: i32,
+    ordered: bool,
+    best: Option<(i64, Steps)>,
+}
+
+impl Search {
+    fn visit(
+        &mut self,
+        parts: [Option<Minimum>; SMALL_TILES],
+        mut steps: Steps,
+        depth: usize,
+        left: usize,
+    ) {
+        for (i, &first) in parts.iter().enumerate() {
+            let Some(a) = first else { continue };
+            for (j, &second) in parts.iter().enumerate().skip(i + 1) {
+                let Some(b) = second else { continue };
+                for row in [true, false] {
+                    let size = a.join(b, row, self.gap);
+                    if !size.fits(self.area) {
+                        continue;
+                    }
+                    steps[depth] = Join {
+                        first: i,
+                        second: j,
+                        row,
+                    };
+                    if left == 2 {
+                        let score = size.score(self.area);
+                        if self.best.is_none_or(|(best, _)| score < best) {
+                            self.best = Some((score, steps));
+                        }
+                    } else {
+                        let mut next = parts;
+                        next[i] = Some(size);
+                        next[j] = None;
+                        self.visit(next, steps, depth + 1, left - 1);
+                    }
+                }
+                // Joining neighbours generates all trees in leaf order.
+                // Try non-neighbours only if that whole pass failed.
+                if self.ordered {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn arrange(ids: &[Id], area: Area, gap: i32, sizes: &Sizes) -> Option<Node> {
+        debug_assert!((2..=SMALL_TILES).contains(&ids.len()));
+        let parts = std::array::from_fn(|i| ids.get(i).map(|&id| Minimum::leaf(id, sizes)));
+        let mut search = Self {
+            area,
+            gap,
+            ordered: true,
+            best: None,
+        };
+        search.visit(parts, Steps::default(), 0, ids.len());
+        if search.best.is_none() {
+            search.ordered = false;
+            search.visit(parts, Steps::default(), 0, ids.len());
+        }
+        let (_, steps) = search.best?;
+        let mut nodes: [Option<Node>; SMALL_TILES] =
+            std::array::from_fn(|i| ids.get(i).copied().map(Node::Leaf));
+        for Join { first, second, row } in steps.into_iter().take(ids.len() - 1) {
+            nodes[first] = Some(Node::Split {
+                row,
+                ratio: 0.5,
+                first: Box::new(nodes[first].take()?),
+                second: Box::new(nodes[second].take()?),
+            });
+        }
+        nodes[0].take()
+    }
 }
 
 impl Tree {
@@ -262,23 +388,113 @@ impl Tree {
     }
 
     pub fn fits(&self, area: Area, gap: i32, sizes: &Sizes) -> bool {
-        self.0.as_ref().is_none_or(|root| {
-            let (width, height) = root.minimum(gap, sizes);
-            width <= area.width && height <= area.height
-        })
+        self.0
+            .as_ref()
+            .is_none_or(|root| root.minimum(gap, sizes).fits(area))
     }
 
     pub fn lay(&mut self, area: Area, gap: i32, sizes: &Sizes) -> Vec<(Id, Area)> {
         let mut places = Vec::new();
         if let Some(root) = &mut self.0 {
-            root.lay(area, gap, sizes, &mut places);
+            root.lay(area, gap.max(0), sizes, &mut places);
         }
         places
+    }
+
+    /// Keep a valid manual layout intact. Priorities decide admission,
+    /// not visual order. Additional candidates may fill a vacant slot
+    /// even if a higher-priority client cannot share the screen.
+    pub fn reconcile(
+        &mut self,
+        candidates: &[Id],
+        area: Area,
+        gap: i32,
+        sizes: &Sizes,
+        used: Option<Id>,
+        limit: usize,
+    ) {
+        let limit = limit.min(MAX_TILES);
+        if limit == 0 {
+            self.0 = None;
+            return;
+        }
+        let eligible = candidates
+            .iter()
+            .copied()
+            .filter(|&id| Minimum::leaf(id, sizes).fits(area));
+        let mut wanted = Vec::with_capacity(limit);
+        for id in eligible.clone() {
+            if !wanted.contains(&id) {
+                wanted.push(id);
+                if wanted.len() == limit {
+                    break;
+                }
+            }
+        }
+        let old = self.ids();
+        if old.len() == wanted.len()
+            && old.iter().all(|id| wanted.contains(id))
+            && self.fits(area, gap, sizes)
+        {
+            return;
+        }
+        let arrange = |wanted: &[Id]| {
+            let mut kept = self.clone();
+            for &id in &old {
+                if !wanted.contains(&id) {
+                    kept.remove(id);
+                }
+            }
+            let mut order = kept.ids();
+            let existing = order.len();
+            order.extend(wanted.iter().filter(|id| !old.contains(id)).copied());
+            if kept.fits(area, gap, sizes)
+                && order[existing..]
+                    .iter()
+                    .all(|&id| kept.add(id, area, gap, sizes, used))
+            {
+                return Some(kept);
+            }
+            let root = if order.len() <= SMALL_TILES {
+                Search::arrange(&order, area, gap, sizes)
+            } else {
+                pack::arrange(&order, area, gap, sizes, self.0.as_ref())
+            };
+            root.map(|root| Self(Some(root)))
+        };
+        if let Some(full) = arrange(&wanted) {
+            *self = full;
+            return;
+        }
+        // Never explore permutations of the full application list. Test
+        // each candidate against the higher-priority windows already kept.
+        wanted.clear();
+        let mut next = Self::default();
+        for id in eligible {
+            if wanted.contains(&id) {
+                continue;
+            }
+            wanted.push(id);
+            if let Some(trial) = arrange(&wanted) {
+                next = trial;
+                if wanted.len() == limit {
+                    break;
+                }
+            } else {
+                wanted.pop();
+            }
+        }
+        *self = next;
     }
 
     /// Adds a window by splitting the largest one that has room for two, the one in use
     /// first among equals. A window that fits nowhere is left out, to float.
     pub fn add(&mut self, id: Id, area: Area, gap: i32, sizes: &Sizes, used: Option<Id>) -> bool {
+        if !Minimum::leaf(id, sizes).fits(area)
+            || self.0.as_ref().is_some_and(|root| root.holds(id))
+        {
+            return false;
+        }
         if self.0.is_none() {
             self.0 = Some(Node::Leaf(id));
             return true;
@@ -303,6 +519,16 @@ impl Tree {
                     *self = tried;
                     return true;
                 }
+            }
+        }
+        // A wide window may need a full row beside the entire existing
+        // group. Preserve that group's manual ratios before rebuilding.
+        for side in [Side::Right, Side::Bottom] {
+            let mut tried = self.clone();
+            tried.insert(id, None, side);
+            if tried.fits(area, gap, sizes) {
+                *self = tried;
+                return true;
             }
         }
         false
@@ -338,11 +564,22 @@ impl Tree {
         gap: i32,
         sizes: &Sizes,
     ) {
+        let gap = gap.max(0);
         let edges = [
             (pulled.left, true, false, frame.x),
-            (pulled.right, true, true, frame.x + frame.width),
+            (
+                pulled.right,
+                true,
+                true,
+                frame.x.saturating_add(frame.width),
+            ),
             (pulled.top, false, false, frame.y),
-            (pulled.bottom, false, true, frame.y + frame.height),
+            (
+                pulled.bottom,
+                false,
+                true,
+                frame.y.saturating_add(frame.height),
+            ),
         ];
         for (held, along, ahead, edge) in edges {
             if held && let Some(root) = &mut self.0 {
@@ -431,6 +668,289 @@ mod tests {
             .find(|(own, _)| *own == id)
             .expect("in the tree")
             .1
+    }
+
+    fn check_layout(tree: &mut Tree, area: Area, sizes: &Sizes) {
+        assert!(tree.fits(area, 8, sizes));
+        let places = tree.lay(area, 8, sizes);
+        for (i, &(id, p)) in places.iter().enumerate() {
+            assert!(Minimum::leaf(id, sizes).fits(p));
+            assert!(p.x >= area.x && p.y >= area.y);
+            assert!(p.x + p.width <= area.x + area.width);
+            assert!(p.y + p.height <= area.y + area.height);
+            for &(other, q) in &places[..i] {
+                assert_ne!(id, other);
+                assert!(
+                    p.x + p.width + 8 <= q.x
+                        || q.x + q.width + 8 <= p.x
+                        || p.y + p.height + 8 <= q.y
+                        || q.y + q.height + 8 <= p.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn manual_ratios_survive_focus_changes_and_adding_a_full_width_row() {
+        let sizes = Sizes::from([(1, (640, 480)), (2, (640, 480)), (3, (ROOM.width, 320))]);
+        let mut layout = tree(2);
+        layout.resize(
+            1,
+            Pulled {
+                right: true,
+                ..Pulled::default()
+            },
+            Area {
+                width: 1200,
+                ..ROOM
+            },
+            ROOM,
+            8,
+            &sizes,
+        );
+        let original = layout.clone();
+        layout.reconcile(&[2, 1], ROOM, 8, &sizes, Some(2), 4);
+        assert_eq!(layout, original);
+        layout.reconcile(&[3, 2, 1], ROOM, 8, &sizes, Some(1), 4);
+        assert_eq!(layout.ids(), [1, 2, 3]);
+        check_layout(&mut layout, ROOM, &sizes);
+        layout.reconcile(&[1, 2], ROOM, 8, &sizes, None, 4);
+        assert_eq!(layout, original);
+    }
+
+    #[test]
+    fn changing_outputs_rebuilds_splits_without_reordering_the_windows() {
+        let mut layout = tree(4);
+        let before = layout.ids();
+        let sizes = Sizes::from([
+            (1, (800, 340)),
+            (2, (800, 340)),
+            (3, (800, 340)),
+            (4, (800, 340)),
+        ]);
+        for (width, height) in [(960, 1512), (3400, 460), (1920, 1080)] {
+            let area = Area {
+                x: -width,
+                y: -160,
+                width,
+                height,
+            };
+            layout.reconcile(&[4, 3, 2, 1], area, 8, &sizes, Some(4), 4);
+            assert_eq!(layout.ids(), before);
+            check_layout(&mut layout, area, &sizes);
+            let stable = layout.clone();
+            layout.reconcile(&[1, 2, 3, 4], area, 8, &sizes, Some(2), 4);
+            assert_eq!(layout, stable);
+        }
+    }
+
+    #[test]
+    fn five_to_eight_tiles_follow_a_portrait_grid_and_ultrawide_output_in_order() {
+        for count in 5..=8 {
+            let mut layout = Tree::default();
+            let ids: Vec<_> = (1..=count).collect();
+            let sizes = ids.iter().map(|&id| (id, (300, 200))).collect();
+            let priority: Vec<_> = ids.iter().copied().rev().collect();
+            for &id in &ids {
+                layout.insert(id, None, Side::Right);
+            }
+            for (width, height) in [(300, 1656), (1224, 408), (2456, 200)] {
+                let area = Area {
+                    x: -width,
+                    y: -160,
+                    width,
+                    height,
+                };
+                assert!(!layout.fits(area, 8, &sizes));
+                layout.reconcile(&priority, area, 8, &sizes, None, MAX_TILES);
+                assert_eq!(layout.ids(), ids);
+                check_layout(&mut layout, area, &sizes);
+                let before = layout.clone();
+                layout.reconcile(&ids, area, 8, &sizes, Some(1), MAX_TILES);
+                assert_eq!(layout, before);
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_height_client_moves_aside_only_if_the_ordered_pack_fails() {
+        for count in 5..=8 {
+            let ids: Vec<_> = (1..=count).collect();
+            let mut layout = Tree::default();
+            let mut sizes: Sizes = ids.iter().map(|&id| (id, (640, 100))).collect();
+            let height = (count as i32 - 1) * 108 - 8;
+            let area = Area {
+                width: 1000,
+                height,
+                ..ROOM
+            };
+            sizes.insert(3, (352, height));
+            for &id in &ids {
+                layout.insert(id, None, Side::Right);
+            }
+            layout.reconcile(&ids, area, 8, &sizes, None, MAX_TILES);
+            let mut expected = ids;
+            expected.remove(2);
+            expected.push(3);
+            assert_eq!(layout.ids(), expected);
+            check_layout(&mut layout, area, &sizes);
+        }
+    }
+
+    #[test]
+    fn an_unchanged_split_keeps_its_manual_ratio_through_a_rebuild() {
+        let area = Area {
+            width: 1408,
+            height: 792,
+            ..ROOM
+        };
+        let sizes = Sizes::from([
+            (1, (220, 792)),
+            (2, (160, 792)),
+            (3, (500, 248)),
+            (4, (500, 248)),
+            (5, (500, 248)),
+        ]);
+        let mut layout = tree(2);
+        layout.resize(
+            1,
+            Pulled {
+                right: true,
+                ..Pulled::default()
+            },
+            Area { width: 875, ..area },
+            area,
+            8,
+            &sizes,
+        );
+        for id in 3..=5 {
+            layout.insert(id, None, Side::Right);
+        }
+        assert!(!layout.fits(area, 8, &sizes));
+        layout.reconcile(&[5, 4, 3, 2, 1], area, 8, &sizes, None, MAX_TILES);
+        assert_eq!(layout.ids(), [1, 2, 3, 4, 5]);
+        check_layout(&mut layout, area, &sizes);
+        let places = layout.lay(area, 8, &sizes);
+        assert_eq!(places[0].1.width * 3, places[1].1.width * 5);
+    }
+
+    #[test]
+    fn a_missing_pixel_can_leave_a_slot_for_a_smaller_client() {
+        let area = Area {
+            width: 1656,
+            height: 200,
+            ..ROOM
+        };
+        let ids: Vec<_> = (1..=9).collect();
+        let mut sizes: Sizes = ids.iter().map(|&id| (id, (200, 200))).collect();
+        sizes.insert(8, (201, 200));
+        let mut layout = Tree::default();
+        layout.reconcile(&ids, area, 8, &sizes, None, usize::MAX);
+        assert_eq!(layout.ids().len(), 8);
+        assert!(!layout.ids().contains(&8));
+        check_layout(&mut layout, area, &sizes);
+        let huge = Area {
+            width: i32::MAX,
+            height: i32::MAX,
+            x: 0,
+            y: 0,
+        };
+        sizes
+            .values_mut()
+            .for_each(|size| *size = (i32::MAX, i32::MAX));
+        layout.reconcile(&ids, huge, i32::MAX, &sizes, None, MAX_TILES);
+        assert_eq!(layout.ids(), [1]);
+    }
+
+    #[test]
+    fn a_tall_middle_client_can_move_aside_to_keep_both_wide_neighbours() {
+        let area = Area {
+            width: 1000,
+            height: 900,
+            ..ROOM
+        };
+        let sizes = Sizes::from([(1, (630, 400)), (2, (350, 900)), (3, (630, 400))]);
+        let mut layout = Tree::default();
+        for id in 1..=3 {
+            layout.insert(id, None, Side::Right);
+        }
+        layout.reconcile(&[1, 2, 3], area, 8, &sizes, None, 4);
+        assert_eq!(layout.ids(), [1, 3, 2]);
+        check_layout(&mut layout, area, &sizes);
+    }
+
+    #[test]
+    fn a_rejected_candidate_does_not_consume_a_slot_or_evict_a_higher_priority_window() {
+        let area = Area {
+            width: 1000,
+            height: 900,
+            ..ROOM
+        };
+        let sizes = Sizes::from([
+            (1, (600, 900)),
+            (2, (550, 900)),
+            (3, (320, 410)),
+            (4, (320, 410)),
+            (5, (320, 410)),
+            (6, (1001, 500)),
+        ]);
+        let mut layout = Tree::default();
+        assert!(!layout.add(6, area, 8, &sizes, None));
+        assert!(layout.ids().is_empty());
+        layout.reconcile(&[6, 1, 2, 1, 3, 4, 5], area, 8, &sizes, Some(2), 4);
+        let mut ids = layout.ids();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 3, 4]);
+        check_layout(&mut layout, area, &sizes);
+        layout.reconcile(&[6, 2, 1, 3, 4, 5], area, 8, &sizes, None, 1);
+        assert_eq!(layout.ids(), [2]);
+        layout.reconcile(&[6], area, 8, &sizes, None, 4);
+        assert!(layout.ids().is_empty());
+        layout.reconcile(
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+            ROOM,
+            8,
+            &Sizes::new(),
+            None,
+            usize::MAX,
+        );
+        assert_eq!(layout.ids().len(), MAX_TILES);
+        layout.reconcile(&[1, 2], ROOM, 8, &Sizes::new(), None, 0);
+        assert!(layout.ids().is_empty());
+    }
+
+    #[test]
+    fn sums_of_client_minima_cannot_wrap_or_appear_to_fit_at_i32_max() {
+        let huge = (i32::MAX, i32::MAX);
+        let sizes = Sizes::from([(1, huge), (2, huge), (3, (i32::MIN, i32::MIN))]);
+        let area = Area {
+            x: 0,
+            y: 0,
+            width: i32::MAX,
+            height: i32::MAX,
+        };
+        for side in [Side::Right, Side::Bottom] {
+            let mut layout = Tree::default();
+            layout.insert(1, None, side);
+            layout.insert(2, None, side);
+            assert!(!layout.fits(area, 8, &sizes));
+            layout.reconcile(&[2, 1], area, 8, &sizes, None, 4);
+            assert_eq!(layout.ids(), [2]);
+            layout.reconcile(&[2, 1, 3], ROOM, 8, &sizes, None, 4);
+            assert_eq!(layout.ids(), [3]);
+            layout.reconcile(
+                &[3],
+                Area {
+                    width: LEAST - 1,
+                    ..ROOM
+                },
+                8,
+                &sizes,
+                None,
+                4,
+            );
+            assert!(layout.ids().is_empty());
+        }
     }
 
     #[test]

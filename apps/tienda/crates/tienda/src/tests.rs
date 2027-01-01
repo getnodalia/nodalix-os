@@ -185,6 +185,31 @@ fn the_suite_and_other_makers_are_installed_one_after_another() {
 }
 
 #[test]
+fn an_app_with_nothing_published_yet_is_not_offered_to_install() {
+    let (mut harness, sent) = window();
+    ready(&mut harness);
+    tell(
+        &mut harness,
+        Event::State {
+            listed: vec![
+                Row {
+                    unpublished: true,
+                    ..row("nodalia:letra", "Letra", false)
+                },
+                row("nodalia:brujula", "Brújula", false),
+            ],
+            installed: Vec::new(),
+        },
+    );
+    // The first of the suite that can be installed goes up front.
+    assert!(shows(&harness, &format!("{}: Brújula", tr("Featured"))));
+    click(&mut harness, "Letra");
+    assert!(shows(&harness, &format!("{}: Letra", tr("Coming soon"))));
+    assert!(!shows(&harness, &label("Install", "Letra")));
+    assert_eq!(changes(&sent), []);
+}
+
+#[test]
 fn a_failure_says_why() {
     let (mut harness, _) = window();
     ready(&mut harness);

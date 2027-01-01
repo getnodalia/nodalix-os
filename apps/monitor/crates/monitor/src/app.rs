@@ -40,6 +40,16 @@ const PAGES: [(Page, &str); 3] = [
     (Page::Disks, "File systems"),
 ];
 
+/// What the "Keyboard shortcuts" window lists.
+const SECTIONS: &[nodalix_base::Section] = &[(
+    "General",
+    &[
+        ("Search processes", "<Control>f"),
+        ("Close search or selection", "Escape"),
+        ("Close", "<Control>w"),
+    ],
+)];
+
 /// Reads the system once a second on a thread of its own.
 fn sample_in_background(wanted: Arc<AtomicBool>, ctx: ui::Context) -> mpsc::Receiver<Snapshot> {
     let (tell, heard) = mpsc::channel();
@@ -248,7 +258,7 @@ impl Monitor {
                 }
             },
             |ui| {
-                let more = widgets::icon_button(ui, look, "more-vertical", tr("More actions"));
+                let more = widgets::icon_button(ui, look, "more-horizontal", tr("More actions"));
                 ui::Popup::menu(&more).gap(4.0).show(|ui| {
                     ui.set_width(look.size(210.0));
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -265,6 +275,11 @@ impl Monitor {
                         }
                     });
                     ui.separator();
+                    let shortcuts = tr("Keyboard shortcuts");
+                    if widgets::row(ui, look, "keyboard", shortcuts, "", false).clicked() {
+                        chosen = Some(More::Shortcuts);
+                        ui.close();
+                    }
                     if widgets::row(ui, look, "info", tr("About"), "", false).clicked() {
                         chosen = Some(More::About);
                         ui.close();
@@ -296,6 +311,7 @@ impl Monitor {
         }
         match chosen {
             Some(More::Act(action)) => self.act(&ui.ctx().clone(), action),
+            Some(More::Shortcuts) => self.dialogs.present(Dialog::Shortcuts(SECTIONS)),
             Some(More::About) => self.dialogs.present(Dialog::About {
                 name: tr("System Monitor").into(),
                 comments: tr("A system monitor for Nodalix.").into(),
@@ -363,6 +379,7 @@ impl Monitor {
 
 enum More {
     Act(Action),
+    Shortcuts,
     About,
 }
 
@@ -436,16 +453,20 @@ impl Screen for Monitor {
         match self.page {
             Page::Processes => self.processes(ui, look, content),
             page => {
+                // The scroll bar goes in the margin of the window, not over the cards.
+                let mut outer = content;
+                outer.max.x += window::GAP;
                 let mut child = ui.new_child(
                     UiBuilder::new()
                         .id_salt("page")
-                        .max_rect(content)
+                        .max_rect(outer)
                         .layout(ui::Layout::top_down(ui::Align::Min)),
                 );
                 ui::ScrollArea::vertical()
                     .id_salt(("page", page as u8))
                     .auto_shrink(false)
                     .show(&mut child, |ui| {
+                        ui.set_max_width(content.width());
                         if page == Page::Resources {
                             resources::show(ui, look, &self.history, &self.model);
                         } else {

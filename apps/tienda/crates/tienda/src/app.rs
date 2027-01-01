@@ -802,23 +802,18 @@ impl Store {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, look: &Look, area: Rect, commands: &mut Vec<Command>) {
-        let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(area));
+        let inner = window::sidebar(ui, look, area);
+        let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(inner));
         side.spacing_mut().item_spacing.y = 2.0;
         let id = ui::Id::unique(SEARCH);
-        let field = side
-            .scope(|ui| {
-                let response = ui.add(
-                    ui::TextEdit::singleline(&mut self.query)
-                        .id(id)
-                        .hint_text(tr("Search"))
-                        .margin(ui::Margin::symmetric(10, 8))
-                        .desired_width(f32::INFINITY),
-                );
-                ui.ctx()
-                    .accesskit_node_builder(id, |node| node.set_label(tr("Search apps")));
-                response
-            })
-            .inner;
+        let field = widgets::search_field(
+            &mut side,
+            look,
+            id,
+            &mut self.query,
+            tr("Search"),
+            tr("Search apps"),
+        );
         if field.changed() {
             self.detail = None;
         }

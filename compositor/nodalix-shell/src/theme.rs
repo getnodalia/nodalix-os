@@ -5,9 +5,61 @@ use std::{process::Command, sync::Arc};
 
 use egui::{FontData, FontDefinitions, FontFamily};
 use nodalia_theme::{
-    Accent, Density, Mode, Palette,
+    Density, Mode, Palette,
     for_egui::{self, Appearance},
 };
+
+use nodalix_accent::{Tone, icons};
+
+// The renderers take a snapshot at decode time. No file or bus reads per frame.
+static STYLE: std::sync::RwLock<icons::Style> = std::sync::RwLock::new(icons::Style::DEFAULT);
+
+pub fn icon_style() -> icons::Style {
+    *STYLE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn accent() -> Tone {
+    icon_style().tone
+}
+
+pub fn set_accent(tone: Tone) {
+    STYLE.write().unwrap_or_else(|e| e.into_inner()).tone = tone;
+}
+
+pub(crate) fn set_icon_mode(mode: Mode) -> bool {
+    let mut style = STYLE.write().unwrap_or_else(|e| e.into_inner());
+    let was_dark = style.dark();
+    style.desktop_dark = matches!(mode, Mode::Dark | Mode::DarkHc);
+    was_dark != style.dark()
+}
+
+pub(crate) fn update_icons(line: &str) -> bool {
+    STYLE
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .take_line(line)
+}
+
+pub(crate) fn load_icons() {
+    if let Ok(result) = Command::new("gsettings")
+        .args(["list-recursively", icons::SCHEMA])
+        .output()
+        && result.status.success()
+    {
+        for line in String::from_utf8_lossy(&result.stdout).lines() {
+            update_icons(line);
+        }
+    }
+}
+
+pub fn load_accent() {
+    set_accent(
+        setting("accent-color")
+            .as_deref()
+            .and_then(Tone::from_key)
+            .unwrap_or_default(),
+    );
+}
 
 /// Keep smooth edges while fitting thin Arco stems to the physical pixel grid.
 /// Do not change global DPI or the sizes requested by applications.
@@ -38,16 +90,17 @@ pub fn install(ctx: &egui::Context, mode: Mode, font: Option<Vec<u8>>) -> Palett
             .insert(0, "sans".into());
         ctx.set_fonts(fonts);
     }
+    let token = accent().token();
     for_egui::apply(
         ctx,
         &Appearance {
             mode,
-            accent: Accent::Nodalix,
+            accent: token,
             density: Density::REGULAR,
             reduced_motion: !animations(),
         },
     );
-    mode.palette_with(Accent::Nodalix)
+    mode.palette_with(token)
 }
 
 /// Keep panel colours and surface opacity in sync for the whole session.
@@ -264,13 +317,13 @@ pub fn mode() -> Mode {
 pub fn appearance_key(line: &str) -> bool {
     matches!(
         line.split_once(':').map(|(key, _)| key.trim()),
-        Some("color-scheme" | "enable-animations" | "icon-theme")
+        Some("color-scheme" | "enable-animations" | "icon-theme" | "accent-color")
     )
 }
 
-/// Keep explicit user choices. A plain session without a desktop schema uses the OS artwork.
+/// Preserve explicit user choices. The icon resolver knows which fallback themes are installed.
 pub fn icon_theme() -> Option<String> {
-    Some(setting("icon-theme").unwrap_or_else(|| "Nodalix-Icons".into()))
+    setting("icon-theme")
 }
 
 /// Same override as the window engine. Read at theme setup, never in the render loop.
@@ -308,6 +361,7 @@ pub fn font() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nodalia_theme::Accent;
 
     #[test]
     fn arco_uses_horizontal_grid_fitting_without_monochrome_edges() {
@@ -371,6 +425,7 @@ mod tests {
     #[test]
     fn only_appearance_changes_refresh_the_shell() {
         for line in [
+            "accent-color: 'purple'",
             "icon-theme: 'Nodalix-Icons-Flat'",
             "color-scheme: 'prefer-dark'",
             "enable-animations: false",

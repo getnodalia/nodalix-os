@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 
 use gio::prelude::SettingsExt;
+use nodalix_accent::{icons, Tone};
+use std::path::Path;
 
 use egui::{pos2, Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions, Ui};
 
@@ -23,7 +25,10 @@ enum Slot {
 }
 
 // A generation separates UI textures, pending decodes and cached misses.
-// Explicit file paths (including both style previews) are independent of it.
+// Only independent files survive a change. Style previews are also tinted.
+fn independent(name: &str) -> bool {
+    theme::is_path(name) && !icons::themed(Path::new(name))
+}
 type Request = (usize, Key);
 type Reply = (Request, Option<ColorImage>);
 
@@ -44,12 +49,53 @@ impl Drop for Icons {
 }
 
 fn watch(settings: &gio::Settings, generation: Arc<AtomicUsize>, ctx: Context) {
-    settings.connect_changed(Some("icon-theme"), move |_, _| {
-        generation.fetch_add(1, Ordering::Release);
-        ctx.request_repaint();
-    });
-    // GSettings only promises notifications for keys read after connecting.
-    let _ = settings.string("icon-theme");
+    for key in [
+        "icon-theme",
+        "accent-color",
+        "color-scheme",
+        icons::COLOR,
+        icons::MODE,
+    ] {
+        if !settings.settings_schema().is_some_and(|s| s.has_key(key)) {
+            continue;
+        }
+        let generation = generation.clone();
+        let ctx = ctx.clone();
+        settings.connect_changed(Some(key), move |_, _| {
+            generation.fetch_add(1, Ordering::Release);
+            ctx.request_repaint();
+        });
+        // GSettings only promises notifications for keys read after connecting.
+        let _ = settings.string(key);
+    }
+}
+
+fn string(settings: Option<&gio::Settings>, key: &str) -> Option<glib::GString> {
+    let settings = settings?;
+    settings
+        .settings_schema()?
+        .has_key(key)
+        .then(|| settings.string(key))
+}
+
+fn icon_style(
+    desktop: Option<&gio::Settings>,
+    preferences: Option<&gio::Settings>,
+) -> icons::Style {
+    let mut style = icons::Style {
+        tone: string(desktop, "accent-color")
+            .as_deref()
+            .and_then(Tone::from_key)
+            .unwrap_or_default(),
+        desktop_dark: string(desktop, "color-scheme").as_deref() == Some("prefer-dark"),
+        ..icons::Style::default()
+    };
+    for key in [icons::COLOR, icons::MODE] {
+        if let Some(value) = string(preferences, key) {
+            style.update(key, &value);
+        }
+    }
+    style
 }
 
 fn worker(
@@ -60,11 +106,15 @@ fn worker(
     tell: mpsc::Sender<Reply>,
 ) {
     let settings = theme::settings();
-    if let Some(settings) = &settings {
+    let preferences = gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(icons::SCHEMA, true))
+        .map(|schema| gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None));
+    for settings in settings.iter().chain(&preferences) {
         watch(settings, generation.clone(), ctx.clone());
     }
     let mut lookup = None;
-    let mut indexed = 0;
+    let mut indexed = usize::MAX;
+    let mut style = icons::Style::default();
     loop {
         // Both a GSettings signal and a new request wake the same thread.
         // Dispatch changes even while a long list of icons is being decoded.
@@ -78,19 +128,25 @@ fn worker(
         };
         context.iteration(false);
         let (version, (name, size)) = &request;
+        let revision = generation.load(Ordering::Acquire);
+        if *version != revision && !independent(name) {
+            continue;
+        }
+        if indexed != revision {
+            lookup = None;
+            indexed = revision;
+            style = icon_style(settings.as_ref(), preferences.as_ref());
+        }
         let image = if theme::is_path(name) {
-            load(std::path::Path::new(name), *size)
+            load(Path::new(name), *size, style)
         } else {
-            if *version != generation.load(Ordering::Acquire) {
-                continue;
-            }
-            if indexed != *version {
-                lookup = None;
-                indexed = *version;
-            }
-            let theme =
-                lookup.get_or_insert_with(|| Lookup::new(&theme::name(settings.as_ref()), roots()));
-            theme.find(name, *size).and_then(|path| load(&path, *size))
+            let theme = lookup.get_or_insert_with(|| {
+                let roots = roots();
+                Lookup::new(&theme::name(settings.as_ref(), &roots), roots)
+            });
+            theme
+                .find(name, *size)
+                .and_then(|path| load(&path, *size, style))
         };
         if tell.send((request, image)).is_err() {
             return;
@@ -127,11 +183,11 @@ impl Icons {
     fn receive(&mut self, ctx: &Context) {
         let current = self.generation.load(Ordering::Acquire);
         if self.displayed != current {
-            self.slots.retain(|(name, _), _| theme::is_path(name));
+            self.slots.retain(|(name, _), _| independent(name));
             self.displayed = current;
         }
         while let Ok(((version, key), image)) = self.heard.try_recv() {
-            if version != current && !theme::is_path(&key.0) {
+            if version != current && !independent(&key.0) {
                 continue;
             }
             let slot = match image {
@@ -179,9 +235,17 @@ impl Icons {
     }
 }
 
-fn load(path: &std::path::Path, size: u32) -> Option<ColorImage> {
+fn load(path: &Path, size: u32, style: icons::Style) -> Option<ColorImage> {
     let side = i32::try_from(size).ok()?;
-    let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_size(path, side, side).ok()?;
+    let pixbuf = if icons::themed(path) {
+        let mut bytes = std::fs::read(path).ok()?;
+        icons::apply(path, &mut bytes, style);
+        let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+        gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, side, side, true, gio::Cancellable::NONE)
+            .ok()?
+    } else {
+        gdk_pixbuf::Pixbuf::from_file_at_size(path, side, side).ok()?
+    };
     image(
         &pixbuf.read_pixel_bytes(),
         pixbuf.width(),
@@ -237,8 +301,20 @@ mod tests {
                 .unwrap();
             while run.iteration(false) {}
             assert_eq!(generation.load(Ordering::Acquire), 1);
-            assert_eq!(theme::name(Some(&settings)), "Nodalix-Icons-Flat");
-            assert_eq!(theme::name(None), "hicolor");
+            assert_eq!(theme::name(Some(&settings), &[]), "Nodalix-Icons-Flat");
+            assert_eq!(theme::name(None, &[]), "hicolor");
+            if schema.has_key("accent-color") {
+                let key = if settings.string("accent-color") == "red" {
+                    "purple"
+                } else {
+                    "red"
+                };
+                settings.set_string("accent-color", key).unwrap();
+                while run.iteration(false) {}
+                assert_eq!(generation.load(Ordering::Acquire), 2);
+            }
+            settings.set_string("icon-theme", "Custom").unwrap();
+            assert_eq!(theme::name(Some(&settings), &[]), "Custom");
         })
         .unwrap();
     }
@@ -256,6 +332,10 @@ mod tests {
             generation: Arc::new(AtomicUsize::new(0)),
             displayed: 0,
         };
+        assert!(independent("/home/me/icons/personal.svg"));
+        assert!(!independent(
+            "/icons/Nodalix-Icons-Flat/apps/scalable/os.nodalix.Notes.svg"
+        ));
         let key = ("os.nodalix.Weather".to_string(), 32);
         let preview = ("/icons/flat/icon.svg".to_string(), 48);
         let missed = ("no-longer-missing".to_string(), 32);

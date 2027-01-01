@@ -1,9 +1,12 @@
 //! What the person chose for the whole desktop, as the settings portal tells it.
 
+use nodalix_accent::Tone;
+
 /// The desktop's appearance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct System {
     pub dark: bool,
+    pub accent: Tone,
     pub high_contrast: bool,
     pub reduced_motion: bool,
     /// The system's text size factor.
@@ -14,6 +17,7 @@ impl Default for System {
     fn default() -> Self {
         Self {
             dark: false,
+            accent: Tone::default(),
             high_contrast: false,
             reduced_motion: false,
             text_scale: 1.0,
@@ -37,6 +41,16 @@ impl System {
             ("org.freedesktop.appearance", "color-scheme") => {
                 if let Some(scheme) = value.get::<u32>() {
                     self.dark = scheme == 1;
+                }
+            }
+            ("org.freedesktop.appearance", "accent-color") => {
+                if let Some((r, g, b)) = value.get::<(f64, f64, f64)>() {
+                    self.accent = Tone::from_rgb([r, g, b]).unwrap_or_default();
+                }
+            }
+            ("org.gnome.desktop.interface", "accent-color") => {
+                if let Some(tone) = value.str().and_then(Tone::from_key) {
+                    self.accent = tone;
                 }
             }
             ("org.freedesktop.appearance", "contrast") => {
@@ -66,6 +80,23 @@ impl System {
 mod tests {
     use super::*;
     use glib::prelude::*;
+
+    #[test]
+    fn both_portal_encodings_update_the_same_accent() {
+        let mut desktop = System::default();
+        let tuple = (145.0 / 255., 65.0 / 255., 172.0 / 255.)
+            .to_variant()
+            .to_variant();
+        let key = "accent-color";
+        assert!(desktop.take(NAMESPACES[0], key, &tuple));
+        assert_eq!(desktop.accent.key(), "purple");
+        assert!(!desktop.take(NAMESPACES[1], key, &"purple".to_variant()));
+        assert!(!desktop.take(NAMESPACES[1], key, &"unknown".to_variant()));
+        assert!(!desktop.take(NAMESPACES[0], key, &1u32.to_variant()));
+        assert!(desktop.take(NAMESPACES[1], key, &"green".to_variant()));
+        assert!(desktop.take(NAMESPACES[0], key, &(-1., -1., -1.).to_variant()));
+        assert_eq!(desktop, System::default());
+    }
 
     #[test]
     fn the_portal_settings_are_read_through_their_wrapping() {

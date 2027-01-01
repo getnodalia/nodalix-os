@@ -10,7 +10,7 @@ dconf, D-Bus y los portales.
 
 Desde la versión 0.8.0-beta.2, el actualizador instala el paquete obligatorio
 `nodalix-session`. Para probarlo desde 0.7.0 sigue la
-[guía de actualización](release-notes/v0.8.0-beta.3.md). En GDM elige
+[guía de actualización](release-notes/v0.8.0-beta.4.md). En GDM elige
 **Nodalix (Wayland en pruebas)**. La entrada **Nodalix** abre la sesión de
 compatibilidad. El cambio de escritorio se hace por cuenta y no altera los
 datos de inicio de sesión de otros usuarios.
@@ -28,8 +28,9 @@ y Nodalia Design que las aplicaciones del sistema.
 
 Antes de cambiar la sesión predeterminada quedan por validar en equipos reales
 el bloqueo y desbloqueo, la autorización, suspensión y reanudación, varias
-pantallas y el rendimiento en reposo y durante las transiciones. También
-faltan el menú global y los eventos del calendario. La imagen de pruebas usa la sesión nativa y
+pantallas y el rendimiento en reposo y durante las transiciones. El menú
+global muestra las acciones que la aplicación enfocada publica por D-Bus.
+La imagen de pruebas usa la sesión nativa y
 comprueba por separado la sesión de compatibilidad que se describe debajo.
 
 ## Sesión de compatibilidad con GNOME Shell

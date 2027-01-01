@@ -12,7 +12,7 @@ use editor_core::{tabs, LineEnding, LoadError, Loaded};
 use nodalix_base::Settings;
 use nodalix_nui::dialogs::{Dialog, Dialogs};
 use nodalix_nui::ui::{self, Ui, ViewportCommand, ViewportId};
-use nodalix_nui::{print, Reply, Screen, Shell};
+use nodalix_nui::{appmenu, print, Reply, Screen, Shell};
 
 use crate::i18n::{tr, SECTIONS};
 use nodalix_code::View;
@@ -927,7 +927,70 @@ impl Editor {
     }
 }
 
+// App commands remain the editor's own, including its file chooser, conflict
+// checks and unsaved changes prompt. D-Bus never provides a filename or text.
+const APP_MENU: &[(&str, &str, &str, Command)] = &[
+    ("File", "New tab", "new-tab", Command::NewTab),
+    ("File", "New window", "new-window", Command::NewWindow),
+    ("File", "Open…", "open", Command::Open),
+    ("File", "Save", "save", Command::Save),
+    ("File", "Save as…", "save-as", Command::SaveAs),
+    ("File", "Close tab", "close-tab", Command::CloseTab),
+    ("Editing", "Find", "find", Command::Find),
+    ("Editing", "Find and replace", "replace", Command::Replace),
+    ("Editing", "Go to line", "go-to-line", Command::GoToLine),
+    ("View", "Wrap lines", "wrap", Command::Wrap),
+    ("View", "Line numbers", "line-numbers", Command::LineNumbers),
+];
+
 impl Screen for Editor {
+    fn app_menu(&self) -> Vec<appmenu::Item> {
+        APP_MENU
+            .iter()
+            .map(|&(section, label, name, _)| (tr(section), tr(label), name))
+            .chain(appmenu::standard())
+            .collect()
+    }
+
+    fn app_menu_enabled(&self) -> bool {
+        !self.gone
+            && !self.quitting
+            && self.asked.is_none()
+            && self.windows.get(self.front()).is_some_and(|win| {
+                !win.busy()
+                    && win
+                        .docs
+                        .get(win.active)
+                        .is_some_and(|d| !d.loading && !d.saving)
+            })
+    }
+
+    fn menu_action(&mut self, name: &str, shell: &mut Shell) {
+        if !self.app_menu_enabled() {
+            return;
+        }
+        let window = self.front();
+        let command = match name {
+            "zoom-in" => Some(Command::ZoomIn),
+            "zoom-out" => Some(Command::ZoomOut),
+            "zoom-reset" => Some(Command::ZoomReset),
+            _ => APP_MENU
+                .iter()
+                .find(|item| item.2 == name)
+                .map(|item| item.3),
+        };
+        if let Some(command) = command {
+            self.run(window, command, shell);
+        } else {
+            let viewport = if window == 0 {
+                ViewportId::ROOT
+            } else {
+                ViewportId::from_hash_of(("editor window", self.windows[window].id))
+            };
+            appmenu::perform(&shell.ctx, viewport, name);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, shell: &mut Shell) {
         if std::mem::take(&mut self.fresh) {
             self.restore();

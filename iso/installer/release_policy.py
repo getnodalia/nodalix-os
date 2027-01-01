@@ -5,7 +5,7 @@ import re
 def iso_channel(version: str) -> str:
     if re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
         return "stable"
-    if version in {"0.8.0-beta.1", "0.8.0-beta.2", "0.8.0-beta.3"}:
+    if version in {"0.8.0-beta.1", "0.8.0-beta.2", "0.8.0-beta.3", "0.8.0-beta.4"}:
         return "beta"
     raise ValueError(f"Unsupported installable release: {version}")
 
@@ -31,5 +31,5 @@ def verify_release(manifest: dict, version: str) -> None:
         raise ValueError(f"Unexpected manifest channel for {version}")
     # The update-only beta also builds an installation candidate in CI.
     # An old ISO payload relabelled as a newer beta is not a valid candidate.
-    if version in {"0.8.0-beta.2", "0.8.0-beta.3"}:
+    if version in {"0.8.0-beta.2", "0.8.0-beta.3", "0.8.0-beta.4"}:
         session_component(manifest, version)

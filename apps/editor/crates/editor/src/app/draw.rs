@@ -444,7 +444,12 @@ impl Editor {
                 } else {
                     COMMANDS.iter().map(|(n, _)| tr(n).to_string()).collect()
                 };
-                match dialogs::palette(ctx, look, id, tr("Search"), query, chosen, &names) {
+                let label = if languages {
+                    tr("Search languages…")
+                } else {
+                    tr("Search actions…")
+                };
+                match dialogs::palette(ctx, look, id, label, query, chosen, &names) {
                     Picked::Open => win.sheet = Some(sheet),
                     Picked::Left => win.focus = true,
                     Picked::One(at) if languages => {

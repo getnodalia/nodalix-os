@@ -9,6 +9,10 @@ const ES: &[(&str, &str)] = &[
     ("End process", "Terminar proceso"),
     ("Force quit", "Forzar cierre"),
     (
+        "Close search or selection",
+        "Cerrar la búsqueda o la selección",
+    ),
+    (
         "This system has no swap",
         "Este sistema no tiene intercambio",
     ),

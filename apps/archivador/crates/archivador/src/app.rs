@@ -1099,7 +1099,7 @@ impl Archivador {
                         .map(|section| section.into_iter().map(menu_line).collect())
                         .collect();
                     if let Some(act) =
-                        widgets::menu_button(ui, &look, "menu", tr("Main menu"), &menu)
+                        widgets::menu_button(ui, &look, "more-horizontal", tr("Main menu"), &menu)
                     {
                         chosen = Some(act);
                     }

@@ -48,6 +48,8 @@ pub struct Status {
     pub dark: bool,
     pub quiet: bool,
     pub quiet_changed: bool,
+    /// Confirmed by the compositor. Hide the control until the protocol answers.
+    pub mosaic: Option<bool>,
     /// Leaving only makes sense when the engine is the session.
     pub session: bool,
     /// Where the sound can go and come from.
@@ -127,6 +129,8 @@ pub enum Action {
     Send,
     Dark(bool),
     Quiet(bool),
+    /// Request an explicit target over Wayland, never a blind toggle.
+    Mosaic(bool),
     Profile(String),
     Look(List),
     Output(u32),
@@ -136,6 +140,7 @@ pub enum Action {
     /// A device, to connect or to let go.
     Connect(String, bool),
     Settings,
+    Multitasking,
     Power(Power),
 }
 
@@ -280,7 +285,7 @@ impl Status {
                 }
             }
             Action::Sharing(_) => self.share_pending = true,
-            Action::Send => {}
+            Action::Send | Action::Mosaic(_) => {}
             Action::Bluetooth(on) => self.bluetooth = Some(*on),
             Action::Dark(on) => self.dark = *on,
             Action::Quiet(on) => {
@@ -313,7 +318,7 @@ impl Status {
                 self.failed = None;
             }
             Action::Connect(path, _) => self.busy = Some(path.clone()),
-            Action::Look(_) | Action::Settings | Action::Power(_) => {}
+            Action::Look(_) | Action::Settings | Action::Multitasking | Action::Power(_) => {}
         }
     }
 }
@@ -440,6 +445,7 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
             vec!["wpctl".into(), "set-default".into(), id.to_string()]
         }
         Action::Settings => vec!["nodalix-settings".into()],
+        Action::Multitasking => nodalix_shell::multitasking_command().into(),
         Action::Power(Power::Lock) => vec!["nodalix-lock".into()],
         Action::Power(Power::Suspend) => ["systemctl", "suspend"].map(String::from).into(),
         Action::Power(Power::Restart) => ["systemctl", "reboot"].map(String::from).into(),
@@ -453,6 +459,7 @@ pub fn command(action: &Action, session: Option<&str>) -> Option<Vec<String>> {
         Action::Mix(..)
         | Action::Route(..)
         | Action::RefreshMixer
+        | Action::Mosaic(_)
         | Action::Sharing(_)
         | Action::Send
         | Action::Brightness(..)
@@ -630,6 +637,39 @@ mod tests {
             mic_failed: false,
         });
         assert_eq!(status.volume, Some((0.5, false)));
+    }
+
+    #[test]
+    fn multitasking_opens_the_settings_page_without_changing_mosaic() {
+        let mut status = Status {
+            mosaic: Some(true),
+            ..Status::default()
+        };
+        status.take(&Action::Multitasking);
+        assert_eq!(status.mosaic, Some(true));
+        assert_eq!(
+            command(&Action::Multitasking, None).unwrap(),
+            ["nodalix-settings", "--page", "multitasking"]
+        );
+        assert_eq!(
+            command(&Action::Settings, None).unwrap(),
+            ["nodalix-settings"]
+        );
+    }
+
+    #[test]
+    fn only_the_compositor_confirms_mosaic_even_if_the_machine_reply_is_late() {
+        let mut status = Status::default();
+        for confirmed in [Some(false), Some(true), None] {
+            status.mosaic = confirmed;
+            let request = Action::Mosaic(confirmed != Some(true));
+            assert_eq!(command(&request, Some("7")), None);
+            status.take(&request);
+            assert_eq!(status.mosaic, confirmed);
+            status.hear(News::Speaker(Revision::default(), Some((0.8, false))));
+            assert_eq!(status.mosaic, confirmed);
+            assert_eq!(status.volume, Some((0.8, false)));
+        }
     }
 
     #[test]

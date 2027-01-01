@@ -1,5 +1,9 @@
 import hashlib
 import json
+import threading
+import time
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -382,3 +386,112 @@ def test_existing_appimage_can_be_removed_but_not_updated_when_native_exists(hom
         run(backend, "nodalia:brujula", "update")
     run(backend, "nodalia:brujula", "remove")
     assert backend.list_installed() == []
+
+
+class NoRelease:
+    """A GitHub where none of the repositories has published anything."""
+
+    def __init__(self):
+        self.calls = []
+
+    def open(self, request, timeout=30):
+        self.calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
+
+
+class Unreachable:
+    def open(self, *_args, **_kwargs):
+        raise OSError("no network")
+
+
+def listed(backend):
+    backend.check_catalog()
+    return {package.id: package for package in backend.list_catalog()}
+
+
+def test_an_app_without_a_published_release_says_so(home, catalog):
+    packages = listed(NodaliaBackend(catalog, NoRelease()))
+    assert packages and all(package.unpublished for package in packages.values())
+
+
+def test_a_release_without_the_appimage_counts_as_unpublished(home, catalog):
+    class SourceOnly(Opener):
+        def open(self, request, timeout=30):
+            return Body(json.dumps({"tag_name": "v1.0.0", "assets": []}).encode())
+
+    assert listed(NodaliaBackend(catalog, SourceOnly()))["nodalia:brujula"].unpublished
+
+
+def test_offline_nobody_is_called_unpublished(home, catalog):
+    packages = listed(NodaliaBackend(catalog, Unreachable()))
+    assert packages and not any(package.unpublished for package in packages.values())
+
+
+def test_a_published_or_installed_app_is_not_unpublished(home, catalog):
+    backend = NodaliaBackend(catalog, Opener())
+    assert not listed(backend)["nodalia:brujula"].unpublished
+    run(backend, "nodalia:brujula", "install")
+    assert not listed(NodaliaBackend(catalog, NoRelease()))["nodalia:brujula"].unpublished
+
+
+def test_the_engine_checks_the_catalogue(home, catalog):
+    engine = Engine(load_config(Path("/does/not/exist")), {"nodalia": NodaliaBackend(catalog, NoRelease())})
+    assert all(package.unpublished for package in engine.check_catalog("nodalia"))
+
+
+def test_a_failed_check_is_not_repeated_at_once(home, catalog):
+    class Counting(Unreachable):
+        calls = 0
+
+        def open(self, *args, **kwargs):
+            Counting.calls += 1
+            return super().open(*args, **kwargs)
+
+    now = {"t": 0.0}
+    backend = NodaliaBackend(catalog, Counting(), clock=lambda: now["t"])
+    backend.check_catalog()
+    first = Counting.calls
+    backend.check_catalog()
+    assert Counting.calls == first
+    now["t"] = nodalia_module.RETRY_SECONDS + 1
+    backend.check_catalog()
+    assert Counting.calls == 2 * first
+
+
+def test_checks_that_overlap_ask_for_each_release_once(home, catalog):
+    class Slow(NoRelease):
+        def open(self, request, timeout=30):
+            time.sleep(0.05)
+            return super().open(request, timeout)
+
+    alone = NoRelease()
+    NodaliaBackend(catalog, alone).check_catalog()
+    slow = Slow()
+    backend = NodaliaBackend(catalog, slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for done in [pool.submit(backend.check_catalog) for _ in range(2)]:
+            done.result()
+    assert len(slow.calls) == len(alone.calls)
+
+
+def test_a_slow_check_answers_in_time_and_finishes_later(home, catalog, monkeypatch):
+    # The Store gives the daemon a deadline: the check must not outlast it.
+    monkeypatch.setattr(nodalia_module, "CHECK_SECONDS", 0.05, raising=False)
+    release = threading.Event()
+
+    class Held(NoRelease):
+        def open(self, request, timeout=30):
+            release.wait(5)
+            return super().open(request, timeout)
+
+    backend = NodaliaBackend(catalog, Held())
+    started = time.monotonic()
+    backend.check_catalog()
+    assert time.monotonic() - started < 2
+    assert not any(package.unpublished for package in backend.list_catalog())
+    # What was still being asked is kept for the next listing.
+    release.set()
+    deadline = time.monotonic() + 5
+    while not all(package.unpublished for package in backend.list_catalog()):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)

@@ -56,6 +56,7 @@ struct Osd {
     shown: Shown,
     meter: nodalix_shell::level::Meter,
     last: Instant,
+    opened: Option<Instant>,
     read: Option<Channel<Option<Shown>>>,
 }
 
@@ -172,12 +173,45 @@ fn hand_over(session: &Connection, word: &str) -> bool {
         .is_ok()
 }
 
+/// One entrance per burst. Sleep through the hold instead of painting a
+/// static pill at the display refresh rate for the entire 1.5 seconds.
+fn visibility(age: Duration, remaining: Duration, animate: bool) -> (f32, Option<Duration>) {
+    const IN: Duration = Duration::from_millis(120);
+    const OUT: Duration = Duration::from_millis(150);
+    if !animate || remaining.is_zero() {
+        return (1., None);
+    }
+    let ease = |part: Duration, span: Duration| {
+        let t = (part.as_secs_f32() / span.as_secs_f32()).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    if remaining <= OUT {
+        (ease(remaining, OUT), Some(Duration::ZERO))
+    } else if age < IN {
+        (0.56 + 0.44 * ease(age, IN), Some(Duration::ZERO))
+    } else {
+        (1., Some(remaining - OUT))
+    }
+}
+
 impl App for Osd {
     const LASTS: bool = true;
 
     fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
+        let now = Instant::now();
+        let age = now.duration_since(*self.opened.get_or_insert(now));
+        let remaining = STAYS.saturating_sub(now.duration_since(self.last));
+        if remaining.is_zero() {
+            return false;
+        }
+        let (alpha, repaint) =
+            visibility(age, remaining, ui.ctx().global_style().animation_time > 0.);
+        if let Some(wait) = repaint {
+            ui.ctx().request_repaint_after(wait);
+        }
+        ui.set_opacity(alpha);
         view::draw(ui, palette, self.shown, &mut self.meter);
-        self.last.elapsed() < STAYS
+        true
     }
 
     fn next_change(&self) -> Option<Duration> {
@@ -259,6 +293,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         shown: first,
         meter: Default::default(),
         last: Instant::now(),
+        opened: None,
         read: Some(read),
     };
     let surface = Surface {
@@ -272,4 +307,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         keyboard: KeyboardInteractivity::None,
     };
     host::run(surface, |_, _| app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn osd_sleeps_during_hold_and_never_replays_entry_on_each_key() {
+        let ms = Duration::from_millis;
+        assert_eq!(visibility(ms(0), STAYS, false), (1., None));
+        assert_eq!(visibility(ms(1440), ms(60), false), (1., None));
+        let (first, next) = visibility(ms(0), STAYS, true);
+        assert!(first > 0. && first < 1.);
+        assert_eq!(next, Some(ms(0)));
+        assert_eq!(visibility(ms(200), ms(1300), true), (1., Some(ms(1150))));
+        assert_eq!(visibility(ms(500), STAYS, true), (1., Some(ms(1350))));
+        let (fade, wait) = visibility(ms(1425), ms(75), true);
+        assert_eq!(wait, Some(ms(0)));
+        assert!((fade - 0.5).abs() < 0.001);
+    }
 }

@@ -142,7 +142,8 @@ class Organization(unittest.TestCase):
         packaged.mkdir(parents=True)
         apps = self.home / '.local/share/applications'
         apps.mkdir(parents=True)
-        names = ['os.nodalix.Notes', 'dev.danielmiguelt.Brujula', 'dev.danielmiguelt.Buzon', 'nodalix-phone-link']
+        names = ['os.nodalix.Notes', 'dev.danielmiguelt.Brujula', 'dev.danielmiguelt.Buzon',
+                 'dev.danielmiguelt.Vinilo', 'nodalix-phone-link']
         entries = {}
         for name in names:
             (packaged / (name + '.svg')).write_text('<svg/>')
@@ -151,6 +152,64 @@ class Organization(unittest.TestCase):
         self.assertEqual(icons.synchronize(self.home, [self.home / 'system'], []), {})
         for name in names:
             self.assertEqual((apps / (name + '.desktop')).read_text(), entries[name])
+
+    def test_vinilo_retires_managed_paths_and_keeps_independent_changes(self):
+        identifier = 'dev.danielmiguelt.Vinilo.desktop'
+        original = ('[Desktop Entry]\nType=Application\nName=Vinilo\nExec=vinilo %U\n'
+                    'Icon=dev.danielmiguelt.Vinilo\n[Desktop Action Queue]\nIcon=queue\nExec=vinilo --queue\n')
+        apps = self.home / '.local/share/applications'
+        apps.mkdir(parents=True)
+        system = self.home / 'system'
+        artwork = system / 'icons/Nodalix-Icons/apps/scalable/dev.danielmiguelt.Vinilo.svg'
+        artwork.parent.mkdir(parents=True)
+        artwork.write_text('<svg/>')
+        target = apps / identifier
+        pinned = icons.replace_icon(original, str(artwork))
+        manifest = self.home / '.local/state/nodalix/icons/overrides.json'
+        manifest.parent.mkdir(parents=True)
+
+        def previous(source):
+            target.write_text(pinned)
+            manifest.write_text(json.dumps({identifier: {
+                'source': str(source), 'original': original if source == target else '',
+                'written_hash': icons.digest(pinned)}}))
+
+        def sync():
+            self.assertEqual(icons.synchronize(self.home, [system], []), {})
+            self.assertEqual(json.loads(manifest.read_text()), {})
+
+        previous(target)
+        sync()
+        self.assertEqual(target.read_text(), original)
+        sync()
+        self.assertEqual(target.read_text(), original)
+        installed = system / 'applications' / identifier
+        installed.parent.mkdir()
+        installed.write_text(original)
+        previous(installed)
+        sync()
+        self.assertFalse(target.exists())
+        self.assertEqual(installed.read_text(), original)
+        for custom in ['my-favourite-record', '/personal/dev.danielmiguelt.Vinilo.svg']:
+            previous(installed)
+            personal = icons.replace_icon(original, custom)
+            target.write_text(personal)
+            sync()
+            self.assertEqual(target.read_text(), personal)
+
+    def test_vinilo_normalizes_only_its_packaged_aliases(self):
+        apps = self.home / '.local/share/applications'
+        apps.mkdir(parents=True)
+        target = apps / 'dev.danielmiguelt.Vinilo.desktop'
+        template = ('[Desktop Entry]\nType=Application\nName=Vinilo\nExec=vinilo %U\n'
+                    'Icon={}\n[Desktop Action Queue]\nIcon=queue\nExec=vinilo --queue\n')
+        for stale in ['vinilo', '/usr/share/icons/Colloid/apps/scalable/vinilo.svg',
+                      '/usr/share/icons/hicolor/512x512/apps/dev.danielmiguelt.Vinilo.png',
+                      '/usr/share/icons/Nodalix-Icons/apps/scalable/dev.danielmiguelt.Vinilo.svg']:
+            target.write_text(template.format(stale))
+            for _ in range(2):
+                icons.synchronize(self.home, [], [])
+                self.assertEqual(target.read_text(), template.format('dev.danielmiguelt.Vinilo'))
 
     def test_packaged_nodalia_artwork_precedes_old_theme_and_official_fallback(self):
         system = self.home / 'system'

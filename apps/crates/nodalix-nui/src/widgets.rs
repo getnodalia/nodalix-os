@@ -106,6 +106,42 @@ pub fn row(
     response
 }
 
+/// The field a list is searched with: a magnifier and what is typed. `name` is what it is called
+/// for those who cannot see it, `hint` what it shows while empty.
+pub fn search_field(
+    ui: &mut Ui,
+    look: &Look,
+    id: egui::Id,
+    query: &mut String,
+    hint: &str,
+    name: &str,
+) -> Response {
+    let response = nodalia_theme::creator::field_frame(&look.shared())
+        .inner_margin(egui::Margin::symmetric(9, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (glyph, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                let glyph = Rect::from_center_size(glyph.center(), vec2(14.0, 14.0));
+                icon(ui, glyph, "search", look.quiet());
+                ui.add(
+                    egui::TextEdit::singleline(query)
+                        .id(id)
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .min_size(vec2(0.0, 18.0))
+                        .align(Align2::LEFT_CENTER)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY),
+                )
+            })
+            .inner
+        })
+        .inner;
+    ui.ctx()
+        .accesskit_node_builder(id, |node| node.set_label(name));
+    response
+}
+
 /// One line of a menu: icon, label, shortcut and what choosing it does.
 pub struct MenuLine<'a, T> {
     pub icon: &'a str,
@@ -149,6 +185,85 @@ pub struct TabsPressed {
     pub close: Option<usize>,
 }
 
+const TAB_GAP: f32 = 4.0;
+// Leading inset, then a gap and a separate hit target for the close button.
+const TAB_CHROME: f32 = 10.0 + 4.0 + 26.0;
+const TAB_MIN: f32 = TAB_CHROME + 32.0;
+const ACTIVE_MIN: f32 = TAB_CHROME + 96.0;
+
+/// Keep short titles at their natural width. Give the active tab first choice
+/// of the remaining space, then shrink the others in proportion to their spare
+/// width. Below the readable minimum the strip scrolls instead.
+fn fit_tabs(widths: &mut [f32], active: usize, available: f32) {
+    let Some(&chosen) = widths.get(active) else {
+        return;
+    };
+    let room = available - TAB_GAP * (widths.len() - 1) as f32;
+    let mut minimum = 0.0;
+    let mut spare = 0.0;
+    for (at, &width) in widths.iter().enumerate() {
+        if at != active {
+            minimum += width.min(TAB_MIN);
+            spare += (width - TAB_MIN).max(0.0);
+        }
+    }
+    let selected = chosen.min((room - minimum).max(ACTIVE_MIN)).min(available);
+    widths[active] = selected;
+    if spare > 0.0 {
+        let fraction = ((room - selected - minimum) / spare).clamp(0.0, 1.0);
+        for (at, width) in widths.iter_mut().enumerate() {
+            if at != active && *width > TAB_MIN {
+                *width = TAB_MIN + ((*width - TAB_MIN) * fraction).floor();
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TabView {
+    active: usize,
+    count: usize,
+    width: f32,
+    offset: f32,
+    visible: bool,
+}
+
+fn tab_left(widths: &[f32], active: usize) -> f32 {
+    widths[..active].iter().sum::<f32>() + TAB_GAP * active as f32
+}
+
+/// Reveal just the missing portion on a selection or layout change. Leaving
+/// the offset unset between changes preserves the wheel and its momentum.
+fn reveal_tab(previous: Option<TabView>, widths: &[f32], active: usize, width: f32) -> Option<f32> {
+    let chosen = *widths.get(active)?;
+    let left = tab_left(widths, active);
+    // A shell may supply its title after the tab first appears. Keep a
+    // visible tab in view as it grows, but let the user scroll away.
+    if previous.is_some_and(|p| {
+        p.active == active
+            && p.count == widths.len()
+            && p.width == width
+            && (!p.visible || (p.offset <= left && p.offset + width >= left + chosen))
+    }) {
+        return None;
+    }
+    let total = widths.iter().sum::<f32>() + TAB_GAP * (widths.len() - 1) as f32;
+    let offset = previous.map_or(0.0, |p| p.offset);
+    Some(
+        offset
+            .max(left + chosen - width)
+            .min(left)
+            .min((total - width).max(0.0)),
+    )
+}
+
+fn tab_label(ui: &Ui, look: &Look, name: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(name.to_owned(), look.medium(12.5), look.ink());
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    ui.painter().layout_job(job)
+}
+
 /// A strip of tabs across `area`: the active one raised, each with a button that closes it (as a
 /// middle click does). `close` says what that button does, for those who cannot see it.
 pub fn tabs(
@@ -160,70 +275,114 @@ pub fn tabs(
     close: &str,
 ) -> TabsPressed {
     let mut pressed = TabsPressed::default();
+    let area = area.intersect(ui.clip_rect());
+    if names.is_empty() || area.width() < 32.0 || area.height() < 20.0 {
+        return pressed;
+    }
+    let width = area.width().floor();
+    let (labels, mut widths): (Vec<_>, Vec<_>) = names
+        .iter()
+        .map(|name| {
+            let label = tab_label(ui, look, name, 180.0);
+            let natural = label.size().x.ceil() + TAB_CHROME;
+            (label, natural)
+        })
+        .unzip();
+    fit_tabs(&mut widths, active, width);
     let mut strip = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("tabs")
             .max_rect(area)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    strip.shrink_clip_rect(area);
     // The wheel moves the strip sideways.
     strip.style_mut().always_scroll_the_only_direction = true;
-    egui::ScrollArea::horizontal()
+    let view = strip.scope_id().with("last tab view");
+    let previous = strip.data(|data| data.get_temp::<TabView>(view));
+    let mut scroll = egui::ScrollArea::horizontal()
         .id_salt("tab scroll")
-        .show(&mut strip, |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (at, name) in names.iter().enumerate() {
-                let mut job = egui::text::LayoutJob::simple_singleline(
-                    name.clone(),
-                    look.medium(12.5),
+        .min_scrolled_width(0.0)
+        .content_margin(egui::Margin::ZERO);
+    if let Some(offset) = reveal_tab(previous, &widths, active, width) {
+        scroll = scroll.horizontal_scroll_offset(offset);
+    }
+    let output = scroll.show(&mut strip, |ui| {
+        ui.spacing_mut().item_spacing.x = TAB_GAP;
+        for (at, (name, mut galley)) in names.iter().zip(labels).enumerate() {
+            let size = vec2(widths[at], (area.height() - 6.0).max(20.0));
+            let (id, rect) = ui.allocate_space(size);
+            let (title, hit) = rect.split_left_right_at_x(rect.right() - 26.0);
+            let response = ui.interact(title, id, Sense::click());
+            let button = ui.interact(hit, id.with("close"), Sense::click());
+            let selected = at == active;
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, name.as_str())
+            });
+            button.widget_info(|| {
+                WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{close} {name}"))
+            });
+            if response.clicked() {
+                pressed.show = Some(at);
+            }
+            if response.middle_clicked() || button.clicked() || button.middle_clicked() {
+                pressed.close = Some(at);
+            }
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            let hover = ui
+                .ctx()
+                .animate_bool_responsive(id, response.hovered() || button.hovered());
+            let fill = if selected {
+                look.color(look.palette.surface_panel)
+            } else {
+                row_fill(look, hover, false)
+            };
+            ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+            let room = (rect.width() - TAB_CHROME).max(0.0);
+            if room > 0.0 && galley.size().x > room {
+                galley = tab_label(ui, look, name, room);
+            }
+            if galley.elided || galley.size().x > room {
+                response.on_hover_text(name);
+            }
+            if room > 0.0 {
+                let top = rect.center().y - galley.size().y / 2.0;
+                ui.painter().with_clip_rect(title).galley(
+                    pos2(rect.left() + 10.0, top),
+                    galley,
                     look.ink(),
                 );
-                job.wrap = egui::text::TextWrapping::truncate_at_width(180.0);
-                let galley = ui.painter().layout_job(job);
-                let size = vec2(galley.size().x + 40.0, area.height() - 6.0);
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                let selected = at == active;
-                response.widget_info(|| {
-                    WidgetInfo::selected(Role::Button, true, selected, name.as_str())
-                });
-                let hover = ui
-                    .ctx()
-                    .animate_bool_responsive(response.id, response.hovered());
-                let fill = if selected {
-                    look.color(look.palette.surface_panel)
-                } else {
-                    row_fill(look, hover, false)
-                };
-                ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-                let top = rect.center().y - galley.size().y / 2.0;
-                ui.painter()
-                    .galley(pos2(rect.left() + 10.0, top), galley, look.ink());
-                if response.clicked() {
-                    pressed.show = Some(at);
-                }
-                if response.middle_clicked() {
-                    pressed.close = Some(at);
-                }
-                let cross = Rect::from_center_size(
-                    pos2(rect.right() - 15.0, rect.center().y),
-                    vec2(20.0, 20.0),
-                );
-                let button = ui.interact(cross, response.id.with("close"), Sense::click());
-                let label = format!("{close} {name}");
-                button.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.as_str()));
-                if button.hovered() {
-                    ui.painter().rect_filled(
-                        cross,
-                        CornerRadius::same(10),
-                        row_fill(look, 1.0, false),
-                    );
-                }
-                icon(ui, cross.shrink(5.0), "close", look.quiet());
-                if button.clicked() {
-                    pressed.close = Some(at);
-                }
             }
-        });
+            let cross = Rect::from_center_size(
+                pos2(rect.right() - 15.0, rect.center().y),
+                vec2(20.0, 20.0),
+            );
+            if button.hovered() {
+                ui.painter()
+                    .rect_filled(cross, CornerRadius::same(10), row_fill(look, 1.0, false));
+            }
+            icon(ui, cross.shrink(5.0), "close", look.quiet());
+        }
+    });
+    let offset = output.state.clamped_offset().x;
+    let visible = widths.get(active).is_some_and(|&chosen| {
+        let left = tab_left(&widths, active);
+        offset <= left && offset + width >= left + chosen
+    });
+    strip.data_mut(|data| {
+        data.insert_temp(
+            view,
+            TabView {
+                active,
+                count: names.len(),
+                width,
+                offset,
+                visible,
+            },
+        )
+    });
     pressed
 }
 
@@ -393,4 +552,128 @@ pub fn segmented(
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton};
+
+    #[test]
+    fn narrow_strips_protect_short_names_and_the_selected_title() {
+        let natural = [54.0, 220.0, 210.0, 150.0];
+        let mut widths = natural;
+        fit_tabs(&mut widths, 2, 700.0);
+        assert_eq!(widths, natural);
+        fit_tabs(&mut widths, 2, 480.0);
+        assert_eq!((widths[0], widths[2]), (54.0, 210.0));
+        assert!(widths[1] > widths[3] && widths[3] >= TAB_MIN);
+        assert!(widths.iter().sum::<f32>() + 3.0 * TAB_GAP <= 480.0);
+        fit_tabs(&mut widths, 2, 240.0);
+        assert_eq!(widths, [54.0, TAB_MIN, ACTIVE_MIN, TAB_MIN]);
+        fit_tabs(&mut widths, 2, 90.0);
+        assert_eq!(widths[2], 90.0);
+    }
+
+    #[test]
+    fn reveal_moves_only_as_far_as_needed_and_never_undoes_manual_scrolling() {
+        let widths = [80.0; 6];
+        let view = TabView {
+            active: 3,
+            count: 6,
+            width: 200.0,
+            offset: 100.0,
+            visible: false,
+        };
+        assert_eq!(reveal_tab(Some(view), &widths, 3, 200.0), None);
+        assert_eq!(reveal_tab(Some(view), &widths, 2, 200.0), Some(100.0));
+        assert_eq!(reveal_tab(Some(view), &widths, 3, 120.0), Some(212.0));
+        assert_eq!(reveal_tab(Some(view), &widths, 0, 200.0), Some(0.0));
+        assert_eq!(reveal_tab(Some(view), &widths[..4], 3, 200.0), Some(132.0));
+        assert_eq!(reveal_tab(Some(view), &[], 0, 200.0), None);
+    }
+
+    #[test]
+    fn a_late_terminal_title_only_follows_a_tab_still_in_view() {
+        let view = TabView {
+            active: 2,
+            count: 3,
+            width: 200.0,
+            offset: 28.0,
+            visible: true,
+        };
+        assert_eq!(reveal_tab(Some(view), &[80.0, 80.0, 60.0], 2, 200.0), None);
+        let longer = [80.0, 80.0, 120.0];
+        assert_eq!(reveal_tab(Some(view), &longer, 2, 200.0), Some(88.0));
+        let scrolled = TabView {
+            visible: false,
+            offset: 0.0,
+            ..view
+        };
+        assert_eq!(reveal_tab(Some(scrolled), &longer, 2, 200.0), None);
+    }
+
+    #[test]
+    fn the_active_tab_and_its_close_button_survive_resize_and_wheel_input() {
+        let ctx = egui::Context::default();
+        let shell = crate::Shell::detached(ctx.clone());
+        let names: Vec<_> = (0..10)
+            .map(|i| format!("{i} — {}", "proyecto ".repeat(10)))
+            .collect();
+        let frame = |width, active: usize, events| {
+            let area = Rect::from_min_size(pos2(20.0, 10.0), vec2(width, 36.0));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 100.0))),
+                events,
+                ..Default::default()
+            };
+            let mut action = TabsPressed::default();
+            let mut output = ctx.run_ui(input, |ui| {
+                action = tabs(ui, &shell.look, area, &names, active, "Close");
+            });
+            output.textures_delta.clear();
+            let title = output.shapes.iter().find_map(|part| match &part.shape {
+                egui::Shape::Text(text) if text.galley.text() == names[active] => {
+                    assert!(text.galley.elided);
+                    assert!(part.clip_rect.left() >= area.left());
+                    assert!(part.clip_rect.right() <= area.right());
+                    Some(text.pos.x)
+                }
+                _ => None,
+            });
+            (action, title)
+        };
+        assert!(frame(400.0, 0, vec![]).1.is_some());
+        assert!(frame(400.0, 9, vec![]).1.is_some());
+        let x = frame(120.0, 9, vec![]).1.unwrap();
+        assert!((x - 30.0).abs() <= 1.0);
+        let point = pos2(125.0, 28.0);
+        let click = |pressed| Event::PointerButton {
+            pos: point,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(120.0, 9, vec![Event::PointerMoved(point), click(true)]);
+        let (pressed, _) = frame(120.0, 9, vec![click(false)]);
+        assert_eq!(pressed.close, Some(9));
+        assert_eq!(pressed.show, None);
+
+        frame(
+            120.0,
+            9,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, 3.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        );
+        for _ in 0..15 {
+            frame(120.0, 9, vec![]);
+        }
+        assert!(frame(120.0, 9, vec![]).1.is_none_or(|left| left > x + 5.0));
+        assert!(frame(120.0, 0, vec![]).1.is_some());
+    }
 }

@@ -15,9 +15,10 @@ pub const GAP: f32 = 8.0;
 /// The window's corners.
 const CORNER: u8 = 14;
 
-const ES: &[(&str, &str)] = &[
+pub(crate) const ES: &[(&str, &str)] = &[
     ("Minimize", "Minimizar"),
     ("Maximize", "Maximizar"),
+    ("Maximize or restore", "Maximizar o restaurar"),
     ("Restore", "Restaurar"),
 ];
 
@@ -118,6 +119,12 @@ pub fn header(
     if let Some(under) = under {
         painter.galley(pos2(x(under.size().x), second), under, look.quiet());
     }
+}
+
+/// The island a list of places lives in, at the side of the window. Returns where its rows go.
+pub fn sidebar(ui: &Ui, look: &Look, rect: Rect) -> Rect {
+    island(ui, look, rect);
+    rect.shrink(6.0)
 }
 
 /// An island: a panel surface with round corners on the window.

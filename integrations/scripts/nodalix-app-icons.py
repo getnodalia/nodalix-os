@@ -22,11 +22,21 @@ THEME_VARIANTS = (
 )
 
 
+VINILO = 'dev.danielmiguelt.Vinilo'
+# Only official paths that older releases pinned in launcher entries. A personal
+# icon, even a file with the same basename, remains the user's choice.
+VINILO_PACKAGED = re.compile(
+    r'/usr/(?:local/)?share/icons/'
+    r'(?:(?:Nodalix-Icons(?:-Flat)?|Colloid(?:-Teal(?:-Dark|-Light)?)?)/apps/scalable'
+    r'|hicolor/(?:scalable|16x16|32x32|48x48|64x64|128x128|256x256|512x512)/apps)'
+    r'/(?:dev\.danielmiguelt\.Vinilo|vinilo)\.(?:svg|png)'
+)
+
 FIRST_PARTY_ICON_PREFIX = 'os.nodalix.'
 # The system's own applications with another prefix. They keep the icon's name, never a file of
 # the default theme, so they follow the drawing chosen in Settings.
 FIRST_PARTY_ICONS = {
-    'dev.danielmiguelt.Brujula', 'dev.danielmiguelt.Buzon', 'nodalix-phone-link', 'nodalix-logo',
+    VINILO, 'dev.danielmiguelt.Brujula', 'dev.danielmiguelt.Buzon', 'nodalix-phone-link', 'nodalix-logo',
 }
 
 
@@ -119,6 +129,13 @@ def packaged_icons(roots, theme_roots):
 
 
 def choose_icon(identifier, entry, index, roots, home, legacy):
+    if identifier in (VINILO + '.desktop', 'vinilo.desktop'):
+        icon = entry.get('Icon', '')
+        if icon == 'vinilo' or VINILO_PACKAGED.fullmatch(icon):
+            return VINILO
+        # The installed name and personal overrides need no mapping. Returning
+        # None also retires unchanged generated overrides using their manifest.
+        return None
     names = candidates(identifier, entry)
     if not names:
         return None

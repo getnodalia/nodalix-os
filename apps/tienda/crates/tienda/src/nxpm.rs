@@ -55,6 +55,7 @@ pub fn row(dict: &Variant) -> Row {
         appstream_id: text("appstream_id"),
         icon_name: text("icon_name"),
         size: lookup::<u64>(dict, "size").unwrap_or(0),
+        unpublished: lookup(dict, "unpublished").unwrap_or(false),
     }
 }
 
@@ -117,6 +118,12 @@ impl Nxpm {
 
     pub async fn catalog(&self, source: &str) -> Result<Vec<Row>, String> {
         self.rows("ListCatalog", Some((source,).to_variant())).await
+    }
+
+    /// Like `catalog`, after NXPM has asked the makers what they have published.
+    pub async fn check_catalog(&self, source: &str) -> Result<Vec<Row>, String> {
+        self.rows("CheckCatalog", Some((source,).to_variant()))
+            .await
     }
 
     pub async fn installed(&self, source: &str) -> Result<Vec<Row>, String> {

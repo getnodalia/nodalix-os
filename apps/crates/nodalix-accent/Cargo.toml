@@ -1,0 +1,13 @@
+[package]
+name = "nodalix-accent"
+description = "Desktop accent names, Nodalia palettes and accent layers of the Nodalix artwork."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+
+[dependencies]
+nodalia-theme.workspace = true
+
+[lints.clippy]
+all = "warn"

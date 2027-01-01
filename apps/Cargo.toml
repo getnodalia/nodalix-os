@@ -5,7 +5,7 @@ resolver = "2"
 members = ["crates/*", "notas/crates/*", "calendario/crates/*", "recordatorios/crates/*", "tiempo/crates/*", "mapas/crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*", "tienda/crates/*"]
 
 [workspace.package]
-version = "0.8.0-beta.3"
+version = "0.8.0-beta.4"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
@@ -34,6 +34,7 @@ editor-core = { path = "editor/crates/editor-core" }
 pangocairo = "0.22"
 poppler-rs = { version = "0.26", features = ["v0_82"] }
 lopdf = { version = "0.48", default-features = false }
+nodalix-accent = { path = "crates/nodalix-accent" }
 nodalix-base = { path = "crates/nodalix-base" }
 nodalix-code = { path = "crates/nodalix-code" }
 nodalix-icons = { path = "crates/nodalix-icons" }

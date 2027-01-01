@@ -24,6 +24,9 @@ pub fn line_of(text: &str, at: usize) -> usize {
 /// The character where the box of line `line` starts, if the line has one. `column` must be on
 /// the box.
 pub fn box_at(text: &str, line: usize, column: usize) -> bool {
+    if markdown::fenced(text).contains(&line) {
+        return false;
+    }
     text.split('\n')
         .nth(line)
         .and_then(markdown::checkbox)
@@ -32,6 +35,9 @@ pub fn box_at(text: &str, line: usize, column: usize) -> bool {
 
 /// Ticks or unticks the box on `line`.
 pub fn toggle_box(text: &str, line: usize) -> Option<String> {
+    if markdown::fenced(text).contains(&line) {
+        return None;
+    }
     let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
     let found = text.get(start..)?.split('\n').next()?;
     let (at, done) = markdown::checkbox(found)?;
@@ -79,7 +85,7 @@ pub fn wrap(text: &str, a: usize, b: usize, sign: &str) -> (String, usize, usize
 /// one ends the list. `None` when Enter is just Enter.
 pub fn enter(text: &str, cursor: usize) -> Option<(String, usize)> {
     let at_end = text.chars().nth(cursor).is_none_or(|c| c == '\n');
-    if !at_end {
+    if !at_end || markdown::fenced(text).contains(&line_of(text, cursor)) {
         return None;
     }
     let (start, line) = line_at(text, cursor);

@@ -388,7 +388,11 @@ pub fn source_name(source: Source) -> &'static str {
 pub fn size(bytes: u64) -> String {
     let megabytes = bytes as f64 / 1_000_000.0;
     if megabytes >= 1000.0 {
-        format!("{:.1} GB", megabytes / 1000.0)
+        let number = format!("{:.1}", megabytes / 1000.0);
+        format!(
+            "{} GB",
+            nodalix_base::decimals(number, nodalix_base::spanish())
+        )
     } else {
         format!("{} MB", megabytes.ceil() as u64)
     }

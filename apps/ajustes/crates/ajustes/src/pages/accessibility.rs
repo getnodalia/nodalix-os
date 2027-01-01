@@ -6,8 +6,9 @@ use crate::app::{Cx, Page};
 use crate::gs::{self, i, Gs};
 use crate::i18n::tr;
 
-const CURSOR_SIZE: [(&str, gs::Val); 5] = [
-    i("Default", 24),
+const CURSOR_SIZE: [(&str, gs::Val); 6] = [
+    i("Small", 24),
+    i("Default", 28),
     i("Medium", 32),
     i("Large", 48),
     i("Larger", 64),

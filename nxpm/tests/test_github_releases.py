@@ -136,3 +136,16 @@ def test_file_names_that_are_not_plain_are_left_out():
         '<a href="/o/r/releases/download/v1/good.AppImage">dup</a>'
     )
     assert [a["name"] for a in parse_assets(html, "o/r", "v1")] == ["good.AppImage"]
+
+
+def test_an_empty_list_of_releases_is_believed_when_the_api_does_not_answer():
+    class RateLimited(Site):
+        def open(self, request, timeout=30):
+            if is_api(request.full_url):
+                raise OSError("rate limited")
+            return super().open(request, timeout)
+
+    site = RateLimited(latest="https://github.com/getnodalia/brujula/releases")
+    with pytest.raises(NxpmError) as told:
+        release_payload("getnodalia/brujula", "latest", site)
+    assert told.value.code == "not-found"

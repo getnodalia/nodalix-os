@@ -15,14 +15,18 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 # Pin the shipped code so the test cannot silently use a newer client.
 CLIENT = "784975fbf7d0b20f60f049a4f8905f198a77da57"
+BETA_CLIENTS = {
+    "0.8.0-beta.2": "7160cc41bdd72338b808edae707ceef6d5424c90",
+    "0.8.0-beta.3": "5a808d35ce81bb7a5df387d50b23f07a2fa536d0",
+}
 
 
-def load_client(directory):
+def load_client(directory, commit=CLIENT, version="0.7.0"):
     for name in ("nodalix-updater", "updater.json", "release.pub", "migrations/__init__.py",
                  "migrations/registry.py", "migrations/to_0_2_0.py", "migrations/to_0_5_1.py"):
         target = directory / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(subprocess.check_output(["git", "show", f"{CLIENT}:updater/{name}"], cwd=ROOT))
+        target.write_bytes(subprocess.check_output(["git", "show", f"{commit}:updater/{name}"], cwd=ROOT))
 
     loader = importlib.machinery.SourceFileLoader("client_070", str(directory / "nodalix-updater"))
     client = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -35,7 +39,9 @@ def load_client(directory):
     client.CONFIG_PATH = directory / "updater.json"
     client.PUBLIC_KEY_PATH = directory / "release.pub"
     client.RELEASE_PATH = directory / "nodalix-release"
-    client.RELEASE_PATH.write_text("VERSION_ID=0.7.0\n")
+    client.RELEASE_PATH.write_text(f"VERSION_ID={version}\n")
+    client.PACMAN_LOCK_PATH = directory / "db.lck"
+    client.STATE_DIR = directory / "state"
     return client
 
 
@@ -59,6 +65,52 @@ class UpgradeFrom070Tests(unittest.TestCase):
         releases[0]["draft"] = False
         self.assertEqual(client.select_release(releases, "beta")["tag_name"], "0.8.0-beta.3")
         self.assertEqual(client.select_release(releases, "stable")["tag_name"], "0.7.0")
+        releases.append({"tag_name": "0.8.0-beta.4", "prerelease": True})
+        self.assertEqual(client.select_release(releases, "beta")["tag_name"], "0.8.0-beta.4")
+        self.assertEqual(client.select_release(releases, "stable")["tag_name"], "0.7.0")
+
+    def test_beta_clients_keep_a_newer_browser_out_of_arch_sync(self):
+        # The updater inside the incoming package cannot fix dependency
+        # preparation performed by the already installed client.
+        components = json.loads((ROOT / "release/components.json").read_text())["components"]
+        rows = {item["package"]: item for item in components}
+        browser = "nodalix-brujula"
+        self.assertTrue(rows[browser]["required"])
+        target = (ROOT / "VERSION").read_text().strip()
+        dependencies = {}
+        for package in ("nodalix-release", "nodalix-session"):
+            dependencies[package] = subprocess.check_output(
+                ["bash", "-eu", "-c", 'source "$1"; printf "%s\\n" "${depends[@]}"',
+                 "dependencies", ROOT / "packaging" / package / "PKGBUILD"], text=True
+            ).splitlines()
+        for version, commit in BETA_CLIENTS.items():
+            with self.subTest(version=version):
+                client = load_client(self.directory / version, commit, version)
+                self.assertEqual(client.current_version(), version)
+                self.assertEqual(client.PUBLIC_KEY_PATH.read_bytes(), self.client.PUBLIC_KEY_PATH.read_bytes())
+                releases = [{"tag_name": tag} for tag in ("0.7.0", version, "0.8.0-beta.4")]
+                self.assertEqual(client.select_release(releases, "beta")["tag_name"], "0.8.0-beta.4")
+                self.assertEqual(client.select_release(releases, "stable")["tag_name"], "0.7.0")
+                with patch.object(client, "package_installed", return_value=False), \
+                        patch.object(client.subprocess, "run", side_effect=[
+                            subprocess.CompletedProcess([], 0, f"{browser} 99.0.0-1\n"),
+                            subprocess.CompletedProcess([], 0, "1\n"),
+                        ]):
+                    packages = [item["package"] for item in client.selected_components({"components": components})]
+                self.assertNotIn(browser, packages)
+                for package in ("nodalix-gnome", "nodalix-session", "nodalix-release"):
+                    self.assertIn(package, packages)
+                metadata = [{"pkgname": [name], "depend": dependencies.get(name, [])} for name in packages]
+                with patch.object(client, "package_metadata", side_effect=metadata), \
+                        patch.object(client, "set_status"), \
+                        patch.object(client.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "")) as run:
+                    client.prepare_gnome_dependencies(packages, target)
+                self.assertEqual(run.call_count, 1)
+                command = run.call_args.args[0]
+                self.assertEqual(command[:2], ["pacman", "-Syu"])
+                self.assertFalse(any(arg.startswith(browser) for arg in command))
+                for dependency in ("xorg-xwayland", "xwayland-satellite", "python-gobject"):
+                    self.assertIn(dependency, command)
 
     def test_cursor_directory_to_alias_with_shipped_preflight(self):
         src = self.directory / "src"

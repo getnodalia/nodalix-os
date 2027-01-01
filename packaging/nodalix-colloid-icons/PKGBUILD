@@ -1,6 +1,6 @@
 pkgname=nodalix-colloid-icons
 pkgver=0.5.1
-pkgrel=14
+pkgrel=15
 _theme_commit=5f024ac7c64c5dc79124159b4b099cdc08755272
 options=("!strip")
 pkgdesc='Nodalix desktop icons: its own system icons with Colloid applications'
@@ -9,8 +9,23 @@ url='https://github.com/getnodalia/nodalix-icon-theme'
 license=('GPL-3.0-only')
 depends=('adwaita-icon-theme' 'hicolor-icon-theme')
 makedepends=('gtk-update-icon-cache')
-source=("nodalix-icon-theme-$_theme_commit.tar.gz::https://codeload.github.com/getnodalia/nodalix-icon-theme/tar.gz/$_theme_commit")
-sha256sums=('f1409a4181bb677f3227235d8faeb2175e41dbd00846377ec440be8155f38c1f')
+source=("nodalix-icon-theme-$_theme_commit.tar.gz::https://codeload.github.com/getnodalia/nodalix-icon-theme/tar.gz/$_theme_commit"
+        'vinilo-glass.svg' 'vinilo-flat.svg')
+sha256sums=('f1409a4181bb677f3227235d8faeb2175e41dbd00846377ec440be8155f38c1f'
+            'cf1e093984a514336eb42ddd4acc52ced924ce510c918388e704712159c07e20'
+            '89cceede4e8468538e6c7e12da3b1d97795e4eee66743e3ef6c4c8453ae97bb3')
+
+_install_vinilo() {
+    local theme=$1 artwork=$2
+    local apps="$theme/apps/scalable" icon=dev.danielmiguelt.Vinilo.svg
+    [[ -d $apps && ! -L $apps && -f $theme/index.theme && -f $artwork ]] || return 1
+    # Colloid aliases Vinilo to gnome-music.svg. Unlink the aliases before
+    # installing our artwork so that other music players keep their icons.
+    rm -f -- "$apps/$icon" "$apps/vinilo.svg"
+    install -m644 "$artwork" "$apps/$icon"
+    ln -s "$icon" "$apps/vinilo.svg"
+    gtk-update-icon-cache -q -f -t "$theme"
+}
 
 package() {
     cd "$srcdir/nodalix-icon-theme-$_theme_commit"
@@ -19,6 +34,10 @@ package() {
     # only root could read it and every app icon fell back to Adwaita.
     find "$pkgdir/usr/share/icons/Nodalix-Icons" -type d -exec chmod 0755 {} +
     find "$pkgdir/usr/share/icons/Nodalix-Icons" -type f -exec chmod 0644 {} +
+    find "$pkgdir/usr/share/icons/Nodalix-Icons-Flat" -type d -exec chmod 0755 {} +
+    find "$pkgdir/usr/share/icons/Nodalix-Icons-Flat" -type f -exec chmod 0644 {} +
+    _install_vinilo "$pkgdir/usr/share/icons/Nodalix-Icons" "$srcdir/vinilo-glass.svg"
+    _install_vinilo "$pkgdir/usr/share/icons/Nodalix-Icons-Flat" "$srcdir/vinilo-flat.svg"
     install -Dm644 nodalix/legacy-icons.json "$pkgdir/usr/share/nodalix/icon-theme/legacy-icons.json"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

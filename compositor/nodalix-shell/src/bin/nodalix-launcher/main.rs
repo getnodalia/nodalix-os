@@ -6,7 +6,7 @@ mod grid;
 mod search;
 mod spotlight;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::mpsc, thread};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
@@ -14,25 +14,48 @@ use nodalix_shell::{
     apps::{self, Entry},
     clipboard,
     host::{self, App, Surface},
-    icons, theme,
+    icons, pins, theme,
     toolkit::{
-        reexports::client::protocol::wl_seat,
+        reexports::{
+            calloop::{LoopHandle, channel},
+            client::protocol::wl_seat,
+        },
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
     },
 };
+
+use nodalix_shell::windows::{HasWindows, Windows};
 
 use crate::grid::{Grid, Outcome};
 
 struct Launcher {
     list: Vec<Entry>,
     grid: Grid,
+    edits: Option<Edits>,
     spotlight: Option<spotlight::Spotlight>,
     data_dirs: Vec<PathBuf>,
     themes: Vec<String>,
+    windows: Windows,
+}
+
+// A single serial queue keeps dconf and its subprocesses off the frame path.
+// Closing the grid while saving must not lose the final click.
+struct Edits {
+    send: Option<mpsc::Sender<(String, bool)>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Edits {
+    fn drop(&mut self) {
+        self.send.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 impl Launcher {
-    fn new(full: bool, share: bool) -> Self {
+    fn new(full: bool, share: bool, windows: Windows) -> Self {
         let data_dirs = apps::data_dirs(|name| std::env::var(name).ok());
         let language = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
@@ -45,15 +68,56 @@ impl Launcher {
         Self {
             list: apps::scan(&data_dirs, &language),
             grid,
+            edits: None,
             spotlight: (!full).then(|| spotlight::Spotlight::new(share)),
             themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
+            windows,
         }
+    }
+}
+
+impl HasWindows for Launcher {
+    fn windows(&mut self) -> &mut Windows {
+        &mut self.windows
     }
 }
 
 impl App for Launcher {
     const LASTS: bool = true;
+    const APP_ICONS: bool = true;
+
+    fn wheel_step(&self) -> Option<f32> {
+        self.spotlight.is_none().then_some(grid::CELL.y)
+    }
+
+    fn watch(&mut self, handle: &LoopHandle<'static, host::Host<Self>>) {
+        if self.spotlight.is_some() {
+            return;
+        }
+        let (tell, replies) = channel::channel::<Option<Vec<String>>>();
+        if let Err(error) = handle.insert_source(replies, |event, (), host| {
+            if let channel::Event::Msg(result) = event {
+                host.app.grid.set_pins(&host.app.list, result);
+                host.redraw();
+            }
+        }) {
+            tracing::warn!(%error, "cannot listen for dock edits");
+            self.grid.set_pins(&self.list, None);
+            return;
+        }
+        let (send, jobs) = mpsc::channel::<(String, bool)>();
+        let worker = thread::spawn(move || {
+            let _ = tell.send(Some(pins::read()));
+            for (id, wanted) in jobs {
+                let _ = tell.send(pins::set(&id, wanted));
+            }
+        });
+        self.edits = Some(Edits {
+            send: Some(send),
+            worker: Some(worker),
+        });
+    }
 
     fn shape(&self) -> Option<host::Shape> {
         self.spotlight
@@ -64,22 +128,27 @@ impl App for Launcher {
 
     fn icons_changed(&mut self) {
         let themes = icons::themes(theme::icon_theme(), &self.data_dirs);
-        if self.themes != themes {
-            self.themes = themes;
-            self.grid.refresh_icons();
-        }
+        self.themes = themes;
+        self.grid.refresh_icons();
     }
-    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, _: Option<&wl_seat::WlSeat>) -> bool {
+    fn ui(&mut self, ui: &mut egui::Ui, palette: &Palette, seat: Option<&wl_seat::WlSeat>) -> bool {
         let (data_dirs, themes) = (&self.data_dirs, &self.themes);
         let mut draw = |entry: &Entry, side: u32| {
             let file = icons::find(entry.icon.as_deref()?, data_dirs, themes)?;
             icons::render(&file, side)
         };
         let action = match &mut self.spotlight {
-            Some(view) => view.show(ui, palette, &mut self.grid, &self.list, &mut draw),
+            Some(view) => {
+                view.sync_windows(&self.windows, &self.list);
+                view.show(ui, palette, &mut self.grid, &self.list, &mut draw)
+            }
             None => self.grid.show(ui, palette, &self.list, &mut draw),
         };
         match action {
+            Outcome::Multitasking => {
+                nodalix_shell::launch(&nodalix_shell::multitasking_command());
+                false
+            }
             Outcome::Open(ref file) | Outcome::Reveal(ref file) => {
                 let mut command = if matches!(action, Outcome::Reveal(_)) {
                     let mut cmd = std::process::Command::new("nodalix-archivador");
@@ -109,6 +178,18 @@ impl App for Launcher {
                 }
                 false
             }
+            Outcome::Pin(position, wanted) => {
+                let queued = self
+                    .edits
+                    .as_ref()
+                    .and_then(|edits| edits.send.as_ref())
+                    .zip(self.list.get(position))
+                    .is_some_and(|(send, app)| send.send((app.id.clone(), wanted)).is_ok());
+                if !queued {
+                    self.grid.set_pins(&self.list, None);
+                }
+                true
+            }
             Outcome::Stay => true,
             Outcome::Close => false,
             Outcome::Launch(position) => {
@@ -116,6 +197,16 @@ impl App for Launcher {
                     nodalix_shell::launch(&entry.exec);
                 }
                 false
+            }
+            Outcome::Activate(token) => {
+                if seat.is_some_and(|seat| self.windows.activate_exact(token, seat)) {
+                    return false;
+                }
+                if let Some(view) = &mut self.spotlight {
+                    view.window_failed();
+                    ui.ctx().request_repaint();
+                }
+                true
             }
             Outcome::Copy(text) => {
                 copy(text);
@@ -189,5 +280,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exclusive_zone: 0,
         keyboard: KeyboardInteractivity::Exclusive,
     };
-    host::run(surface, |_, _| Launcher::new(full, share))
+    host::run(surface, |globals, queue| {
+        let windows = if full || share {
+            Windows::default()
+        } else {
+            Windows::bind(globals, queue)
+        };
+        Launcher::new(full, share, windows)
+    })
 }

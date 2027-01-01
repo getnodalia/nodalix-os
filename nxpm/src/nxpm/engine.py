@@ -135,6 +135,15 @@ class Engine:
             raise NxpmError("unsupported", "That source has no catalogue to list.")
         return self._ask(names[0], "list_catalog")
 
+    def check_catalog(self, source: str) -> list[Package]:
+        """The catalogue, after asking its makers what they have published."""
+
+        backend = self.backends[self._selected(source)[0]]
+        if hasattr(backend, "check_catalog"):
+            # Outside the source's lock: a slow network must not hold up the plain listing.
+            backend.check_catalog()
+        return self.list_catalog(source)
+
     def list_updates(self, errors: list[str] | None = None) -> list[Package]:
         packages = self._gather(self.config.active_sources(), "list_updates", errors=errors)
         return group_packages(packages, self.config.preference)
