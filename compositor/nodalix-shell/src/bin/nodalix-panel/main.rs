@@ -37,7 +37,7 @@ type Host = host::Host<Panel>;
 
 struct Panel {
     spanish: bool,
-    strip: Option<[u8; 64]>,
+    strip: Option<bar::Backdrop>,
     status: Status,
     sources: Vec<media::Source>,
     controls: Option<std::sync::mpsc::SyncSender<media::Request>>,
@@ -90,7 +90,7 @@ impl App for Panel {
             })
             .collect();
         let contents = bar::Contents {
-            strip: self.strip,
+            strip: self.strip.as_mut().map(|strip| strip.fit(ui.max_rect())),
             workspaces: &self.workspaces.active(),
             windows: &windows,
             time: &time,
@@ -152,8 +152,10 @@ impl App for Panel {
     }
 
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
-        if std::env::var("NODALIX_PANEL_STRIP").as_deref() == Ok("1") {
-            follow_wallpaper(handle);
+        match std::env::var("NODALIX_PANEL_STRIP").as_deref() {
+            Ok("1") => follow_wallpaper(handle, false),
+            Ok("2") => follow_wallpaper(handle, true),
+            _ => {}
         }
         let (publish, updates) = channel::channel();
         match handle.insert_source(updates, |event, (), host: &mut Host| {
@@ -232,12 +234,12 @@ impl App for Panel {
 
 /// A complete range map fits in one datagram. The original, always-readable
 /// fallback remains available when this panel runs on another compositor.
-fn follow_wallpaper(handle: &LoopHandle<'static, Host>) {
+fn follow_wallpaper(handle: &LoopHandle<'static, Host>, colors: bool) {
     use std::io::Read;
     let (sender, changes) = channel::channel();
     let added = handle.insert_source(changes, |event, (), host: &mut Host| {
         if let Event::Msg(strip) = event {
-            host.app.strip = Some(strip);
+            host.app.strip = Some(bar::Backdrop::new(strip));
             host.redraw();
         }
     });
@@ -247,8 +249,12 @@ fn follow_wallpaper(handle: &LoopHandle<'static, Host>) {
     }
     std::thread::spawn(move || {
         let mut input = std::io::stdin().lock();
-        let mut strip = [0; 64];
-        while input.read_exact(&mut strip).is_ok() {
+        let mut packet = [0; 160];
+        let len = if colors { 160 } else { 64 };
+        while input.read_exact(&mut packet[..len]).is_ok() {
+            let Some(strip) = bar::Samples::decode(&packet[..len]) else {
+                break;
+            };
             if sender.send(strip).is_err() {
                 break;
             }

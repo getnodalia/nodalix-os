@@ -54,6 +54,12 @@ cargo build --release
 ./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel --spawn foot
 ```
 
+The nested desktop draws the same themed pointer as the physical session
+once the mouse moves inside. Set `XCURSOR_THEME` and `XCURSOR_SIZE` to
+override the desktop settings. If the Nodalix theme links are unavailable,
+the compositor can read the packaged cursors directly. A copy of the
+Nodalix arrow is also embedded for standalone builds.
+
 The bar shows the "Buscar" button, the workspaces, the open windows, which
 you can click to bring forward, the date and time (which opens the clock's menu)
 and the button of quick settings. That button shows how the computer stands: the
@@ -565,7 +571,11 @@ as the system package, so even a standalone build with no settings service or
 an unreadable personal image can draw it. Choosing no picture is respected.
 The panel, overview and lock use a softened copy of the active picture.
 The wallpaper worker prepares a premultiplied strip for the panel to fade
-into the picture in one pass. Menus can also blur the windows below them.
+into the picture in one pass. The top edge inherits the hue of the blurred
+wallpaper. The panel receives 32 pairs of luminance bounds followed by
+32 RGB averages on wallpaper changes or resize (`NODALIX_PANEL_STRIP=2`).
+The panel still accepts the original 64-byte range map from version 1.
+Menus can also blur the windows below them.
 
 The engine draws the desktop's wallpaper (JPEG, PNG or WebP;
 `NODALIX_WALLPAPER` names another file) and makes a blurred copy of it once, off
