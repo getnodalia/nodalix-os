@@ -51,7 +51,7 @@ def verify_native_session(root):
     entry = root / "usr/share/wayland-sessions/nodalix-native.desktop"
     if "Exec=/usr/lib/nodalix/shell/nodalix-compositor --session" not in entry.read_text().splitlines():
         raise RuntimeError("The native desktop does not launch the Nodalix compositor")
-    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock",
+    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock", "login",
                  "polkit", "capture", "clock", "notifications", "idle", "osd"):
         binary = shell / ("nodalix-" + part)
         if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
