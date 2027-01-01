@@ -495,3 +495,30 @@ fn trouble_is_said() {
     press(&mut harness, ui::Modifiers::COMMAND, ui::Key::N);
     assert!(shows(&harness, tr("Can't add an event")));
 }
+
+#[test]
+fn what_is_shown_is_worked_out_once_and_again_only_when_something_changes() {
+    let (mut harness, _) = window();
+    let first = harness.state_mut().calendar.visible();
+    assert!(!first.is_empty());
+    harness.run_steps(3);
+    let later = harness.state_mut().calendar.visible();
+    assert!(Rc::ptr_eq(&first, &later), "drawing must not expand again");
+
+    // A new event shows at once.
+    harness.state_mut().calendar.add("Dentist");
+    let added = harness.state_mut().calendar.visible();
+    assert!(added.iter().any(|o| o.summary == "Dentist"));
+
+    // So does hiding a calendar.
+    click(&mut harness, "Personal");
+    let hidden = harness.state_mut().calendar.visible();
+    assert!(hidden.iter().all(|o| o.calendar != "system-calendar"));
+
+    // And whatever the server says next.
+    harness
+        .state_mut()
+        .calendar
+        .handle(Event::Loaded(Box::default()));
+    assert!(harness.state_mut().calendar.visible().is_empty());
+}
