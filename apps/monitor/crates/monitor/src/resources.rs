@@ -240,8 +240,13 @@ pub fn show(ui: &mut Ui, look: &Look, h: &History, model: &str) {
                 };
                 big(ui, look, &used);
                 dim(ui, look, &detail);
-                let rect = graph_space(ui, tr("Swap"), &used, 64.0);
-                graph::paint(ui, rect, &h.swap, 1.0, shade(look, WARNING), true);
+                if m.swap_total == 0 {
+                    // Nothing to draw; the room is kept so the two cards stay level.
+                    ui.allocate_space(vec2(ui.available_width(), 64.0));
+                } else {
+                    let rect = graph_space(ui, tr("Swap"), &used, 64.0);
+                    graph::paint(ui, rect, &h.swap, 1.0, shade(look, WARNING), true);
+                }
             });
         },
     );

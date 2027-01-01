@@ -500,7 +500,9 @@ impl Installer {
                 if size == 0 {
                     continue;
                 }
-                let text = format!("{name}  {:.1} GiB", size as f64 / 1024.);
+                let size = format!("{:.1}", size as f64 / 1024.);
+                let size = nodalix_base::decimals(size, nodalix_base::spanish());
+                let text = format!("{name}  {size} GiB");
                 let font = look.medium(13.);
                 let galley = ui.painter().layout_no_wrap(text.clone(), font, look.ink());
                 let (bounds, response) =

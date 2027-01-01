@@ -62,6 +62,7 @@ pub const ES: &[(&str, &str)] = &[
     ("Remove", "Quitar"),
     ("Waiting", "En espera"),
     ("Already installed", "Instalado"),
+    ("Coming soon", "Próximamente"),
     ("Installing…", "Instalando…"),
     ("Updating…", "Actualizando…"),
     ("Removing…", "Quitando…"),

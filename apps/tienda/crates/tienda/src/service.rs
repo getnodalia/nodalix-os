@@ -156,6 +156,13 @@ async fn run(state: Rc<State>, job: Job) {
             teller.tell(Event::Web(webapps::apps(&state.data)));
             load_state(&state).await;
             load_flathub(&state).await;
+            // Which of the suite has nothing to download yet. It asks GitHub, so it comes last;
+            // NXPM remembers the answer and the next listing says it, also when the check
+            // itself failed half way.
+            if let Some(nxpm) = &state.nxpm {
+                let _ = nxpm.check_catalog("nodalia").await;
+                load_state(&state).await;
+            }
         }
         Job::CheckUpdates => {
             check_brujula(&teller).await;

@@ -99,7 +99,7 @@ fn cell(row: &Row, column: Column) -> String {
     match column {
         Column::Name => row.name.clone(),
         Column::User => row.user.clone(),
-        Column::Cpu => format!("{:.1}", row.cpu),
+        Column::Cpu => nodalix_base::decimals(format!("{:.1}", row.cpu), nodalix_base::spanish()),
         Column::Memory => format_bytes(row.rss),
         Column::Id => row.pid.to_string(),
         Column::Threads => row.threads.to_string(),

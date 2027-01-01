@@ -19,11 +19,13 @@ pub fn at(line: &str, at: usize) -> Option<Target> {
         .map(|link| link.target)
 }
 
-/// The names of the notes `text` links to, each once. Code blocks are not told apart: a name
-/// written in one still counts.
+/// The names of the notes `text` links to, each once. What is written in a code block is not a
+/// link.
 pub fn names(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for line in text.lines().filter(|l| l.contains("[[")) {
+    let code = markdown::fenced(text);
+    let lines = text.split('\n').enumerate();
+    for (_, line) in lines.filter(|(number, l)| l.contains("[[") && !code.contains(number)) {
         for link in markdown::links(line) {
             if let Target::Note(name) = link.target {
                 if !out.iter().any(|n| same(n, &name)) {
@@ -60,9 +62,14 @@ pub fn resolve<'a>(notes: &'a [Note], name: &str, folder: &str) -> Option<&'a No
 /// `text` with its links to `old` pointing to `new`. `None` when it has none.
 pub fn retarget(text: &str, old: &str, new: &str) -> Option<String> {
     let mut changed = false;
+    let code = markdown::fenced(text);
     let lines: Vec<String> = text
         .split('\n')
-        .map(|line| {
+        .enumerate()
+        .map(|(number, line)| {
+            if code.contains(&number) {
+                return line.to_string();
+            }
             let mut chars: Vec<char> = line.chars().collect();
             // From the end, so that the positions before stay true.
             for link in markdown::links(line).into_iter().rev() {
@@ -151,6 +158,17 @@ mod tests {
             Some("a [[Primero]] b [[Primero|el uno]]\n[[Dos]]")
         );
         assert_eq!(retarget(text, "Tres", "x"), None);
+    }
+
+    #[test]
+    fn what_is_written_in_a_code_block_is_not_a_link() {
+        let text = "see [[Old]]\n```\n[[Old]] [[Other]]\n```";
+        assert_eq!(names(text), ["Old"]);
+        assert_eq!(
+            retarget(text, "Old", "New").as_deref(),
+            Some("see [[New]]\n```\n[[Old]] [[Other]]\n```")
+        );
+        assert_eq!(retarget("```\n[[Old]]\n```", "Old", "New"), None);
     }
 
     #[test]

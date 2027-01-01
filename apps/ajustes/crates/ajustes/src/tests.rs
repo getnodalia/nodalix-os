@@ -74,6 +74,23 @@ fn a_page_is_chosen_in_the_sidebar() {
 }
 
 #[test]
+fn the_sidebar_search_filters_and_enter_opens_the_first_page() {
+    let mut harness = window();
+    harness.get_by_label(tr("Search settings")).focus();
+    harness.run_steps(2);
+    harness
+        .get_by_label(tr("Search settings"))
+        .type_text("volu");
+    harness.run_steps(3);
+    // Only what was found is listed.
+    assert!(harness.query_by_label(tr("Sound")).is_some());
+    assert!(harness.query_by_label(tr("Wi-Fi")).is_none());
+    harness.key_press(ui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(settings(&mut harness).current(), "sound");
+}
+
+#[test]
 fn another_launch_opens_the_page_it_names() {
     let mut harness = window();
     let state = harness.state_mut();
