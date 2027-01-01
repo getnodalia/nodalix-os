@@ -273,11 +273,15 @@ pub fn job(
     hidden.color = Color32::TRANSPARENT;
     hidden.font_id.size = HIDDEN;
     hidden.valign = ui::Align::TOP;
+    let code = markdown::fenced(text);
+    let mut block = format(&[Style::Code], look);
+    block.line_height = plain.line_height;
     for (number, line) in text.split('\n').enumerate() {
         if number > 0 {
             job.append("\n", 0.0, plain.clone());
         }
         match room.get(&number) {
+            _ if code.contains(&number) => job.append(line, 0.0, block.clone()),
             Some(Room::Row(height)) => {
                 let mut format = hidden.clone();
                 format.line_height = Some(*height);
@@ -328,11 +332,12 @@ fn paint_signs(ui: &Ui, look: &Look, text: &str, galley: &ui::Galley, origin: ui
             .pos_from_cursor(CCursor::new(at))
             .translate(origin.to_vec2())
     };
+    let code = markdown::fenced(text);
     let mut start = 0;
-    for line in text.split('\n') {
+    for (number, line) in text.split('\n').enumerate() {
         let here = start;
         start += line.chars().count() + 1;
-        let Some((from, sign)) = sign(line) else {
+        let Some((from, sign)) = sign(line).filter(|_| !code.contains(&number)) else {
             continue;
         };
         let left = place(here + from);
@@ -783,8 +788,10 @@ impl Editor {
         if text.len() > STYLE_LIMIT || !text.contains("![") {
             return Vec::new();
         }
+        let code = markdown::fenced(text);
         text.split('\n')
             .enumerate()
+            .filter(|(line, _)| !code.contains(line))
             .filter_map(|(line, words)| {
                 let file = attach::file(dir, attach::picture(words)?)?;
                 let drawing = file
@@ -1253,5 +1260,26 @@ mod tests {
         assert!(bold.1 == BODY && bold.2);
         let rest = parts.iter().find(|p| p.0 == " tres").expect("the rest");
         assert!(!rest.2);
+    }
+
+    #[test]
+    fn markdown_inside_a_code_block_is_only_text() {
+        let text = "Name\n```\n# not a heading **nor bold**\n- [ ] no box\n```";
+        let job = job(text, &look(), None, &HashMap::new());
+        let from = text.find("```").unwrap();
+        for section in job.sections.iter() {
+            if section.byte_range.start.0 >= from && section.byte_range.end.0 > from + 3 {
+                let part = &job.text[section.byte_range.start.0..section.byte_range.end.0];
+                if part == "\n" {
+                    continue;
+                }
+                assert_eq!(
+                    section.format.font_id.family,
+                    FontFamily::Monospace,
+                    "{part}"
+                );
+                assert_ne!(section.format.color, Color32::TRANSPARENT, "{part}");
+            }
+        }
     }
 }

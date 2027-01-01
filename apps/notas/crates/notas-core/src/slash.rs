@@ -91,10 +91,17 @@ pub fn apply(text: &str, start: usize, cursor: usize, block: Block, headings: &[
         Block::Link => ("[[".into(), String::new(), 2),
     };
     let mut rest = text[to..].to_string();
+    // A code block takes what was left of the line in, not after its closing fence.
+    let kept = if block == Block::Code {
+        let end = rest.find('\n').unwrap_or(rest.len());
+        rest.drain(..end).collect()
+    } else {
+        String::new()
+    };
     if block == Block::Table && !rest.is_empty() && !rest.starts_with('\n') {
         rest.insert(0, '\n');
     }
-    let new = format!("{}{before}{after}{rest}", &text[..from]);
+    let new = format!("{}{before}{kept}{after}{rest}", &text[..from]);
     let select = match (block, headings.first()) {
         // Past the `| ` of the first heading.
         (Block::Table, Some(first)) => (start + 2, start + 2 + first.chars().count()),
@@ -159,5 +166,12 @@ mod tests {
     fn a_picture_only_takes_the_word_away() {
         let done = apply("x\n/pic", 2, 6, Block::Picture, &[]);
         assert_eq!((done.text.as_str(), done.select), ("x\n", (2, 2)));
+    }
+
+    #[test]
+    fn a_code_block_keeps_the_rest_of_the_line_inside() {
+        let done = apply("/codehello\nafter", 0, 5, Block::Code, &[]);
+        assert_eq!(done.text, "```\nhello\n```\nafter");
+        assert_eq!(done.select, (4, 4));
     }
 }

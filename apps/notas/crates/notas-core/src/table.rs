@@ -1,6 +1,8 @@
 //! Tables as Markdown writes them: rows of cells between `|`, the second one of dashes saying how
 //! each column is aligned. Positions count characters, as a cursor does.
 
+use crate::markdown;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
     #[default]
@@ -70,11 +72,16 @@ fn rule(line: &str) -> Option<Vec<Align>> {
 /// The tables of `text`.
 pub fn tables(text: &str) -> Vec<Table> {
     let lines: Vec<&str> = text.split('\n').collect();
+    let code = markdown::fenced(text);
     let mut found = Vec::new();
     let mut at = 0;
     while at + 1 < lines.len() {
         let aligns = match rule(lines[at + 1]) {
-            Some(aligns) if is_row(lines[at]) && rule(lines[at]).is_none() => aligns,
+            Some(aligns)
+                if !code.contains(&at) && is_row(lines[at]) && rule(lines[at]).is_none() =>
+            {
+                aligns
+            }
             _ => {
                 at += 1;
                 continue;

@@ -25,6 +25,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -53,6 +54,8 @@ SYSTEM_CATALOG = "/usr/share/nodalix/nodalia-apps.json"
 STORE_ICONS = "/usr/share/nodalix/store-icons"
 ICON_THEMES = "/usr/share/icons"
 CACHE_SECONDS = 3600
+# How long a catalogue check leaves alone what it could not ask about.
+RETRY_SECONDS = 300
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SUMS_LINE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+)$")
@@ -152,6 +155,10 @@ class NodaliaBackend:
         self._opener = opener
         self._clock = clock
         self._latest_cache: dict[str, tuple[float, dict | None]] = {}
+        # One lookup at a time for each application, whoever asks.
+        self._asking: dict[str, threading.Lock] = {}
+        self._asking_guard = threading.Lock()
+        self._missed: dict[str, float] = {}
 
     # -- listing -----------------------------------------------------------
 
@@ -188,7 +195,7 @@ class NodaliaBackend:
         if not missing:
             return
         with ThreadPoolExecutor(max_workers=min(len(missing), 8)) as pool:
-            list(pool.map(lambda entry: self._fetch_latest(entry, quiet=True), missing))
+            list(pool.map(lambda entry: self._fetch_latest(entry, quiet=True, patient=True), missing))
 
     def list_installed(self) -> list[Package]:
         return [package for package in self.list_catalog() if package.installed]
@@ -367,22 +374,32 @@ class NodaliaBackend:
         cached = self._latest_cache.get(entry["id"])
         return cached[1] if cached is not None else None
 
-    def _fetch_latest(self, entry: dict, quiet: bool) -> dict | None:
-        cached = self._latest_cache.get(entry["id"])
-        if cached is not None and self._clock() - cached[0] < CACHE_SECONDS:
-            return cached[1]
-        try:
-            latest = _latest_release(entry, self._opener or _opener())
-        except NxpmError as exc:
-            # "not-found" is an answer: nothing is published.
-            if exc.code != "not-found":
-                if quiet:
-                    # Offline or rate limited: keep what is known, ask again later.
-                    return cached[1] if cached is not None else None
-                raise
-            latest = None
-        self._latest_cache[entry["id"]] = (self._clock(), latest)
-        return latest
+    def _fetch_latest(self, entry: dict, quiet: bool, patient: bool = False) -> dict | None:
+        """The latest release. ``patient`` does not insist on one that just failed."""
+
+        slug = entry["id"]
+        with self._asking_guard:
+            asking = self._asking.setdefault(slug, threading.Lock())
+        with asking:
+            cached = self._latest_cache.get(slug)
+            if cached is not None and self._clock() - cached[0] < CACHE_SECONDS:
+                return cached[1]
+            known = cached[1] if cached is not None else None
+            if patient and self._clock() - self._missed.get(slug, float("-inf")) < RETRY_SECONDS:
+                return known
+            try:
+                latest = _latest_release(entry, self._opener or _opener())
+            except NxpmError as exc:
+                # "not-found" is an answer: nothing is published.
+                if exc.code != "not-found":
+                    if quiet:
+                        # Offline or rate limited: keep what is known, ask again later.
+                        self._missed[slug] = self._clock()
+                        return known
+                    raise
+                latest = None
+            self._latest_cache[slug] = (self._clock(), latest)
+            return latest
 
     def _package(self, entry: dict, latest: dict | None) -> Package:
         record = self._record(entry["id"])

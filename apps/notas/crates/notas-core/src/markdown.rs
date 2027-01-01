@@ -1,6 +1,8 @@
 //! The little Markdown Notes draws as you write: which characters of a line are what, and what
 //! Enter does in a list.
 
+use std::collections::HashSet;
+
 use crate::links::Target;
 use crate::{attach, table};
 
@@ -165,6 +167,20 @@ fn find_links(chars: &[char], used: &mut [bool], out: &mut Vec<Span>) -> Vec<Lin
     found
 }
 
+/// The lines of the code blocks, their fences included: what is on them is only text.
+pub fn fenced(text: &str) -> HashSet<usize> {
+    let mut inside = false;
+    let mut out = HashSet::new();
+    for (number, line) in text.split('\n').enumerate() {
+        let fence = line.trim_start().starts_with("```");
+        if inside || fence {
+            out.insert(number);
+        }
+        inside ^= fence;
+    }
+    out
+}
+
 /// What to draw on one line.
 pub fn spans(line: &str) -> Vec<Span> {
     let chars: Vec<char> = line.chars().collect();
@@ -213,20 +229,24 @@ pub fn spans(line: &str) -> Vec<Span> {
 /// A note as it goes to the printer: Pango markup, with the signs turned into what they mean.
 pub fn printed(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
+    let code = fenced(text);
+    let shown = |number: usize| {
+        if code.contains(&number) {
+            format!("<tt>{}</tt>", escaped(lines[number]))
+        } else {
+            printed_shown(lines[number])
+        }
+    };
     let mut out = Vec::new();
     let mut next = 0;
     for found in table::tables(text) {
-        out.extend(
-            lines[next..found.from]
-                .iter()
-                .map(|line| printed_shown(line)),
-        );
+        out.extend((next..found.from).map(shown));
         for line in table::plain(&found) {
             out.push(format!("<tt>{}</tt>", escaped(&line)));
         }
         next = found.to;
     }
-    out.extend(lines[next..].iter().map(|line| printed_shown(line)));
+    out.extend((next..lines.len()).map(shown));
     out.join("\n")
 }
 
@@ -424,5 +444,21 @@ mod tests {
         assert_eq!(enter("- [ ]"), Some(Enter::End));
         assert_eq!(enter("plain"), None);
         assert_eq!(enter("2027 was"), None);
+    }
+
+    #[test]
+    fn what_is_fenced_is_printed_as_it_is_written() {
+        let text = "```\n# **no**\n```\n**yes**";
+        assert_eq!(
+            fenced(text),
+            [0, 1, 2]
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+        );
+        // A fence left open runs to the end.
+        assert_eq!(fenced("a\n```\nb").len(), 2);
+        let printed = printed(text);
+        assert!(printed.contains("<tt># **no**</tt>"), "{printed}");
+        assert!(printed.ends_with("<b>yes</b>"), "{printed}");
     }
 }

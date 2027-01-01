@@ -1,6 +1,8 @@
 import hashlib
 import json
+import time
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -434,3 +436,38 @@ def test_a_published_or_installed_app_is_not_unpublished(home, catalog):
 def test_the_engine_checks_the_catalogue(home, catalog):
     engine = Engine(load_config(Path("/does/not/exist")), {"nodalia": NodaliaBackend(catalog, NoRelease())})
     assert all(package.unpublished for package in engine.check_catalog("nodalia"))
+
+
+def test_a_failed_check_is_not_repeated_at_once(home, catalog):
+    class Counting(Unreachable):
+        calls = 0
+
+        def open(self, *args, **kwargs):
+            Counting.calls += 1
+            return super().open(*args, **kwargs)
+
+    now = {"t": 0.0}
+    backend = NodaliaBackend(catalog, Counting(), clock=lambda: now["t"])
+    backend.check_catalog()
+    first = Counting.calls
+    backend.check_catalog()
+    assert Counting.calls == first
+    now["t"] = nodalia_module.RETRY_SECONDS + 1
+    backend.check_catalog()
+    assert Counting.calls == 2 * first
+
+
+def test_checks_that_overlap_ask_for_each_release_once(home, catalog):
+    class Slow(NoRelease):
+        def open(self, request, timeout=30):
+            time.sleep(0.05)
+            return super().open(request, timeout)
+
+    alone = NoRelease()
+    NodaliaBackend(catalog, alone).check_catalog()
+    slow = Slow()
+    backend = NodaliaBackend(catalog, slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for done in [pool.submit(backend.check_catalog) for _ in range(2)]:
+            done.result()
+    assert len(slow.calls) == len(alone.calls)
