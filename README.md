@@ -3,7 +3,9 @@
     <img src="https://raw.githubusercontent.com/getnodalia/nodalia-web/main/assets/brand/nodalia-wordmark-badge.svg" width="150" alt="Nodalia">
   </a>
   <br><br>
-  <img src="./docs/images/nodalix-readme-logo.svg" width="192" height="192" alt="Nodalix OS">
+  <a href="https://getnodalia.com/nodalix/">
+    <img src="./docs/images/nodalix-readme-logo.svg" width="192" height="192" alt="Nodalix OS">
+  </a>
   <h1>Nodalix OS</h1>
   <p><strong>An integrated Arch Linux desktop built around GNOME Shell and Mutter.</strong></p>
 
