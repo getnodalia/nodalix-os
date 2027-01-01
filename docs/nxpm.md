@@ -18,6 +18,7 @@ La interfaz `os.nodalix.Nxpm1` ofrece:
 | `ListSources` | | `aa{sv}` |
 | `ListInstalled` | `s` fuente, vacía para todas | `aa{sv}` |
 | `ListCatalog` | `s` fuente (`nodalia`, `vendor`, `release` o `tool`) | `aa{sv}` |
+| `CheckCatalog` | `s` fuente | `aa{sv}` |
 | `Search` | `s` texto | `aa{sv}` |
 | `GetDetails` | `s` id | `a{sv}` |
 | `ListUpdates` | | `aa{sv}` |
@@ -39,7 +40,7 @@ La interfaz `os.nodalix.Nxpm1` ofrece:
 
 La señal `TransactionChanged` envía un `a{sv}` con el estado de la operación. `progress` va de 0 a 1, `message` dice el paso, `cancellable` indica si `Cancel` puede pararla ahora y `error_code` es uno de los códigos de la sección Errores.
 
-`Search`, `ListInstalled`, `ListCatalog`, `GetDetails`, `ListUpdates` y `Preview` se responden fuera del bucle principal: una consulta lenta no retrasa las señales de progreso ni `Cancel`.
+`Search`, `ListInstalled`, `ListCatalog`, `CheckCatalog`, `GetDetails`, `ListUpdates` y `Preview` se responden fuera del bucle principal: una consulta lenta no retrasa las señales de progreso ni `Cancel`.
 
 Los identificadores válidos son:
 
@@ -53,7 +54,7 @@ Los identificadores válidos son:
 
 Cualquier otro texto se rechaza antes de tocar el sistema.
 
-La versión 2 de la API añadió `ListCatalog` y la fuente `nodalia`. La versión 3 añadió `Preview`, `UpgradeAll`, `ListTransactions`, `ListChanges`, `Undo` y `error_code`; no se quitó nada.
+La versión 2 de la API añadió `ListCatalog` y la fuente `nodalia`. La versión 3 añadió `Preview`, `UpgradeAll`, `ListTransactions`, `ListChanges`, `Undo` y `error_code`. La versión 4 añadió `CheckCatalog` y el campo `unpublished` de un paquete; no se quitó nada.
 
 ## Estados
 
@@ -118,7 +119,7 @@ La fuente `nodalia` ofrece las aplicaciones de la suite Nodalia para instalarlas
 - `appimage`: la release más reciente del repositorio publica un `.AppImage` (`asset` es un patrón, p. ej. `Brujula-*-x86_64.AppImage`) y, opcionalmente, un fichero de sumas (`checksums`, p. ej. `SHA256SUMS`, o `{asset}.sha256` si cada AppImage lleva su suma al lado). NXPM lo descarga por HTTPS, comprueba que es un AppImage Type-2 y, si hay sumas, su SHA-256 (si el fichero de sumas se anuncia pero falta, no instala). Lo deja en `~/Applications/<id>.AppImage`, crea la entrada de menú con el icono del catálogo y apunta la versión instalada. Actualizar repite la descarga cuando la release cambia; quitar borra el archivo y la entrada.
 - `nodalix-apps`: aplicaciones que Nodalix OS ya instala con `nodalix-apps` bajo `~/.local/opt/nodalix/apps` (Vinilo). NXPM lee la versión instalada de `current/version`, pregunta a GitHub por la última release y, para instalar o actualizar, ejecuta `nodalix-apps update <manager>`. Quitarlas se hace desde la biblioteca de aplicaciones.
 
-`Search` y `ListCatalog` no usan la red: muestran la última versión conocida si ya se consultó. La última release se consulta al pedir `GetDetails` o `ListUpdates` (y por tanto en `nxpm check`) y se recuerda una hora. Sin red, la comprobación de actualizaciones no da error: no ofrece nada. Las aplicaciones de Nodalia no aparecen además como AppImages sueltos.
+`Search` y `ListCatalog` no usan la red: muestran la última versión conocida si ya se consultó. La última release se consulta al pedir `GetDetails` o `ListUpdates` (y por tanto en `nxpm check`) y se recuerda una hora. Sin red, la comprobación de actualizaciones no da error: no ofrece nada. `CheckCatalog` pregunta por las releases de lo que no está instalado y devuelve el catálogo, como mucho al cabo de un minuto (lo que falte se sigue preguntando y sale en el siguiente listado); una aplicación sin ninguna release que descargar sale con `unpublished`, y la Tienda la muestra como «Próximamente». Sin red no se marca nada así, y lo que no se pudo preguntar no se vuelve a preguntar en cinco minutos. Las aplicaciones de Nodalia no aparecen además como AppImages sueltos.
 
 ## Apps oficiales de otros fabricantes
 

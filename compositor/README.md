@@ -54,6 +54,12 @@ cargo build --release
 ./target/release/nodalix-compositor --spawn ./target/release/nodalix-panel --spawn foot
 ```
 
+The nested desktop draws the same themed pointer as the physical session
+once the mouse moves inside. Set `XCURSOR_THEME` and `XCURSOR_SIZE` to
+override the desktop settings. If the Nodalix theme links are unavailable,
+the compositor can read the packaged cursors directly. A copy of the
+Nodalix arrow is also embedded for standalone builds.
+
 The bar shows the "Buscar" button, the workspaces, the open windows, which
 you can click to bring forward, the date and time (which opens the clock's menu)
 and the button of quick settings. That button shows how the computer stands: the
@@ -157,9 +163,22 @@ Keyboard repeats belong to the surface that received the press. Detaching
 a monitor or switching focus clears pressed keys and modifiers. The shell
 also accepts ISO Left Tab for backwards keyboard navigation.
 
-The grid remembers the view in the user state directory. Ctrl+1 shows all apps and
-Ctrl+2 groups them by desktop categories. Enter opens a folder, Esc or Backspace goes back
-and typing searches across folders. Super+M minimises the focused window. Activate it
+The grid remembers the last ordinary view in the user state directory.
+Ctrl+1 shows all apps and Ctrl+2 groups them by desktop categories. Enter
+opens a folder. Escape or Backspace goes back. Ctrl+3 temporarily shows the
+installed favourites in dock order. Ctrl+D, the action below the grid and
+the +/− on a hovered app pin or unpin it. The small dots mark favourites.
+Home and End jump to the first and last item when the search is empty.
+Typing searches all apps from any view. Clear the query with × or Escape
+to return to that view. Escape again leaves the temporary dock view.
+
+The grid lays out only the visible rows and retains the current search.
+The icon cache targets 4 MiB of RGBA data, with room for at least 32
+icons and the active viewport. The moving selection, tab highlight and
+level indicators follow the desktop animation preference. The media
+overlay sleeps between its entrance and fade when the value is steady.
+
+Super+M minimises the focused window. Activate it
 from the dock or Alt+Tab to restore it on the current workspace.
 
 Super+Space or "Buscar" opens Spotlight. The dock grid button alone opens
@@ -551,12 +570,25 @@ close normally, so it can still offer to save edits.
 The Super key alone, or Super+W, shows the windows of the workspace side by side
 and every workspace above them. Click a window to go to it, a workspace to show
 it, or empty room to leave. Drag a window onto a workspace to send it there.
-The arrows, Return, Delete (close), Page Up, Page Down, Escape and the mouse
-wheel work too. Shift+Page Up or Shift+Page Down sends the selected window to
+Press Space to enlarge the selected window in place without activating its
+client. Use the arrows, Tab or Shift+Tab to compare live windows, Return to
+activate one, Space or Escape to return to the grid. Delete asks the client
+to close normally. The remaining windows glide into their new positions.
+Dropping on a different workspace or cancelling a drag keeps the grid open.
+
+The wheel and a two-finger swipe work horizontally or vertically. High
+resolution wheels accumulate fractional detents. A continuous swipe
+changes one desktop before the next gesture, even if it has momentum.
+Page Up and Page Down also switch desktops. Shift+Page Up or Shift+Page Down sends the selected window to
 that workspace without following it. Shift+Arrow sends it to the neighbouring
 monitor in that direction, even when the monitor is empty. Escape during a
 drag cancels the gesture and keeps the overview open. Inside a window of
 another desktop only Alt+W opens it.
+
+The compositor reuses the visible layout for pointer motion. Workspace
+transitions reuse the previous layout and the original parked surfaces
+until the slide settles. Locking clears previews. All transitions respect
+the desktop animation setting and `NODALIX_ANIMATIONS=0`.
 
 ## Wallpaper and blur
 
@@ -565,7 +597,11 @@ as the system package, so even a standalone build with no settings service or
 an unreadable personal image can draw it. Choosing no picture is respected.
 The panel, overview and lock use a softened copy of the active picture.
 The wallpaper worker prepares a premultiplied strip for the panel to fade
-into the picture in one pass. Menus can also blur the windows below them.
+into the picture in one pass. The top edge inherits the hue of the blurred
+wallpaper. The panel receives 32 pairs of luminance bounds followed by
+32 RGB averages on wallpaper changes or resize (`NODALIX_PANEL_STRIP=2`).
+The panel still accepts the original 64-byte range map from version 1.
+Menus can also blur the windows below them.
 
 The engine draws the desktop's wallpaper (JPEG, PNG or WebP;
 `NODALIX_WALLPAPER` names another file) and makes a blurred copy of it once, off

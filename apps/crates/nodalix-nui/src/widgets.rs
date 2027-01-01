@@ -106,6 +106,42 @@ pub fn row(
     response
 }
 
+/// The field a list is searched with: a magnifier and what is typed. `name` is what it is called
+/// for those who cannot see it, `hint` what it shows while empty.
+pub fn search_field(
+    ui: &mut Ui,
+    look: &Look,
+    id: egui::Id,
+    query: &mut String,
+    hint: &str,
+    name: &str,
+) -> Response {
+    let response = nodalia_theme::creator::field_frame(&look.shared())
+        .inner_margin(egui::Margin::symmetric(9, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (glyph, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                let glyph = Rect::from_center_size(glyph.center(), vec2(14.0, 14.0));
+                icon(ui, glyph, "search", look.quiet());
+                ui.add(
+                    egui::TextEdit::singleline(query)
+                        .id(id)
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .min_size(vec2(0.0, 18.0))
+                        .align(Align2::LEFT_CENTER)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY),
+                )
+            })
+            .inner
+        })
+        .inner;
+    ui.ctx()
+        .accesskit_node_builder(id, |node| node.set_label(name));
+    response
+}
+
 /// One line of a menu: icon, label, shortcut and what choosing it does.
 pub struct MenuLine<'a, T> {
     pub icon: &'a str,

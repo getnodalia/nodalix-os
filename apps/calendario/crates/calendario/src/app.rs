@@ -1,5 +1,6 @@
 //! The window: a small month and the calendars on the left, the chosen view on the right.
 
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -108,12 +109,23 @@ pub enum Confirm {
     Import,
 }
 
+/// The occurrences last worked out, and the days and search they were worked out for.
+struct Seen {
+    from: Date,
+    to: Date,
+    query: Option<String>,
+    found: Rc<Vec<Occurrence>>,
+}
+
 pub struct Calendar {
     send: Box<dyn Fn(Job)>,
     events: Option<mpsc::Receiver<Event>>,
     settings: Settings,
     pub calendars: Snapshot,
     pub entries: Vec<Entry>,
+    /// Kept until the events, the calendars or the days change: expanding every series on
+    /// every frame is what made the window drag.
+    seen: Option<Seen>,
     loaded: bool,
     read_error: Option<String>,
     /// The day the views are around.
@@ -181,6 +193,7 @@ impl Calendar {
             settings,
             calendars: Snapshot::default(),
             entries: Vec::new(),
+            seen: None,
             loaded: false,
             read_error: None,
             date,
@@ -220,6 +233,7 @@ impl Calendar {
                     .flat_map(|(uid, objects)| event::group(uid, objects))
                     .collect();
                 self.calendars = *snapshot;
+                self.seen = None;
                 self.loaded = true;
                 self.read_error = None;
                 self.start_pending_draft();
@@ -398,6 +412,38 @@ impl Calendar {
         found
     }
 
+    /// What the views show: the days of the current one, or what the search finds.
+    pub fn visible(&mut self) -> Rc<Vec<Occurrence>> {
+        let (from, to, query) = if self.searching {
+            // A year back and two ahead.
+            let today = self.today();
+            let query = self.query.trim().to_lowercase();
+            // The search has its own days; today is kept so that midnight starts it again.
+            (today, today, Some(query))
+        } else {
+            let (from, to) = self.range();
+            (from, to, None)
+        };
+        if let Some(seen) = &self.seen {
+            if seen.from == from && seen.to == to && seen.query == query {
+                return seen.found.clone();
+            }
+        }
+        let found = if query.is_some() {
+            self.results()
+        } else {
+            self.between(from, to)
+        };
+        let found = Rc::new(found);
+        self.seen = Some(Seen {
+            from,
+            to,
+            query,
+            found: found.clone(),
+        });
+        found
+    }
+
     // ----- writing --------------------------------------------------------------------------
 
     fn writable(&self) -> Vec<Source> {
@@ -477,6 +523,7 @@ impl Calendar {
         let text = component.serialize();
         self.entries
             .extend(event::group(&calendar, std::slice::from_ref(&text)));
+        self.seen = None;
         (self.send)(Job::Create {
             calendar,
             component: text,
@@ -577,6 +624,7 @@ impl Calendar {
                     occurrence.rid.clone()
                 } else {
                     self.entries.retain(|e| e.calendar != from || e.uid != uid);
+                    self.seen = None;
                     String::new()
                 };
                 (self.send)(Job::Remove {
@@ -612,6 +660,7 @@ impl Calendar {
             .filter(|c| c.get("RECURRENCE-ID").is_some())
             .collect();
         // It shows where it was put without waiting for the server.
+        self.seen = None;
         if let Some(kept) = self
             .entries
             .iter_mut()
@@ -676,6 +725,7 @@ impl Calendar {
         };
         let calendar = source.clone();
         source.shown = !source.shown;
+        self.seen = None;
         let shown = source.shown;
         (self.send)(Job::SetShown { calendar, shown });
     }
@@ -853,8 +903,8 @@ impl Calendar {
     }
 
     fn view(&mut self, ui: &mut Ui, look: &Look, area: Rect) {
-        let (from, to) = self.range();
-        let found = self.between(from, to);
+        let (from, _) = self.range();
+        let found = self.visible();
         let shown = Shown {
             occurrences: &found,
             today: self.today(),
@@ -886,7 +936,7 @@ impl Calendar {
             field.request_focus();
         }
         child.add_space(8.0);
-        let found = self.results();
+        let found = self.visible();
         if found.is_empty() {
             if !self.query.trim().is_empty() {
                 let below = Rect::from_min_max(pos2(area.left(), child.cursor().top()), area.max);

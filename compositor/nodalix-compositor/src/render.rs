@@ -179,8 +179,12 @@ impl State {
         );
         let mut back = palette.surface_panel;
         back.a = 235;
+        // Centre the measured line with the original layout width so that
+        // drawing uses the same cache entry and the same truncation.
+        let line = room - CHIP_SIDE * 2.0;
+        let label = Area::new((at.x - line / 2., area.loc.y).into(), (line, CHIP).into());
         [
-            self.name_picture(renderer, output, text, area, palette.text_primary, alpha),
+            self.name_picture(renderer, output, text, label, palette.text_primary, alpha),
             self.card_picture(renderer, output, area, CHIP / 2.0, back, alpha),
         ]
         .into_iter()
@@ -279,53 +283,41 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         let area = self.space.output_geometry(output).unwrap_or_default();
         let at = self.space.element_location(window).unwrap_or_default() - area.loc;
-        let look = self.animations.frame.window(memory(window, |m| m.appeared));
-        let now = Rectangle::new(at + area.loc, window.geometry().size);
-        let pose = self.drawn(window, now, self.animations.frame.at);
+        let look = self.animations.frame.window(None);
+        let geometry = window.geometry();
+        let now = Rectangle::new(at + area.loc, geometry.size);
+        let pose = self.visible_pose(window, now);
         let drawn = pose.rect;
+        if look == Look::STILL
+            && !area.overlaps(drawn)
+            && !area.overlaps(pose.bounds(geometry, window.bbox_with_popups()))
+        {
+            return Vec::new();
+        }
         let surfaces = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
-            (at - window.geometry().loc).to_physical_precise_round(scale),
+            (at - geometry.loc).to_physical_precise_round(scale),
             scale.into(),
             look.opacity * pose.opacity,
         );
-        if drawn != now && now.size.w > 0 && now.size.h > 0 {
-            // Its picture is stretched into where it is on its way.
-            let corner = at.to_physical_precise_round(scale);
-            let scaled = Scale {
-                x: f64::from(drawn.size.w) / f64::from(now.size.w),
-                y: f64::from(drawn.size.h) / f64::from(now.size.h),
-            };
-            let mut moved: Point<i32, _> = (drawn.loc - now.loc).to_physical_precise_round(scale);
-            // A window can be snapping while its workspace is arriving.
-            moved.x += (look.shift * f64::from(area.size.w) * scale).round() as i32;
-            return surfaces
-                .into_iter()
-                .map(|surface| {
-                    let sized = RescaleRenderElement::from_element(surface, corner, scaled);
-                    Frame::Moving(RelocateRenderElement::from_element(
-                        sized,
-                        moved,
-                        Relocate::Relative,
-                    ))
-                })
-                .collect();
-        }
-        if look == Look::STILL {
+        if (drawn == now && look == Look::STILL) || now.size.is_empty() {
             return surfaces.into_iter().map(Frame::Surface).collect();
         }
-        // It grows from its middle.
-        let middle =
-            (at + window.geometry().size.downscale(2).to_point()).to_physical_precise_round(scale);
-        let aside = (look.shift * f64::from(area.size.w) * scale).round() as i32;
-        let lift = (look.lift() * scale).round() as i32;
+        // One transform covers opening, snapping and an incoming workspace.
+        let corner = at.to_physical_precise_round(scale);
+        let scaled = Scale {
+            x: f64::from(drawn.size.w) / f64::from(now.size.w),
+            y: f64::from(drawn.size.h) / f64::from(now.size.h),
+        };
+        let mut moved: Point<i32, _> = (drawn.loc - now.loc).to_physical_precise_round(scale);
+        moved.x += (look.shift * f64::from(area.size.w) * scale).round() as i32;
         surfaces
             .into_iter()
             .map(|surface| {
-                let grown = RescaleRenderElement::from_element(surface, middle, look.scale);
+                let sized = RescaleRenderElement::from_element(surface, corner, scaled);
                 Frame::Moving(RelocateRenderElement::from_element(
-                    grown,
-                    (aside, lift),
+                    sized,
+                    moved,
                     Relocate::Relative,
                 ))
             })
@@ -513,6 +505,7 @@ impl State {
             self.animations.frame = self.animations.frame.for_desktop();
         }
         self.update_ghosts();
+        self.prepare_overview();
         if self.lock.locked || self.animations.frame.wallpaper.is_none() {
             self.previous_wallpaper = None;
         }
@@ -626,10 +619,13 @@ impl State {
             let live_start = windows.len();
             windows.extend(self.ghost_elements(output));
             for window in self.space.elements().rev() {
+                // Input already belongs to the destination. Until arrival,
+                // the image can still be on the previous monitor.
                 if self
                     .space
                     .element_bbox(window)
                     .is_some_and(|bbox| bbox.overlaps(area))
+                    || memory(window, |m| m.morph.is_some())
                 {
                     windows.extend(self.window_elements(renderer, window, output));
                 }

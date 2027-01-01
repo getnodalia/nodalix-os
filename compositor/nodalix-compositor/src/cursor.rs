@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The pointer on the real screens, from the desktop's cursor theme. Inside another desktop
-//! that one draws it.
+//! Shared pointer artwork for physical outputs and the nested desktop.
 
-use std::{collections::HashMap, process::Command};
+use std::{collections::HashMap, path::Path, process::Command};
 
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
@@ -39,6 +38,8 @@ impl Picture {
 }
 
 const ARROW_SIDE: u32 = 24;
+const DEFAULT_SIZE: u32 = 30;
+const PACKAGED: &str = "/usr/share/nodalix/cursor-theme/Nodalix/cursors";
 
 /// An arrow of the engine's own, for when the theme has nothing: there is always a pointer.
 fn arrow() -> Vec<u8> {
@@ -73,6 +74,7 @@ fn setting(key: &str) -> Option<String> {
 
 pub struct Cursors {
     theme: xcursor::CursorTheme,
+    nodalix: bool,
     size: u32,
     loaded: HashMap<(CursorIcon, u32), Picture>,
 }
@@ -82,15 +84,16 @@ impl Cursors {
     pub fn new() -> Self {
         let theme = std::env::var("XCURSOR_THEME")
             .ok()
+            .filter(|name| !name.trim().is_empty())
             .or_else(|| setting("cursor-theme"))
             .unwrap_or_else(|| "Nodalix".into());
         let size = std::env::var("XCURSOR_SIZE")
             .ok()
-            .or_else(|| setting("cursor-size"))
-            .and_then(|size| size.parse().ok())
-            .filter(|size| (8..=256).contains(size))
-            .unwrap_or(ARROW_SIDE);
+            .and_then(|value| valid_size(&value))
+            .or_else(|| setting("cursor-size").and_then(|value| valid_size(&value)))
+            .unwrap_or(DEFAULT_SIZE);
         Cursors {
+            nodalix: theme == "Nodalix",
             theme: xcursor::CursorTheme::load(&theme),
             size,
             loaded: HashMap::new(),
@@ -101,30 +104,145 @@ impl Cursors {
         let scale = scale.clamp(1, 4);
         let (theme, size) = (&self.theme, self.size * scale);
         self.loaded.entry((icon, scale)).or_insert_with(|| {
-            std::iter::once(icon.name())
-                .chain(icon.alt_names().iter().copied())
-                .chain(["default", "left_ptr"])
-                .find_map(|name| {
-                    let file = std::fs::read(theme.load_icon(name)?).ok()?;
-                    let images = xcursor::parser::parse_xcursor(&file)?;
-                    let best = images
-                        .into_iter()
-                        .min_by_key(|image| image.size.abs_diff(size))?;
-                    Some(Picture::new(
+            let load = |shape: CursorIcon| {
+                let names = std::iter::once(shape.name()).chain(shape.alt_names().iter().copied());
+                resolve(
+                    names,
+                    self.nodalix,
+                    shape == CursorIcon::Default,
+                    |name| theme.load_icon_with_depth(name),
+                    |path| read_image(path, size),
+                    Path::new(PACKAGED),
+                )
+            };
+            load(icon)
+                .or_else(|| {
+                    (icon != CursorIcon::Default)
+                        .then(|| load(CursorIcon::Default))
+                        .flatten()
+                })
+                .map(|best| {
+                    Picture::new(
                         &best.pixels_rgba,
                         (best.width, best.height),
                         (best.xhot, best.yhot),
                         scale,
-                    ))
+                    )
+                })
+                .or_else(|| {
+                    let (pixels, hotspot) = bundled_arrow(size)?;
+                    Some(Picture::new(&pixels, (size, size), hotspot, scale))
                 })
                 .unwrap_or_else(|| Picture::new(&arrow(), (ARROW_SIDE, ARROW_SIDE), (1, 1), 1))
         })
     }
 }
 
+fn valid_size(value: &str) -> Option<u32> {
+    value.parse().ok().filter(|v| (8..=256).contains(v))
+}
+
+fn read_image(path: &Path, size: u32) -> Option<xcursor::parser::Image> {
+    let file = std::fs::read(path).ok()?;
+    xcursor::parser::parse_xcursor(&file)?
+        .into_iter()
+        .filter(|i| i.xhot < i.width && i.yhot < i.height)
+        .min_by_key(|image| image.size.abs_diff(size))
+}
+
+/// The package owns the installed artwork even while a session's symlinks
+/// are being refreshed. Explicit themes keep their own inheritance order.
+fn resolve<'a, T>(
+    names: impl Iterator<Item = &'a str>,
+    nodalix: bool,
+    arrow: bool,
+    lookup: impl Fn(&str) -> Option<(std::path::PathBuf, usize)>,
+    read: impl Fn(&Path) -> Option<T>,
+    packaged: &Path,
+) -> Option<T> {
+    let mut inherited = None;
+    for name in names {
+        if let Some((path, depth)) = lookup(name) {
+            if depth == 0 || !nodalix {
+                if let Some(picture) = read(&path) {
+                    return Some(picture);
+                }
+            } else if !arrow && inherited.is_none() {
+                inherited = Some(path);
+            }
+        }
+        if nodalix && let Some(picture) = read(&packaged.join(name)) {
+            return Some(picture);
+        }
+    }
+    inherited.and_then(|path| read(&path))
+}
+
+/// Match the alpha convention of Xcursor before resampling the official
+/// 24-unit artwork. Its click point is (4, 2), rounded down by build.py.
+fn bundled_arrow(side: u32) -> Option<(Vec<u8>, (u32, u32))> {
+    let mut source = image::load_from_memory_with_format(
+        include_bytes!("../assets/nodalix-arrow.png"),
+        image::ImageFormat::Png,
+    )
+    .ok()?
+    .into_rgba8();
+    for pixel in source.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        let premultiply = |c| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+        pixel.0 = [premultiply(b), premultiply(g), premultiply(r), a];
+    }
+    let pixels =
+        image::imageops::resize(&source, side, side, image::imageops::FilterType::Triangle);
+    Some((pixels.into_raw(), (side * 4 / 24, side * 2 / 24)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_or_broken_links_use_the_payload_before_inherited_artwork() {
+        let paths = |name: &str| Some((Path::new("other").join(name), 1));
+        let base = Path::new("package");
+        let read = |file: &Path| (file != base.join("default")).then(|| file.to_path_buf());
+        let names = || ["default", "left_ptr"].into_iter();
+        assert_eq!(
+            resolve(names(), true, true, paths, read, base),
+            Some(base.join("left_ptr"))
+        );
+        assert_eq!(
+            resolve(names(), false, true, paths, read, base),
+            Some(Path::new("other/default").into())
+        );
+        let custom = |name: &str| Some((Path::new("custom").join(name), 0));
+        assert_eq!(
+            resolve(names(), true, true, custom, read, base),
+            Some(Path::new("custom/default").into())
+        );
+        let missing = |_: &Path| None::<()>;
+        assert_eq!(resolve(names(), true, true, paths, missing, base), None);
+    }
+
+    #[test]
+    fn bundled_pointer_keeps_the_accent_and_the_declared_hotspot() {
+        for (size, hot) in [(24, (4, 2)), (30, (5, 2)), (60, (10, 5)), (120, (20, 10))] {
+            let (pixels, hotspot) = bundled_arrow(size).unwrap();
+            assert_eq!(hotspot, hot);
+            assert_eq!(pixels.len(), (size * size * 4) as usize);
+            let pixels = pixels.as_chunks::<4>().0;
+            assert!(pixels.iter().all(|[b, g, r, a]| b <= a && g <= a && r <= a));
+            assert!(
+                pixels
+                    .iter()
+                    .any(|&[b, g, r, a]| b > 185 && g > 155 && r < 100 && a > 240)
+            );
+        }
+        assert_eq!(valid_size("30"), Some(30));
+        for value in ["7", "257", "-1", ""] {
+            assert_eq!(valid_size(value), None);
+        }
+    }
 
     #[test]
     fn the_spare_arrow_has_a_white_body_and_a_dark_edge() {

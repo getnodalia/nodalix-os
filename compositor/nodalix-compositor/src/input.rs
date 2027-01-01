@@ -37,6 +37,9 @@ use crate::{
     windows::memory,
 };
 
+mod workspace_scroll;
+pub(crate) use workspace_scroll::WorkspaceScroll;
+
 const BUTTON_LEFT: u32 = 0x110;
 const BUTTON_RIGHT: u32 = 0x111;
 
@@ -568,6 +571,7 @@ impl State {
                     return;
                 }
                 self.taken_button = Some(button);
+                self.overview.scroll = WorkspaceScroll::default();
                 self.overview_down(at, button == BUTTON_LEFT);
                 return;
             }
@@ -681,12 +685,15 @@ impl State {
             return;
         }
         if self.overview_open() {
-            // The wheel walks the workspaces.
-            let steps = event.amount_v120(Axis::Vertical).unwrap_or(0.0);
-            if steps > 0.0 {
-                self.overview_press(Press::NextWorkspace);
-            } else if steps < 0.0 {
-                self.overview_press(Press::PreviousWorkspace);
+            let axes = [Axis::Vertical, Axis::Horizontal];
+            let press = self.overview.scroll.advance(
+                event.time().micros(),
+                axes.map(|axis| event.amount_v120(axis).unwrap_or_default()),
+                axes.map(|axis| event.amount(axis).unwrap_or_default()),
+                self.taken_button.is_some() || pointer.is_grabbed(),
+            );
+            if let Some(press) = press {
+                self.overview_press(press);
             }
             return;
         }

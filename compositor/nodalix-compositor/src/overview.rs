@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The overview: the windows of the workspace side by side, and every workspace above them.
 
-use std::time::Instant;
+use std::{cell::RefCell, rc::Rc, time::Instant};
+
+mod transition;
+use transition::{Ramp, Reflow, Zoom};
 
 use nodalia_theme::{Accent, Mode, Rgba, motion};
 use smithay::{
@@ -34,6 +37,12 @@ const STRIP: f64 = 0.14;
 #[derive(Debug, Default)]
 pub struct Overview {
     open: bool,
+    pub(crate) scroll: crate::input::WorkspaceScroll,
+    zoom: Zoom<Window>,
+    reflow: Option<Reflow>,
+    /// Geometry only. Neither buffer copies nor renderer textures are held.
+    layouts: RefCell<Vec<(Output, Rc<Layout>)>>,
+    leaving: Vec<(Output, Rc<Layout>)>,
     /// When it last started to open or to close, while that is recent enough to animate.
     since: Option<Instant>,
     /// A fast second shortcut reverses from the visible state.
@@ -57,6 +66,18 @@ struct Carried {
     hold: Point<f64, Logical>,
     /// It has gone far enough not to be a click.
     moved: bool,
+    size: Ramp,
+    target: Area,
+}
+
+impl Carried {
+    fn drawn(&self, now: Instant) -> Area {
+        let factor = self.size.at(now);
+        Area::new(
+            self.at - self.hold.upscale(factor),
+            self.target.size.upscale(factor),
+        )
+    }
 }
 
 /// How far the pointer moves before a press becomes a drag.
@@ -75,6 +96,8 @@ pub enum Direction {
 pub enum Press {
     Leave,
     Pick,
+    Preview,
+    Cycle { back: bool },
     Select(Direction),
     SendToScreen(Direction),
     SendPrevious,
@@ -95,6 +118,10 @@ impl Press {
         };
         match keysym {
             Keysym::Escape => Some(Press::Leave),
+            Keysym::space => Some(Press::Preview),
+            Keysym::Tab | Keysym::ISO_Left_Tab => Some(Press::Cycle {
+                back: shift || keysym == Keysym::ISO_Left_Tab,
+            }),
             Keysym::Return | Keysym::KP_Enter => Some(Press::Pick),
             Keysym::Left => Some(arrow(Direction::Left)),
             Keysym::Right => Some(arrow(Direction::Right)),
@@ -226,8 +253,13 @@ fn close_button(area: Area) -> Option<Area> {
 }
 
 /// Where everything of one screen's overview is, once open.
+#[derive(Debug)]
 struct Layout {
+    key: u64,
     screen: Area,
+    usable: Area,
+    dock: f64,
+    free: Area,
     /// Each window on the screen: where it really is, and where the overview shows it.
     windows: Vec<(Window, Area, Area)>,
     spaces: Vec<Area>,
@@ -238,6 +270,15 @@ impl State {
     /// This also covers switches requested through ext-workspace-v1.
     pub fn sync_overview_workspace(&mut self) {
         if self.overview.open {
+            let layouts = self.overview.layouts.get_mut();
+            if layouts
+                .first()
+                .is_some_and(|(_, l)| l.key != self.workspaces.key())
+            {
+                self.overview.leaving = std::mem::take(layouts);
+                self.overview.reflow = None;
+            }
+            self.overview.zoom = Zoom::default();
             self.overview.carried = None;
             self.overview.closing = None;
             self.overview.selected = self.space.elements().next_back().cloned();
@@ -267,6 +308,8 @@ impl State {
         self.close_cards();
         self.overview.start = self.overview_amount(Instant::now()).unwrap_or(0.0);
         self.overview.open = true;
+        self.overview.scroll = Default::default();
+        self.overview.zoom = Zoom::default();
         self.overview.since = self.animations.begin(motion::PANEL);
         self.overview.selected = self
             .focused_window()
@@ -282,6 +325,7 @@ impl State {
         }
         self.overview.start = self.overview_amount(Instant::now()).unwrap_or(1.0);
         self.overview.open = false;
+        self.overview.scroll = Default::default();
         self.overview.closing = None;
         self.overview.carried = None;
         self.overview.since = self.animations.begin(motion::PANEL);
@@ -304,13 +348,126 @@ impl State {
         }
     }
 
-    fn overview_layout(&self, output: &Output) -> Option<Layout> {
+    fn flowing_target(&self, window: &Window, target: Area) -> Area {
+        self.overview.reflow.as_ref().map_or(target, |flow| {
+            flow.sample(
+                crate::windows::memory(window, |m| m.id),
+                target,
+                self.animations.frame.at,
+            )
+        })
+    }
+
+    /// Called only for a removal, a move or a cancelled drag. Reusing the
+    /// previous target slots avoids taking a screenshot of the old desktop.
+    pub fn reflow_overview(&mut self, changing: &Window) {
+        if !self.overview.open
+            || self.lock.locked
+            || self.space.element_location(changing).is_none()
+        {
+            return;
+        }
+        let Some(start) = self.animations.begin(motion::STATE) else {
+            return;
+        };
+        let old = self.overview.layouts.borrow();
+        let cells = old
+            .iter()
+            .flat_map(|(_, layout)| layout.windows.iter())
+            .map(|(window, _, to)| {
+                (
+                    crate::windows::memory(window, |m| m.id),
+                    self.flowing_target(window, *to),
+                )
+            });
+        let mut reflow = Reflow::new(start, cells);
+        if let Some(carried) = &self.overview.carried
+            && carried.moved
+        {
+            reflow.place(
+                crate::windows::memory(&carried.window, |m| m.id),
+                carried.drawn(self.animations.frame.at),
+            );
+        }
+        drop(old);
+        self.overview.reflow = Some(reflow);
+        self.queue_redraw();
+    }
+
+    /// One clock for all outputs. Keep at most the previous and current
+    /// layouts during a slide. A locked session never retains its previews.
+    pub fn prepare_overview(&mut self) {
+        let now = self.animations.frame.at;
+        if self.lock.locked || self.overview_amount(now).is_none() {
+            self.overview.layouts.get_mut().clear();
+            self.overview.reflow = None;
+            self.overview.since = None;
+            self.overview.leaving.clear();
+            self.overview.zoom.prune(now, |_| false);
+            self.overview.selected = None;
+            return;
+        }
+        if self
+            .overview
+            .reflow
+            .as_ref()
+            .is_some_and(|r| anim::progress(r.start, now, motion::STATE).is_none())
+        {
+            self.overview.reflow = None;
+        }
+        let departing = self.animations.frame.departing.map(|(key, _)| key);
+        let layouts = self.overview.layouts.get_mut();
+        if let Some((_, cached)) = layouts.first()
+            && cached.key != self.workspaces.key()
+        {
+            self.overview.leaving = std::mem::take(layouts);
+        }
+        self.overview.leaving.retain(|(output, layout)| {
+            Some(layout.key) == departing && self.space.output_geometry(output).is_some()
+        });
+        layouts.retain(|(output, _)| self.space.output_geometry(output).is_some());
+        self.overview
+            .zoom
+            .prune(now, |window| self.space.element_location(window).is_some());
+        if self.overview.open && self.selected_window().is_none() {
+            self.overview.selected = self.space.elements().next_back().cloned();
+        }
+    }
+
+    fn overview_layout(&self, output: &Output) -> Option<Rc<Layout>> {
         let screen = self.space.output_geometry(output)?.to_f64();
         let usable = self.usable_area(output);
         let usable = Area::new(
             (f64::from(usable.x), f64::from(usable.y)).into(),
             (f64::from(usable.width), f64::from(usable.height)).into(),
         );
+        let dock = self
+            .dock_places(output)
+            .map_or(0.0, |(body, _)| screen.size.h - f64::from(body.loc.y));
+        let key = self.workspaces.key();
+        let shown = || {
+            self.space
+                .elements()
+                .filter(|window| self.output_of(window).as_ref() == Some(output))
+                .filter_map(|window| {
+                    let at = self.space.element_location(window)?;
+                    Some((window, Rectangle::new(at, window.geometry().size).to_f64()))
+                })
+        };
+        let mut layouts = self.overview.layouts.borrow_mut();
+        let index = layouts.iter().position(|(id, _)| id == output);
+        if let Some(index) = index {
+            let layout = &layouts[index].1;
+            if layout.key == key
+                && layout.screen == screen
+                && layout.usable == usable
+                && layout.dock == dock
+                && layout.spaces.len() == self.workspaces.count()
+                && shown().eq(layout.windows.iter().map(|(w, r, _)| (w, *r)))
+            {
+                return Some(layout.clone());
+            }
+        }
         let spaces = strip(
             self.workspaces.count(),
             (screen.size.w, screen.size.h),
@@ -320,63 +477,101 @@ impl State {
             .first()
             .map_or(0.0, |space| space.loc.y + space.size.h - usable.loc.y);
         // The dock stays out in the overview, and the windows keep off it.
-        let dock = self
-            .dock_places(output)
-            .map_or(0.0, |(body, _)| screen.size.h - f64::from(body.loc.y));
         let free = Area::new(
             (usable.loc.x + GAP * 2.0, usable.loc.y + used + GAP).into(),
             (
-                usable.size.w - GAP * 4.0,
-                usable.size.h - used - dock - GAP * 3.0,
+                (usable.size.w - GAP * 4.0).max(1.),
+                (usable.size.h - used - dock - GAP * 3.0).max(1.),
             )
                 .into(),
         );
-        let shown: Vec<(Window, Area)> = self
-            .space
-            .elements()
-            .filter(|window| self.output_of(window).as_ref() == Some(output))
-            .filter_map(|window| {
-                let at = self.space.element_location(window)?;
-                let place = Rectangle::new(at, window.geometry().size).to_f64();
-                Some((window.clone(), place))
-            })
-            .collect();
-        let real: Vec<Area> = shown.iter().map(|(_, place)| *place).collect();
+        let shown: Vec<_> = shown().collect();
+        let real: Vec<_> = shown.iter().map(|(_, place)| *place).collect();
         let windows = shown
             .into_iter()
             .zip(grid(&real, free, GAP))
-            .map(|((window, place), target)| (window, place, target))
+            .map(|((w, place), target)| (w.clone(), place, target))
             .collect();
-        Some(Layout {
+        let layout = Rc::new(Layout {
+            key,
             screen,
+            usable,
+            dock,
+            free,
             windows,
             spaces,
-        })
+        });
+        if let Some(index) = index {
+            layouts[index].1 = layout.clone();
+        } else {
+            layouts.push((output.clone(), layout.clone()));
+        }
+        Some(layout)
     }
 
-    fn layout_at(&self, at: Point<f64, Logical>) -> Option<Layout> {
+    /// The pointer follows the last presented grid, not a freshly sorted
+    /// one for every motion event. A press revalidates the live geometry.
+    fn displayed_layout(&self, at: Point<f64, Logical>) -> Option<Rc<Layout>> {
         let output = self.space.output_under(at).next()?;
-        self.overview_layout(output)
+        let cache = self
+            .overview
+            .layouts
+            .borrow()
+            .iter()
+            .find(|(id, l)| id == output && l.key == self.workspaces.key())
+            .map(|(_, l)| l.clone());
+        cache.or_else(|| self.overview_layout(output))
+    }
+
+    fn zoom_to(&mut self, window: Option<Window>) {
+        let start = self.animations.begin(motion::STATE);
+        self.overview.zoom.set(window, start);
+        self.queue_redraw();
+    }
+
+    fn mark_overview(&mut self, window: Window) {
+        if self.overview.selected.as_ref() == Some(&window) {
+            return;
+        }
+        if self.overview.zoom.active().is_some() {
+            self.zoom_to(Some(window.clone()));
+        }
+        self.overview.selected = Some(window);
+        self.queue_redraw();
     }
 
     /// Marks the window the pointer is over, or carries the one it holds.
     pub fn overview_hover(&mut self, at: Point<f64, Logical>) {
+        if self.overview.zoom.active().is_some() {
+            return;
+        }
         if self.overview.closing.is_some() {
             self.queue_redraw();
             return;
         }
+        let layout = self.displayed_layout(at);
         if let Some(carried) = &mut self.overview.carried {
             carried.at = at;
             carried.moved |= (at.x - carried.from.x).hypot(at.y - carried.from.y) > DRAG;
+            let onto = layout
+                .as_ref()
+                .and_then(|layout| layout.spaces.iter().find(|r| r.contains(at)))
+                .copied();
+            let factor = transition::drop_scale(carried.target, onto);
+            if carried.moved && factor != carried.size.target {
+                carried
+                    .size
+                    .set(factor, self.animations.begin(motion::STATE));
+            }
             self.queue_redraw();
             return;
         }
-        let over = self.layout_at(at).and_then(|layout| {
+        let over = layout.and_then(|layout| {
             layout
                 .windows
-                .into_iter()
-                .find(|(_, _, target)| target.contains(at))
-                .map(|(window, _, _)| window)
+                .iter()
+                .find(|(window, _, target)| self.flowing_target(window, *target).contains(at))
+                .map(|(window, _, _)| window.clone())
         });
         if over.is_some() && over != self.overview.selected {
             self.overview.selected = over;
@@ -390,7 +585,20 @@ impl State {
         if !primary || self.overview.carried.is_some() || self.overview.closing.is_some() {
             return;
         }
-        let Some(layout) = self.layout_at(at) else {
+        if self.overview.zoom.active().is_some() {
+            self.zoom_to(None);
+            return;
+        }
+        // Never reinterpret a click on a moving preview as a close or drag.
+        if self.overview.zoom.dim(self.animations.frame.at) > 0. {
+            return;
+        }
+        let Some(layout) = self
+            .space
+            .output_under(at)
+            .next()
+            .and_then(|out| self.overview_layout(out))
+        else {
             return;
         };
         if let Some(to) = layout.spaces.iter().position(|space| space.contains(at)) {
@@ -403,14 +611,17 @@ impl State {
         }
         match layout
             .windows
-            .into_iter()
-            .find(|(_, _, target)| target.contains(at))
+            .iter()
+            .find(|(window, _, target)| self.flowing_target(window, *target).contains(at))
+            .cloned()
         {
             Some((window, _, target)) => {
+                let target = self.flowing_target(&window, target);
                 if close_button(target).is_some_and(|button| button.contains(at)) {
                     if self
                         .overview_amount(Instant::now())
                         .is_some_and(|amount| amount >= 0.99)
+                        && self.overview.reflow.is_none()
                         && !self.animations.sliding()
                     {
                         self.overview.closing = Some(window);
@@ -425,6 +636,8 @@ impl State {
                     at,
                     hold: at - target.loc,
                     moved: false,
+                    size: Ramp::fixed(1.),
+                    target,
                 });
                 self.queue_redraw();
             }
@@ -439,12 +652,22 @@ impl State {
                 && let Some((_, _, target)) = self.carried_place(&window)
                 && let Some(button) = close_button(target)
                 && button.contains(pointer.current_location())
+                && self.overview.reflow.is_none()
                 && !self.animations.sliding()
             {
                 self.close(&window);
             }
             self.queue_redraw();
             return;
+        }
+        if let Some(window) = self
+            .overview
+            .carried
+            .as_ref()
+            .filter(|c| c.moved)
+            .map(|c| c.window.clone())
+        {
+            self.reflow_overview(&window);
         }
         let Some(carried) = self.overview.carried.take() else {
             return;
@@ -477,6 +700,15 @@ impl State {
     pub fn overview_press(&mut self, press: Press) {
         if self.overview.carried.is_some() || self.overview.closing.is_some() {
             if press == Press::Leave {
+                if let Some(window) = self
+                    .overview
+                    .carried
+                    .as_ref()
+                    .filter(|c| c.moved)
+                    .map(|c| c.window.clone())
+                {
+                    self.reflow_overview(&window);
+                }
                 self.overview.carried = None;
                 self.overview.closing = None;
                 self.queue_redraw();
@@ -484,7 +716,28 @@ impl State {
             return;
         }
         match press {
+            Press::Leave if self.overview.zoom.active().is_some() => self.zoom_to(None),
             Press::Leave => self.close_overview(),
+            Press::Preview => {
+                if self.overview.zoom.active().is_some() {
+                    self.zoom_to(None);
+                } else if let Some(window) = self.selected_window() {
+                    self.zoom_to(Some(window));
+                }
+            }
+            Press::Cycle { back } => {
+                let selected = self
+                    .space
+                    .elements()
+                    .rev()
+                    .position(|w| Some(w) == self.overview.selected.as_ref());
+                let next = transition::cycle(selected, self.space.elements().len(), back)
+                    .and_then(|i| self.space.elements().rev().nth(i))
+                    .cloned();
+                if let Some(next) = next {
+                    self.mark_overview(next);
+                }
+            }
             Press::Pick => {
                 let selected = self.selected_window();
                 self.close_overview();
@@ -511,6 +764,9 @@ impl State {
                     active + 1
                 };
                 if let Some(window) = self.selected_window() {
+                    if to != active && to < self.workspaces.count() {
+                        self.reflow_overview(&window);
+                    }
                     self.send_to_workspace(&window, to);
                 }
             }
@@ -554,17 +810,14 @@ impl State {
 
     /// Marks the next window in one direction.
     fn overview_move(&mut self, direction: Direction) {
-        let (windows, places): (Vec<_>, Vec<_>) = self
-            .space
-            .outputs()
-            .filter_map(|output| self.overview_layout(output))
-            .flat_map(|layout| {
-                layout
-                    .windows
-                    .into_iter()
-                    .map(move |(window, _, target)| (window, (layout.screen, target)))
-            })
-            .unzip();
+        let mut windows = Vec::new();
+        let mut places = Vec::new();
+        for layout in self.space.outputs().filter_map(|o| self.overview_layout(o)) {
+            for (window, _, target) in &layout.windows {
+                windows.push(window.clone());
+                places.push((layout.screen, *target));
+            }
+        }
         let from = windows
             .iter()
             .position(|window| Some(window) == self.overview.selected.as_ref());
@@ -573,8 +826,7 @@ impl State {
             None => (!windows.is_empty()).then_some(0),
         };
         if let Some(next) = next {
-            self.overview.selected = Some(windows[next].clone());
-            self.queue_redraw();
+            self.mark_overview(windows[next].clone());
         }
     }
 
@@ -598,7 +850,10 @@ impl State {
         let corner: Point<i32, _> = (from.loc - origin).to_physical_precise_round(scale);
         let moved: Point<i32, _> = (to.loc - from.loc).to_physical_precise_round(scale);
         let inside = window.geometry().loc.to_physical_precise_round(scale);
-        let factor = to.size.w / from.size.w.max(1.0);
+        let factor = smithay::utils::Scale {
+            x: to.size.w / from.size.w.max(1.),
+            y: to.size.h / from.size.h.max(1.),
+        };
         window
             .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
@@ -620,7 +875,8 @@ impl State {
         renderer: &mut GlesRenderer,
         output: &Output,
     ) -> Option<Vec<Frame>> {
-        let amount = self.overview_amount(self.animations.frame.at)?;
+        let now = self.animations.frame.at;
+        let amount = self.overview_amount(now)?;
         let layout = self.overview_layout(output)?;
         let screen = layout.screen;
         let scale = output.current_scale().fractional_scale();
@@ -632,20 +888,9 @@ impl State {
 
         // The one being carried follows the pointer, small, even onto another screen.
         if let Some(carried) = carried
-            && let Some((window, real, target)) = self.carried_place(&carried.window)
+            && let Some((window, real, _)) = self.carried_place(&carried.window)
         {
-            // Over a workspace it shrinks to fit on it.
-            let factor = onto
-                .and_then(|i| layout.spaces.get(i))
-                .map_or(1.0, |space| {
-                    (space.size.w * 0.6 / target.size.w.max(1.0))
-                        .min(space.size.h * 0.6 / target.size.h.max(1.0))
-                        .min(1.0)
-                });
-            let at = Area::new(
-                carried.at - carried.hold.to_f64().upscale(factor),
-                target.size.upscale(factor),
-            );
+            let at = carried.drawn(now);
             elements.extend(
                 self.placed(renderer, output, &window, real, at, 0.9)
                     .into_iter()
@@ -653,17 +898,42 @@ impl State {
             );
         }
 
-        let workspace = self.animations.frame.window(None);
-        // The windows, on their way between where they are and their places in the grid.
-        for (window, real, target) in layout.windows.iter().rev() {
+        let frame = self.animations.frame;
+        let workspace = frame.window(None);
+        let zoom = &self.overview.zoom;
+        let dim = zoom.dim(now);
+        // Keep the live preview above the other clients. On zoom-out retain
+        // this ordering until the preview is back inside its own grid cell.
+        let front = zoom
+            .active()
+            .or_else(|| selected.as_ref().filter(|w| zoom.amount(w, now) > 0.));
+        let windows = layout.windows.iter().rev();
+        let fronts = windows.clone().filter(|(w, _, _)| Some(w) == front);
+        let others = windows.filter(|(w, _, _)| Some(w) != front);
+        for (window, real, target) in fronts.chain(others) {
             if carried.is_some_and(|c| c.window == *window) {
                 continue;
             }
-            let mut at = between(*real, *target, amount);
+            let peek = zoom.amount(window, now);
+            let slot = self.flowing_target(window, *target);
+            let mut at = transition::tile(*real, slot, layout.free, amount, peek);
+            let mut alpha = f64::from(workspace.opacity);
+            if amount < 1. {
+                // Starting Super in the middle of a resize must not start
+                // the new transition at the as-yet invisible final size.
+                let pose = self.visible_pose(window, real.to_i32_round());
+                let to = transition::tile(*real, slot, layout.free, 1., peek);
+                at = between(pose.rect.to_f64(), to, amount);
+                alpha *= f64::from(pose.opacity) + (1. - f64::from(pose.opacity)) * amount;
+            }
             at.loc.x += workspace.shift * screen.size.w;
-            let alpha = f64::from(workspace.opacity);
+            alpha *= 1. - 0.82 * amount * (dim - peek).max(0.);
             let shown = amount * alpha;
-            if let Some(button) = close_button(at) {
+            if let Some(button) = close_button(at)
+                && dim < 1.
+                && shown > 0.
+            {
+                let shown = shown * (1. - dim);
                 let hot = self
                     .seat
                     .get_pointer()
@@ -683,15 +953,19 @@ impl State {
                 ));
                 elements.extend(self.card_picture(renderer, output, button, 14.0, fill, shown));
             }
-            // Its name, on a chip over its lower edge.
-            elements.extend(self.chip(
-                renderer,
-                output,
-                &self.title_of(window),
-                (at.loc.x + at.size.w / 2.0, at.loc.y + at.size.h - 10.0).into(),
-                (at.size.w - 16.0).min(320.0),
-                shown,
-            ));
+            // Stable text metrics: don't rasterise a new ellipsis for
+            // every intermediate width during entry, exit or magnification.
+            let room = (target.size.w - 16.).min(320.);
+            if shown > 0. && room > 24. && at.size.w >= room && at.size.h >= 40. {
+                elements.extend(self.chip(
+                    renderer,
+                    output,
+                    &self.title_of(window),
+                    (at.loc.x + at.size.w / 2., at.loc.y + at.size.h - 10.).into(),
+                    room,
+                    shown,
+                ));
+            }
             elements.extend(
                 self.placed(renderer, output, window, *real, at, alpha)
                     .into_iter()
@@ -708,13 +982,108 @@ impl State {
             }
         }
 
-        // Every workspace in small.
+        // A slide keeps the previous grid alive, using only surfaces still
+        // parked under the same workspace key. Never sample closed clients.
+        if let Some((key, look)) = frame.departing
+            && let Some((_, previous)) = self
+                .overview
+                .leaving
+                .iter()
+                .find(|(id, l)| id == output && l.key == key && l.screen == screen)
+        {
+            let parked = self.workspaces.by_key(key);
+            for (window, real, target) in previous.windows.iter().rev() {
+                if !parked.iter().any(|(w, _)| w == window) {
+                    continue;
+                }
+                let mut at = between(*real, *target, amount);
+                at.loc.x += look.shift * screen.size.w;
+                let alpha = f64::from(look.opacity);
+                elements.extend(
+                    self.placed(renderer, output, window, *real, at, alpha)
+                        .into_iter()
+                        .map(Frame::Moving),
+                );
+            }
+        }
+        let active = self.workspaces.active();
+        let departed = frame.departing.and_then(|(key, look)| {
+            self.workspaces
+                .index_for_key(key)
+                .map(|from| (from, look.opacity))
+        });
+        let head_shift = (amount - 1.) * 12.;
+        if let Some(mut space) = transition::active_strip(&layout.spaces, active, departed) {
+            space.loc.y += head_shift;
+            elements.push(self.solid(
+                output,
+                paint::ACTIVE,
+                indicator(space),
+                palette.accent_default,
+                amount,
+            ));
+        }
+        if layout.windows.is_empty() && layout.free.size.w > 140. && layout.free.size.h > 44. {
+            let center = layout.free.loc
+                + Point::<f64, Logical>::from((layout.free.size.w / 2., layout.free.size.h / 2.));
+            let text = if self.space.elements().len() == 0 {
+                "Escritorio vacío"
+            } else {
+                "Sin ventanas en esta pantalla"
+            };
+            elements.extend(self.chip(
+                renderer,
+                output,
+                text,
+                center,
+                layout.free.size.w.min(320.),
+                amount * f64::from(workspace.opacity),
+            ));
+        }
+        // Every workspace in small. Borrow parked windows in place. Avoid
+        // walking the surface tree for clients on another output.
         for (index, small) in layout.spaces.iter().enumerate() {
+            let mut small = *small;
+            small.loc.y += head_shift;
             let factor = small.size.w / screen.size.w.max(1.0);
             let crop =
                 Rectangle::new(small.loc - screen.loc, small.size).to_physical_precise_round(scale);
-            for (window, at) in self.windows_of(index).iter().rev() {
-                let real = Rectangle::new(*at, window.geometry().size).to_f64();
+            let empty = if index == active {
+                self.space.elements().len() == 0
+            } else {
+                self.workspaces.get(index).is_empty()
+            };
+            if empty && small.size.w >= 36. && small.size.h >= 36. {
+                let center = Area::new(
+                    (
+                        small.loc.x + (small.size.w - 28.) / 2.,
+                        small.loc.y + (small.size.h - 28.) / 2.,
+                    )
+                        .into(),
+                    (28., 28.).into(),
+                );
+                elements.extend(self.name_picture(
+                    renderer,
+                    output,
+                    "+",
+                    center,
+                    palette.text_primary,
+                    amount,
+                ));
+                elements.extend(self.card_picture(
+                    renderer,
+                    output,
+                    center,
+                    14.,
+                    palette.surface_panel,
+                    amount * 0.8,
+                ));
+            }
+            for (window, at) in self.windows_of(index).rev() {
+                let real = Rectangle::new(at, window.geometry().size).to_f64();
+                if !screen.overlaps(real) {
+                    continue;
+                }
                 let to = Area::new(
                     (
                         small.loc.x + (real.loc.x - screen.loc.x) * factor,
@@ -736,22 +1105,16 @@ impl State {
                 None => elements.push(self.solid(
                     output,
                     paint::SPACES + index,
-                    *small,
+                    small,
                     palette.surface_raised,
                     amount,
                 )),
             }
-            // The one on screen, and the one a carried window would go to.
-            let mark = match (index == self.workspaces.active(), onto == Some(index)) {
-                (_, true) => Some(paint::ONTO),
-                (true, false) => Some(paint::ACTIVE),
-                (false, false) => None,
-            };
-            if let Some(name) = mark {
+            if onto == Some(index) && index != active {
                 elements.push(self.solid(
                     output,
-                    name,
-                    indicator(*small),
+                    paint::ONTO,
+                    indicator(small),
                     palette.accent_default,
                     amount,
                 ));
@@ -776,22 +1139,31 @@ impl State {
         self.space
             .outputs()
             .filter_map(|output| self.overview_layout(output))
-            .flat_map(|layout| layout.windows)
-            .find(|(found, _, _)| found == window)
+            .find_map(|layout| {
+                layout
+                    .windows
+                    .iter()
+                    .find(|(found, _, _)| found == window)
+                    .cloned()
+            })
     }
 
     /// The windows of a workspace and where each is, from the bottom to the top.
-    pub fn windows_of(&self, index: usize) -> Vec<(Window, Point<i32, Logical>)> {
-        if index != self.workspaces.active() {
-            return self.workspaces.get(index).to_vec();
-        }
-        self.space
-            .elements()
-            .filter_map(|window| {
-                let at = self.space.element_location(window)?;
-                Some((window.clone(), at))
-            })
-            .collect()
+    fn windows_of(
+        &self,
+        index: usize,
+    ) -> impl DoubleEndedIterator<Item = (&Window, Point<i32, Logical>)> {
+        let parked = self
+            .workspaces
+            .get(index)
+            .iter()
+            .map(|(window, at)| (window, *at));
+        let shown = (index == self.workspaces.active())
+            .then(|| self.space.elements())
+            .into_iter()
+            .flatten()
+            .filter_map(|window| Some((window, self.space.element_location(window)?)));
+        parked.chain(shown)
     }
 }
 
@@ -880,6 +1252,24 @@ mod tests {
             && b.loc.x < a.loc.x + a.size.w
             && a.loc.y < b.loc.y + b.size.h
             && b.loc.y < a.loc.y + a.size.h
+    }
+
+    #[test]
+    fn preview_and_cycle_do_not_change_arrow_or_move_shortcuts() {
+        assert_eq!(Press::of(Keysym::space, false), Some(Press::Preview));
+        assert_eq!(
+            Press::of(Keysym::Tab, false),
+            Some(Press::Cycle { back: false })
+        );
+        assert_eq!(
+            Press::of(Keysym::Tab, true),
+            Some(Press::Cycle { back: true })
+        );
+        assert_eq!(
+            Press::of(Keysym::ISO_Left_Tab, false),
+            Some(Press::Cycle { back: true })
+        );
+        assert_eq!(Press::of(Keysym::Delete, false), Some(Press::CloseWindow));
     }
 
     #[test]

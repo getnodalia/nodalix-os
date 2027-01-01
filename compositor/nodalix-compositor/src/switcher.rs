@@ -16,7 +16,8 @@ use smithay::{
 use crate::{State, binds::Modifier, render::Frame};
 
 mod layout;
-use layout::{Layout, Wheel, after_removal};
+pub(crate) use layout::Wheel;
+use layout::{Layout, after_removal};
 
 type Area = Rectangle<f64, Logical>;
 

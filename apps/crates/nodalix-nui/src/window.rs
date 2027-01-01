@@ -120,6 +120,12 @@ pub fn header(
     }
 }
 
+/// The island a list of places lives in, at the side of the window. Returns where its rows go.
+pub fn sidebar(ui: &Ui, look: &Look, rect: Rect) -> Rect {
+    island(ui, look, rect);
+    rect.shrink(6.0)
+}
+
 /// An island: a panel surface with round corners on the window.
 pub fn island(ui: &Ui, look: &Look, rect: Rect) {
     ui.painter().rect_filled(
