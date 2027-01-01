@@ -163,9 +163,22 @@ Keyboard repeats belong to the surface that received the press. Detaching
 a monitor or switching focus clears pressed keys and modifiers. The shell
 also accepts ISO Left Tab for backwards keyboard navigation.
 
-The grid remembers the view in the user state directory. Ctrl+1 shows all apps and
-Ctrl+2 groups them by desktop categories. Enter opens a folder, Esc or Backspace goes back
-and typing searches across folders. Super+M minimises the focused window. Activate it
+The grid remembers the last ordinary view in the user state directory.
+Ctrl+1 shows all apps and Ctrl+2 groups them by desktop categories. Enter
+opens a folder. Escape or Backspace goes back. Ctrl+3 temporarily shows the
+installed favourites in dock order. Ctrl+D, the action below the grid and
+the +/− on a hovered app pin or unpin it. The small dots mark favourites.
+Home and End jump to the first and last item when the search is empty.
+Typing searches all apps from any view. Clear the query with × or Escape
+to return to that view. Escape again leaves the temporary dock view.
+
+The grid lays out only the visible rows and retains the current search.
+The icon cache targets 4 MiB of RGBA data, with room for at least 32
+icons and the active viewport. The moving selection, tab highlight and
+level indicators follow the desktop animation preference. The media
+overlay sleeps between its entrance and fade when the value is steady.
+
+Super+M minimises the focused window. Activate it
 from the dock or Alt+Tab to restore it on the current workspace.
 
 Super+Space or "Buscar" opens Spotlight. The dock grid button alone opens

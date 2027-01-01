@@ -6,7 +6,7 @@ mod grid;
 mod search;
 mod spotlight;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::mpsc, thread};
 
 use nodalia_theme::Palette;
 use nodalix_shell::{
@@ -14,9 +14,12 @@ use nodalix_shell::{
     apps::{self, Entry},
     clipboard,
     host::{self, App, Surface},
-    icons, theme,
+    icons, pins, theme,
     toolkit::{
-        reexports::client::protocol::wl_seat,
+        reexports::{
+            calloop::{LoopHandle, channel},
+            client::protocol::wl_seat,
+        },
         shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer},
     },
 };
@@ -26,9 +29,26 @@ use crate::grid::{Grid, Outcome};
 struct Launcher {
     list: Vec<Entry>,
     grid: Grid,
+    edits: Option<Edits>,
     spotlight: Option<spotlight::Spotlight>,
     data_dirs: Vec<PathBuf>,
     themes: Vec<String>,
+}
+
+// A single serial queue keeps dconf and its subprocesses off the frame path.
+// Closing the grid while saving must not lose the final click.
+struct Edits {
+    send: Option<mpsc::Sender<(String, bool)>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Edits {
+    fn drop(&mut self) {
+        self.send.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 impl Launcher {
@@ -45,6 +65,7 @@ impl Launcher {
         Self {
             list: apps::scan(&data_dirs, &language),
             grid,
+            edits: None,
             spotlight: (!full).then(|| spotlight::Spotlight::new(share)),
             themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
@@ -54,6 +75,34 @@ impl Launcher {
 
 impl App for Launcher {
     const LASTS: bool = true;
+
+    fn watch(&mut self, handle: &LoopHandle<'static, host::Host<Self>>) {
+        if self.spotlight.is_some() {
+            return;
+        }
+        let (tell, replies) = channel::channel::<Option<Vec<String>>>();
+        if let Err(error) = handle.insert_source(replies, |event, (), host| {
+            if let channel::Event::Msg(result) = event {
+                host.app.grid.set_pins(&host.app.list, result);
+                host.redraw();
+            }
+        }) {
+            tracing::warn!(%error, "cannot listen for dock edits");
+            self.grid.set_pins(&self.list, None);
+            return;
+        }
+        let (send, jobs) = mpsc::channel::<(String, bool)>();
+        let worker = thread::spawn(move || {
+            let _ = tell.send(Some(pins::read()));
+            for (id, wanted) in jobs {
+                let _ = tell.send(pins::set(&id, wanted));
+            }
+        });
+        self.edits = Some(Edits {
+            send: Some(send),
+            worker: Some(worker),
+        });
+    }
 
     fn shape(&self) -> Option<host::Shape> {
         self.spotlight
@@ -108,6 +157,18 @@ impl App for Launcher {
                     return true;
                 }
                 false
+            }
+            Outcome::Pin(position, wanted) => {
+                let queued = self
+                    .edits
+                    .as_ref()
+                    .and_then(|edits| edits.send.as_ref())
+                    .zip(self.list.get(position))
+                    .is_some_and(|(send, app)| send.send((app.id.clone(), wanted)).is_ok());
+                if !queued {
+                    self.grid.set_pins(&self.list, None);
+                }
+                true
             }
             Outcome::Stay => true,
             Outcome::Close => false,

@@ -224,6 +224,7 @@ fn key(keysym: Keysym, ctrl: bool) -> Option<Key> {
         Keysym::Home => Key::Home,
         Keysym::End => Key::End,
         Keysym::F5 => Key::F5,
+        Keysym::d | Keysym::D if ctrl => Key::D,
         Keysym::n | Keysym::N if ctrl => Key::N,
         Keysym::f | Keysym::F if ctrl => Key::F,
         Keysym::a | Keysym::A if ctrl => Key::A,
@@ -1007,6 +1008,8 @@ mod tests {
     #[test]
     fn layout_shortcuts_reach_the_launcher_over_wayland() {
         assert_eq!(key(Keysym::ISO_Left_Tab, false), Some(Key::Tab));
+        assert_eq!(key(Keysym::D, true), Some(Key::D));
+        assert_eq!(key(Keysym::d, false), None);
         assert_eq!(key(Keysym::_1, false), None);
         assert_eq!(key(Keysym::_2, false), None);
         assert_eq!(key(Keysym::_1, true), Some(Key::Num1));
