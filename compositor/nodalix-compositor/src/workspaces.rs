@@ -25,6 +25,8 @@ pub struct Workspaces<T> {
     active: usize,
     /// Stable key, never a slot that another workspace can inherit.
     previous: Option<u64>,
+    /// Moving the last window must still leave a desktop to return to.
+    keep_previous: bool,
 }
 
 impl<T> Default for Workspaces<T> {
@@ -35,6 +37,7 @@ impl<T> Default for Workspaces<T> {
             named: 0,
             active: 0,
             previous: None,
+            keep_previous: false,
         }
     }
 }
@@ -119,10 +122,30 @@ impl<T> Workspaces<T> {
         if to == self.active || to >= self.list.len() {
             return shown;
         }
+        self.keep_previous = false;
         self.previous = Some(self.key());
         self.list[self.active] = shown;
         self.active = to;
         std::mem::take(&mut self.list[to])
+    }
+
+    /// Keep a return path even when moving the only window into the empty
+    /// desktop. The next ordinary switch releases the old, vacant slot.
+    fn transfer(&mut self, to: usize, shown: Vec<T>) -> Vec<T> {
+        let keep = shown.is_empty() && to != self.active && to < self.count();
+        let other = self.switch(to, shown);
+        self.keep_previous = keep;
+        other
+    }
+
+    /// The number that will be displayed after a previous temporary blank
+    /// before the destination is collected during this switch.
+    pub fn destination_number(&self, index: usize) -> usize {
+        let collapses = self.keep_previous
+            && self
+                .previous()
+                .is_some_and(|i| i < index && self.list[i].is_empty());
+        index + 1 - usize::from(collapses)
     }
 
     /// Drops the empty workspaces in between and keeps one empty at the end. `shown` says
@@ -130,7 +153,8 @@ impl<T> Workspaces<T> {
     pub fn tidy(&mut self, shown: bool) {
         let mut index = 0;
         while index + 1 < self.list.len() {
-            if index != self.active && self.list[index].is_empty() {
+            let returning = self.keep_previous && self.previous == Some(self.keys[index]);
+            if index != self.active && self.list[index].is_empty() && !returning {
                 self.list.remove(index);
                 self.keys.remove(index);
                 if index < self.active {
@@ -190,7 +214,11 @@ impl State {
         self.interrupt_swipe();
         self.release_workspace_grab();
         let shown = self.take_shown();
-        let next = self.workspaces.switch(to, shown);
+        let next = if carried.is_some() {
+            self.workspaces.transfer(to, shown)
+        } else {
+            self.workspaces.switch(to, shown)
+        };
         for (window, at) in next.into_iter().chain(carried) {
             self.space.map_element(window, at, false);
         }
@@ -436,5 +464,35 @@ mod tests {
         assert_eq!(spaces.key(), key);
         assert_eq!(spaces.previous(), Some(0));
         assert_eq!(spaces.get(2), [2]);
+    }
+
+    #[test]
+    fn transferring_the_last_window_keeps_a_real_return_path_until_navigation() {
+        let mut desks = Workspaces::<u32>::default();
+        desks.tidy(true);
+        let home = desks.key();
+        let first = desks.key_at(1).unwrap();
+        desks.transfer(1, vec![]);
+        desks.tidy(true);
+        assert_eq!(desks.previous(), Some(0));
+        assert_eq!(desks.count(), 3);
+        assert_eq!(desks.key_at(0), Some(home));
+        assert_eq!(desks.key(), first);
+        assert_eq!(desks.destination_number(0), 1);
+        assert_eq!(desks.destination_number(2), 2);
+        // Another transfer must not leave a trail of empty workspaces.
+        desks.transfer(2, vec![]);
+        desks.tidy(true);
+        assert_eq!(desks.count(), 3);
+        assert_eq!(desks.active(), 1);
+        assert_eq!(desks.key_at(0), Some(first));
+        desks.switch(desks.previous().unwrap(), vec![12]);
+        desks.tidy(false);
+        assert_eq!(desks.key(), first);
+        assert_eq!(desks.get(1), &[12]);
+        desks.switch(1, vec![]);
+        desks.tidy(true);
+        assert_eq!(desks.count(), 2);
+        assert_eq!(desks.active(), 0);
     }
 }

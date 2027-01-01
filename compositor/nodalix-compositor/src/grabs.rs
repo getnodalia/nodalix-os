@@ -14,7 +14,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::State as Toplevel,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
+    utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Size},
 };
 
 use crate::{State, geometry::Area, tiling::Pulled, windows::memory};
@@ -241,9 +241,15 @@ impl PointerGrab<State> for DragGrab {
         let delta = (event.location - self.start_data.location).to_i32_round();
         match &self.drag {
             Drag::Move { window, origin } => {
+                if !window.alive() || data.space.element_location(window).is_none() {
+                    data.reset_edge();
+                    return;
+                }
                 data.space
                     .map_element(window.clone(), *origin + delta, true);
-                data.preview_drop(window, event.location);
+                if !data.edge_motion(window, event.location) {
+                    data.preview_drop(window, event.location);
+                }
             }
             Drag::Mosaic {
                 window,
@@ -309,7 +315,16 @@ impl PointerGrab<State> for DragGrab {
         if handle.current_pressed().is_empty() {
             if let Drag::Move { window, origin } = &self.drag {
                 let from = Rectangle::new(*origin, window.geometry().size);
-                data.drop_window(window, handle.current_location(), from);
+                let at = handle.current_location();
+                if data.defer_edge_drop(window, at, from) {
+                    // Hit-test only after the new desktop is active.
+                    handle.unset_grab(self, data, event.serial, event.time, false);
+                    return;
+                }
+                data.reset_edge();
+                if window.alive() && data.space.element_location(window).is_some() {
+                    data.drop_window(window, at, from);
+                }
             }
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
@@ -333,6 +348,9 @@ impl PointerGrab<State> for DragGrab {
             Drag::Move { window, .. }
             | Drag::Resize { window, .. }
             | Drag::Mosaic { window, .. } => data.refresh_window_scale(window),
+        }
+        if let Drag::Move { window, origin } = &self.drag {
+            data.end_edge_drag(window, *origin);
         }
         data.carried = None;
         data.mosaic.picker = Default::default();

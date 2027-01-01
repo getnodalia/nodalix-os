@@ -149,7 +149,7 @@ impl State {
         drawn?;
         self.lock_drawn();
         self.send_frames(output);
-        if self.animations.moving() {
+        if self.animations.moving() || self.edge_animating() {
             self.queue_redraw();
         }
         Ok(())

@@ -504,6 +504,7 @@ impl State {
         if !self.overview_open() {
             self.animations.frame = self.animations.frame.for_desktop();
         }
+        self.refresh_edge();
         self.update_ghosts();
         self.prepare_overview();
         if self.lock.locked || self.animations.frame.wallpaper.is_none() {
@@ -593,6 +594,7 @@ impl State {
         let mut desktop = self.switcher_elements(renderer, output);
         if !self.switcher_open() && !self.overview_open() && self.launcher_opacity(output).is_none()
         {
+            desktop.extend(self.edge_preview_elements(renderer, output));
             desktop.extend(self.workspace_indicator_elements(renderer, output));
         }
         desktop.extend(self.desktop_elements(renderer, output));
@@ -616,6 +618,19 @@ impl State {
                 windows.extend(self.blurred(renderer, output, shown));
             }
             let area = self.space.output_geometry(output).unwrap_or_default();
+            // The transferred surface travels from the actual release point
+            // to its tile independently of the two sliding desktop planes.
+            let flying = self.edge_flight();
+            if let Some((window, to)) = flying
+                && area.overlaps(to)
+                && let Some(real) = self.space.element_geometry(window)
+            {
+                windows.extend(
+                    self.placed(renderer, output, window, real.to_f64(), to.to_f64(), 1.)
+                        .into_iter()
+                        .map(Frame::Moving),
+                );
+            }
             let live_start = windows.len();
             windows.extend(self.ghost_elements(output));
             for window in self.space.elements().rev() {
@@ -627,6 +642,9 @@ impl State {
                     .is_some_and(|bbox| bbox.overlaps(area))
                     || memory(window, |m| m.morph.is_some())
                 {
+                    if flying.is_some_and(|(carried, _)| carried == window) {
+                        continue;
+                    }
                     windows.extend(self.window_elements(renderer, window, output));
                 }
             }

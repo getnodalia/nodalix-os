@@ -679,6 +679,25 @@ The Shell defers to pointer grabs and constrained pointers, including games.
 A stationary gesture does not request frames. With reduced motion enabled
 the switch is immediate on release.
 
+### Moving a window across desktops
+
+Drag a title bar or use Super + left drag. A quick release at a side keeps
+the normal snap or mosaic drop. Hold against the middle of an **outside**
+left or right edge for 420 ms. A small map shows the destination, the other
+windows and the proposed slot. Release when it says **Suelta para mover**.
+Moving away disarms the transfer. Escape cancels the offer and returns
+the window to its starting position on release. The corners and seams
+between monitors keep their usual behaviour.
+
+The destination desktop follows the window. Super+0 goes back, even after
+moving the last window out of a desktop. The empty origin is kept for one
+navigation. With the mosaic enabled, the planner tests the new layout before
+committing it. If the neighbouring desktop cannot accept the window, the
+map offers the unused final desktop and explains why. A floating window
+keeps its size and enters from the other side at the drag height. A modal
+dialog stays with its parent. With reduced motion, the same hold and
+confirmation work without animated frames.
+
 ## Animations
 
 A window rises eight logical pixels as it opens. Closing shrinks and fades

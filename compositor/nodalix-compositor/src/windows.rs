@@ -100,6 +100,9 @@ impl State {
         if outputs.next().is_none() {
             return Some(first.clone());
         }
+        if let Some(output) = self.landing_output(window) {
+            return Some(output);
+        }
         let visible = self.space.element_geometry(window).and_then(|area| {
             crate::screens::owner(
                 area,

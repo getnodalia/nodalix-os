@@ -91,6 +91,9 @@ impl State {
             self.interrupt_swipe();
         }
         match event {
+            InputEvent::DeviceRemoved { .. } => {
+                self.dismiss_edge();
+            }
             InputEvent::Keyboard { event } => self.key::<B>(&event),
             InputEvent::GestureSwipeBegin { event } => {
                 self.swipe_begin(event.device().id(), event.time().micros(), event.fingers());
@@ -177,7 +180,7 @@ impl State {
                     && !state.lock.locked
                     && !state.switcher_open()
                     && !state.overview_open()
-                    && state.dismiss_snap()
+                    && (state.dismiss_edge() || state.dismiss_snap())
                 {
                     state.swallowed.insert(code);
                     return FilterResult::Intercept(None);
@@ -635,7 +638,12 @@ impl State {
                 time,
             },
         );
-        pointer.frame(self);
+        // Smithay has now released the pointer mutex and unset the move grab.
+        if self.finish_edge_drop() {
+            self.refresh_pointer();
+        } else {
+            pointer.frame(self);
+        }
         self.queue_redraw();
     }
 
