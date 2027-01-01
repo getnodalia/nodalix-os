@@ -12,8 +12,8 @@ makedepends=('gtk-update-icon-cache')
 source=("nodalix-icon-theme-$_theme_commit.tar.gz::https://codeload.github.com/getnodalia/nodalix-icon-theme/tar.gz/$_theme_commit"
         'vinilo-glass.svg' 'vinilo-flat.svg')
 sha256sums=('f1409a4181bb677f3227235d8faeb2175e41dbd00846377ec440be8155f38c1f'
-            'b7a8e0d3047776e602146b56409f8e48a5efc8f82fb58b4567190838f508aaf5'
-            '99ef1c72f7b7a23934773c39a13a211fd4a65ef894a164cb02b5373801b197c5')
+            'cf1e093984a514336eb42ddd4acc52ced924ce510c918388e704712159c07e20'
+            '89cceede4e8468538e6c7e12da3b1d97795e4eee66743e3ef6c4c8453ae97bb3')
 
 _install_vinilo() {
     local theme=$1 artwork=$2

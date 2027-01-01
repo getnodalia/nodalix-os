@@ -15,6 +15,36 @@ VINILO = "dev.danielmiguelt.Vinilo.svg"
 
 
 class ViniloPackageTests(unittest.TestCase):
+    def test_dock_sizes_keep_the_plate_record_and_note_distinct(self):
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+
+        # Sample interiors in viewBox coordinates, away from antialiased edges.
+        # Cristal has a light plate and a coloured disc. Plano reverses them.
+        for size in (32, 48, 96):
+            for style in ("glass", "flat"):
+                with self.subTest(style=style, size=size):
+                    path = PACKAGE / f"vinilo-{style}.svg"
+                    image = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), size, size, True)
+                    self.assertTrue(image.get_has_alpha())
+                    pixels = image.get_pixels()
+
+                    def sample(x, y):
+                        start = (y * size // 256) * image.get_rowstride() + (x * size // 256) * 4
+                        return pixels[start:start + 4]
+
+                    self.assertEqual(sample(0, 0)[3], 0)
+                    plate, record, note = sample(128, 29), sample(128, 80), sample(117, 145)
+                    for pixel in (plate, record, note):
+                        self.assertEqual(pixel[3], 255)
+                    light, coloured = ((plate, note), (record,)) if style == "glass" else ((record,), (plate, note))
+                    for pixel in light:
+                        self.assertGreater(min(pixel[:3]), 220)
+                    for red, green, blue, _ in coloured:
+                        self.assertGreater(red, 200)
+                        self.assertGreater(red - max(green, blue), 80)
+
     def test_artwork_is_pinned_and_has_two_distinct_styles(self):
         names = subprocess.check_output(
             ["bash", "-ec", 'source "$1"; for i in 1 2; do '
