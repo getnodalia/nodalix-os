@@ -6,6 +6,7 @@ mod appearance;
 mod appmenu;
 mod bar;
 mod clock;
+mod customize;
 mod desktop;
 mod media;
 mod now;
@@ -69,6 +70,12 @@ impl Panel {
             windows: Windows::bind(globals, queue),
             workspaces: WorkspaceList::bind(globals, queue),
         }
+    }
+}
+
+impl workspaces::Observer for Panel {
+    fn spaces(&mut self) -> &mut WorkspaceList {
+        &mut self.workspaces
     }
 }
 
@@ -310,6 +317,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if std::env::args().nth(1).as_deref() == Some("--settings-portal") {
         return appearance::serve();
+    }
+    if std::env::args().nth(1).as_deref() == Some("--spaces") {
+        return customize::run();
     }
     if std::env::args().nth(1).as_deref() == Some("--widgets") {
         return desktop::run();

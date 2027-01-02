@@ -46,6 +46,7 @@ struct Dock {
     apps: Vec<Entry>,
     data_dirs: Vec<PathBuf>,
     themes: Vec<String>,
+    scope: u32,
     pins: Vec<String>,
     windows: Windows,
     /// What is kept for the dock of each screen: its open menu and its pictures.
@@ -66,11 +67,13 @@ impl Dock {
             .into_iter()
             .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
             .unwrap_or_default();
+        let (scope, pins) = pins::snapshot();
         Self {
             apps: apps::scan(&data_dirs, &language),
             themes: icons::themes(theme::icon_theme(), &data_dirs),
             data_dirs,
-            pins: pins::read(),
+            scope,
+            pins,
             trash: trash::Monitor::default(),
             windows: Windows::bind(globals, queue),
             views: HashMap::new(),
@@ -179,7 +182,7 @@ impl App for Dock {
             }
             Some(Click::Move(from, to)) => {
                 if let Some(after) = model::moved(&self.pins, &items, from, to)
-                    && pins::write(&after)
+                    && pins::write(self.scope, &after)
                 {
                     self.pins = after;
                     ui.ctx().request_repaint();
@@ -188,7 +191,7 @@ impl App for Dock {
             Some(Click::Pin(index)) => {
                 if let Some(item) = items.get(index) {
                     let after = model::toggled(&self.pins, &item.id);
-                    if pins::write(&after) {
+                    if pins::write(self.scope, &after) {
                         self.pins = after;
                     }
                     ui.ctx().request_repaint();
@@ -285,7 +288,12 @@ impl App for Dock {
         };
         let added = handle.insert_source(channel, |event, (), host: &mut Host| {
             if let Event::Msg(()) = event {
-                host.app.pins = pins::read();
+                let (scope, pins) = pins::snapshot();
+                if scope != host.app.scope {
+                    host.app.views.clear();
+                }
+                host.app.scope = scope;
+                host.app.pins = pins;
                 host.redraw();
             }
         });

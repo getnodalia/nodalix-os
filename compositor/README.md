@@ -88,6 +88,21 @@ Calendar. Focus uses a monotonic deadline and notifies once at the end of the
 session, even when folded. The two-minute CPU and memory histories open Monitor.
 Sampling pauses while the group is folded or the performance widget is disabled.
 
+Choose **•••** beside Hoy, Trabajo and Juego to assign a mode to the current
+workspace. Create a mode such as Estudio from one of the three presets, select
+**Dock propio para este modo** if desired and press **Guardar**. Configure the
+widgets and pin, unpin or reorder applications as usual. On first use a private
+dock copies the shared list. Returning to the shared dock leaves the private
+list intact. Open applications can still appear as running. Workspaces that
+select the same mode intentionally share its settings.
+
+The panel follows ext-workspace-v1, recording the mode by workspace position.
+The desktop keeps the original widgets file for the three presets and separate
+widgets-<id> files for custom modes. The spaces.json file stores names, template
+choices, assignments and lock preferences. Names are never used as paths.
+The editor also offers local and UTC clocks, battery status, network byte
+counters excluding loopback, and progress through the day and year.
+
 Hoy, Trabajo and Juego each remember their cards, order, positions and sizes.
 Drag any card, including the date, to move it. Release it near an edge to
 align it. Overlapping drops use the nearest open space. Positions are relative
@@ -520,6 +535,12 @@ keep at least one hardware step. Both go through the active session's logind
 interface. No direct writes to sysfs or additional privileges are needed.
 
 ## The lock screen
+
+Open **••• → Bloqueo** on the desktop before locking. Choose the clock size,
+hide the account name and initial, or enable battery, UTC, local weather and a
+short public message. The weather line uses the latest reading from Tiempo
+and expires after an hour. It omits location and does not issue requests from
+the lock process. A small display prioritizes the authentication form.
 
 Super+L (Alt+L in a window), or "Bloquear" among the ways to stop, locks the
 screen with `nodalix-lock`, which speaks ext-session-lock. While locked the

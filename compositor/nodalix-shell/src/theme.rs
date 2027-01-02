@@ -136,10 +136,10 @@ fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
     use egui::Color32;
     let light = ink.r() > 128;
     let (top, bottom) = match finish {
-        Finish::Panel => (0.92, 0.76),
-        Finish::Dock => (0.61, 0.52),
-        Finish::Desktop => (0.73, 0.59),
-        Finish::Widget => (0.77, 0.64),
+        Finish::Panel => (0.88, 0.76),
+        Finish::Dock => (0.57, 0.49),
+        Finish::Desktop => (0.68, 0.58),
+        Finish::Widget => (0.72, 0.61),
         Finish::Notice => (0.94, 0.78),
         Finish::Grid => (0.72, 0.52),
         Finish::Folder => (0.96, 0.72),
@@ -189,13 +189,13 @@ pub fn material(
             // Broad, off-centre reflection. No outline or moving shine.
             let x = (i % width) as f32 / (width - 1) as f32;
             let glow = (1. - (x - 0.18).abs()).max(0.).powi(3) * (1. - y).powi(2);
-            let edge = (1. - y).powi(22);
+            let reflected = x.powi(3) * y.powi(2);
             let sheen = if ink.r() > 128 {
                 Color32::WHITE
             } else {
                 Color32::from_rgb(146, 182, 214)
             };
-            base.lerp_to_gamma(sheen, 0.12 * glow + 0.07 * edge)
+            base.lerp_to_gamma(sheen, 0.095 * glow + 0.036 * reflected)
         });
         let image = ColorImage::new([width, 64], colors.collect());
         let texture = ctx.load_texture("glass", image, TextureOptions::LINEAR);
