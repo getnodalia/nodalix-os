@@ -818,6 +818,7 @@ fn launcher_copy_opens_from_the_store_without_transferring_ownership() {
         id.into(),
         crate::launcher::Copy {
             program: program.into(),
+            launcher: true,
             version: "2.0".into(),
         },
     );

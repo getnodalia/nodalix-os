@@ -288,7 +288,7 @@ pub fn decode(bytes: &[u8]) -> Option<Rgba> {
     })
 }
 
-/// How to start Brújula: the system's, or the AppImage the Store installed.
+/// Prefer the system or Store browser, then the external copy.
 pub fn browser() -> String {
     if glib::find_program_in_path("brujula").is_some() {
         return "brujula".into();
@@ -297,7 +297,9 @@ pub fn browser() -> String {
     if appimage.is_file() {
         return appimage.to_string_lossy().into_owned();
     }
-    "brujula".into()
+    crate::launcher::discover(&glib::user_data_dir(), ["nodalia:brujula"])
+        .remove("nodalia:brujula")
+        .map_or_else(|| "brujula".into(), |copy| copy.program)
 }
 
 pub fn has_browser() -> bool {
@@ -504,7 +506,7 @@ async fn change_app(state: &State, id: &str, change: Change) -> Result<(), Strin
         && id.starts_with("nodalia:")
         && crate::launcher::discover(&state.data, [id]).contains_key(id)
     {
-        return Err(tr("Already installed with Nodalia Launcher").to_string());
+        return Err(tr("Already installed outside the Store").to_string());
     }
     let teller = &state.teller;
     if let Some(path) = id.strip_prefix(IMPORT) {

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Copy {
     pub program: String,
+    pub launcher: bool,
     pub version: String,
 }
 
@@ -75,7 +76,51 @@ fn entry(text: &str) -> Option<PathBuf> {
     Some(path.into())
 }
 
+fn native_entry(menu: &Path, slug: &str) -> bool {
+    let Some(text) = read_small(menu) else {
+        return false;
+    };
+    let mut keys = text.lines();
+    if keys.next() != Some("[Desktop Entry]") {
+        return false;
+    }
+    let fields: Vec<_> = keys.take_while(|s| !s.starts_with('[')).collect();
+    if !fields.contains(&"Type=Application") || fields.contains(&"Hidden=true") {
+        return false;
+    }
+    let mut exec = fields.iter().filter_map(|line| line.strip_prefix("Exec="));
+    let name = exec.next().and_then(|s| s.split_ascii_whitespace().next());
+    let absolute = format!("/usr/bin/{slug}");
+    exec.next().is_none() && (name == Some(slug) || name == Some(absolute.as_str()))
+}
+
+// Native packages and Flatpak exports do not need a Launcher receipt. Never
+// launch a same-named executable from PATH or evaluate an arbitrary Exec line.
+fn package(data: &Path, system: &Path, slug: &str, bundle: &str) -> Option<PathBuf> {
+    let program = system.join("usr/bin").join(slug);
+    let menu = system.join(format!("usr/share/applications/{bundle}.desktop"));
+    if executable(&program) && native_entry(&menu, slug) {
+        return Some(program);
+    }
+    for root in [data.join("flatpak"), system.join("var/lib/flatpak")] {
+        let export = root.join("exports/bin").join(bundle);
+        let deployed = root.join(format!("app/{bundle}/current/active/metadata"));
+        if executable(&export) && deployed.is_file() {
+            return Some(export);
+        }
+    }
+    None
+}
+
 pub fn discover<'a>(data: &Path, ids: impl IntoIterator<Item = &'a str>) -> Copies {
+    discover_with_root(data, Path::new("/"), ids)
+}
+
+fn discover_with_root<'a>(
+    data: &Path,
+    system: &Path,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Copies {
     let root = data.join("nodalia-launcher");
     let manifest: serde_json::Value = read_small(&root.join("installed.json"))
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -106,10 +151,11 @@ pub fn discover<'a>(data: &Path, ids: impl IntoIterator<Item = &'a str>) -> Copi
                     }
                     _ => false,
                 });
-        let (program, version) = if let Some(path) = registered {
+        let (program, version, launcher) = if let Some(path) = registered {
             (
                 path.to_owned(),
                 record["version"].as_str().unwrap_or_default().to_owned(),
+                true,
             )
         } else {
             let bundle = slug
@@ -122,14 +168,18 @@ pub fn discover<'a>(data: &Path, ids: impl IntoIterator<Item = &'a str>) -> Copi
                         .unwrap_or_default()
                 })
                 .collect::<String>();
-            let menu = data.join(format!("applications/dev.danielmiguelt.{bundle}.desktop"));
-            let Some(program) = read_small(&menu)
+            let bundle = format!("dev.danielmiguelt.{bundle}");
+            let menu = data.join(format!("applications/{bundle}.desktop"));
+            let image = read_small(&menu)
                 .and_then(|s| entry(&s))
-                .filter(|p| image(p))
-            else {
+                .filter(|p| image(p));
+            if let Some(program) = image {
+                (program, String::new(), true)
+            } else if let Some(program) = package(data, system, slug, &bundle) {
+                (program, String::new(), false)
+            } else {
                 continue;
-            };
-            (program, String::new())
+            }
         };
         if let Some(program) = program
             .to_str()
@@ -139,6 +189,7 @@ pub fn discover<'a>(data: &Path, ids: impl IntoIterator<Item = &'a str>) -> Copi
                 id.into(),
                 Copy {
                     program: program.into(),
+                    launcher,
                     version,
                 },
             );
@@ -151,6 +202,36 @@ pub fn discover<'a>(data: &Path, ids: impl IntoIterator<Item = &'a str>) -> Copi
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn native_and_flatpak_need_matching_installations() {
+        let dir = std::env::temp_dir().join(format!("package-store-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let data = dir.join("home");
+        let binary = dir.join("usr/bin/pluma");
+        let menu = dir.join("usr/share/applications/dev.danielmiguelt.Pluma.desktop");
+        let flat = data.join("flatpak");
+        let export = flat.join("exports/bin/dev.danielmiguelt.Celdas");
+        let metadata = flat.join("app/dev.danielmiguelt.Celdas/current/active/metadata");
+        for file in [&binary, &menu, &export, &metadata] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        for file in [&binary, &export] {
+            fs::write(file, b"").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let scan = || discover_with_root(&data, &dir, ["nodalia:pluma", "nodalia:celdas"]);
+        let header = "[Desktop Entry]\nType=Application\nExec=";
+        fs::write(&menu, format!("{header}pluma-other %F")).unwrap();
+        assert!(scan().is_empty());
+        fs::write(menu, format!("{header}/usr/bin/pluma %F")).unwrap();
+        fs::write(metadata, b"[Application]").unwrap();
+        let found = scan();
+        assert_eq!(found["nodalia:pluma"].program, binary.to_str().unwrap());
+        assert_eq!(found["nodalia:celdas"].program, export.to_str().unwrap());
+        assert!(found.values().all(|copy| !copy.launcher));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn pluma_and_celdas_follow_real_executables_not_stale_records() {
@@ -177,7 +258,8 @@ mod tests {
         )
         .unwrap();
         let scan = || {
-            discover(
+            discover_with_root(
+                &dir,
                 &dir,
                 [
                     "nodalia:pluma",

@@ -423,6 +423,7 @@ impl Store {
             Event::NoFlathub => self.flathub = Flathub::Missing,
             Event::External(copies) => {
                 if self.external != copies {
+                    self.queue.retain(|(id, _)| !copies.contains_key(id));
                     self.external = copies;
                     if self.loaded {
                         self.refresh_catalog();

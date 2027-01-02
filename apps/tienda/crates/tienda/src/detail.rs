@@ -46,8 +46,13 @@ fn body(
 ) {
     let look = cards.look;
     head(ui, cards, app);
-    if cards.external.contains_key(&app.id) {
-        ui.label(ui::RichText::new(tr("Managed by Nodalia Launcher")).color(look.quiet()));
+    if let Some(copy) = cards.external.get(&app.id) {
+        let owner = if copy.launcher {
+            tr("Managed by Nodalia Launcher")
+        } else {
+            tr("Managed outside the Store")
+        };
+        ui.label(ui::RichText::new(owner).color(look.quiet()));
     }
     if !app.note.is_empty() {
         ui.add_space(12.0);
