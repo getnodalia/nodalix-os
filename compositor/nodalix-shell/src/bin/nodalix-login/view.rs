@@ -92,8 +92,10 @@ pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
     let inside = width - 36.;
     let row = |y, h| Rect::from_center_size(pos2(card.center().x, card.top() + y), vec2(inside, h));
     let halo = card.expand(8.);
-    ui.painter().rect_filled(halo, 28., accent.gamma_multiply(0.06));
-    ui.painter().add(theme::floating(ui.ctx(), card, p, theme::Finish::Panel));
+    ui.painter()
+        .rect_filled(halo, 28., accent.gamma_multiply(0.06));
+    ui.painter()
+        .add(theme::floating(ui.ctx(), card, p, theme::Finish::Panel));
     let start = if compact { 56. } else { 84. };
     wordmark(ui, row(start * 0.49, 40.).center(), ink);
     let heading = match &login.page {
