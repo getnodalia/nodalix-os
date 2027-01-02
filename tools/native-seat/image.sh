@@ -57,7 +57,13 @@ cd /src
 install -Dm644 -t /usr/lib/nodalix/login compositor/data/login/{greetd.toml,sway.conf,manager.py}
 install -Dm644 compositor/data/login/nodalix-native-seat.service /usr/lib/systemd/system/nodalix-native-seat.service
 bash compositor/packaging/seat.sh /
-pacman -Rn --noconfirm greetd
+# Arch also installs its default terminal greeter. Retire the pair in
+# one checked transaction, without disabling dependency checks.
+legacy=(greetd)
+if pacman -Qq greetd-agreety >/dev/null 2>&1; then
+    legacy+=(greetd-agreety)
+fi
+pacman -Rn --noconfirm "${legacy[@]}"
 [[ ! -e /usr/bin/greetd && ! -e /etc/pam.d/greetd ]]
 systemd-sysusers
 id nodalix-greeter
