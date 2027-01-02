@@ -79,6 +79,9 @@ printf 'KEYMAP=us\n' >/etc/vconsole.conf
 ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
 ln -s /usr/lib/systemd/system/nodalix-native-seat.service /etc/systemd/system/display-manager.service
 mkdir -p /etc/systemd/system/nodalix-native-seat.service.d /etc/systemd/system/multi-user.target.wants
+# greetd starts a fresh PAM environment. Set the virtual GPU renderer on
+# the greeter itself, and capture its stderr even while tty1 is graphical.
+sed -i 's|^command = "exec /usr/bin/sway |command = "/usr/bin/systemd-cat -t seat-graphics /usr/bin/env LIBSEAT_BACKEND=logind WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1 /usr/bin/sway |' /usr/lib/nodalix/login/greetd.toml
 # Virtio VGA has no hardware renderer in this test.
 printf '[Service]\nEnvironment=WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBGL_ALWAYS_SOFTWARE=1\n' > /etc/systemd/system/nodalix-native-seat.service.d/software.conf
 install -Dm755 tools/native-seat/observe.py /usr/local/bin/seat-observer

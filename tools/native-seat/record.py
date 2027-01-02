@@ -31,9 +31,9 @@ class Seat(VM):
             "-accel", "kvm" if kvm else "tcg", "-cpu", "host" if kvm else "max",
             "-smp", "2", "-m", "4608", "-display", "none", "-qmp", "stdio",
             "-device", "virtio-vga,xres=1440,yres=900", "-device", "qemu-xhci",
-            "-device", "usb-tablet", "-nic", "none", "-serial", "file:serial.log",
+            "-device", "usb-kbd", "-device", "usb-tablet", "-nic", "none", "-serial", "file:serial.log",
             "-kernel", "kernel", "-initrd", "initrd",
-            "-append", "root=/dev/vda rw console=ttyS0 loglevel=3 systemd.firstboot=no systemd.mask=serial-getty@ttyS0.service",
+            "-append", "root=/dev/vda rw console=tty0 console=ttyS0 loglevel=3 systemd.firstboot=no systemd.mask=serial-getty@ttyS0.service",
             "-drive", "file=disk.raw,format=raw,if=virtio",
         ], cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
         self.selector.register(self.proc.stdout, selectors.EVENT_READ)
@@ -75,6 +75,10 @@ class Seat(VM):
                     self.movie.add(frame, 7)
                     return
             time.sleep(.6)
+        labels = ("usuario", "cuenta", "contrasena", "marina", "login", "nodalix", "servicio",
+                  "sesion", "acceso", "rechazado", "desbloquear", "utc", "pausa", "gaming",
+                  "estudio", "conectar", "volver", "wayland", "comprobando", "cancelar")
+        print("Visible labels", [word for word in labels if word in found], flush=True)
         raise TimeoutError(name)
 
     def challenge(self):
@@ -87,7 +91,7 @@ class Seat(VM):
             raise RuntimeError("Lost greeter before input")
 
     def exercise(self, password):
-        self.stage("native greeter", "GREETER BROKER", "NATIVE", timeout=160)
+        self.stage("native greeter", "GREETER BROKER", "NATIVE", timeout=110)
         self.challenge()
         self.key("esc")
         self.visible("cancellation", ("usuario", "escribetu", "nombrede"))
@@ -136,7 +140,7 @@ class Seat(VM):
         (self.evidence / "verification.json").write_text(json.dumps(data, indent=2) + "\n")
         if self.serial.exists():
             rows = self.serial.read_text(errors="replace").splitlines()
-            for line in [line for line in rows if "SEAT " in line][-35:]:
+            for line in [line for line in rows if "SEAT " in line][-110:]:
                 print(line[:280], flush=True)
         if self.frame.exists():
             subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.frame),
@@ -153,8 +157,12 @@ def main():
     passed = False
     try:
         with seat:
-            seat.exercise(password)
-            passed = True
+            try:
+                seat.exercise(password)
+                passed = True
+            finally:
+                if not passed and seat.proc.poll() is None:
+                    seat.sample(8)
     finally:
         seat.report(passed)
         movie.close()

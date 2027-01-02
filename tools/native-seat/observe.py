@@ -46,6 +46,7 @@ if output("pacman", "-Qq", "gdm") or Path("/usr/bin/gdm").exists():
 print("SEAT NO_GDM", flush=True)
 last = None
 cycles = 0
+seen = set()
 while True:
     state = set()
     for proc in Path("/proc").glob("[0-9]*"):
@@ -57,6 +58,8 @@ while True:
                 raise SystemExit(1)
             if path == prefix / "nodalix-login" and owner == greeter.pw_uid:
                 state.add("GREETER")
+            if path.name == "sway" and owner == greeter.pw_uid:
+                state.add("SWAY")
             if path.name == "greetd" and owner == 0:
                 state.add("BROKER")
             if owner == uid:
@@ -80,12 +83,20 @@ while True:
             state.add("MODE" + selected)
     if state != last or cycles % 12 == 0:
         print("SEAT STATE", *sorted(state), flush=True)
-    if cycles % 30 == 10 and "GREETER" not in state and "NATIVE" not in state:
-        print("SEAT STATUS", output("systemctl", "is-active", "nodalix-native-seat.service"), flush=True)
-        for line in output("journalctl", "--no-pager", "-o", "cat", "-u",
-                           "nodalix-native-seat.service", "-n", "25").splitlines():
-            if any(k in line.lower() for k in ("fail", "error", "denied", "invalid", "not found", "no válido", "missing", "no such", "traceback")):
-                print("SEAT DIAG", line[:240], flush=True)
+    if cycles % 15 == 8:
+        unit = "nodalix-native-seat.service"
+        print("SEAT STATUS", output("systemctl", "is-active", unit), flush=True)
+        filters = ("error", "failed", "denied", "invalid", "not found", "no válido", "missing",
+                   "no such", "traceback", "unable", "could not", "panic", "exited", "cannot")
+        for fields in (("-t", "seat-graphics"), ("-u", unit), ("_UID=" + str(uid),)):
+            for line in output("journalctl", "--no-pager", "-b", "-o", "cat",
+                               *fields, "-n", "75").splitlines():
+                if line not in seen and (fields[0] == "-t" or any(k in line.lower() for k in filters)):
+                    seen.add(line)
+                    print("SEAT DIAG", line[:240], flush=True)
+        if "NATIVE" in state and "PAM" not in state:
+            print("SEAT SESSIONS", output("loginctl", "list-sessions", "--no-legend",
+                                          "--no-pager").replace("\n", " / "), flush=True)
     cycles += 1
     last = state
     time.sleep(.65)
