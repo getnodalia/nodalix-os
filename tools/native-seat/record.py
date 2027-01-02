@@ -63,12 +63,30 @@ class Seat(VM):
             time.sleep(.4)
         raise TimeoutError(f"{name}, last state {sorted(self.status())}")
 
+    def readings(self, frame, name):
+        # The error outline can make Tesseract treat the entire card as
+        # artwork. Examine a larger greyscale crop too. Keep the unmodified
+        # framebuffer for the recording.
+        yield frame, 11
+        yield frame, 6
+        region = "crop=iw/2:ih/2:(iw-ow)/2:(ih-oh)/2"
+        if name in ("custom desktop", "second desktop"):
+            region = "crop=iw:ih*2/3:0:0"
+        enlarged = subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "image2pipe", "-vcodec", "ppm", "-i", "-",
+             "-vf", region + ",format=gray,scale=iw*2:ih*2:flags=lanczos", "-frames:v", "1",
+             "-f", "image2pipe", "-vcodec", "ppm", "-"],
+            input=frame, capture_output=True, check=True, timeout=12).stdout
+        yield enlarged, 11
+        yield enlarged, 6
+
     def visible(self, name, terms, timeout=40):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             frame = self.sample()
-            for layout in (11, 6):
-                found = "".join(w for w, _, _ in words(frame, layout=layout))
+            found = ""
+            for region, layout in self.readings(frame, name):
+                found += " " + "".join(w for w, _, _ in words(region, layout=layout))
                 if any(term in found for term in terms):
                     print("Visible", name, flush=True)
                     self.events.append({"visible": name})
@@ -81,9 +99,14 @@ class Seat(VM):
         print("Visible labels", [word for word in labels if word in found], flush=True)
         raise TimeoutError(name)
 
-    def challenge(self):
-        self.visible("Nodalix Login", ("usuario", "escribetu", "nombrede"))
+    def challenge(self, *, retry=False):
+        if not retry:
+            self.visible("Nodalix Login", ("usuario", "escribetu", "nombrede"))
         self.type_text("marina", interval=.12)
+        if retry:
+            # After a visible refusal, prove that the account is editable by
+            # reading back its actual new contents, not an empty placeholder.
+            self.visible("fresh account after refusal", ("marina",))
         self.sample(5)
         self.key("ret")
         self.visible("PAM challenge", ("contrasena", "password", "cancelar", "marinanodalix"))
@@ -101,7 +124,7 @@ class Seat(VM):
         self.key("ret")
         self.visible("refused password", ("rechazado", "intentarlo"))
         self.stage("no session on rejection", "GREETER BROKER", "NATIVE", hold=.5)
-        self.challenge()
+        self.challenge(retry=True)
         self.type_text(password, interval=.12)
         self.sample(5)
         self.key("ret")
