@@ -7,4 +7,4 @@ vt = 1
 
 [default_session]
 user = "greeter"
-command = "exec /usr/bin/sway --config /usr/lib/nodalix/login/sway.conf"
+command = "/usr/bin/sway --config /usr/lib/nodalix/login/sway.conf"

@@ -97,6 +97,10 @@ fn waits_for_every_challenge_before_starting_the_selected_session() {
             Desktop::Recovery => json!(["/usr/lib/nodalix/nodalix-gnome-session"]),
         };
         assert_eq!(requests[4]["cmd"], expected);
+        if desktop == Desktop::Native {
+            let env = requests[4]["env"].as_array().unwrap();
+            assert!(env.contains(&json!("PATH=/usr/local/sbin:/usr/local/bin:/usr/bin")));
+        }
         assert!(!requests[4].to_string().contains("demo"));
     }
 }
@@ -431,4 +435,50 @@ fn secondary_screen_never_displays_account_or_pam_conversation() {
     assert_eq!(draw(2, false), "Nodalix");
     assert_eq!(draw(1, false), "Nodalix");
     assert!(!draw(2, true).contains("sample-response"));
+}
+
+#[test]
+fn a_native_only_machine_never_offers_a_missing_session() {
+    let (tx, rx) = mpsc::channel();
+    let mut login = Login::new(Some(tx), None);
+    login.recovery = false;
+    for key in [Key::Tab, Key::ArrowLeft, Key::ArrowRight] {
+        login.typed(Some(key), "");
+        assert_eq!(login.desktop, Desktop::Native);
+    }
+    login.typed(None, "marina");
+    login.typed(Some(Key::Enter), "");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::Begin(_, Desktop::Native))
+    ));
+}
+
+#[test]
+fn refusal_with_an_exited_pam_worker_requires_a_confirmed_reset() {
+    let refused = json!({"type":"error","error_type":"auth_error"});
+    let gone = json!({"type":"error","error_type":"error"});
+    let mut seat = Seat::with(&[refused.clone(), gone.clone(), ok(), prompt("secret")]);
+    let mut broker = Broker::new(&mut seat);
+    assert_eq!(
+        broker.handle(begin(Desktop::Native)).unwrap(),
+        Reply::Reset(true)
+    );
+    assert!(matches!(
+        broker.handle(begin(Desktop::Native)).unwrap(),
+        Reply::Prompt { hidden: true, .. }
+    ));
+    let messages = seat.requests();
+    assert_eq!(messages[1]["type"], "cancel_session");
+    assert_eq!(messages[2]["type"], "cancel_session");
+    assert_eq!(messages[3]["type"], "create_session");
+    assert!(messages.iter().all(|m| m["type"] != "start_session"));
+
+    let mut seat = Seat::with(&[refused, gone.clone(), gone, ok()]);
+    assert!(
+        Broker::new(&mut seat)
+            .handle(begin(Desktop::Native))
+            .is_err()
+    );
+    assert_eq!(seat.requests().len(), 3);
 }

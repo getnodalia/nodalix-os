@@ -25,7 +25,7 @@ install -Dm755 "$data/nodalix-appmenu" "$root/usr/lib/nodalix/shell/nodalix-appm
 for name in greetd.toml sway.conf manager.py; do
     install -Dm644 "$data/login/$name" "$root/usr/lib/nodalix/login/$name"
 done
-for unit in nodalix-login.service nodalix-login-trial.target nodalix-login-once.service; do
+for unit in nodalix-login.service nodalix-login-trial.target nodalix-login-once.service nodalix-native-seat.service; do
     install -Dm644 "$data/login/$unit" "$root/usr/lib/systemd/system/$unit"
 done
 install -Dm644 "$data/nodalix-share.service" "$root/usr/lib/systemd/user/nodalix-share.service"

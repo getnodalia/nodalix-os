@@ -183,7 +183,10 @@ class SetupTests(unittest.TestCase):
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
             BUILDER['stage_native_session'](profile, stage)
-            self.assertEqual(len(native_files(payload, root)), 32)
+            self.assertEqual(len(native_files(payload, root)), 33)
+            seat = root/'usr/lib/systemd/system/nodalix-native-seat.service'
+            self.assertTrue(seat.is_file())
+            self.assertIn('OnFailure=getty@tty2.service', seat.read_text())
             dock_schema = root/'usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml'
             self.assertTrue(dock_schema.is_file())
             app_schema = dock_schema.with_name('os.nodalix.appearance.gschema.xml')
@@ -221,7 +224,7 @@ class SetupTests(unittest.TestCase):
                 service = (share/'dbus-1/services'/f'{bus}.service').read_text().splitlines()
                 self.assertIn('Name='+bus, service)
                 self.assertIn(f'Exec={executable} --portal', service)
-            self.assertEqual(len(native_files(payload, root)), 32)
+            self.assertEqual(len(native_files(payload, root)), 33)
             (root/'usr/lib/nodalix/shell/nodalix-panel').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 native_files(payload, root)
