@@ -238,6 +238,22 @@ mod tests {
         assert_eq!(Book::parse(&saved.encode()), Some(saved));
     }
     #[test]
+    fn two_modes_from_one_template_can_share_or_separate_their_pins() {
+        let mut book = Book::default();
+        let a = book.create("Estudio", 1).unwrap();
+        let b = book.create("Clase", 1).unwrap();
+        book.assignments.insert(0, a);
+        book.assignments.insert(1, b);
+        assert_ne!(book.assigned(0).file(), book.assigned(1).file());
+        assert_eq!(book.assigned(0).dock(), book.assigned(1).dock());
+        book.modes[3].private_dock = true;
+        let saved = Book::parse(&book.encode()).unwrap();
+        assert_eq!(saved.assigned(0).dock(), a);
+        assert_eq!(saved.assigned(1).dock(), 0);
+        assert_eq!(saved.assigned(1).id, b);
+    }
+
+    #[test]
     fn invalid_modes_and_future_formats_are_not_silently_overwritten() {
         let mut b = Book::default();
         for name in ["", "  ", "jUego", "x\ny"] {

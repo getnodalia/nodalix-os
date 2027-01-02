@@ -140,7 +140,6 @@ impl Desktop {
         if self.mode.as_ref() == Some(selected) {
             return;
         }
-        let initial = self.mode.is_none();
         let same_file = self
             .mode
             .as_ref()
@@ -159,7 +158,7 @@ impl Desktop {
         self.board.transport = None;
         self.board.page = 0;
         self.pages.clear();
-        if !initial || selected.id != 1 {
+        if self.mode.as_ref().map_or(1, |m| m.id) != selected.id {
             self.board.change = crate::widgets::policy::Change {
                 power: true,
                 banners: true,
@@ -173,21 +172,35 @@ impl Desktop {
         self.mode = Some(selected.clone());
     }
 
+    fn replace(&mut self, book: Book, stamp: Option<std::time::SystemTime>) {
+        if self.book.lock.weather != book.lock.weather {
+            self.due[Feed::Weather as usize] = 0;
+            if !book.lock.weather {
+                let _ = save("lock-weather", "");
+            }
+        }
+        self.book = book;
+        self.modified = stamp;
+        self.apply();
+    }
+
     fn reload(&mut self) {
         let stamp = modified();
         if stamp != self.modified
             && let Ok(book) = Book::load()
         {
-            if self.book.lock.weather != book.lock.weather {
-                self.due[Feed::Weather as usize] = 0;
-                if !book.lock.weather {
-                    let _ = save("lock-weather", "");
-                }
-            }
-            self.book = book;
-            self.modified = stamp;
-            self.apply();
+            self.replace(book, stamp);
         }
+    }
+
+    fn choose(&mut self, id: u32) -> io::Result<()> {
+        // Preserve other assignments and lock edits. Never replace an unreadable
+        // file with the defaults we use to keep the desktop operational.
+        let mut book = Book::load()?;
+        book.assignments.insert(self.board.workspace, id);
+        save("spaces.json", &book.encode())?;
+        self.replace(book, modified());
+        Ok(())
     }
 }
 
@@ -242,14 +255,9 @@ impl App for Desktop {
         if let Some(id) = self.board.requested.take() {
             // Recover the old layout before switching away from a custom file.
             self.board.layout = before.clone();
-            self.reload();
-            self.book.assignments.insert(self.board.workspace, id);
-            if let Err(error) = save("spaces.json", &self.book.encode()) {
+            if let Err(error) = self.choose(id) {
                 tracing::warn!(%error,"could not save the mode");
-            } else {
-                self.modified = modified();
             }
-            self.apply();
         } else if before != self.board.layout {
             let file = self.book.assigned(self.board.workspace).file();
             if let Err(error) = save(&file, &self.board.layout.encode()) {

@@ -16,10 +16,8 @@ use crate::scroll::Scroll;
 use chrono::{Datelike, NaiveDate};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use feeds::Data;
-#[cfg(test)]
-use model::Profile;
 pub use model::{Focus, History, Kind, Layout, PROFILES};
-use model::{KINDS, SAMPLES};
+use model::{KINDS, Profile, SAMPLES};
 use nodalia_theme::{Palette, for_egui::color};
 use nodalix_shell::{dates, signs, theme};
 use std::{collections::VecDeque, time::Instant};
@@ -373,10 +371,7 @@ fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: us
     if !board.editing {
         let more = Rect::from_min_size(area.min + vec2(width + 2., 0.), vec2(30., area.height()));
         if hit(ui, palette, more, "spaces") {
-            nodalix_shell::open_view_with(
-                "nodalix-panel",
-                &["--spaces", &board.workspace.to_string()],
-            );
+            board.open_editor();
         }
         let ink = if board.custom.is_some() {
             palette.accent_text
@@ -394,7 +389,7 @@ fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: us
     let names = if board.editing {
         vec!["Widgets", "Apps", "Perfil"]
     } else {
-        PROFILES.into_iter().map(|mode| mode.name()).collect()
+        PROFILES.into_iter().map(Profile::name).collect()
     };
     let step = width / names.len() as f32;
     let chosen = if board.editing {
@@ -482,6 +477,11 @@ fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: us
 }
 
 impl Board {
+    fn open_editor(&self) {
+        let workspace = self.workspace.to_string();
+        nodalix_shell::open_view_with("nodalix-panel", &["--spaces", &workspace]);
+    }
+
     pub fn show(
         &mut self,
         ui: &Ui,
@@ -668,7 +668,11 @@ impl Board {
             p.line_segment([center - vec2(6., 0.), center + vec2(6., 0.)], line);
             let hot = Rect::from_min_max(inner.min + vec2(0., 4.), edit + vec2(-20., 4.));
             if hit(ui, palette, hot, "calendar") {
-                launch = Some(vec!["nodalix-calendar".into()]);
+                if self.custom.is_some() {
+                    self.open_editor();
+                } else {
+                    launch = Some(vec!["nodalix-calendar".into()]);
+                }
             }
             let status = Rect::from_min_max(
                 pos2(hot.left(), hot.bottom()),
