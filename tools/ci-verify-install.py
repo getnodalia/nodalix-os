@@ -72,7 +72,7 @@ def verify_native_session(root):
         program = root / "usr/bin" / tool
         if not program.is_file() or not os.access(program, os.X_OK):
             raise RuntimeError(f"Missing X11 bridge executable: {program}")
-    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock",
+    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock", "login",
                  "polkit", "capture", "clock", "notifications", "idle", "osd"):
         binary = shell / ("nodalix-" + part)
         if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):

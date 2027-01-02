@@ -1,0 +1,21 @@
+[Unit]
+Description=Nodalix Login on a native-only system
+After=systemd-user-sessions.service systemd-logind.service getty@tty1.service plymouth-quit-wait.service
+Wants=systemd-logind.service
+Conflicts=getty@tty1.service gdm.service greetd.service nodalix-login.service
+OnFailure=getty@tty2.service
+RefuseManualStart=yes
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+RuntimeDirectory=nodalix-login
+ExecStartPre=/usr/bin/python3 -I /usr/lib/nodalix/login/manager.py check-native
+ExecStart=/usr/bin/greetd --config /usr/lib/nodalix/login/greetd.toml
+Restart=on-failure
+RestartSec=2
+KeyringMode=shared
+
+[Install]
+Alias=display-manager.service
