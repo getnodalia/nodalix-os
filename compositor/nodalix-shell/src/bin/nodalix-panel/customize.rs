@@ -286,7 +286,7 @@ mod tests {
         let mut editor = Editor::new(0, Book::default());
         for lock in [false, true] {
             editor.lock = lock;
-            let _ = ctx.run_ui(
+            let mut frame = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(410., 420.))),
                     ..Default::default()
@@ -295,6 +295,9 @@ mod tests {
                     assert!(editor.draw(ui, &palette));
                 },
             );
+            // No renderer is attached to this in-memory context.
+            frame.textures_delta.clear();
+            assert!(!frame.shapes.is_empty());
         }
         assert_eq!(editor.before, editor.draft);
     }
