@@ -7,7 +7,7 @@ import subprocess
 import time
 
 marina = pwd.getpwnam("marina")
-greeter = pwd.getpwnam("greeter")
+greeter = pwd.getpwnam("nodalix-greeter")
 uid = marina.pw_uid
 runtime = f"/run/user/{uid}"
 prefix = Path("/usr/lib/nodalix/shell")

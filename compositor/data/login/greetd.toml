@@ -6,5 +6,5 @@ source_profile = false
 vt = 1
 
 [default_session]
-user = "greeter"
-command = "/usr/bin/sway --config /usr/lib/nodalix/login/sway.conf"
+user = "nodalix-greeter"
+command = "/usr/lib/nodalix/login/start-greeter"

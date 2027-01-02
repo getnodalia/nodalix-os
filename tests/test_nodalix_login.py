@@ -38,15 +38,17 @@ class LoginSeatTests(unittest.TestCase):
         unit = (DATA / "nodalix-login.service").read_text().splitlines()
         self.assertIn("RefuseManualStart=yes", unit)
         self.assertIn("OnFailure=gdm.service", unit)
+        self.assertIn("Restart=always", unit)
+        self.assertIn("StartLimitBurst=3", unit)
         self.assertIn("Conflicts=getty@tty1.service gdm.service greetd.service", unit)
         self.assertIn("RuntimeDirectory=nodalix-login", unit)
-        self.assertIn("ExecStart=/usr/bin/greetd --config /usr/lib/nodalix/login/greetd.toml", unit)
+        self.assertIn("ExecStart=/usr/lib/nodalix/login/greetd --config /usr/lib/nodalix/login/greetd.toml", unit)
         config = tomllib.loads((DATA / "greetd.toml").read_text())
         self.assertNotIn("initial_session", config)
         self.assertEqual(config["terminal"]["vt"], 1)
         self.assertFalse(config["general"]["source_profile"])
         self.assertEqual(config["default_session"], {
-            "user": "greeter", "command": "/usr/bin/sway --config /usr/lib/nodalix/login/sway.conf",
+            "user": "nodalix-greeter", "command": "/usr/lib/nodalix/login/start-greeter",
         })
         lines = (DATA / "sway.conf").read_text().splitlines()
         self.assertIn("xwayland disable", lines)
@@ -169,8 +171,8 @@ class LoginPreflightTests(unittest.TestCase):
                 MANAGER.system_file(path)
 
     def test_greeter_must_have_a_dedicated_non_root_account(self):
-        for record in ("", "greeter:x:0:1::/:/bin/false", "greeter:x:23:0::/:/bin/false",
-                       "greeter:x:1000:1000::/:/bin/sh"):
+        for record in ("", "nodalix-greeter:x:0:1::/:/bin/false", "nodalix-greeter:x:23:0::/:/bin/false",
+                       "nodalix-greeter:x:1000:1000::/:/bin/sh"):
             with self.subTest(record=record), mock.patch.object(MANAGER, "system_file"), \
                     mock.patch.object(Path, "exists", return_value=False), \
                     mock.patch.object(Path, "read_text", return_value=record):

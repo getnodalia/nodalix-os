@@ -53,11 +53,12 @@ install -m755 "$CARGO_TARGET_DIR"/debug/nodalix-login /usr/lib/nodalix/shell/
 cd /src
 install -Dm644 -t /usr/lib/nodalix/login compositor/data/login/{greetd.toml,sway.conf,manager.py}
 install -Dm644 compositor/data/login/nodalix-native-seat.service /usr/lib/systemd/system/nodalix-native-seat.service
+bash compositor/packaging/seat.sh /
+pacman -Rn --noconfirm greetd
+[[ ! -e /usr/bin/greetd && ! -e /etc/pam.d/greetd ]]
 systemd-sysusers
-id greeter
-pacman -Ql greetd | grep -E "greetd$|pam.d/"
-install -d -m755 -o greeter -g "$(id -gn greeter)" /var/lib/nodalix-welcome
-usermod -d /var/lib/nodalix-welcome greeter
+id nodalix-greeter
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/nodalix-login.conf
 python3 -I /usr/lib/nodalix/login/manager.py check-native
 useradd -m -s /bin/bash -c Marina marina
 umask 077
@@ -87,11 +88,6 @@ printf 'KEYMAP=us\n' >/etc/vconsole.conf
 ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
 ln -s /usr/lib/systemd/system/nodalix-native-seat.service /etc/systemd/system/display-manager.service
 mkdir -p /etc/systemd/system/nodalix-native-seat.service.d /etc/systemd/system/multi-user.target.wants
-# greetd starts a fresh PAM environment. Set the virtual GPU renderer on
-# the greeter itself, and capture its stderr even while tty1 is graphical.
-sed -i 's|^command = "/usr/bin/sway |command = "/usr/bin/systemd-cat -t seat-graphics /usr/bin/env LIBSEAT_BACKEND=logind WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1 /usr/bin/sway |' /usr/lib/nodalix/login/greetd.toml
-# Virtio VGA has no hardware renderer in this test.
-printf '[Service]\nEnvironment=WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBGL_ALWAYS_SOFTWARE=1\n' > /etc/systemd/system/nodalix-native-seat.service.d/software.conf
 install -Dm755 tools/native-seat/observe.py /usr/local/bin/seat-observer
 cat > /etc/systemd/system/seat-observer.service <<'UNIT'
 [Unit]

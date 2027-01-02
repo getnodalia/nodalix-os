@@ -14,7 +14,7 @@ ONCE = UNITS / "nodalix-login-once.service"
 ALIAS = Path("/etc/systemd/system/display-manager.service")
 DATA = Path("/usr/lib/nodalix/login")
 COMMANDS = (
-    "/usr/bin/greetd", "/usr/bin/sway", "/usr/bin/swaymsg",
+    "/usr/lib/nodalix/login/greetd", "/usr/lib/nodalix/login/start-greeter", "/usr/bin/sway", "/usr/bin/swaymsg",
     "/usr/lib/nodalix/shell/nodalix-login", "/usr/lib/nodalix/shell/nodalix-compositor",
     "/usr/lib/nodalix/nodalix-gnome-session",
 )
@@ -28,11 +28,18 @@ def system_file(path, executable=False):
         raise ValueError(f"Archivo de sistema no válido: {path}")
 
 
+def pam_rules():
+    admin = Path("/etc/pam.d/greetd")
+    if admin.exists() or admin.is_symlink():
+        return admin
+    return Path("/usr/lib/pam.d/greetd")
+
+
 def check():
     if Path("/run/archiso").exists():
         raise ValueError("El acceso de prueba requiere una instalación en disco")
     for path in (GDM, LOGIN, ONCE, UNITS / "nodalix-login-trial.target", DATA / "manager.py", DATA / "greetd.toml", DATA / "sway.conf",
-                 Path("/etc/pam.d/greetd"),
+                 pam_rules(),
                  Path("/var/lib/nodalix-updater/migrations/gnome-0.3.0/completed.json")):
         system_file(path)
     for name in COMMANDS:
@@ -44,9 +51,7 @@ def native_check():
     """Only for an independently provisioned seat without a display manager."""
     if Path("/run/archiso").exists() or GDM.exists():
         raise ValueError("Se necesita una instalación nativa sin GDM")
-    pam = Path("/etc/pam.d/greetd")
-    if not pam.exists() and not pam.is_symlink():
-        pam = Path("/usr/lib/pam.d/greetd")
+    pam = pam_rules()
     for item in (DATA / "greetd.toml", DATA / "sway.conf", DATA / "manager.py",
                  UNITS / "nodalix-native-seat.service", pam):
         system_file(item)
@@ -58,10 +63,10 @@ def native_check():
 
 def greeter_account():
     records = [row.split(":") for row in Path("/etc/passwd").read_text().splitlines()
-               if row.startswith("greeter:")]
+               if row.startswith("nodalix-greeter:")]
     if (len(records) != 1 or len(records[0]) != 7 or not 0 < int(records[0][2]) < 1000
             or int(records[0][3]) == 0):
-        raise ValueError("Falta la cuenta de sistema greeter sin privilegios")
+        raise ValueError("Falta la cuenta de sistema nodalix-greeter sin privilegios")
 
 
 def trial_session():
@@ -137,6 +142,14 @@ def main():
         else:
             destination = {"select": LOGIN, "trial": ONCE}.get(action, GDM)
             select(destination, consume=action == "consume")
+            # Keep explicit recovery across reboots. Consuming a one-boot
+            # trial also returns to GDM, as on previous releases.
+            recovery = Path("/etc/nodalix/use-gdm")
+            if action in ("restore", "consume"):
+                recovery.parent.mkdir(mode=0o755, exist_ok=True)
+                recovery.touch(exist_ok=True)
+            elif action == "select":
+                recovery.unlink(missing_ok=True)
             print(f"Próximo arranque: {ALIAS.readlink().name}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"No se ha cambiado el gestor de acceso. {error}\n")
