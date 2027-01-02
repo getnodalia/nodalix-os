@@ -71,6 +71,8 @@ struct Locker {
     screens: Vec<Screen>,
     palette: Palette,
     name: String,
+    style: nodalix_shell::spaces::Lock,
+    details: String,
     entry: Entry,
     caps: bool,
     held: Modifiers,
@@ -158,6 +160,8 @@ impl Locker {
                 .or_default()
                 .native_pixels_per_point = Some(screen.scale as f32);
             let picture = view::Picture {
+                style: &self.style,
+                details: &self.details,
                 time: &time,
                 day: &day,
                 name: &self.name,
@@ -177,6 +181,42 @@ impl Locker {
             }
         }
     }
+}
+
+// A lock cannot execute user-provided commands. The panel publishes just a
+// short, expiring temperature and description, without coordinates or city.
+fn details(style: &nodalix_shell::spaces::Lock) -> String {
+    use nodalix_shell::{battery, spaces};
+    let mut fields = Vec::new();
+    if style.weather
+        && let Some(file) = spaces::directory().map(|dir| dir.join("lock-weather"))
+        && let Ok(meta) = file.symlink_metadata()
+        && meta.is_file()
+        && meta.len() <= 1024
+        && let Some(age) = meta.modified().ok().and_then(|time| time.elapsed().ok())
+        && age < Duration::from_secs(3600)
+        && let Ok(raw) = std::fs::read_to_string(file)
+        && !raw.trim().is_empty()
+    {
+        fields.push(
+            raw.chars()
+                .filter(|c| !c.is_control())
+                .take(26)
+                .collect::<String>(),
+        );
+    }
+    if style.battery
+        && let Some((level, charging)) = battery::battery(std::path::Path::new(battery::SUPPLIES))
+    {
+        fields.push(format!(
+            "{} {level} %",
+            if charging { "Cargando" } else { "Batería" }
+        ));
+    }
+    if style.utc {
+        fields.push(chrono::Utc::now().format("%H:%M UTC").to_string());
+    }
+    fields.join("    ·    ")
 }
 
 /// How long until the clock says another minute.
@@ -241,12 +281,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         screens: Vec::new(),
         palette: theme::mode().palette_with(theme::accent().token()),
         name,
+        style: nodalix_shell::spaces::Book::load().unwrap_or_default().lock,
+        details: String::new(),
         entry: Entry::default(),
         caps: false,
         held: Modifiers::default(),
         ask,
         done: false,
     };
+    locker.details = details(&locker.style);
     // Hears of the screens, then puts a surface on each.
     queue.roundtrip(&mut locker)?;
     let outputs: Vec<_> = locker.outputs.outputs().collect();
@@ -268,6 +311,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         event_loop.dispatch(Some(wait), &mut locker)?;
         if Local::now().minute() != minute {
+            locker.details = details(&locker.style);
             minute = Local::now().minute();
             locker.redraw();
         }
