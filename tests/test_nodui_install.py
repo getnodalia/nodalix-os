@@ -12,6 +12,8 @@ import types
 import unittest
 from unittest import mock
 
+from seat_fixture import stage_seat
+
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = runpy.run_path(str(ROOT / 'iso/installer/nodui_backend.py'))
 BUILDER = runpy.run_path(str(ROOT / 'tools/build-iso.py'))
@@ -177,13 +179,17 @@ class SetupTests(unittest.TestCase):
             binaries.mkdir()
             with self.assertRaises(ValueError):
                 BUILDER['stage_native_session'](profile, stage)
-            for name in 'compositor capture clock dock idle launcher lock notifications osd panel polkit quick'.split():
+            for name in 'compositor capture clock dock idle launcher lock login notifications osd panel polkit quick'.split():
                 app = binaries / ('nodalix-' + name)
                 app.write_text('fixture')
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
+            stage_seat(stage)
             BUILDER['stage_native_session'](profile, stage)
-            self.assertEqual(len(native_files(payload, root)), 25)
+            self.assertEqual(len(native_files(payload, root)), 40)
+            seat = root/'usr/lib/systemd/system/nodalix-native-seat.service'
+            self.assertTrue(seat.is_file())
+            self.assertIn('OnFailure=getty@tty2.service', seat.read_text())
             dock_schema = root/'usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml'
             self.assertTrue(dock_schema.is_file())
             app_schema = dock_schema.with_name('os.nodalix.appearance.gschema.xml')
@@ -221,7 +227,7 @@ class SetupTests(unittest.TestCase):
                 service = (share/'dbus-1/services'/f'{bus}.service').read_text().splitlines()
                 self.assertIn('Name='+bus, service)
                 self.assertIn(f'Exec={executable} --portal', service)
-            self.assertEqual(len(native_files(payload, root)), 25)
+            self.assertEqual(len(native_files(payload, root)), 40)
             (root/'usr/lib/nodalix/shell/nodalix-panel').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 native_files(payload, root)
@@ -239,13 +245,19 @@ class SetupTests(unittest.TestCase):
             stage.mkdir()
             binaries.mkdir()
             shell = Path('usr/lib/nodalix/shell')
-            parts = 'appmenu compositor capture clock dock idle launcher lock notifications osd panel polkit quick'
+            parts = 'appmenu compositor capture clock dock idle launcher lock login notifications osd panel polkit quick'
             expected = {shell / ('nodalix-' + part) for part in parts.split()}
             for path in expected:
                 binary = binaries/path.name
                 binary.write_text('#!/bin/sh\nexit 0\n')
                 binary.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
+            stage_seat(stage)
+            expected.update({
+                Path('usr/lib/nodalix/login/start-greeter'),
+                Path('usr/lib/nodalix/login/greetd'),
+                Path('usr/lib/systemd/system-generators/nodalix-login'),
+            })
             definition = profile/'profiledef.sh'
             definition.write_text('file_permissions=(["/etc/shadow"]="0:0:400")\n')
             BUILDER['stage_native_session'](profile, stage)
@@ -288,6 +300,7 @@ done'''
                 app.write_text('fixture')
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
+            stage_seat(stage)
             BUILDER['stage_native_session'](live, stage)
             shutil.copytree(stage, target)
             schemas = target / 'usr/share/glib-2.0/schemas'

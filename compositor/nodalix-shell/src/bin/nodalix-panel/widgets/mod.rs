@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Desktop widgets. The host supplies the date, monotonic clock and sampled data.
 mod calendar;
+mod glance;
+pub use glance::traffic;
 mod canvas;
 mod controls;
 pub mod feeds;
@@ -14,9 +16,8 @@ use crate::scroll::Scroll;
 use chrono::{Datelike, NaiveDate};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use feeds::Data;
-pub use model::{Focus, History, Kind, Layout};
-use model::{KINDS, SAMPLES};
-use model::{PROFILES, Profile};
+pub use model::{Focus, History, Kind, Layout, PROFILES};
+use model::{KINDS, Profile, SAMPLES};
 use nodalia_theme::{Palette, for_egui::color};
 use nodalix_shell::{dates, signs, theme};
 use std::{collections::VecDeque, time::Instant};
@@ -24,6 +25,11 @@ use std::{collections::VecDeque, time::Instant};
 #[derive(Default)]
 pub struct Board {
     pub layout: Layout,
+    pub workspace: usize,
+    pub custom: Option<String>,
+    pub requested: Option<u32>,
+    pub network: Option<(u64, u64)>,
+    pub charge: Option<(u8, bool)>,
     pub editing: bool,
     pub focus: Focus,
     pub stopwatch: stopwatch::Stopwatch,
@@ -48,6 +54,10 @@ const HEADER: f32 = 70.;
 impl Kind {
     fn name(&self) -> &str {
         match self {
+            Self::Clocks => "Relojes · local y UTC",
+            Self::Charge => "Batería",
+            Self::Traffic => "Tráfico de red",
+            Self::Progress => "Progreso del día y del año",
             Self::Week => "Semana",
             Self::Stopwatch => "Cronómetro",
             Self::Focus => "Concentración",
@@ -62,6 +72,7 @@ impl Kind {
     }
     fn height_range(&self, data: &Data) -> (f32, f32) {
         match self {
+            Self::Clocks | Self::Charge | Self::Traffic | Self::Progress => (94., 164.),
             Self::Week => (66., 214.),
             Self::Stopwatch => (78., 224.),
             Self::Focus => (98., 144.),
@@ -78,6 +89,7 @@ impl Kind {
     }
     fn height(&self, data: &Data) -> f32 {
         match self {
+            Self::Clocks | Self::Charge | Self::Traffic | Self::Progress => 108.,
             Self::Week => 66.,
             Self::Stopwatch => 128.,
             Self::Focus => 98.,
@@ -354,7 +366,26 @@ fn editor(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, order: &[Ki
 
 fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: usize) {
     let p = ui.painter();
-    let width = area.width() - if count > 1 { 76. } else { 0. };
+    let room = area.width() - if count > 1 { 76. } else { 0. };
+    let width = if board.editing { room } else { room - 32. };
+    if !board.editing {
+        let more = Rect::from_min_size(area.min + vec2(width + 2., 0.), vec2(30., area.height()));
+        if hit(ui, palette, more, "spaces") {
+            board.open_editor();
+        }
+        let ink = if board.custom.is_some() {
+            palette.accent_text
+        } else {
+            palette.text_primary
+        };
+        p.text(
+            more.center(),
+            Align2::CENTER_CENTER,
+            "•••",
+            FontId::proportional(12.),
+            color(ink),
+        );
+    }
     let names = if board.editing {
         vec!["Widgets", "Apps", "Perfil"]
     } else {
@@ -367,6 +398,8 @@ fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: us
         } else {
             usize::from(board.programs)
         }
+    } else if board.custom.is_some() {
+        usize::MAX
     } else {
         board.layout.profile as usize
     };
@@ -400,6 +433,7 @@ fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: us
                 board.programs = i == 1;
                 board.settings = i == 2;
             } else {
+                board.requested = Some(i as u32 + 1);
                 board.layout.select(PROFILES[i]);
                 board.change = policy::Change {
                     power: true,
@@ -443,6 +477,11 @@ fn selector(ui: &Ui, palette: &Palette, area: Rect, board: &mut Board, count: us
 }
 
 impl Board {
+    fn open_editor(&self) {
+        let workspace = self.workspace.to_string();
+        nodalix_shell::open_view_with("nodalix-panel", &["--spaces", &workspace]);
+    }
+
     pub fn show(
         &mut self,
         ui: &Ui,
@@ -566,15 +605,27 @@ impl Board {
                 .to_lowercase();
             format!("{first}{} {} {month}", letters.as_str(), today.day())
         };
-        label(ui, anchor, title, 20., ink);
+        if let Some(name) = self.custom.as_ref().filter(|_| !editing) {
+            tiles::line(ui, anchor, inner.width() - 95., name, 19., ink);
+        } else {
+            label(ui, anchor, title, 20., ink);
+        }
         if editing {
             anchor.y += 23.;
+            let mode = self.custom.as_deref().unwrap_or(self.layout.profile.name());
             let caption = if settings {
-                format!("Perfil de {}", self.layout.profile.name())
+                format!("Perfil de {mode}")
             } else {
-                format!("{} · Elige y ordena tarjetas", self.layout.profile.name())
+                format!("{mode} · Elige y ordena tarjetas")
             };
-            label(ui, anchor, caption, 12., color(palette.text_secondary));
+            tiles::line(
+                ui,
+                anchor,
+                inner.width() - 87.,
+                &caption,
+                12.,
+                color(palette.text_secondary),
+            );
         } else {
             controls::status(ui, palette, body, self);
         }
@@ -617,7 +668,11 @@ impl Board {
             p.line_segment([center - vec2(6., 0.), center + vec2(6., 0.)], line);
             let hot = Rect::from_min_max(inner.min + vec2(0., 4.), edit + vec2(-20., 4.));
             if hit(ui, palette, hot, "calendar") {
-                launch = Some(vec!["nodalix-calendar".into()]);
+                if self.custom.is_some() {
+                    self.open_editor();
+                } else {
+                    launch = Some(vec!["nodalix-calendar".into()]);
+                }
             }
             let status = Rect::from_min_max(
                 pos2(hot.left(), hot.bottom()),

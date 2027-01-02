@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 REPOSITORY_KEY = "3DE029728CDE1828E18B437930D356AC0F6AB1CF"
 LEGACY_PATHS = (
@@ -57,6 +58,16 @@ def verify_vinilo_icons(root):
         raise RuntimeError("Vinilo must have distinct Cristal and Plano icons")
 
 
+def verify_default_seat(root):
+    subprocess.run(["/usr/bin/python3", "-I", str(root / "usr/lib/nodalix/login/manager.py"),
+                    "check"], check=True)
+    with tempfile.TemporaryDirectory() as output:
+        selector = root / "usr/lib/systemd/system-generators/nodalix-login"
+        subprocess.run([selector, output, output, output], check=True)
+        if (Path(output) / "display-manager.service").readlink() != root / "usr/lib/systemd/system/nodalix-login.service":
+            raise RuntimeError("The installed system did not select Nodalix Login")
+
+
 def verify_native_session(root):
     # The fallback desktop boots independently. A passing GDM smoke test
     # alone cannot prove that the updater actually installed the native one.
@@ -68,11 +79,11 @@ def verify_native_session(root):
     helper = shell / "nodalix-appmenu"
     if helper.is_symlink() or not helper.is_file() or not os.access(helper, os.X_OK):
         raise RuntimeError(f"Missing native menu helper: {helper}")
-    for tool in ("xwayland-satellite", "Xwayland"):
+    for tool in ("xwayland-satellite", "Xwayland", "sway", "swaymsg"):
         program = root / "usr/bin" / tool
         if not program.is_file() or not os.access(program, os.X_OK):
-            raise RuntimeError(f"Missing X11 bridge executable: {program}")
-    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock",
+            raise RuntimeError(f"Missing X11 bridge or login executable: {program}")
+    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock", "login",
                  "polkit", "capture", "clock", "notifications", "idle", "osd"):
         binary = shell / ("nodalix-" + part)
         if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
@@ -102,6 +113,7 @@ def main():
         verify_migration(Path("/"), packages)
         print("Legacy desktop packages and configuration absent after migration")
     verify_native_session(Path("/"))
+    verify_default_seat(Path("/"))
     verify_vinilo_icons(Path("/"))
     print("Nodalix repository key verified in the installed pacman keyring")
 

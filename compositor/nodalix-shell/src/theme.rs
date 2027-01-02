@@ -136,13 +136,13 @@ fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
     use egui::Color32;
     let light = ink.r() > 128;
     let (top, bottom) = match finish {
-        Finish::Panel => (0.92, 0.76),
-        Finish::Dock => (0.61, 0.52),
-        Finish::Desktop => (0.73, 0.59),
-        Finish::Widget => (0.77, 0.64),
-        Finish::Notice => (0.94, 0.78),
-        Finish::Grid => (0.72, 0.52),
-        Finish::Folder => (0.96, 0.72),
+        Finish::Panel => (0.60, 0.50),
+        Finish::Dock => (0.39, 0.30),
+        Finish::Desktop => (0.47, 0.38),
+        Finish::Widget => (0.49, 0.40),
+        Finish::Notice => (0.64, 0.54),
+        Finish::Grid => (0.44, 0.32),
+        Finish::Folder => (0.59, 0.46),
     };
     let (sky, base) = if light {
         (Color32::WHITE, Color32::from_rgb(211, 221, 234))
@@ -153,7 +153,8 @@ fn tint(ink: egui::Color32, finish: Finish, t: f32) -> egui::Color32 {
     let base_ink = ink.lerp_to_gamma(base, 0.54);
     // A soft shoulder at each end avoids a visible band at the bottom of a menu.
     let t = t * t * (3.0 - 2.0 * t);
-    let amount = top + (bottom - top) * t;
+    // A little more frost behind dark lettering in the light palette.
+    let amount = top + (bottom - top) * t + if light { 0.06 } else { 0.0 };
     top_ink.lerp_to_gamma(base_ink, t).gamma_multiply(amount)
 }
 
@@ -189,13 +190,13 @@ pub fn material(
             // Broad, off-centre reflection. No outline or moving shine.
             let x = (i % width) as f32 / (width - 1) as f32;
             let glow = (1. - (x - 0.18).abs()).max(0.).powi(3) * (1. - y).powi(2);
-            let edge = (1. - y).powi(22);
+            let reflected = x.powi(3) * y.powi(2);
             let sheen = if ink.r() > 128 {
                 Color32::WHITE
             } else {
                 Color32::from_rgb(146, 182, 214)
             };
-            base.lerp_to_gamma(sheen, 0.12 * glow + 0.07 * edge)
+            base.lerp_to_gamma(sheen, 0.095 * glow + 0.036 * reflected)
         });
         let image = ColorImage::new([width, 64], colors.collect());
         let texture = ctx.load_texture("glass", image, TextureOptions::LINEAR);
@@ -220,9 +221,9 @@ pub fn floating(
     let dock = matches!(finish, Finish::Dock);
     let radius = if dock { 18 } else { 20 };
     let depth = if for_egui::color(palette.surface_panel).r() > 128 {
-        34
+        22
     } else {
-        64
+        38
     };
     let shadow = Shadow {
         offset: [0, if dock { 2 } else { 4 }],
@@ -244,9 +245,9 @@ pub fn card(ctx: &egui::Context, rect: egui::Rect, palette: &Palette) -> egui::S
         blur: 24,
         spread: 0,
         color: Color32::from_black_alpha(if for_egui::color(palette.surface_panel).r() > 128 {
-            34
+            24
         } else {
-            72
+            44
         }),
     };
     Shape::Vec(vec![
@@ -264,6 +265,11 @@ pub fn password_field(ui: &egui::Ui, rect: egui::Rect, palette: &Palette, wrong:
     };
     let ink = for_egui::color(ink);
     let fill = for_egui::color(palette.control_bg).lerp_to_gamma(ink, 0.08);
+    let fill = if blur_enabled() {
+        fill.gamma_multiply(0.58)
+    } else {
+        fill
+    };
     ui.painter().rect_filled(rect, 12.0, fill);
     let at = egui::pos2(rect.center().x, rect.bottom() - 3.0);
     let mark = egui::Rect::from_center_size(at, egui::vec2(30.0, 2.0));
@@ -392,6 +398,9 @@ mod tests {
                 let bottom = tint(ink, kind, 1.0);
                 assert!(top.a() > middle.a() && middle.a() > bottom.a());
                 assert!(bottom.a() > 0 && top.a() < 255);
+                // Keep at least 30% of the filtered backdrop visible even
+                // under the densest tint. Do not attenuate the text itself.
+                assert!(top.a() <= 180, "{kind:?} hides the backdrop");
                 assert!(top.r() > bottom.r());
                 let ramp: Vec<_> = (0..64)
                     .map(|i| tint(ink, kind, i as f32 / 63.0).a())

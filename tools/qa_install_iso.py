@@ -352,7 +352,7 @@ def first_boot_words(frame, predicate):
     rows = words(frame)
     if predicate(rows):
         return rows
-    # Sparse OCR can miss the white account name inside the dark GDM tile.
+    # Sparse OCR can miss the white text on the translucent welcome card.
     # Isolate light text, then try plain enlargement for light backgrounds.
     # Require a full match on one rendering of the current frame.
     for prefix in ("format=gray,lut=y='if(gt(val,156),0,255)',", ''):
@@ -440,6 +440,8 @@ def probe_terminal(vm):
     for command, label, check in (
         ('whoami', 'installed user', terminal_account),
         ('lsblk', 'installed user and virtio root', installed_user_and_disk),
+        ('loginctl show-session auto -p Service --value', 'Nodalix Login PAM session',
+         lambda rows: has('greetd')(terminal_body(rows))),
         ('pgrep -a compos', 'native compositor session', native_session),
     ):
         vm.type_text(command, interval=.6)
@@ -453,14 +455,16 @@ def first_boot(vm, password):
         return vm.wait(label, predicate, timeout,
                        reader=lambda frame: first_boot_words(frame, predicate))
 
-    login = observe('GDM on the installed disk', has(ACCOUNT), 480)
-    vm.click(*find(login, ACCOUNT))
+    observe('Nodalix Login on the installed disk', has('nodalix', 'usuario'), 480)
+    vm.type_text(ACCOUNT)
+    vm.sample(6)
+    vm.key('ret')
     observe('password prompt', lambda rows: find(rows, 'contrasena') or find(rows, 'password'), 50)
     vm.type_text(password)
     vm.key('ret')
     time.sleep(7)
     vm.record(8)
-    # Under software emulation GDM may still own the keyboard after the
+    # Under software emulation the greeter may still own the keyboard after the
     # initial recording. Wait for a visible Shell before issuing the shortcut.
     observe('installed desktop panel', desktop_panel, 180)
     # Verify the active session from a terminal launched by its own shortcut.

@@ -6,6 +6,8 @@ use nodalia_theme::{Palette, for_egui::color};
 
 /// What one picture of the lock says.
 pub struct Picture<'a> {
+    pub style: &'a nodalix_shell::spaces::Lock,
+    pub details: &'a str,
     pub time: &'a str,
     pub day: &'a str,
     pub name: &'a str,
@@ -20,13 +22,63 @@ const FIELD: egui::Vec2 = vec2(300.0, 44.0);
 /// What is laid over the desktop's picture, which the engine draws blurred behind the lock:
 /// enough of it for the words to be read over any picture.
 fn veil(palette: &Palette) -> Color32 {
-    color(palette.surface_window).gamma_multiply(0.75)
+    color(palette.surface_window).gamma_multiply(0.67)
 }
 
 pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
     let whole = ui.max_rect();
     let painter = ui.painter();
-    painter.rect_filled(whole, 0.0, veil(palette));
+    if nodalix_shell::theme::blur_enabled() {
+        // Keep a high-contrast column under the clock and login card.
+        // The sides reveal more of the blurred wallpaper, never windows.
+        let center = whole.center().x;
+        let half = (whole.width() * 0.5).min(264.);
+        let middle = veil(palette);
+        let edge = middle.gamma_multiply(0.48);
+        let mut wash = egui::Mesh::default();
+        for (x, shade) in [
+            (whole.left(), edge),
+            (center - half, middle),
+            (center + half, middle),
+            (whole.right(), edge),
+        ] {
+            wash.colored_vertex(pos2(x, whole.top()), shade);
+            wash.colored_vertex(pos2(x, whole.bottom()), shade);
+        }
+        for i in [0, 2, 4] {
+            wash.add_triangle(i, i + 1, i + 2);
+            wash.add_triangle(i + 1, i + 3, i + 2);
+        }
+        painter.add(wash);
+    } else {
+        painter.rect_filled(whole, 0.0, color(palette.surface_window));
+    }
+    let style = picture.style;
+    let ink = color(palette.text_primary);
+    let accent = color(palette.accent_default);
+    let line = |y: f32, text: &str, points: f32, chip: bool| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.to_owned(),
+            FontId::proportional(points),
+            ink,
+        );
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((whole.width() - 64.).clamp(1., 490.));
+        let layout = painter.layout_job(job);
+        let at = pos2(whole.center().x, y);
+        if chip {
+            let pill = Rect::from_center_size(at, layout.size() + vec2(34., 18.));
+            painter.add(nodalix_shell::theme::material(
+                ui.ctx(),
+                pill,
+                18,
+                palette.surface_panel,
+                nodalix_shell::theme::Finish::Widget,
+                1.,
+            ));
+        }
+        painter.galley(at - layout.size() * 0.5, layout, ink);
+    };
     let centre = whole.center().x;
     let words = |y: f32, says: &str, size: f32, ink| {
         painter.text(
@@ -38,30 +90,53 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
         );
     };
     let height = whole.height();
-    let top = whole.top() + height * 0.19;
-    let size = (height * 0.14).clamp(42.0, 116.0);
+    let top = whole.top() + height * 0.18;
+    let max_size = if style.compact { 66. } else { 122. };
+    let size = (height * 0.135)
+        .min(whole.width() * 0.26)
+        .clamp(36.0, max_size);
     if height >= 420.0 {
         words(top, picture.time, size, palette.text_primary);
-        words(top + size * 0.73, picture.day, 17.0, palette.text_primary);
+        let date_y = top + size * 0.72 + 6.;
+        line(date_y, picture.day, 17., false);
+        if !picture.details.is_empty() && height >= 530. {
+            line(date_y + 45., picture.details, 14., true);
+        }
+        if !style.message.trim().is_empty() && height >= 510. {
+            line(whole.bottom() - 34., &style.message, 14., false);
+        }
     }
-    let middle = whole.top() + (height * 0.68).min(height - 82.0);
+    let middle = whole.top() + (height * 0.69).min(height - 86.0);
     let width = (whole.width() - 32.0).clamp(90.0, 352.0);
     let card = Rect::from_center_size(pos2(centre, middle - 20.0), vec2(width, 184.0));
     painter.add(nodalix_shell::theme::card(ui.ctx(), card, palette));
-    painter.circle_filled(
-        pos2(centre, middle - 94.0),
-        36.0,
-        color(palette.accent_default),
-    );
+    let avatar = pos2(centre, middle - 94.);
+    painter.circle_filled(avatar, 41., accent.gamma_multiply(0.13));
+    painter.circle_filled(avatar, 36.0, color(palette.accent_default));
     let initial: String = picture
         .name
         .chars()
         .take(1)
         .flat_map(char::to_uppercase)
         .collect();
-    words(middle - 94.0, &initial, 32.0, palette.text_on_accent);
+    if style.hide_name {
+        let white = color(palette.text_on_accent);
+        painter.circle_stroke(avatar - vec2(0., 6.), 8., egui::Stroke::new(2.5, white));
+        painter.rect_filled(
+            Rect::from_center_size(avatar + vec2(0., 5.), vec2(24., 18.)),
+            5.,
+            white,
+        );
+        painter.circle_filled(avatar + vec2(0., 5.), 2.4, accent);
+    } else {
+        words(middle - 94.0, &initial, 32.0, palette.text_on_accent);
+    }
     let mut name = egui::text::LayoutJob::simple_singleline(
-        picture.name.into(),
+        if style.hide_name {
+            "Nodalix".into()
+        } else {
+            picture.name.into()
+        },
         FontId::proportional(18.0),
         color(palette.text_primary),
     );

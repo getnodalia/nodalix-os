@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION_PARTS = (
-    "compositor", "panel", "dock", "launcher", "quick", "lock", "polkit",
+    "compositor", "panel", "dock", "launcher", "quick", "lock", "login", "polkit",
     "capture", "clock", "notifications", "idle", "osd", "appmenu",
 )
 
@@ -612,6 +612,12 @@ def stage_native_session(profile: Path, stage: Path) -> None:
         definition.write("\nfile_permissions+=(\n")
         for part in SESSION_PARTS:
             definition.write(f' ["/usr/lib/nodalix/shell/nodalix-{part}"]="0:0:755"\n')
+        for path in (
+            "/usr/lib/nodalix/login/start-greeter",
+            "/usr/lib/nodalix/login/greetd",
+            "/usr/lib/systemd/system-generators/nodalix-login",
+        ):
+            definition.write(f' ["{path}"]="0:0:755"\n')
         definition.write(")\n")
 
 

@@ -2,6 +2,9 @@
 
 pub const ES: &[(&str, &str)] = &[
     ("Store", "Tienda"),
+    ("Managed by Nodalia Launcher", "Se actualiza y desinstala desde Nodalia Launcher"),
+    ("Managed outside the Store", "Se gestiona fuera de la Tienda"),
+    ("Already installed outside the Store", "Ya está instalada fuera de la Tienda"),
     (
         "Apps of every kind, installed and kept up to date from one place.",
         "Apps de todo tipo, instaladas y al día desde un solo sitio.",

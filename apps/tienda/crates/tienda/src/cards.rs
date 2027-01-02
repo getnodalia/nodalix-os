@@ -45,6 +45,7 @@ pub enum Act {
 }
 
 pub struct Cards<'a> {
+    pub external: &'a crate::launcher::Copies,
     pub look: &'a Look,
     pub pictures: &'a mut Pictures,
     pub busy: &'a HashMap<String, Progress>,

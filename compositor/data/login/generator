@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Select the graphical seat for this boot only. Leave the installed link
+# usable for GDM recovery even if this package is rolled back or absent.
+set -eu
+[ "$#" -eq 3 ] || exit 0
+[ ! -e /run/archiso ] || exit 0
+[ -f /etc/nodalix-release ] || exit 0
+[ ! -e /etc/nodalix/use-gdm ] || exit 0
+unit=/usr/lib/systemd/system
+current=$(readlink -f /etc/systemd/system/display-manager.service) || exit 0
+[ "$current" = "$unit/gdm.service" ] || exit 0
+case " $(cat /proc/cmdline) " in
+    *" nodalix.gdm=1 "*) exit 0 ;;
+esac
+[ -x /usr/lib/nodalix/login/greetd ] || exit 0
+[ -x /usr/lib/nodalix/shell/nodalix-login ] || exit 0
+[ -x /usr/lib/nodalix/login/start-greeter ] || exit 0
+[ -x /usr/bin/sway ] || exit 0
+[ -f "$unit/nodalix-login.service" ] || exit 0
+ln -s "$unit/nodalix-login.service" "$2/display-manager.service"
