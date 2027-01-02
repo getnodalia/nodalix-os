@@ -6,6 +6,9 @@ set -euo pipefail
 export LC_ALL=C
 printf '%s  %s\n' '7697512a1f9e3b4875c58c65cd8b4fd57a29ee9568b89b92500a20e48490863a' dist/store/nodalix-store-0.8.0beta.4-2-x86_64.pkg.tar.zst \
   'ed836a45dbbe9e62c66a902e6fcfcc03485ff2c7a952997f9de8db4bd1794c95' dist/desktop/nodalix-session-0.8.0beta.4-2-x86_64.pkg.tar.zst | sha256sum -c -
+# Minimal Arch containers exclude manual pages. Preserve the directory
+# tracked by the package so pacman -Qkk can verify its complete installation.
+install -d -m755 /usr/share/man
 pacman -Syu --noconfirm --needed python libarchive glibc-locales linux mkinitcpio e2fsprogs \
     base-devel git rust pkgconf glib2-devel greetd sway procps-ng dbus mesa libinput \
     wayland libxkbcommon seatd polkit dconf ttf-dejavu xkeyboard-config systemd-sysvcompat
