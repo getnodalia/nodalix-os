@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Record a real Linux seat. Inject display input only through QMP."""
+import json
+import os
+from pathlib import Path
+import selectors
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from qa_install_iso import Movie, VM, words
+
+
+class Seat(VM):
+    def __init__(self, directory, movie, evidence):
+        self.directory = directory
+        self.movie = movie
+        self.frame = directory / "screen.ppm"
+        self.evidence = evidence
+        self.serial = directory / "serial.log"
+        self.events = []
+        self.pending = b""
+        self.selector = selectors.DefaultSelector()
+        self.state = set()
+        self.diagnostic = ""
+        kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+        self.proc = subprocess.Popen([
+            "qemu-system-x86_64", "-nodefaults", "-no-user-config", "-no-reboot",
+            "-accel", "kvm" if kvm else "tcg", "-cpu", "host" if kvm else "max",
+            "-smp", "2", "-m", "4608", "-display", "none", "-qmp", "stdio",
+            "-device", "virtio-vga,xres=1440,yres=900", "-device", "qemu-xhci",
+            "-device", "usb-tablet", "-nic", "none", "-serial", "file:serial.log",
+            "-kernel", "kernel", "-initrd", "initrd",
+            "-append", "root=/dev/vda rw console=ttyS0 loglevel=3 systemd.firstboot=no systemd.mask=serial-getty@ttyS0.service",
+            "-drive", "file=disk.raw,format=raw,if=virtio",
+        ], cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        self.selector.register(self.proc.stdout, selectors.EVENT_READ)
+
+    def status(self):
+        log = self.serial.read_text(errors="replace") if self.serial.exists() else ""
+        if "SEAT FOREIGN" in log:
+            raise RuntimeError("Unexpected session manager")
+        lines = [line.partition("SEAT STATE")[2] for line in log.splitlines() if "SEAT STATE" in line]
+        if "SEAT NO_GDM" not in log or not lines:
+            return set()
+        return set(lines[-1].split())
+
+    def stage(self, name, require, exclude="", timeout=55, hold=2):
+        end = time.monotonic() + timeout
+        print("Checking", name, flush=True)
+        while time.monotonic() < end:
+            state = self.status()
+            if set(require.split()) <= state and not state.intersection(exclude.split()):
+                if state != self.state:
+                    print("Seat", sorted(state), flush=True)
+                self.state = state
+                self.events.append({"step": name, "state": sorted(state)})
+                self.record(hold)
+                self.sample(8)
+                return
+            time.sleep(.4)
+        raise TimeoutError(f"{name}, last state {sorted(self.status())}")
+
+    def visible(self, name, terms, timeout=40):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            frame = self.sample()
+            for layout in (11, 6):
+                found = "".join(w for w, _, _ in words(frame, layout=layout))
+                if any(term in found for term in terms):
+                    print("Visible", name, flush=True)
+                    self.events.append({"visible": name})
+                    self.movie.add(frame, 7)
+                    return
+            time.sleep(.6)
+        raise TimeoutError(name)
+
+    def challenge(self):
+        self.visible("Nodalix Login", ("usuario", "escribetu", "nombrede"))
+        self.type_text("marina", interval=.12)
+        self.sample(5)
+        self.key("ret")
+        self.visible("PAM challenge", ("contrasena", "password", "cancelar", "marinanodalix"))
+        if "GREETER" not in self.status():
+            raise RuntimeError("Lost greeter before input")
+
+    def exercise(self, password):
+        self.stage("native greeter", "GREETER BROKER", "NATIVE", timeout=160)
+        self.challenge()
+        self.key("esc")
+        self.visible("cancellation", ("usuario", "escribetu", "nombrede"))
+        self.challenge()
+        self.type_text("incorrecta", interval=.09)
+        self.sample(5)
+        self.key("ret")
+        self.visible("refused password", ("rechazado", "intentarlo"))
+        self.stage("no session on rejection", "GREETER BROKER", "NATIVE", hold=.5)
+        self.challenge()
+        self.type_text(password, interval=.12)
+        self.sample(5)
+        self.key("ret")
+        desktop = "NATIVE PAM DOCK PANEL WIDGETS"
+        self.stage("Estudio", desktop + " MODE4", "GREETER", timeout=95, hold=4)
+        self.visible("custom desktop", ("estudio",))
+        self.sample(16)
+        # A window on the first desktop makes the trailing empty desktop available.
+        self.key("meta_l", "ret")
+        self.stage("terminal", "TERMINAL PAM MODE4")
+        self.key("meta_l", "2")
+        self.record(1.3)
+        self.stage("Gaming", desktop + " MODE5", "GREETER", hold=3)
+        self.visible("second desktop", ("gaming",))
+        self.sample(16)
+        self.key("meta_l", "1")
+        self.record(1.)
+        self.stage("restored favorites", desktop + " MODE4")
+        self.key("alt", "f4")
+        self.stage("workspace restored", "PAM MODE4", "TERMINAL", hold=2)
+        self.key("meta_l", "l")
+        self.stage("screen locked", "LOCK NATIVE", hold=2)
+        self.visible("custom lock screen", ("utc", "pausa", "desbloquear"))
+        self.sample(16)
+        self.type_text(password, interval=.12)
+        self.sample(4)
+        self.key("ret")
+        self.stage("unlocked", desktop + " MODE4", "LOCK GREETER", hold=3)
+        self.key("meta_l", "shift", "e")
+        self.stage("logout", "GREETER BROKER", "NATIVE PAM", timeout=65, hold=3)
+        self.visible("greeter after logout", ("usuario", "escribetu", "nombrede"))
+        self.sample(14)
+
+    def report(self, passed):
+        data = {"verified": passed, "account": "marina", "events": self.events}
+        (self.evidence / "verification.json").write_text(json.dumps(data, indent=2) + "\n")
+        if self.serial.exists():
+            rows = self.serial.read_text(errors="replace").splitlines()
+            for line in [line for line in rows if "SEAT " in line][-35:]:
+                print(line[:280], flush=True)
+        if self.frame.exists():
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.frame),
+                            "-frames:v", "1", str(self.evidence / "last.png")], check=True)
+
+
+def main():
+    directory, evidence = map(Path, sys.argv[1:])
+    evidence.mkdir(parents=True, exist_ok=False)
+    password = (directory / "credential").read_text().strip()
+    (directory / "credential").unlink()
+    movie = Movie(evidence / "Nodalix-Login-QEMU.mp4")
+    seat = Seat(directory, movie, evidence)
+    passed = False
+    try:
+        with seat:
+            seat.exercise(password)
+            passed = True
+    finally:
+        seat.report(passed)
+        movie.close()
+    print("NODALIX_NATIVE_SEAT_PASS", flush=True)
+
+
+if __name__ == "__main__":
+    main()

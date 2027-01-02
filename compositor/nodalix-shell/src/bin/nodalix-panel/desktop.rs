@@ -5,7 +5,9 @@ use crate::widgets::{
     feeds::{Feed, Reply},
     policy::{Managed, Status},
 };
+use crate::workspaces::{Observer, WorkspaceList};
 use nodalia_theme::Palette;
+use nodalix_shell::spaces::{Book, Mode};
 use nodalix_shell::{
     host::{self, App, Screen, Shape, Surface},
     toolkit::{
@@ -43,7 +45,7 @@ fn config() -> Option<PathBuf> {
     )
 }
 
-fn save(name: &str, text: &str) -> io::Result<()> {
+pub(super) fn save(name: &str, text: &str) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let Some(file) = config().map(|p| p.with_file_name(name)) else {
         return Err(io::Error::other("no configuration directory"));
@@ -95,6 +97,11 @@ fn finished() {
 #[derive(Default)]
 struct Desktop {
     board: Board,
+    workspaces: WorkspaceList,
+    book: Book,
+    mode: Option<Mode>,
+    docks: Option<std::sync::mpsc::Sender<u32>>,
+    modified: Option<std::time::SystemTime>,
     screen: Screen,
     bounds: HashMap<Screen, Shape>,
     managed: Managed,
@@ -106,6 +113,95 @@ struct Desktop {
     projects: Option<channel::Sender<(&'static str, String)>>,
     due: [u64; 6],
     tick: u64,
+}
+
+impl Observer for Desktop {
+    fn spaces(&mut self) -> &mut WorkspaceList {
+        &mut self.workspaces
+    }
+    fn switched(&mut self, number: usize) {
+        self.board.workspace = number;
+        self.apply();
+    }
+}
+
+fn modified() -> Option<std::time::SystemTime> {
+    config()?
+        .with_file_name("spaces.json")
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()
+}
+
+impl Desktop {
+    fn apply(&mut self) {
+        let selected = self.book.assigned(self.board.workspace);
+        if self.mode.as_ref() == Some(selected) {
+            return;
+        }
+        let same_file = self
+            .mode
+            .as_ref()
+            .is_some_and(|mode| mode.file() == selected.file());
+        if !same_file {
+            let text = config()
+                .and_then(|path| fs::read_to_string(path.with_file_name(selected.file())).ok());
+            self.board.layout = text.map_or_else(Layout::initial, |text| Layout::parse(&text));
+        }
+        let profile = crate::widgets::PROFILES[selected.template];
+        self.board.layout.select(profile);
+        self.board.custom = (selected.id > 3).then(|| selected.name.clone());
+        self.board.editing = false;
+        self.board.programs = false;
+        self.board.settings = false;
+        self.board.transport = None;
+        self.board.page = 0;
+        self.pages.clear();
+        if self.mode.as_ref().map_or(1, |m| m.id) != selected.id {
+            self.board.change = crate::widgets::policy::Change {
+                power: true,
+                banners: true,
+            };
+            self.board.applying = true;
+        }
+        self.changed = true;
+        if let Some(tx) = &self.docks {
+            let _ = tx.send(selected.dock());
+        }
+        self.mode = Some(selected.clone());
+    }
+
+    fn replace(&mut self, book: Book, stamp: Option<std::time::SystemTime>) {
+        if self.book.lock.weather != book.lock.weather {
+            self.due[Feed::Weather as usize] = 0;
+            if !book.lock.weather {
+                let _ = save("lock-weather", "");
+            }
+        }
+        self.book = book;
+        self.modified = stamp;
+        self.apply();
+    }
+
+    fn reload(&mut self) {
+        let stamp = modified();
+        if stamp != self.modified
+            && let Ok(book) = Book::load()
+        {
+            self.replace(book, stamp);
+        }
+    }
+
+    fn choose(&mut self, id: u32) -> io::Result<()> {
+        // Preserve other assignments and lock edits. Never replace an unreadable
+        // file with the defaults we use to keep the desktop operational.
+        let mut book = Book::load()?;
+        book.assignments.insert(self.board.workspace, id);
+        save("spaces.json", &book.encode())?;
+        self.replace(book, modified());
+        Ok(())
+    }
 }
 
 impl App for Desktop {
@@ -156,8 +252,15 @@ impl App for Desktop {
                 let _ = sender.send((result.err().unwrap_or(""), request.id));
             });
         }
-        if before != self.board.layout {
-            if let Err(error) = save("widgets", &self.board.layout.encode()) {
+        if let Some(id) = self.board.requested.take() {
+            // Recover the old layout before switching away from a custom file.
+            self.board.layout = before.clone();
+            if let Err(error) = self.choose(id) {
+                tracing::warn!(%error,"could not save the mode");
+            }
+        } else if before != self.board.layout {
+            let file = self.book.assigned(self.board.workspace).file();
+            if let Err(error) = save(&file, &self.board.layout.encode()) {
                 tracing::warn!(%error,"could not save widgets");
             }
             self.changed = true;
@@ -181,6 +284,17 @@ impl App for Desktop {
         true
     }
     fn watch(&mut self, handle: &LoopHandle<'static, Host>) {
+        let (tx, rx) = std::sync::mpsc::channel::<u32>();
+        self.docks = Some(tx);
+        std::thread::spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let id = rx.try_iter().last().unwrap_or(first);
+                if !nodalix_shell::pins::activate(id) {
+                    tracing::warn!(id, "could not activate the selected dock");
+                }
+            }
+        });
+        self.apply();
         let (sender, events) = channel::channel::<(&'static str, String)>();
         if let Err(error) = handle.insert_source(events, |event, (), host: &mut Host| {
             if let Event::Msg((msg, id)) = event {
@@ -211,6 +325,18 @@ impl App for Desktop {
                     Reply::Weather(weather) => {
                         host.app.due[Feed::Weather as usize] =
                             host.app.tick + if weather.hours.is_empty() { 60 } else { 900 };
+                        if host.app.book.lock.weather {
+                            let summary = weather
+                                .hours
+                                .first()
+                                .map(|hour| {
+                                    format!("{}  ·  {}", hour.temperature, weather.description)
+                                })
+                                .unwrap_or_default();
+                            if let Err(error) = save("lock-weather", &summary) {
+                                tracing::warn!(%error,"could not cache weather");
+                            }
+                        }
                         data.weather = weather;
                     }
                     Reply::Recent(files) => data.files = files,
@@ -249,6 +375,7 @@ impl App for Desktop {
         }
         let timer = Timer::from_duration(Duration::ZERO);
         if let Err(error) = handle.insert_source(timer, move |_, (), host: &mut Host| {
+            host.app.reload();
             let tick = host.app.tick;
             let board = &mut host.app.board;
             // Serialize transitions and coalesce rapid profile switches. No D-Bus
@@ -288,7 +415,8 @@ impl App for Desktop {
                 if feed == Feed::Players && board.transport.is_some() {
                     *due = 0;
                 }
-                if !wanted(board, feed) {
+                let lock_weather = feed == Feed::Weather && host.app.book.lock.weather;
+                if !lock_weather && !wanted(board, feed) {
                     if feed == Feed::Players {
                         board.data.players.clear();
                         board.transport = None;
@@ -320,6 +448,20 @@ impl App for Desktop {
                     std::thread::spawn(move || {
                         let _ = reply.send((feed, feed.read(action, services)));
                     });
+                }
+            }
+            if !board.editing && !board.layout.folded {
+                if board.layout.order.contains(&Kind::Traffic) && tick.is_multiple_of(3) {
+                    board.network = fs::read_to_string("/proc/net/dev")
+                        .ok()
+                        .and_then(|text| crate::widgets::traffic(&text));
+                    host.app.changed = true;
+                }
+                if board.layout.order.contains(&Kind::Charge) && tick.is_multiple_of(15) {
+                    board.charge = nodalix_shell::battery::battery(std::path::Path::new(
+                        nodalix_shell::battery::SUPPLIES,
+                    ));
+                    host.app.changed = true;
                 }
             }
             let sample = visible && tick.is_multiple_of(3);
@@ -388,17 +530,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         exclusive_zone: 0,
         keyboard: KeyboardInteractivity::None,
     };
-    host::run_everywhere(surface, |_, _| {
-        let mut desktop = Desktop::default();
-        desktop.board.layout = Layout::initial();
+    host::run_everywhere(surface, |globals, queue| {
+        let mut desktop = Desktop {
+            workspaces: WorkspaceList::bind(globals, queue),
+            modified: modified(),
+            book: Book::load().unwrap_or_default(),
+            ..Default::default()
+        };
         desktop.board.art.refresh();
         if let Some(text) =
             config().and_then(|p| fs::read_to_string(p.with_file_name("widget-overrides")).ok())
         {
             desktop.managed = Managed::parse(&text);
         }
-        if let Some(text) = config().and_then(|file| fs::read_to_string(file).ok()) {
-            desktop.board.layout = Layout::parse(&text);
+        if desktop.modified.is_none()
+            && let Some(text) = config().and_then(|file| fs::read_to_string(file).ok())
+        {
+            desktop
+                .book
+                .assignments
+                .insert(0, Layout::parse(&text).profile as u32 + 1);
+            let _ = save("spaces.json", &desktop.book.encode());
+            desktop.modified = modified();
         }
         desktop
     })

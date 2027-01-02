@@ -6,6 +6,7 @@ mod cards;
 mod detail;
 mod home;
 mod i18n;
+mod launcher;
 mod nxpm;
 mod pictures;
 mod search_provider;

@@ -1298,6 +1298,7 @@ def retire_legacy_desktop(*, root: Path = Path("/")) -> None:
     selected = (manager.is_symlink()
                 and manager.readlink() in (
                     Path("/usr/lib/systemd/system/nodalix-login.service"),
+                    Path("/usr/lib/systemd/system/nodalix-native-seat.service"),
                     Path("/usr/lib/systemd/system/nodalix-login-once.service")))
     # During the one-boot trial GDM is still selected for next boot.
     keep_broker = selected or (root / "run/nodalix-login").is_dir()

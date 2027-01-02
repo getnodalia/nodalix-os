@@ -43,6 +43,7 @@ struct Login {
     screen: Screen,
     answer_screen: Option<Screen>,
     desktop: Desktop,
+    recovery: bool,
     page: Page,
     username: String,
     visible: String,
@@ -59,6 +60,7 @@ impl Login {
             screen: 0,
             answer_screen: None,
             desktop: Desktop::Native,
+            recovery: true,
             page: Page::Account,
             username: if worker.is_some() {
                 String::new()
@@ -185,7 +187,7 @@ impl App for Login {
             Some(Key::Escape) => self.cancel(),
             Some(Key::Enter) => self.submit(),
             Some(Key::Tab | Key::ArrowLeft | Key::ArrowRight)
-                if matches!(self.page, Page::Account) =>
+                if self.recovery && matches!(self.page, Page::Account) =>
             {
                 self.desktop = self.desktop.other();
             }
@@ -276,6 +278,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 broker::serve(rx, broker::connect, |result| reply.send(result).is_ok());
             });
             let mut login = Login::new(Some(tx), Some(messages));
+            login.recovery =
+                std::path::Path::new("/usr/lib/nodalix/nodalix-gnome-session").is_file();
             login.send(Action::Connect);
             login
         }

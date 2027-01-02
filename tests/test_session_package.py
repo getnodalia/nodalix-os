@@ -61,7 +61,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         BUILD["unpack_session"](self.profile, self.stage)
         BUILD["stage_native_session"](self.profile, self.stage)
         actual = json.loads((self.payload / "native-session.json").read_text())
-        self.assertEqual(len(actual), 32)
+        self.assertEqual(len(actual), 33)
         menu = "usr/lib/nodalix/shell/nodalix-appmenu"
         self.assertIn(menu, actual)
         self.assertEqual((root/menu).read_bytes(), (ROOT/"compositor/data/nodalix-appmenu").read_bytes())

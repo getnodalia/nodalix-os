@@ -20,6 +20,20 @@ fn backdrop(ui: &Ui, area: Rect, p: &Palette) {
     wash.add_triangle(0, 1, 2);
     wash.add_triangle(1, 3, 2);
     ui.painter().add(wash);
+    // Quiet concentric reflections behind the card, in logical screen units.
+    let radius = area.width().min(area.height());
+    for (x, y, size, alpha) in [(0.08, 0.9, 0.62, 0.13), (0.87, 0.12, 0.42, 0.09)] {
+        let center = area.min + vec2(x * area.width(), y * area.height());
+        for ring in 0..28 {
+            let ratio = (ring + 1) as f32 / 28.;
+            let shade = base.lerp_to_gamma(tint, alpha * (1. - ratio));
+            ui.painter().circle_stroke(
+                center,
+                size * radius * (0.3 + ratio * 0.7),
+                egui::Stroke::new(1., shade.gamma_multiply(0.27)),
+            );
+        }
+    }
 }
 
 fn wordmark(ui: &Ui, at: egui::Pos2, ink: Color32) {
@@ -127,7 +141,9 @@ pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
         _ => line(ui, field, login.desktop.label(), 15., ink),
     }
     let choice = row(start + 98., 40.);
-    if account {
+    if account && !login.recovery {
+        line(ui, choice, "Nodalix Wayland", 14., sub);
+    } else if account {
         let half = (choice.width() - 6.) * 0.5;
         for (i, desktop) in [Desktop::Native, Desktop::Recovery].into_iter().enumerate() {
             let tile = Rect::from_min_size(
@@ -197,6 +213,8 @@ pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
         "Esc para volver · Sin acceso al sistema"
     } else if login.refused {
         "Acceso rechazado. Vuelve a intentarlo"
+    } else if account && !login.recovery {
+        "Ctrl + Alt + F2 para la consola"
     } else if account {
         "Tab para cambiar de sesión"
     } else if matches!(login.page, Page::Challenge { .. }) {

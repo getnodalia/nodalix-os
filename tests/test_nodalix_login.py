@@ -122,7 +122,8 @@ class LoginSeatTests(unittest.TestCase):
         self.assertEqual(list(self.alias.parent.iterdir()), [self.alias])
 
     def test_migration_removes_only_the_obsolete_broker(self):
-        for selected, active in ((MANAGER.GDM, False), (MANAGER.UNITS / "greetd.service", False),
+        native = MANAGER.UNITS / "nodalix-native-seat.service"
+        for selected, active in ((native, False), (MANAGER.GDM, False), (MANAGER.UNITS / "greetd.service", False),
                                  (MANAGER.LOGIN, False), (MANAGER.ONCE, False), (MANAGER.GDM, True)):
             self.alias.unlink()
             self.alias.symlink_to(selected)
@@ -135,13 +136,31 @@ class LoginSeatTests(unittest.TestCase):
                 UPDATER.retire_legacy_desktop(root=self.root)
                 expected = ["greetd-regreet", "hyprland"]
                 removal = "-Rn"
-                if not active and selected not in (MANAGER.LOGIN, MANAGER.ONCE):
+                if not active and selected not in (native, MANAGER.LOGIN, MANAGER.ONCE):
                     expected.insert(0, "greetd")
                     removal = "-Rns"
                 self.assertEqual(run.call_args.args[0], ["pacman", removal, "--noconfirm", *expected])
 
 
 class LoginPreflightTests(unittest.TestCase):
+    def test_native_seat_has_a_console_instead_of_gdm(self):
+        unit = (DATA / "nodalix-native-seat.service").read_text().splitlines()
+        self.assertIn("OnFailure=getty@tty2.service", unit)
+        self.assertNotIn("OnFailure=gdm.service", unit)
+        self.assertIn("ExecStartPre=/usr/bin/python3 -I /usr/lib/nodalix/login/manager.py check-native", unit)
+        with mock.patch.object(Path, "exists", return_value=False), \
+                mock.patch.object(MANAGER, "system_file") as check, \
+                mock.patch.object(MANAGER, "greeter_account") as account:
+            MANAGER.native_check()
+            account.assert_called_once()
+            paths = [call.args[0] for call in check.call_args_list]
+            self.assertNotIn(MANAGER.GDM, paths)
+            self.assertIn(Path("/etc/pam.d/greetd"), paths)
+            self.assertIn(Path("/usr/lib/nodalix/shell/nodalix-login"), paths)
+        with mock.patch.object(Path, "exists", side_effect=[False, True]):
+            with self.assertRaises(ValueError):
+                MANAGER.native_check()
+
     def test_system_file_requires_regular_root_owned_non_writable_inputs(self):
         for uid, mode in [(0, stat.S_IFREG | 0o666), (0, stat.S_IFLNK | 0o755), (1000, stat.S_IFREG | 0o644)]:
             path = mock.Mock()

@@ -432,3 +432,20 @@ fn secondary_screen_never_displays_account_or_pam_conversation() {
     assert_eq!(draw(1, false), "Nodalix");
     assert!(!draw(2, true).contains("sample-response"));
 }
+
+#[test]
+fn a_native_only_machine_never_offers_a_missing_session() {
+    let (tx, rx) = mpsc::channel();
+    let mut login = Login::new(Some(tx), None);
+    login.recovery = false;
+    for key in [Key::Tab, Key::ArrowLeft, Key::ArrowRight] {
+        login.typed(Some(key), "");
+        assert_eq!(login.desktop, Desktop::Native);
+    }
+    login.typed(None, "marina");
+    login.typed(Some(Key::Enter), "");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::Begin(_, Desktop::Native))
+    ));
+}

@@ -128,6 +128,7 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
     records = json.loads((payload / "native-session.json").read_text(encoding="utf-8"))
     allowed = {
         "usr/lib/systemd/system/nodalix-login.service",
+        "usr/lib/systemd/system/nodalix-native-seat.service",
         "usr/lib/systemd/system/nodalix-login-once.service",
         "usr/lib/systemd/system/nodalix-login-trial.target",
         "usr/lib/nodalix/login/greetd.toml",

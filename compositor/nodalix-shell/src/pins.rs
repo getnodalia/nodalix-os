@@ -13,7 +13,27 @@ fn stored(path: &str) -> Option<String> {
     output.status.success().then_some(text)
 }
 
-fn current() -> Option<String> {
+pub const ROOT: &str = "/os/nodalix/shell/";
+const ACTIVE: &str = "/os/nodalix/shell/active-dock";
+
+fn key(scope: u32) -> String {
+    if scope == 0 {
+        PATH.to_owned()
+    } else {
+        format!("{ROOT}docks/mode-{scope}")
+    }
+}
+
+fn scope() -> Option<u32> {
+    let value = stored(ACTIVE)?;
+    if value.trim().is_empty() {
+        Some(0)
+    } else {
+        value.trim().parse().ok()
+    }
+}
+
+fn shared() -> Option<String> {
     let value = stored(PATH)?;
     if value.trim().is_empty() {
         stored(LEGACY)
@@ -22,11 +42,56 @@ fn current() -> Option<String> {
     }
 }
 
-pub fn read() -> Vec<String> {
-    current()
+fn current(scope: u32) -> Option<String> {
+    if scope == 0 {
+        shared()
+    } else {
+        stored(&key(scope))
+    }
+}
+
+fn save(path: &str, value: &str) -> bool {
+    Command::new("dconf")
+        .args(["write", path, value])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Snapshot shared pins exactly once. Turning isolation off leaves the saved
+/// list intact, including an explicit empty list.
+pub fn activate(target: u32) -> bool {
+    if target != 0 {
+        let path = key(target);
+        let Some(value) = stored(&path) else {
+            return false;
+        };
+        if value.trim().is_empty() {
+            let Some(global) = shared() else { return false };
+            let initial = if global.trim().is_empty() {
+                written(&defaults())
+            } else {
+                global.trim().to_owned()
+            };
+            if (initial != "[]" && written(&pinned(&initial)) != initial) || !save(&path, &initial)
+            {
+                return false;
+            }
+        }
+    }
+    scope() == Some(target) || save(ACTIVE, &target.to_string())
+}
+
+pub fn snapshot() -> (u32, Vec<String>) {
+    let scope = scope().unwrap_or_default();
+    let list = current(scope)
         .filter(|v| !v.trim().is_empty())
         .map(|v| pinned(&v))
-        .unwrap_or_else(defaults)
+        .unwrap_or_else(defaults);
+    (scope, list)
+}
+
+pub fn read() -> Vec<String> {
+    snapshot().1
 }
 
 fn change(value: &str, id: &str, wanted: bool) -> Option<(Vec<String>, bool)> {
@@ -53,18 +118,14 @@ fn change(value: &str, id: &str, wanted: bool) -> Option<(Vec<String>, bool)> {
 /// Re-read before an edit. A stale selection must never invert somebody
 /// else's change or replace a missing favourite with a default.
 pub fn set(id: &str, wanted: bool) -> Option<Vec<String>> {
-    let (after, changed) = change(&current()?, id, wanted)?;
-    (!changed || write(&after)).then_some(after)
+    let scope = scope()?;
+    let (after, changed) = change(&current(scope)?, id, wanted)?;
+    (!changed || write(scope, &after)).then_some(after)
 }
 
-pub fn write(pins: &[String]) -> bool {
+pub fn write(expected: u32, pins: &[String]) -> bool {
     let value = written(pins);
-    if pinned(&value) == pins
-        && Command::new("dconf")
-            .args(["write", PATH, &value])
-            .status()
-            .is_ok_and(|status| status.success())
-    {
+    if pinned(&value) == pins && scope() == Some(expected) && save(&key(expected), &value) {
         true
     } else {
         tracing::warn!("could not keep the pinned applications");
@@ -118,6 +179,17 @@ pub fn written(pins: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independent_docks_never_alias_the_legacy_or_global_key() {
+        assert_eq!(key(0), PATH);
+        assert_ne!(key(3), key(4));
+        assert_ne!(key(4), PATH);
+        assert_eq!(
+            change("['game.desktop']", "game", false).unwrap().0,
+            Vec::<String>::new()
+        );
+    }
+
     #[test]
     fn launcher_edits_preserve_absent_apps_and_never_invert_a_newer_edit() {
         let value = "['one.desktop', 'missing.desktop', 'two.desktop']";

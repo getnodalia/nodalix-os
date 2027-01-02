@@ -10,6 +10,22 @@ use nodalix_shell::signs;
 
 const BUTTON: f32 = 28.;
 
+// A playback indicator, never a microphone or audio monitor.
+fn wave(playing: bool, motion: bool, time: f64) -> [f32; 5] {
+    if !playing {
+        return [3.; 5];
+    }
+    if !motion {
+        return [5., 11., 7., 14., 6.];
+    }
+    std::array::from_fn(|i| {
+        let phase = i as f64;
+        let beat = (time * (5.2 + phase * 0.68) + phase * 1.63).sin() as f32;
+        let peak = [6., 9., 11., 9., 6.][i];
+        3. + peak * (0.5 + 0.5 * beat)
+    })
+}
+
 #[derive(Clone, Default)]
 struct Selection {
     owner: Option<String>,
@@ -63,7 +79,12 @@ pub fn show(ui: &Ui, palette: &Palette, area: Rect, sources: &[Source]) -> Optio
     painter.rect_filled(
         area,
         12.0,
-        color(palette.control_bg_pressed).gamma_multiply(0.82),
+        color(palette.control_bg_pressed)
+            .lerp_to_gamma(
+                color(palette.accent_default),
+                if source.playing { 0.12 } else { 0. },
+            )
+            .gamma_multiply(0.76),
     );
     let mut button = area;
     let mut clicked = None;
@@ -93,13 +114,23 @@ pub fn show(ui: &Ui, palette: &Palette, area: Rect, sources: &[Source]) -> Optio
             slot.min.x = slot.right() - BUTTON;
             button.max.x = slot.left();
             let response = ui.interact(slot, key.with(command as u8), Sense::click());
-            if response.hovered() {
-                painter.rect_filled(slot, 10., color(palette.control_bg_hover));
+            let primary = command == Transport::Toggle;
+            if primary || response.hovered() {
+                let fill = if primary {
+                    color(palette.accent_default)
+                } else {
+                    color(palette.control_bg_hover)
+                };
+                painter.circle_filled(slot.center(), slot.height().min(24.) * 0.46, fill);
             }
             symbol.paint(
                 ui,
                 Rect::from_center_size(slot.center(), vec2(16., 16.)),
-                palette.text_primary,
+                if primary {
+                    palette.text_on_accent
+                } else {
+                    palette.text_primary
+                },
             );
             if response.clicked() {
                 clicked = Some(Click::Playback(at, command));
@@ -136,8 +167,15 @@ pub fn show(ui: &Ui, palette: &Palette, area: Rect, sources: &[Source]) -> Optio
     } else {
         palette.text_secondary
     };
-    for (i, h) in [5., 11., 7., 14., 6.].into_iter().enumerate() {
-        let height = if source.playing { h } else { 3. };
+    let motion = ui.ctx().global_style().animation_time > 0.;
+    if source.playing && motion && ui.is_rect_visible(area) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    for (i, height) in wave(source.playing, motion, ui.input(|i| i.time))
+        .into_iter()
+        .enumerate()
+    {
         let bar =
             Rect::from_center_size(center + vec2((i as f32 - 2.) * 3.4, 0.), vec2(2.1, height));
         painter.rect_filled(bar, 1., color(ink));
@@ -189,6 +227,20 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, pos2};
     use nodalia_theme::Mode;
+
+    #[test]
+    fn wave_is_bounded_and_only_moves_during_playback() {
+        assert_ne!(wave(true, true, 0.), wave(true, true, 0.3));
+        assert_eq!(wave(false, true, 1.), wave(false, true, 9.));
+        assert_eq!(wave(true, false, 0.), wave(true, false, 1.));
+        for n in 0..600 {
+            assert!(
+                wave(true, true, n as f64 / 60.)
+                    .iter()
+                    .all(|h| (3.0..=14.0).contains(h))
+            );
+        }
+    }
 
     #[test]
     fn click_to_reveal_then_pause_or_open_the_mixer_for_a_game() {

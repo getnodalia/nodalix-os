@@ -37,6 +37,23 @@ def check():
         system_file(path)
     for name in COMMANDS:
         system_file(Path(name), executable=True)
+    greeter_account()
+
+
+def native_check():
+    """Only for an independently provisioned seat without a display manager."""
+    if Path("/run/archiso").exists() or GDM.exists():
+        raise ValueError("Se necesita una instalación nativa sin GDM")
+    for item in (DATA / "greetd.toml", DATA / "sway.conf", DATA / "manager.py",
+                 UNITS / "nodalix-native-seat.service", Path("/etc/pam.d/greetd")):
+        system_file(item)
+    for command in COMMANDS:
+        if command != "/usr/lib/nodalix/nodalix-gnome-session":
+            system_file(Path(command), executable=True)
+    greeter_account()
+
+
+def greeter_account():
     records = [row.split(":") for row in Path("/etc/passwd").read_text().splitlines()
                if row.startswith("greeter:")]
     if (len(records) != 1 or len(records[0]) != 7 or not 0 < int(records[0][2]) < 1000
@@ -105,11 +122,14 @@ def select(destination, *, consume=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("check", "trial", "consume", "select", "restore"))
+    parser.add_argument("operation", choices=("check", "check-native", "trial", "consume", "select", "restore"))
     action = parser.parse_args().operation
     try:
-        if action == "check":
-            check()
+        if action in ("check", "check-native"):
+            if action == "check-native":
+                native_check()
+            else:
+                check()
             print("Requisitos de Nodalix Login disponibles")
         else:
             destination = {"select": LOGIN, "trial": ONCE}.get(action, GDM)
