@@ -1,0 +1,10 @@
+# The packaged PAM stack belongs to greetd. Do not source profiles on this seat.
+[general]
+source_profile = false
+
+[terminal]
+vt = 1
+
+[default_session]
+user = "greeter"
+command = "exec /usr/bin/sway --config /usr/lib/nodalix/login/sway.conf"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Return the next boot to GDM before starting a Nodalix Login trial
+After=multi-user.target
+Before=graphical.target
+OnFailure=gdm.service
+RefuseManualStart=yes
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/python3 -I /usr/lib/nodalix/login/manager.py consume
+ExecStart=/usr/bin/systemctl --no-block start nodalix-login-trial.target

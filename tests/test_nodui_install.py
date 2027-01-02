@@ -177,13 +177,13 @@ class SetupTests(unittest.TestCase):
             binaries.mkdir()
             with self.assertRaises(ValueError):
                 BUILDER['stage_native_session'](profile, stage)
-            for name in 'compositor capture clock dock idle launcher lock notifications osd panel polkit quick'.split():
+            for name in 'compositor capture clock dock idle launcher lock login notifications osd panel polkit quick'.split():
                 app = binaries / ('nodalix-' + name)
                 app.write_text('fixture')
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
             BUILDER['stage_native_session'](profile, stage)
-            self.assertEqual(len(native_files(payload, root)), 25)
+            self.assertEqual(len(native_files(payload, root)), 32)
             dock_schema = root/'usr/share/glib-2.0/schemas/os.nodalix.dock.gschema.xml'
             self.assertTrue(dock_schema.is_file())
             app_schema = dock_schema.with_name('os.nodalix.appearance.gschema.xml')
@@ -221,7 +221,7 @@ class SetupTests(unittest.TestCase):
                 service = (share/'dbus-1/services'/f'{bus}.service').read_text().splitlines()
                 self.assertIn('Name='+bus, service)
                 self.assertIn(f'Exec={executable} --portal', service)
-            self.assertEqual(len(native_files(payload, root)), 25)
+            self.assertEqual(len(native_files(payload, root)), 32)
             (root/'usr/lib/nodalix/shell/nodalix-panel').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 native_files(payload, root)
@@ -239,7 +239,7 @@ class SetupTests(unittest.TestCase):
             stage.mkdir()
             binaries.mkdir()
             shell = Path('usr/lib/nodalix/shell')
-            parts = 'appmenu compositor capture clock dock idle launcher lock notifications osd panel polkit quick'
+            parts = 'appmenu compositor capture clock dock idle launcher lock login notifications osd panel polkit quick'
             expected = {shell / ('nodalix-' + part) for part in parts.split()}
             for path in expected:
                 binary = binaries/path.name
