@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The welcome session owns only its seat. Keep software rendering local
+# to the greeter on machines without a DRM render node (including QEMU).
+set -eu
+export LIBSEAT_BACKEND=logind
+set -- /dev/dri/renderD*
+if [ ! -c "$1" ]; then
+    export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
+fi
+exec /usr/bin/sway --config /usr/lib/nodalix/login/sway.conf

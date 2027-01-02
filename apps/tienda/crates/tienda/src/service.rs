@@ -38,6 +38,7 @@ pub enum Change {
 pub enum Job {
     /// Everything that is read without the network: catalogues, what is installed, web apps.
     Load,
+    Scan(Vec<String>),
     CheckUpdates,
     Change {
         id: String,
@@ -71,6 +72,7 @@ pub struct Rgba {
 }
 
 pub enum Event {
+    External(crate::launcher::Copies),
     Flathub(Vec<Component>, PathBuf),
     NoFlathub,
     State {
@@ -163,6 +165,12 @@ async fn run(state: Rc<State>, job: Job) {
                 let _ = nxpm.check_catalog("nodalia").await;
                 load_state(&state).await;
             }
+        }
+        Job::Scan(ids) => {
+            teller.tell(Event::External(crate::launcher::discover(
+                &state.data,
+                ids.iter().map(String::as_str),
+            )));
         }
         Job::CheckUpdates => {
             check_brujula(&teller).await;
@@ -280,7 +288,7 @@ pub fn decode(bytes: &[u8]) -> Option<Rgba> {
     })
 }
 
-/// How to start Brújula: the system's, or the AppImage the Store installed.
+/// Prefer the system or Store browser, then the external copy.
 pub fn browser() -> String {
     if glib::find_program_in_path("brujula").is_some() {
         return "brujula".into();
@@ -289,7 +297,9 @@ pub fn browser() -> String {
     if appimage.is_file() {
         return appimage.to_string_lossy().into_owned();
     }
-    "brujula".into()
+    crate::launcher::discover(&glib::user_data_dir(), ["nodalia:brujula"])
+        .remove("nodalia:brujula")
+        .map_or_else(|| "brujula".into(), |copy| copy.program)
 }
 
 pub fn has_browser() -> bool {
@@ -355,6 +365,13 @@ async fn load_state(state: &State) {
             installed.extend(rows);
         }
     }
+    let ids = listed
+        .iter()
+        .filter(|row| row.source == "nodalia" && !row.installed)
+        .map(|row| row.id.as_str());
+    state
+        .teller
+        .tell(Event::External(crate::launcher::discover(&state.data, ids)));
     state.teller.tell(Event::State { listed, installed });
 }
 
@@ -484,6 +501,13 @@ pub fn import_kind(path: &str) -> Option<&'static str> {
 }
 
 async fn change_app(state: &State, id: &str, change: Change) -> Result<(), String> {
+    // The launcher may have completed an installation while this job was queued.
+    if change == Change::Install
+        && id.starts_with("nodalia:")
+        && crate::launcher::discover(&state.data, [id]).contains_key(id)
+    {
+        return Err(tr("Already installed outside the Store").to_string());
+    }
     let teller = &state.teller;
     if let Some(path) = id.strip_prefix(IMPORT) {
         let kind = import_kind(path).ok_or("NXPM")?;

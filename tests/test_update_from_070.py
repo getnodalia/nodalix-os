@@ -18,6 +18,7 @@ CLIENT = "784975fbf7d0b20f60f049a4f8905f198a77da57"
 BETA_CLIENTS = {
     "0.8.0-beta.2": "7160cc41bdd72338b808edae707ceef6d5424c90",
     "0.8.0-beta.3": "5a808d35ce81bb7a5df387d50b23f07a2fa536d0",
+    "0.8.0-beta.4": "d972caed61b0114ebcf7e7c630fc8d6e7e8fa09b",
 }
 
 
@@ -67,6 +68,8 @@ class UpgradeFrom070Tests(unittest.TestCase):
         self.assertEqual(client.select_release(releases, "stable")["tag_name"], "0.7.0")
         releases.append({"tag_name": "0.8.0-beta.4", "prerelease": True})
         self.assertEqual(client.select_release(releases, "beta")["tag_name"], "0.8.0-beta.4")
+        releases.append({"tag_name": "0.8.0-beta.5", "prerelease": True})
+        self.assertEqual(client.select_release(releases, "beta")["tag_name"], "0.8.0-beta.5")
         self.assertEqual(client.select_release(releases, "stable")["tag_name"], "0.7.0")
 
     def test_beta_clients_keep_a_newer_browser_out_of_arch_sync(self):
@@ -88,8 +91,8 @@ class UpgradeFrom070Tests(unittest.TestCase):
                 client = load_client(self.directory / version, commit, version)
                 self.assertEqual(client.current_version(), version)
                 self.assertEqual(client.PUBLIC_KEY_PATH.read_bytes(), self.client.PUBLIC_KEY_PATH.read_bytes())
-                releases = [{"tag_name": tag} for tag in ("0.7.0", version, "0.8.0-beta.4")]
-                self.assertEqual(client.select_release(releases, "beta")["tag_name"], "0.8.0-beta.4")
+                releases = [{"tag_name": tag} for tag in ("0.7.0", version, "0.8.0-beta.5")]
+                self.assertEqual(client.select_release(releases, "beta")["tag_name"], "0.8.0-beta.5")
                 self.assertEqual(client.select_release(releases, "stable")["tag_name"], "0.7.0")
                 with patch.object(client, "package_installed", return_value=False), \
                         patch.object(client.subprocess, "run", side_effect=[

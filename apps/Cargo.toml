@@ -5,7 +5,7 @@ resolver = "2"
 members = ["crates/*", "notas/crates/*", "calendario/crates/*", "recordatorios/crates/*", "tiempo/crates/*", "mapas/crates/*", "monitor/crates/*", "ajustes/crates/*", "archivador/crates/*", "terminal/crates/*", "vista/crates/*", "calculadora/crates/*", "editor/crates/*", "capturas/crates/*", "tienda/crates/*"]
 
 [workspace.package]
-version = "0.8.0-beta.4"
+version = "0.8.0-beta.5"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"

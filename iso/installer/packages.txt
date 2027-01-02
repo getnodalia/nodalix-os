@@ -12,6 +12,7 @@ avahi
 nss-mdns
 gnome-keyring
 gdm
+sway
 nodalix-archivador
 nodalix-terminal
 nodalix-vista

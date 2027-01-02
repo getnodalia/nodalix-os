@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 REPOSITORY_KEY = "3DE029728CDE1828E18B437930D356AC0F6AB1CF"
 LEGACY_PATHS = (
@@ -68,11 +69,18 @@ def verify_native_session(root):
     helper = shell / "nodalix-appmenu"
     if helper.is_symlink() or not helper.is_file() or not os.access(helper, os.X_OK):
         raise RuntimeError(f"Missing native menu helper: {helper}")
-    for tool in ("xwayland-satellite", "Xwayland"):
+    subprocess.run(["/usr/bin/python3", "-I", str(root / "usr/lib/nodalix/login/manager.py"),
+                    "check"], check=True)
+    with tempfile.TemporaryDirectory() as output:
+        selector = root / "usr/lib/systemd/system-generators/nodalix-login"
+        subprocess.run([selector, output, output, output], check=True)
+        if (Path(output) / "display-manager.service").readlink() != root / "usr/lib/systemd/system/nodalix-login.service":
+            raise RuntimeError("The installed system did not select Nodalix Login")
+    for tool in ("xwayland-satellite", "Xwayland", "sway", "swaymsg"):
         program = root / "usr/bin" / tool
         if not program.is_file() or not os.access(program, os.X_OK):
             raise RuntimeError(f"Missing X11 bridge executable: {program}")
-    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock",
+    for part in ("compositor", "panel", "dock", "launcher", "quick", "lock", "login",
                  "polkit", "capture", "clock", "notifications", "idle", "osd"):
         binary = shell / ("nodalix-" + part)
         if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):

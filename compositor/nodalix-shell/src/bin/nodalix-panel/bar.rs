@@ -324,7 +324,7 @@ fn adaptive_fade(whole: Rect, samples: impl Into<Samples>) -> (&'static Palette,
         // reaches the protected glyph area, then fades into the desktop.
         let (top, amount) = match samples.color_at(column) {
             Some(bg) => {
-                let amount = strength + (1.0 - strength) * if light { 0.23 } else { 0.30 };
+                let amount = strength + (1.0 - strength) * if light { 0.11 } else { 0.14 };
                 (bg.lerp_to_gamma(shade, amount), amount)
             }
             None => (shade, 1.0),

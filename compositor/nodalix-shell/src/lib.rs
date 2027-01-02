@@ -20,6 +20,7 @@ pub mod secret;
 pub mod share;
 pub mod shot;
 pub mod signs;
+pub mod spaces;
 pub mod status;
 pub mod theme;
 pub mod watch;

@@ -10,10 +10,10 @@ dconf, D-Bus y los portales.
 
 Desde la versión 0.8.0-beta.2, el actualizador instala el paquete obligatorio
 `nodalix-session`. Para probarlo desde 0.7.0 sigue la
-[guía de actualización](release-notes/v0.8.0-beta.4.md). En GDM elige
-**Nodalix (Wayland en pruebas)**. La entrada **Nodalix** abre la sesión de
-compatibilidad. El cambio de escritorio se hace por cuenta y no altera los
-datos de inicio de sesión de otros usuarios.
+[guía de actualización](release-notes/v0.8.0-beta.5.md). Desde la beta 5,
+[Nodalix Login](nodalix-login.md) abre el escritorio Wayland por defecto.
+La sesión de compatibilidad sigue disponible en **Recuperación**. Si falla el
+acceso, añade `nodalix.gdm=1` al arranque para usar GDM una vez.
 
 Para probarla desde un escritorio Linux, ejecutar `bash tools/preview-nodalix.sh`.
 La prueba abre una ventana y se cierra con Alt+Mayús+E. En la ventana,

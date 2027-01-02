@@ -23,6 +23,7 @@ use nodalix_shell::{
             calloop::{
                 LoopHandle,
                 channel::{self, Event},
+                timer::{TimeoutAction, Timer},
             },
             client::{QueueHandle, globals::GlobalList, protocol::wl_seat},
         },
@@ -46,6 +47,7 @@ struct Dock {
     apps: Vec<Entry>,
     data_dirs: Vec<PathBuf>,
     themes: Vec<String>,
+    scope: u32,
     pins: Vec<String>,
     windows: Windows,
     /// What is kept for the dock of each screen: its open menu and its pictures.
@@ -53,7 +55,8 @@ struct Dock {
     /// The screen whose dock is being drawn or measured.
     screen: Screen,
     /// Kept so that it is stopped with the dock.
-    watching: Option<Watch>,
+    _watching: Option<Watch>,
+    pin_events: Option<channel::Channel<()>>,
     settings_watch: Option<Watch>,
     trash: trash::Monitor,
     preferences: preferences::Preferences,
@@ -66,19 +69,40 @@ impl Dock {
             .into_iter()
             .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
             .unwrap_or_default();
+        // The widgets process selects the workspace's dock concurrently.
+        // Queue changes while scanning icons and reading the initial list.
+        let (watching, pin_events) = pins::watch().unzip();
+        let apps = apps::scan(&data_dirs, &language);
+        let themes = icons::themes(theme::icon_theme(), &data_dirs);
+        let (scope, pins) = pins::snapshot();
         Self {
-            apps: apps::scan(&data_dirs, &language),
-            themes: icons::themes(theme::icon_theme(), &data_dirs),
+            apps,
+            themes,
             data_dirs,
-            pins: pins::read(),
+            scope,
+            pins,
             trash: trash::Monitor::default(),
             windows: Windows::bind(globals, queue),
             views: HashMap::new(),
             screen: 0,
-            watching: None,
+            _watching: watching,
+            pin_events,
             settings_watch: None,
             preferences: preferences::Preferences::read(),
         }
+    }
+
+    fn refresh_pins(host: &mut Host) {
+        let (scope, pins) = pins::snapshot();
+        if scope == host.app.scope && pins == host.app.pins {
+            return;
+        }
+        if scope != host.app.scope {
+            host.app.views.clear();
+        }
+        host.app.scope = scope;
+        host.app.pins = pins;
+        host.redraw();
     }
 
     fn items(&self) -> Vec<Item> {
@@ -179,7 +203,7 @@ impl App for Dock {
             }
             Some(Click::Move(from, to)) => {
                 if let Some(after) = model::moved(&self.pins, &items, from, to)
-                    && pins::write(&after)
+                    && pins::write(self.scope, &after)
                 {
                     self.pins = after;
                     ui.ctx().request_repaint();
@@ -188,7 +212,7 @@ impl App for Dock {
             Some(Click::Pin(index)) => {
                 if let Some(item) = items.get(index) {
                     let after = model::toggled(&self.pins, &item.id);
-                    if pins::write(&after) {
+                    if pins::write(self.scope, &after) {
                         self.pins = after;
                     }
                     ui.ctx().request_repaint();
@@ -280,18 +304,24 @@ impl App for Dock {
                 Err(error) => tracing::warn!(%error, "dock preferences are not watched"),
             }
         }
-        let Some((watching, channel)) = pins::watch() else {
+        // dconf watch is a child process with no subscription-ready event.
+        // Reconcile once after startup to cover its DBus registration gap.
+        let once = Timer::from_duration(std::time::Duration::from_millis(500));
+        if let Err(error) = handle.insert_source(once, |_, _, host| {
+            Self::refresh_pins(host);
+            TimeoutAction::Drop
+        }) {
+            tracing::warn!(%error, "could not recheck the initial dock");
+        }
+        let Some(channel) = self.pin_events.take() else {
             return;
         };
-        let added = handle.insert_source(channel, |event, (), host: &mut Host| {
+        if let Err(error) = handle.insert_source(channel, |event, (), host| {
             if let Event::Msg(()) = event {
-                host.app.pins = pins::read();
-                host.redraw();
+                Self::refresh_pins(host);
             }
-        });
-        match added {
-            Ok(_) => self.watching = Some(watching),
-            Err(error) => tracing::warn!(%error, "the pins are not watched"),
+        }) {
+            tracing::warn!(%error, "the pins are not watched");
         }
     }
 }

@@ -187,6 +187,30 @@ if [[ ${NODALIX_SKIP_MAKEPKG:-0} != 1 ]]; then
   makepkg_one "$xpadneo_dir"
   makepkg_one "$emoji_dir"
   makepkg_one "$fonts_dir"
+  # A stalled ftp.gnu.org connection used to block the whole OS build.
+  # Prime makepkg's cache from a second GNU mirror, accepting only the
+  # digests already pinned in this checkout. makepkg will verify them again.
+  (
+    cd "$world_dir"
+    source ./PKGBUILD
+    for i in "${!source[@]}"; do
+      url=${source[$i]}
+      [[ $url == https://ftp.gnu.org/gnu/unifont/*.otf ]] || continue
+      file="$SRCDEST/${url##*/}"
+      if [[ -f $file && $(sha256_file "$file") == "${sha256sums[$i]}" ]]; then
+        continue
+      fi
+      tmp=$(mktemp "$SRCDEST/unifont.XXXXXXXX")
+      if curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+          --connect-timeout 10 --max-time 60 --output "$tmp" "https://ftp.wayne.edu/${url#https://ftp.gnu.org/}" \
+          && [[ $(sha256_file "$tmp") == "${sha256sums[$i]}" ]]; then
+        mv -f "$tmp" "$file"
+      else
+        rm -f "$tmp"
+        printf 'Unifont mirror unavailable or digest mismatch, using the original GNU source\n' >&2
+      fi
+    done
+  )
   makepkg_one "$world_dir"
   makepkg_one "$colloid_dir"
   makepkg_one "$cursor_dir"

@@ -4,7 +4,7 @@ set -euo pipefail
 [[ ${NODALIX_CI_CONTAINER:-} == 1 ]] || { echo 'Disposable CI container required'; exit 1; }
 pacman -Syu --noconfirm
 pacman -S --needed --noconfirm base-devel git sudo meson ninja glib2-devel gobject-introspection ffmpeg \
-  nodejs pnpm gnome-control-center gnome-shell gnome-session gdm adwaita-icon-theme \
+  nodejs pnpm gnome-control-center gnome-shell gnome-session gdm greetd sway adwaita-icon-theme \
   archiso python-gobject tar zstd gtk-update-icon-cache ell bluez python-dbus mobile-broadband-provider-info \
   librsvg xorg-xcursorgen asciidoc bash-completion evolution-data-server gi-docgen \
   gnome-keybindings python-docutils sassc rust pkgconf gtk4 pango cairo webkitgtk-6.0 libsoup3 \

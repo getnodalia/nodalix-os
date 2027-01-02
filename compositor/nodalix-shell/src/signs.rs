@@ -236,6 +236,25 @@ impl Symbol {
     }
 
     pub fn paint(&self, ui: &Ui, area: Rect, ink: Rgba) {
+        // Use the exact same transport artwork as Nodalia apps. The packaged
+        // theme remains a fallback on builds without a particular vector.
+        let transport = match self.0.as_ref() {
+            "actions/media-playback-start" => Some("play"),
+            "actions/media-playback-pause" => Some("pause"),
+            "actions/media-skip-backward" => Some("skip-previous"),
+            "actions/media-skip-forward" => Some("skip-next"),
+            _ => None,
+        };
+        if let Some(icon) = transport.and_then(nodalia_theme::icons::get)
+            && nodalia_theme::icons::paint(
+                ui.painter(),
+                area,
+                icon,
+                nodalia_theme::icons::Style::bold(color(ink)),
+            )
+        {
+            return;
+        }
         if let Some(texture) = cached(ui.ctx(), &self.0, || self.load(ui.ctx())) {
             let side = area.width().min(area.height()).min(20.0);
             let bounds = Rect::from_center_size(area.center(), Vec2::splat(side));
@@ -258,6 +277,13 @@ impl Symbol {
 mod tests {
     use super::*;
     use egui::Color32;
+
+    #[test]
+    fn playback_uses_available_nodalia_vectors() {
+        for name in ["play", "pause", "skip-previous", "skip-next"] {
+            assert!(nodalia_theme::icons::get(name).is_some());
+        }
+    }
 
     #[test]
     fn symbols_follow_device_state() {

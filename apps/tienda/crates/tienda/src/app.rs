@@ -158,6 +158,8 @@ pub struct Store {
     /// The app a question is about.
     asked: String,
     data: PathBuf,
+    external: crate::launcher::Copies,
+    focused: bool,
     /// An AppStream id named on the command line before the catalogue was read.
     wanted: Option<String>,
     loaded: bool,
@@ -225,6 +227,8 @@ impl Store {
             dialogs: Dialogs::default(),
             asked: String::new(),
             data,
+            external: HashMap::new(),
+            focused: false,
             wanted: None,
             loaded: false,
             chosen: None,
@@ -239,11 +243,19 @@ impl Store {
     }
 
     fn refresh_catalog(&mut self) {
-        self.catalog.set_state(
-            self.listed.clone(),
-            self.installed.clone(),
-            self.updates.clone(),
-        );
+        let mut listed = self.listed.clone();
+        let mut updates = self.updates.clone();
+        for row in &mut listed {
+            if let Some(copy) = self.external.get(&row.id) {
+                row.installed = true;
+                row.update = false;
+                row.version.clone_from(&copy.version);
+                row.available_version.clear();
+            }
+        }
+        updates.retain(|row| !self.external.contains_key(&row.id));
+        self.catalog
+            .set_state(listed, self.installed.clone(), updates);
         if let Some(wanted) = self.wanted.clone() {
             if let Some(app) = self.find(&wanted) {
                 self.detail = Some((app.id.clone(), wanted));
@@ -318,7 +330,7 @@ impl Store {
     }
 
     fn change(&mut self, id: &str, change: Change) {
-        if self.busy.contains_key(id) || self.queued(id) {
+        if self.external.contains_key(id) || self.busy.contains_key(id) || self.queued(id) {
             return;
         }
         if self.busy.is_empty() {
@@ -409,7 +421,20 @@ impl Store {
                 self.write_index();
             }
             Event::NoFlathub => self.flathub = Flathub::Missing,
+            Event::External(copies) => {
+                if self.external != copies {
+                    self.queue.retain(|(id, _)| !copies.contains_key(id));
+                    self.external = copies;
+                    if self.loaded {
+                        self.refresh_catalog();
+                        self.write_index();
+                    }
+                }
+            }
             Event::State { listed, installed } => {
+                for row in listed.iter().filter(|r| r.installed) {
+                    self.external.remove(&row.id);
+                }
                 self.listed = listed;
                 self.installed = installed;
                 self.loaded = true;
@@ -497,6 +522,9 @@ impl Store {
 
     /// The command that opens an installed app.
     pub fn launcher(&self, app: &App) -> Option<Vec<String>> {
+        if let Some(copy) = self.external.get(&app.id) {
+            return Some(vec![copy.program.clone()]);
+        }
         let applications = self.data.join("applications");
         let entry = |file: String| {
             vec![
@@ -555,6 +583,7 @@ impl Store {
                 }
             }
             Command::Update(id) => self.change(&id, Change::Update),
+            Command::Remove(id) if self.external.contains_key(&id) => {}
             Command::Remove(id) => {
                 let Some(app) = self.catalog.get(&id) else {
                     return;
@@ -886,6 +915,7 @@ impl Store {
             queued: self.queue.iter().map(|(id, _)| id.clone()).collect(),
             commands,
             chips: false,
+            external: &self.external,
         };
         if let Some(app) = app {
             let ask = |address: String| (self.send)(Job::Picture(address));
@@ -1132,6 +1162,17 @@ impl Screen for Store {
         for event in waiting {
             self.handle(&ui.ctx().clone(), event);
         }
+        let focused = ui.input(|input| input.focused);
+        if focused && !self.focused && self.loaded {
+            let ids = self
+                .listed
+                .iter()
+                .filter(|row| row.source == "nodalia" && !row.installed)
+                .map(|row| row.id.clone())
+                .collect();
+            (self.send)(Job::Scan(ids));
+        }
+        self.focused = focused;
         self.draw(ui, shell);
     }
 

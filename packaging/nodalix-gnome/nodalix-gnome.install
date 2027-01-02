@@ -1,6 +1,6 @@
 post_install() {
     /usr/bin/nodalix-gnome-migrate --system
-    echo 'Reinicia el equipo. Para probar el escritorio propio, elige «Nodalix (Wayland en pruebas)» en la pantalla de acceso.'
+    echo 'Reinicia el equipo cuando termine la actualización. Si falla Nodalix Login, añade nodalix.gdm=1 al arranque para usar GDM.'
 }
 
 post_upgrade() {
