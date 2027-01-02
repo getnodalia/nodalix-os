@@ -61,7 +61,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         BUILD["unpack_session"](self.profile, self.stage)
         BUILD["stage_native_session"](self.profile, self.stage)
         actual = json.loads((self.payload / "native-session.json").read_text())
-        self.assertEqual(len(actual), 25)
+        self.assertEqual(len(actual), 33)
         menu = "usr/lib/nodalix/shell/nodalix-appmenu"
         self.assertIn(menu, actual)
         self.assertEqual((root/menu).read_bytes(), (ROOT/"compositor/data/nodalix-appmenu").read_bytes())
@@ -103,7 +103,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         with patch("subprocess.run") as check, patch("subprocess.check_output", return_value="") as ldd:
             verify(self.work)
             check.assert_called_once_with(["pacman", "-Qk", "nodalix-session"], check=True)
-            self.assertEqual(ldd.call_count, 12)
+            self.assertEqual(ldd.call_count, 13)
             ldd.return_value = "libmissing.so => not found"
             with self.assertRaisesRegex(RuntimeError, "Unresolved"):
                 verify(self.work)

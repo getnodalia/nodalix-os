@@ -1,0 +1,63 @@
+name: Nodalix Login in QEMU
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/nodalix-native-seat.yml'
+      - 'tools/native-seat/**'
+      - 'compositor/data/login/**'
+      - 'compositor/nodalix-shell/src/bin/nodalix-login/**'
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: native-seat-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/nodalix-native-seat-vm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch tested desktop from PR 273
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nodalix-0.4.0-candidate
+          run-id: 53236328195
+          github-token: ${{ github.token }}
+          path: dist/desktop
+      - name: Fetch tested store from PR 271
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nodalix-0.4.0-candidate
+          run-id: 53232927773
+          github-token: ${{ github.token }}
+          path: dist/store
+      - name: Prepare disposable VM, with no network or host volumes in the guest
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui acl ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa
+          if test -c /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          mkdir -m700 "$RUNNER_TEMP/seat"
+          docker run --rm -e NODALIX_SEAT_TEST=1 -e OWNER="$(id -u):$(id -g)" -v "$PWD":/src:ro -v "$RUNNER_TEMP/seat":/out -w /src archlinux:latest bash tools/native-seat/image.sh
+      - name: Authenticate, switch spaces, unlock and log out
+        run: python3 tools/native-seat/record.py "$RUNNER_TEMP/seat" dist/seat-evidence
+      - name: Keep only synthetic display and verification results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nodalix-login-qemu
+          path: dist/seat-evidence/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Save the verified MP4 for direct download
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          archive: false
+          path: dist/seat-evidence/Nodalix-Login-QEMU.mp4
+          retention-days: 7
+          if-no-files-found: error

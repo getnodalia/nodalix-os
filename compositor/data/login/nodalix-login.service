@@ -1,0 +1,22 @@
+[Unit]
+Description=Nodalix Login
+After=systemd-user-sessions.service systemd-logind.service getty@tty1.service plymouth-quit-wait.service
+Wants=systemd-logind.service
+Conflicts=getty@tty1.service gdm.service greetd.service
+OnFailure=gdm.service
+RefuseManualStart=yes
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+RuntimeDirectory=nodalix-login
+ExecStartPre=/usr/bin/python3 -I /usr/lib/nodalix/login/manager.py check
+ExecStart=/usr/lib/nodalix/login/greetd --config /usr/lib/nodalix/login/greetd.toml
+Restart=always
+RestartMode=direct
+RestartSec=2
+KeyringMode=shared
+
+[Install]
+Alias=display-manager.service

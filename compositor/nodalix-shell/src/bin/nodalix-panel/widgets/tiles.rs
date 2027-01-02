@@ -626,6 +626,9 @@ pub(super) fn card(
     ui.painter()
         .rect_filled(r, 20., accent.gamma_multiply(0.045));
     match kind {
+        Kind::Clocks | Kind::Charge | Kind::Traffic | Kind::Progress => {
+            glance::paint(ui, palette, r, board, kind)
+        }
         Kind::Week => return calendar::show(ui, palette, r, today),
         Kind::Stopwatch => stopwatch::show(ui, palette, r, &mut board.stopwatch, now),
         Kind::Focus => focus(ui, palette, r, &mut board.focus, now),

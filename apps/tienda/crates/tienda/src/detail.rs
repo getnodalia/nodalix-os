@@ -46,6 +46,14 @@ fn body(
 ) {
     let look = cards.look;
     head(ui, cards, app);
+    if let Some(copy) = cards.external.get(&app.id) {
+        let owner = if copy.launcher {
+            tr("Managed by Nodalia Launcher")
+        } else {
+            tr("Managed outside the Store")
+        };
+        ui.label(ui::RichText::new(owner).color(look.quiet()));
+    }
     if !app.note.is_empty() {
         ui.add_space(12.0);
         ui::Frame::NONE
@@ -215,7 +223,8 @@ fn head(ui: &mut Ui, cards: &mut Cards, app: &App) {
         )
     });
 
-    let removable = app.installed && app.source() != Source::System;
+    let removable =
+        app.installed && app.source() != Source::System && !cards.external.contains_key(&app.id);
     let second = removable && !matches!(act, Act::Working(_) | Act::Waiting);
     let offset = if second { 36.0 } else { 16.0 };
     let main = Rect::from_min_size(
