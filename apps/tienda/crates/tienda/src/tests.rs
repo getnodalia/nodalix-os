@@ -807,3 +807,44 @@ fn a_search_from_the_overview_is_typed_in_and_a_result_opens_its_page() {
         Some("vendor:claude")
     );
 }
+
+#[test]
+fn launcher_copy_opens_from_the_store_without_transferring_ownership() {
+    let (mut harness, sent) = window();
+    let id = "nodalia:pluma";
+    let program = "/home/ana/Mis aplicaciones/Pluma.AppImage";
+    let mut copies = crate::launcher::Copies::new();
+    copies.insert(
+        id.into(),
+        crate::launcher::Copy {
+            program: program.into(),
+            version: "2.0".into(),
+        },
+    );
+    tell(&mut harness, Event::External(copies));
+    tell(
+        &mut harness,
+        Event::State {
+            listed: vec![row(id, "Pluma", false)],
+            installed: Vec::new(),
+        },
+    );
+    tell(&mut harness, Event::Updates(vec![row(id, "Pluma", true)]));
+    run(&mut harness, Command::Show(id.into()));
+    assert!(!shows(&harness, &label("Remove", "Pluma")));
+    click(&mut harness, &label("Open", "Pluma"));
+    assert!(sent.borrow().contains(&Job::Open(vec![program.into()])));
+    run(&mut harness, Command::Get(id.into()));
+    run(&mut harness, Command::Update(id.into()));
+    assert!(changes(&sent).is_empty());
+    tell(&mut harness, Event::External(Default::default()));
+    assert!(shows(&harness, &label("Install", "Pluma")));
+    tell(
+        &mut harness,
+        Event::State {
+            listed: vec![row(id, "Pluma", true)],
+            installed: Vec::new(),
+        },
+    );
+    assert!(shows(&harness, &label("Remove", "Pluma")));
+}
