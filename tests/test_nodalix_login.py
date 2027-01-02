@@ -46,7 +46,7 @@ class LoginSeatTests(unittest.TestCase):
         self.assertEqual(config["terminal"]["vt"], 1)
         self.assertFalse(config["general"]["source_profile"])
         self.assertEqual(config["default_session"], {
-            "user": "greeter", "command": "exec /usr/bin/sway --config /usr/lib/nodalix/login/sway.conf",
+            "user": "greeter", "command": "/usr/bin/sway --config /usr/lib/nodalix/login/sway.conf",
         })
         lines = (DATA / "sway.conf").read_text().splitlines()
         self.assertIn("xwayland disable", lines)

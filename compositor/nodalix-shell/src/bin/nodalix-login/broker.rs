@@ -168,7 +168,15 @@ impl<T: Read + Write> Broker<T> {
 
     fn reset(&mut self, failed: bool) -> io::Result<Reply> {
         self.pending = None;
-        if exchange(&mut self.io, Request::CancelSession)?["type"] != "success" {
+        let mut reply = exchange(&mut self.io, Request::CancelSession)?;
+        // greetd 0.10 removes the pending session before notifying its PAM
+        // worker. A worker that already exited on refusal can no longer
+        // receive that notification. Confirm the empty state once, without
+        // replaying credentials or interpreting a refusal as authorization.
+        if failed && reply["type"] == "error" && reply["error_type"] == "error" {
+            reply = exchange(&mut self.io, Request::CancelSession)?;
+        }
+        if reply["type"] != "success" {
             return Err(invalid());
         }
         Ok(Reply::Reset(failed))
