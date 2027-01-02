@@ -36,17 +36,18 @@ fi
 # and glass materials as the panel. Keep Rust build state out of the disk.
 useradd -M -d /tmp/builder -s /usr/bin/nologin builder
 install -d -o builder -g builder /tmp/builder
-cp -r compositor /tmp/builder/
-chown -R builder:builder /tmp/builder
-cd /tmp/builder/compositor
-runuser -u builder -- env CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked --bin nodalix-login
-runuser -u builder -- env CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --bin nodalix-login
-install -m755 target/debug/nodalix-login /usr/lib/nodalix/shell/
+cd /src/compositor
+export CARGO_TARGET_DIR=/tmp/builder/target CARGO_HOME=/tmp/builder/.cargo
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+runuser -u builder -- cargo test --locked --bin nodalix-login
+runuser -u builder -- cargo build --locked --bin nodalix-login
+install -m755 "$CARGO_TARGET_DIR"/debug/nodalix-login /usr/lib/nodalix/shell/
 cd /src
 install -Dm644 -t /usr/lib/nodalix/login compositor/data/login/{greetd.toml,sway.conf,manager.py}
 install -Dm644 compositor/data/login/nodalix-native-seat.service /usr/lib/systemd/system/nodalix-native-seat.service
 systemd-sysusers
 id greeter
+pacman -Ql greetd | grep -E "greetd$|pam.d/"
 install -d -m755 -o greeter -g "$(id -gn greeter)" /var/lib/nodalix-welcome
 usermod -d /var/lib/nodalix-welcome greeter
 python3 -I /usr/lib/nodalix/login/manager.py check-native

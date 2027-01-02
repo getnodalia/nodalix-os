@@ -44,8 +44,11 @@ def native_check():
     """Only for an independently provisioned seat without a display manager."""
     if Path("/run/archiso").exists() or GDM.exists():
         raise ValueError("Se necesita una instalación nativa sin GDM")
+    pam = Path("/etc/pam.d/greetd")
+    if not pam.exists() and not pam.is_symlink():
+        pam = Path("/usr/lib/pam.d/greetd")
     for item in (DATA / "greetd.toml", DATA / "sway.conf", DATA / "manager.py",
-                 UNITS / "nodalix-native-seat.service", Path("/etc/pam.d/greetd")):
+                 UNITS / "nodalix-native-seat.service", pam):
         system_file(item)
     for command in COMMANDS:
         if command != "/usr/lib/nodalix/nodalix-gnome-session":

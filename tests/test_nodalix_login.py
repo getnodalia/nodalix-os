@@ -155,7 +155,7 @@ class LoginPreflightTests(unittest.TestCase):
             account.assert_called_once()
             paths = [call.args[0] for call in check.call_args_list]
             self.assertNotIn(MANAGER.GDM, paths)
-            self.assertIn(Path("/etc/pam.d/greetd"), paths)
+            self.assertIn(Path("/usr/lib/pam.d/greetd"), paths)
             self.assertIn(Path("/usr/lib/nodalix/shell/nodalix-login"), paths)
         with mock.patch.object(Path, "exists", side_effect=[False, True]):
             with self.assertRaises(ValueError):
