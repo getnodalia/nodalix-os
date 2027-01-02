@@ -189,7 +189,7 @@ class RoundtripTests(unittest.TestCase):
 
     def test_first_boot_does_not_send_shortcut_to_a_slow_greeter(self):
         from unittest.mock import Mock, call, patch
-        login = [('marina', 667, 398)]
+        login = [('nodalix', 667, 398), ('usuario', 700, 420)]
         password = [('contrasena', 656, 478)]
         for visible in (False, True):
             with self.subTest(visible=visible), patch('time.sleep'):
@@ -200,11 +200,13 @@ class RoundtripTests(unittest.TestCase):
                 with self.assertRaisesRegex(TimeoutError, 'prompt' if visible else 'panel'):
                     QA['first_boot'](vm, 'disposable')
                 self.assertIs(vm.wait.call_args_list[2].args[1], QA['desktop_panel'])
-                keys = [call('ret')]
+                self.assertTrue(vm.wait.call_args_list[0].args[1](login))
+                self.assertFalse(vm.wait.call_args_list[0].args[1]([('marina', 667, 398)]))
+                keys = [call('ret'), call('ret')]
                 if visible:
                     keys.append(call('meta_l', 'ret'))
                 self.assertEqual(vm.key.call_args_list, keys)
-                vm.type_text.assert_called_once_with('disposable')
+                self.assertEqual(vm.type_text.call_args_list, [call('marina'), call('disposable')])
 
     def test_terminal_requires_a_shell_prompt_not_the_panel_or_tab_title(self):
         prompt = QA['terminal_prompt']
@@ -250,13 +252,18 @@ class RoundtripTests(unittest.TestCase):
         vm.wait.side_effect = [[('marinanodalix', 352, 255)],
                                [('marina', 360, 280)],
                                [('marina', 360, 280), ('vda', 302, 336)],
+                               [('greetd', 370, 381)],
                                TimeoutError('no session')]
         with self.assertRaisesRegex(TimeoutError, 'no session'):
             QA['probe_terminal'](vm)
         self.assertEqual(vm.type_text.call_args_list, [
             call('whoami', interval=.6), call('lsblk', interval=.6),
+            call('loginctl show-session auto -p Service --value', interval=.6),
             call('pgrep -a compos', interval=.6)])
-        self.assertEqual(vm.key.call_args_list, [call('ret')] * 3)
+        self.assertEqual(vm.key.call_args_list, [call('ret')] * 4)
+        service = vm.wait.call_args_list[-2].args[1]
+        self.assertFalse(service([('gdm-password', 370, 381), ('greetd', 400, 16)]))
+        self.assertTrue(service([('greetd', 370, 381)]))
         self.assertIs(vm.wait.call_args.args[1], QA['native_session'])
 
     def test_native_session_needs_process_output_not_the_echoed_command(self):

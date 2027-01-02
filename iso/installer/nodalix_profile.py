@@ -131,6 +131,13 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
         "usr/lib/systemd/system/nodalix-native-seat.service",
         "usr/lib/systemd/system/nodalix-login-once.service",
         "usr/lib/systemd/system/nodalix-login-trial.target",
+        "usr/lib/nodalix/login/start-greeter",
+        "usr/lib/nodalix/login/greetd",
+        "usr/lib/systemd/system-generators/nodalix-login",
+        "usr/lib/pam.d/greetd",
+        "usr/lib/nodalix/login/broker-version",
+        "usr/lib/sysusers.d/nodalix-login.conf",
+        "usr/lib/tmpfiles.d/nodalix-login.conf",
         "usr/lib/nodalix/login/greetd.toml",
         "usr/lib/nodalix/login/sway.conf",
         "usr/lib/nodalix/login/manager.py",
@@ -156,7 +163,12 @@ def native_files(payload: Path = PAYLOAD, root: Path = Path("/")):
         source = root / name
         if source.is_symlink() or not source.is_file() or sha256(source) != digest:
             raise ValueError(f"Native session checksum failed: {name}")
-        if name.startswith("usr/lib/nodalix/shell/") and stat.S_IMODE(source.stat().st_mode) != 0o755:
+        executable = name.startswith("usr/lib/nodalix/shell/") or name in {
+            "usr/lib/nodalix/login/start-greeter",
+            "usr/lib/nodalix/login/greetd",
+            "usr/lib/systemd/system-generators/nodalix-login",
+        }
+        if executable and stat.S_IMODE(source.stat().st_mode) != 0o755:
             raise ValueError(f"Invalid native executable permissions: {name}")
         files.append((name, source))
     return files

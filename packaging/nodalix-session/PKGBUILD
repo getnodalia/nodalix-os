@@ -24,6 +24,11 @@ source=("$pkgname-$pkgver.tar.zst")
 sha256sums=('@SOURCE_SHA256@')
 options=('!lto')
 
+prepare() {
+    # Query the real package database before makepkg enters fakeroot.
+    bash "$srcdir/compositor/packaging/seat.sh" "$srcdir/seat"
+}
+
 build() {
     cd "$srcdir/compositor"
     CARGO_TARGET_DIR="$srcdir/target" CARGO_PROFILE_RELEASE_LTO=off \
@@ -32,5 +37,5 @@ build() {
 
 package() {
     bash "$srcdir/compositor/packaging/stage.sh" "$srcdir/target/release" "$pkgdir"
-    bash "$srcdir/compositor/packaging/seat.sh" "$pkgdir"
+    cp -a "$srcdir/seat/usr/." "$pkgdir/usr/"
 }

@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
+from seat_fixture import stage_seat
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = runpy.run_path(str(ROOT / "tools/build-iso.py"))
 POLICY = runpy.run_path(str(ROOT / "iso/installer/release_policy.py"))
@@ -45,6 +47,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         bins = source / "target/release"
         bins.mkdir(parents=True)
         root.mkdir()
+        stage_seat(source / 'seat')
         for directory in ("gnome", "compositor"):
             (source / directory).symlink_to(ROOT / directory)
         for part in BUILD["SESSION_PARTS"]:
@@ -61,7 +64,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         BUILD["unpack_session"](self.profile, self.stage)
         BUILD["stage_native_session"](self.profile, self.stage)
         actual = json.loads((self.payload / "native-session.json").read_text())
-        self.assertEqual(len(actual), 33)
+        self.assertEqual(len(actual), 40)
         menu = "usr/lib/nodalix/shell/nodalix-appmenu"
         self.assertIn(menu, actual)
         self.assertEqual((root/menu).read_bytes(), (ROOT/"compositor/data/nodalix-appmenu").read_bytes())
@@ -96,7 +99,7 @@ class NativeSessionPackageTests(unittest.TestCase):
         entry.write_bytes((ROOT / "compositor/data/nodalix-native.desktop").read_bytes())
         bridge = self.work / "usr/bin"
         bridge.mkdir(parents=True)
-        for tool in ("xwayland-satellite", "Xwayland"):
+        for tool in ("xwayland-satellite", "Xwayland", "sway", "swaymsg"):
             program = bridge / tool
             program.touch()
             program.chmod(0o755)

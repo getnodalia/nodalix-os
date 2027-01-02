@@ -12,6 +12,8 @@ import types
 import unittest
 from unittest import mock
 
+from seat_fixture import stage_seat
+
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = runpy.run_path(str(ROOT / 'iso/installer/nodui_backend.py'))
 BUILDER = runpy.run_path(str(ROOT / 'tools/build-iso.py'))
@@ -182,8 +184,9 @@ class SetupTests(unittest.TestCase):
                 app.write_text('fixture')
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
+            stage_seat(stage)
             BUILDER['stage_native_session'](profile, stage)
-            self.assertEqual(len(native_files(payload, root)), 33)
+            self.assertEqual(len(native_files(payload, root)), 40)
             seat = root/'usr/lib/systemd/system/nodalix-native-seat.service'
             self.assertTrue(seat.is_file())
             self.assertIn('OnFailure=getty@tty2.service', seat.read_text())
@@ -224,7 +227,7 @@ class SetupTests(unittest.TestCase):
                 service = (share/'dbus-1/services'/f'{bus}.service').read_text().splitlines()
                 self.assertIn('Name='+bus, service)
                 self.assertIn(f'Exec={executable} --portal', service)
-            self.assertEqual(len(native_files(payload, root)), 33)
+            self.assertEqual(len(native_files(payload, root)), 40)
             (root/'usr/lib/nodalix/shell/nodalix-panel').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 native_files(payload, root)
@@ -249,6 +252,12 @@ class SetupTests(unittest.TestCase):
                 binary.write_text('#!/bin/sh\nexit 0\n')
                 binary.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
+            stage_seat(stage)
+            expected.update({
+                Path('usr/lib/nodalix/login/start-greeter'),
+                Path('usr/lib/nodalix/login/greetd'),
+                Path('usr/lib/systemd/system-generators/nodalix-login'),
+            })
             definition = profile/'profiledef.sh'
             definition.write_text('file_permissions=(["/etc/shadow"]="0:0:400")\n')
             BUILDER['stage_native_session'](profile, stage)
@@ -291,6 +300,7 @@ done'''
                 app.write_text('fixture')
                 app.chmod(0o755)
             subprocess.run(['bash', str(ROOT/'compositor/packaging/stage.sh'), str(binaries), str(stage)], check=True)
+            stage_seat(stage)
             BUILDER['stage_native_session'](live, stage)
             shutil.copytree(stage, target)
             schemas = target / 'usr/share/glib-2.0/schemas'
