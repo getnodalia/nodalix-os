@@ -97,6 +97,10 @@ fn waits_for_every_challenge_before_starting_the_selected_session() {
             Desktop::Recovery => json!(["/usr/lib/nodalix/nodalix-gnome-session"]),
         };
         assert_eq!(requests[4]["cmd"], expected);
+        if desktop == Desktop::Native {
+            let env = requests[4]["env"].as_array().unwrap();
+            assert!(env.contains(&json!("PATH=/usr/local/sbin:/usr/local/bin:/usr/bin")));
+        }
         assert!(!requests[4].to_string().contains("demo"));
     }
 }

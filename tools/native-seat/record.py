@@ -60,6 +60,11 @@ class Seat(VM):
                 self.record(hold)
                 self.sample(8)
                 return
+            if name == "terminal" and "NATIVE" in state and time.monotonic() > end - timeout + 8:
+                # A missed first key can occur while input seats settle.
+                # Retry only once and never send a command into a window.
+                self.key("meta_l", "ret")
+                timeout = 0
             time.sleep(.4)
         raise TimeoutError(f"{name}, last state {sorted(self.status())}")
 
@@ -128,7 +133,7 @@ class Seat(VM):
         self.type_text(password, interval=.12)
         self.sample(5)
         self.key("ret")
-        desktop = "NATIVE PAM DOCK PANEL WIDGETS"
+        desktop = "NATIVE PAM DOCK PANEL WIDGETS SYSTEM_PATH"
         self.stage("Estudio", desktop + " MODE4", "GREETER", timeout=95, hold=4)
         self.visible("custom desktop", ("estudio",))
         self.sample(16)

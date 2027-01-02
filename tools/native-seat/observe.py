@@ -65,6 +65,8 @@ while True:
             if owner == uid:
                 if path == prefix / "nodalix-compositor" and b"--session" in (proc/"cmdline").read_bytes().split(b"\0"):
                     state.add("NATIVE")
+                    if b"PATH=/usr/local/sbin:/usr/local/bin:/usr/bin" in (proc/"environ").read_bytes().split(b"\0"):
+                        state.add("SYSTEM_PATH")
                 if path == prefix / "nodalix-panel":
                     args = (proc/"cmdline").read_bytes().split(b"\0")
                     state.add("EDITOR" if b"--spaces" in args else "WIDGETS" if b"--widgets" in args else "PANEL")

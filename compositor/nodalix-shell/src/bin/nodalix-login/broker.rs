@@ -38,6 +38,9 @@ impl Desktop {
                 env: &[
                     "XDG_SESSION_TYPE=wayland",
                     "XDG_CURRENT_DESKTOP=Nodalix",
+                    // Profiles are deliberately disabled. Launchers and
+                    // keyboard shortcuts still need a system search path.
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin",
                     "XDG_SESSION_DESKTOP=nodalix-native",
                     "DESKTOP_SESSION=nodalix-native",
                 ],
