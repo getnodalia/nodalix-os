@@ -118,6 +118,31 @@ class Seat(VM):
         if "GREETER" not in self.status():
             raise RuntimeError("Lost greeter before input")
 
+    def dock_pixels(self):
+        # The active-dock setting can be right while the first frame still
+        # shows global pins. Compare the rendered icons, not just dconf.
+        frame = self.sample()
+        width, height = self.size
+        pixels = frame.split(b"\n", 3)[3]
+        if len(pixels) != width * height * 3 or width < 500 or height < 300:
+            raise RuntimeError("Unexpected framebuffer for dock comparison")
+        left = width // 2 - 200
+        return b"".join(pixels[3 * (row * width + left):3 * (row * width + left + 400)]
+                        for row in range(height - 70, height - 8))
+
+    def verify_docks(self, first, gaming):
+        restored = self.dock_pixels()
+
+        def difference(a, b):
+            return sum(abs(x - y) for x, y in zip(a, b, strict=True)) / len(a)
+
+        undo = difference(first, restored)
+        change = min(difference(first, gaming), difference(gaming, restored))
+        print(f"Dock pixel differences: return {undo:.2f}, change {change:.2f}", flush=True)
+        if change <= 3 or undo >= change / 3:
+            raise RuntimeError("Initial and restored study docks must match and differ from Gaming")
+        self.events.append({"dock_difference": round(change, 2), "restored_difference": round(undo, 2)})
+
     def exercise(self, password):
         self.stage("native greeter", "GREETER BROKER", "NATIVE", timeout=110)
         self.challenge()
@@ -136,6 +161,7 @@ class Seat(VM):
         desktop = "NATIVE PAM DOCK PANEL WIDGETS SYSTEM_PATH"
         self.stage("Estudio", desktop + " MODE4", "GREETER", timeout=95, hold=4)
         self.visible("custom desktop", ("estudio",))
+        first = self.dock_pixels()
         self.sample(16)
         # A window on the first desktop makes the trailing empty desktop available.
         self.key("meta_l", "ret")
@@ -144,12 +170,14 @@ class Seat(VM):
         self.record(1.3)
         self.stage("Gaming", desktop + " MODE5", "GREETER", hold=3)
         self.visible("second desktop", ("gaming",))
+        gaming = self.dock_pixels()
         self.sample(16)
         self.key("meta_l", "1")
         self.record(1.)
         self.stage("restored favorites", desktop + " MODE4")
         self.key("alt", "f4")
         self.stage("workspace restored", "PAM MODE4", "TERMINAL", hold=2)
+        self.verify_docks(first, gaming)
         self.key("meta_l", "l")
         self.stage("screen locked", "LOCK NATIVE", hold=2)
         self.visible("custom lock screen", ("utc", "pausa", "desbloquear"))

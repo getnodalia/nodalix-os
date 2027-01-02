@@ -7,33 +7,34 @@ use nodalix_shell::{icons, theme};
 
 fn backdrop(ui: &Ui, area: Rect, p: &Palette) {
     let base = color(p.surface_window);
-    let tint = color(p.accent_default);
+    // A soft fold of light echoes the native wallpaper. Shared vertices
+    // keep the glow continuous across the screen at fractional scales.
+    let blue = Color32::from_rgb(25, 87, 211);
+    let aqua = Color32::from_rgb(25, 188, 219);
     let mut wash = egui::Mesh::default();
-    for (point, strength) in [
-        (area.left_top(), 0.36),
-        (area.right_top(), 0.04),
-        (area.left_bottom(), 0.02),
-        (area.right_bottom(), 0.22),
-    ] {
-        wash.colored_vertex(point, base.lerp_to_gamma(tint, strength));
-    }
-    wash.add_triangle(0, 1, 2);
-    wash.add_triangle(1, 3, 2);
-    ui.painter().add(wash);
-    // Quiet concentric reflections behind the card, in logical screen units.
-    let radius = area.width().min(area.height());
-    for (x, y, size, alpha) in [(0.08, 0.9, 0.62, 0.13), (0.87, 0.12, 0.42, 0.09)] {
-        let center = area.min + vec2(x * area.width(), y * area.height());
-        for ring in 0..28 {
-            let ratio = (ring + 1) as f32 / 28.;
-            let shade = base.lerp_to_gamma(tint, alpha * (1. - ratio));
-            ui.painter().circle_stroke(
-                center,
-                size * radius * (0.3 + ratio * 0.7),
-                egui::Stroke::new(1., shade.gamma_multiply(0.27)),
-            );
+    const STEPS: u32 = 48;
+    for j in 0..=STEPS {
+        let v = j as f32 / STEPS as f32;
+        for i in 0..=STEPS {
+            let u = i as f32 / STEPS as f32;
+            let crest = 0.21 + 0.52 * u * u + 0.08 * (u * 5.).sin();
+            let distance = v - crest;
+            let falloff = if distance > 0. { 6. } else { 14. };
+            let glow = (-distance.abs() * falloff).exp();
+            let ink = base
+                .lerp_to_gamma(blue, 0.08 + 0.42 * glow + 0.16 * (1. - u) * v)
+                .lerp_to_gamma(aqua, 0.55 * u * glow);
+            let point = area.min + vec2(u * area.width(), v * area.height());
+            wash.colored_vertex(point, ink);
+            if i > 0 && j > 0 {
+                let k = j * (STEPS + 1) + i;
+                let top = k - STEPS - 1;
+                wash.add_triangle(top - 1, top, k);
+                wash.add_triangle(top - 1, k, k - 1);
+            }
         }
     }
+    ui.painter().add(wash);
 }
 
 fn wordmark(ui: &Ui, at: egui::Pos2, ink: Color32) {
@@ -44,7 +45,7 @@ fn wordmark(ui: &Ui, at: egui::Pos2, ink: Color32) {
     let texture = texture.unwrap_or_else(|| {
         let side = 192;
         let logo = icons::render(
-            std::path::Path::new("/usr/share/pixmaps/nodalix-login-logo.svg"),
+            std::path::Path::new("/usr/share/pixmaps/nodalix-logo.png"),
             side,
         )
         .map(|rgba| {
@@ -115,6 +116,10 @@ pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
     let heading = match &login.page {
         Page::Account if preview => "Vista previa · Cuenta ficticia",
         Page::Account => "Nombre de usuario",
+        Page::Challenge {
+            prompt,
+            hidden: true,
+        } if prompt.trim().eq_ignore_ascii_case("password:") => "Contraseña",
         Page::Challenge { prompt, .. } => prompt,
         Page::Offline => "Sin conexión con el servicio de acceso",
         Page::Failed => "Acceso no disponible",

@@ -39,9 +39,9 @@ install -d -o builder -g builder /tmp/builder
 cd /src/compositor
 export CARGO_TARGET_DIR=/tmp/builder/target CARGO_HOME=/tmp/builder/.cargo
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-runuser -u builder -- cargo test --locked --bin nodalix-login
-runuser -u builder -- cargo build --locked --bin nodalix-login
-install -m755 "$CARGO_TARGET_DIR"/debug/nodalix-login /usr/lib/nodalix/shell/
+runuser -u builder -- cargo test --locked --bin nodalix-login --bin nodalix-dock
+runuser -u builder -- cargo build --locked --bin nodalix-login --bin nodalix-dock
+install -m755 "$CARGO_TARGET_DIR"/debug/{nodalix-login,nodalix-dock} /usr/lib/nodalix/shell/
 cd /src
 install -Dm644 -t /usr/lib/nodalix/login compositor/data/login/{greetd.toml,sway.conf,manager.py}
 install -Dm644 compositor/data/login/nodalix-native-seat.service /usr/lib/systemd/system/nodalix-native-seat.service
