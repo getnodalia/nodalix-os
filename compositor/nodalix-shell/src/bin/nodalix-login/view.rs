@@ -22,8 +22,8 @@ fn backdrop(ui: &Ui, area: Rect, p: &Palette) {
             let falloff = if distance > 0. { 6. } else { 14. };
             let glow = (-distance.abs() * falloff).exp();
             let ink = base
-                .lerp_to_gamma(blue, 0.08 + 0.42 * glow + 0.16 * (1. - u) * v)
-                .lerp_to_gamma(aqua, 0.55 * u * glow);
+                .lerp_to_gamma(blue, 0.12 + 0.60 * glow + 0.18 * (1. - u) * v)
+                .lerp_to_gamma(aqua, 0.76 * u * glow);
             let point = area.min + vec2(u * area.width(), v * area.height());
             wash.colored_vertex(point, ink);
             if i > 0 && j > 0 {
@@ -59,9 +59,9 @@ fn wordmark(ui: &Ui, at: egui::Pos2, ink: Color32) {
     let x = if let Some(texture) = texture {
         egui::Image::new(&texture).paint_at(
             ui,
-            Rect::from_center_size(at - vec2(57., 0.), vec2(40., 40.)),
+            Rect::from_center_size(at - vec2(58., 0.), vec2(46., 46.)),
         );
-        18.
+        21.
     } else {
         0.
     };
@@ -106,9 +106,9 @@ pub fn paint(login: &mut Login, ui: &mut Ui, p: &Palette) {
     let card = Rect::from_center_size(area.center(), vec2(width, height));
     let inside = width - 36.;
     let row = |y, h| Rect::from_center_size(pos2(card.center().x, card.top() + y), vec2(inside, h));
-    let halo = card.expand(8.);
+    let halo = card.expand(3.);
     ui.painter()
-        .rect_filled(halo, 28., accent.gamma_multiply(0.06));
+        .rect_filled(halo, 23., ink.gamma_multiply(0.04));
     ui.painter()
         .add(theme::floating(ui.ctx(), card, p, theme::Finish::Panel));
     let start = if compact { 56. } else { 84. };

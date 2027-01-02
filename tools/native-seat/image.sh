@@ -32,16 +32,24 @@ if pacman -Qq gdm 2>/dev/null || [[ -e /usr/bin/gdm || -e /usr/lib/systemd/syste
     echo "Unexpected GDM in the native-only image" >&2
     exit 1
 fi
-# Build the greeter from the combined checkout, using the same design library
-# and glass materials as the panel. Keep Rust build state out of the disk.
+# The base packages predate the new identity. Install the same artwork as
+# nodalix-settings and build all shell clients sharing the new materials.
+install -Dm644 docs/images/nodalix-logo.png /usr/share/pixmaps/nodalix-logo.png
 useradd -M -d /tmp/builder -s /usr/bin/nologin builder
 install -d -o builder -g builder /tmp/builder
 cd /src/compositor
 export CARGO_TARGET_DIR=/tmp/builder/target CARGO_HOME=/tmp/builder/.cargo
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-runuser -u builder -- cargo test --locked --bin nodalix-login --bin nodalix-dock
-runuser -u builder -- cargo build --locked --bin nodalix-login --bin nodalix-dock
-install -m755 "$CARGO_TARGET_DIR"/debug/{nodalix-login,nodalix-dock} /usr/lib/nodalix/shell/
+export NODALIX_TEST_ICON_DATA=/usr/share
+runuser -u builder -- cargo test --locked -p nodalix-shell --lib theme::tests
+runuser -u builder -- cargo test --locked --bin nodalix-login --bin nodalix-dock --bin nodalix-panel --bin nodalix-lock
+runuser -u builder -- cargo build --locked -p nodalix-shell --bins
+for app in "$CARGO_TARGET_DIR"/debug/nodalix-*; do
+    if [[ -f $app && -x $app && -f /usr/lib/nodalix/shell/${app##*/} ]]; then
+        install -m755 "$app" /usr/lib/nodalix/shell/
+    fi
+done
+install -m755 "$CARGO_TARGET_DIR"/debug/nodalix-login /usr/lib/nodalix/shell/
 cd /src
 install -Dm644 -t /usr/lib/nodalix/login compositor/data/login/{greetd.toml,sway.conf,manager.py}
 install -Dm644 compositor/data/login/nodalix-native-seat.service /usr/lib/systemd/system/nodalix-native-seat.service

@@ -166,6 +166,13 @@ class Seat(VM):
         # A window on the first desktop makes the trailing empty desktop available.
         self.key("meta_l", "ret")
         self.stage("terminal", "TERMINAL PAM MODE4")
+        # Show a live, filtered surface over the terminal as well as the
+        # wallpaper-only surfaces. No query or command is submitted.
+        self.key("meta_l", "spc")
+        self.record(1.3)
+        self.sample(12)
+        self.key("esc")
+        self.record(.7)
         self.key("meta_l", "2")
         self.record(1.3)
         self.stage("Gaming", desktop + " MODE5", "GREETER", hold=3)

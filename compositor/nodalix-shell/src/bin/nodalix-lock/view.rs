@@ -22,21 +22,37 @@ const FIELD: egui::Vec2 = vec2(300.0, 44.0);
 /// What is laid over the desktop's picture, which the engine draws blurred behind the lock:
 /// enough of it for the words to be read over any picture.
 fn veil(palette: &Palette) -> Color32 {
-    color(palette.surface_window).gamma_multiply(0.75)
+    color(palette.surface_window).gamma_multiply(0.67)
 }
 
 pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
     let whole = ui.max_rect();
     let painter = ui.painter();
-    painter.rect_filled(
-        whole,
-        0.0,
-        if nodalix_shell::theme::blur_enabled() {
-            veil(palette)
-        } else {
-            color(palette.surface_window)
-        },
-    );
+    if nodalix_shell::theme::blur_enabled() {
+        // Keep a high-contrast column under the clock and login card.
+        // The sides reveal more of the blurred wallpaper, never windows.
+        let center = whole.center().x;
+        let half = (whole.width() * 0.5).min(264.);
+        let middle = veil(palette);
+        let edge = middle.gamma_multiply(0.48);
+        let mut wash = egui::Mesh::default();
+        for (x, shade) in [
+            (whole.left(), edge),
+            (center - half, middle),
+            (center + half, middle),
+            (whole.right(), edge),
+        ] {
+            wash.colored_vertex(pos2(x, whole.top()), shade);
+            wash.colored_vertex(pos2(x, whole.bottom()), shade);
+        }
+        for i in [0, 2, 4] {
+            wash.add_triangle(i, i + 1, i + 2);
+            wash.add_triangle(i + 1, i + 3, i + 2);
+        }
+        painter.add(wash);
+    } else {
+        painter.rect_filled(whole, 0.0, color(palette.surface_window));
+    }
     let style = picture.style;
     let ink = color(palette.text_primary);
     let accent = color(palette.accent_default);
@@ -46,7 +62,8 @@ pub fn draw(ui: &mut Ui, palette: &Palette, picture: &Picture) {
             FontId::proportional(points),
             ink,
         );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((whole.width() - 64.).max(1.));
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((whole.width() - 64.).clamp(1., 490.));
         let layout = painter.layout_job(job);
         let at = pos2(whole.center().x, y);
         if chip {
